@@ -233,7 +233,8 @@ func openResultReview(t *testing.T, s *sessionDB, id, tag string) int64 {
 		"review": map[string]any{"target": target, "scope": "이번 검증 결과", "route": "사용자 결과 확인",
 			"basis": answer.Response, "question": "이 검증 결과로 완료할까요?",
 			"choices": []map[string]any{{"label": "검증 결과 수락", "request_text": acceptResultText, "action": workDecisionAccept},
-				{"label": "수정 요청", "request_text": "결과를 수정해 주세요", "action": workDecisionCorrect}}}})
+				{"label": "수정 요청", "request_text": "결과를 수정해 주세요", "action": workDecisionCorrect},
+				{"label": "작업 취소", "request_text": cancelResultText, "action": workDecisionCancel}}}})
 	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turn, "request_id": tag + "-end",
 		"turn": map[string]any{"ended_at": answer.EndedAt}})
 	return turn
@@ -241,20 +242,27 @@ func openResultReview(t *testing.T, s *sessionDB, id, tag string) int64 {
 
 const acceptResultText = "이 검증 결과를 수락합니다"
 
+const cancelResultText = "검증 결과를 확인했고 이 작업을 취소합니다"
+
 func submitResultChoice(t *testing.T, s *sessionDB, id, tag string, offered int64) workTurnView {
+	t.Helper()
+	return submitTerminalChoice(t, s, id, tag, offered, acceptResultText, workDecisionAccept, 0)
+}
+
+func submitTerminalChoice(t *testing.T, s *sessionDB, id, tag string, offered int64, text, action string, index int64) workTurnView {
 	t.Helper()
 	before := taskTurnCount(t, s, id)
 	version, guard := turnCursor(t, s, id)
-	turn, replayed, err := storeWorkRequest(t, s, tag, id, acceptResultText, &offered)
-	if err != nil || replayed || turn.Request == nil || *turn.Request != acceptResultText || turn.Origin != workTurnOriginAppRequest {
-		t.Fatalf("accepting result turn %d: %+v replay=%v err=%v", offered, turn, replayed, err)
+	turn, replayed, err := storeWorkRequest(t, s, tag, id, text, &offered)
+	if err != nil || replayed || turn.Request == nil || *turn.Request != text || turn.Origin != workTurnOriginAppRequest {
+		t.Fatalf("submitting choice on result turn %d: %+v replay=%v err=%v", offered, turn, replayed, err)
 	}
 	current, newGuard := turnCursor(t, s, id)
 	if taskStatusOf(t, s, id) != workStatusPlanned || current != version+1 || newGuard != guard+1 || taskTurnCount(t, s, id) != before+1 {
-		t.Fatal("acceptance did not receive exactly one request")
+		t.Fatal("choice did not receive exactly one request")
 	}
 	decision := workRow(t, s, "SELECT choice_turn_id,choice_index,action,target FROM sp_work_request_decision WHERE turn_id=?", turn.ID)
-	if decision["choice_turn_id"] != offered || decision["choice_index"] != int64(0) || decision["action"] != workDecisionAccept || decision["target"] != fmt.Sprintf("%s/turn/%d", id, offered) {
+	if decision["choice_turn_id"] != offered || decision["choice_index"] != index || decision["action"] != action || decision["target"] != fmt.Sprintf("%s/turn/%d", id, offered) {
 		t.Fatalf("request %d refers to the wrong decision: %v", turn.ID, decision)
 	}
 	return turn
@@ -486,13 +494,8 @@ func TestWorkCompletedIsCorrectedBackIntoReviewInOneCall(t *testing.T) {
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": workStatusRunning})
 	// The monitor delivered an investigation result and wrote completed without
 	// the person having decided anything.
-	delivered := mustWork(t, s, "turn_append", map[string]any{
-		"task_id": "task-a", "request_id": "t1",
-		"turn": map[string]any{
-			"instruction": "조사만 한다", "response": "조사 결과",
-			"explanation": "결과를 전달했다", "ended_at": "2026-11-28T09:00:00Z",
-		},
-	})
+	delivered, answer := takeWorkTurn(t, s, "task-a", "investigation")
+	answerWorkTurn(t, s, "task-a", "investigation", delivered, answer)
 	mustWork(t, s, "task_put", map[string]any{
 		"id": "task-a", "request_id": "done-early", "expected_version": taskVersionOf(t, s, "task-a"),
 		"task": map[string]any{
@@ -509,7 +512,7 @@ func TestWorkCompletedIsCorrectedBackIntoReviewInOneCall(t *testing.T) {
 		t.Fatalf("correction receipt: %+v replay=%v err=%v", receipt, replayed, err)
 	}
 	before := mustWork(t, s, "turn_list", map[string]any{"task_id": "task-a"})["turns"].([]any)
-	if before[len(before)-2].(map[string]any)["id"] != delivered["turn"].(map[string]any)["id"] || int64(before[len(before)-1].(map[string]any)["id"].(float64)) != receipt.ID {
+	if int64(before[len(before)-2].(map[string]any)["id"].(float64)) != delivered || before[len(before)-2].(map[string]any)["response"] != answer.Response || int64(before[len(before)-1].(map[string]any)["id"].(float64)) != receipt.ID {
 		t.Fatal("missing delivered result or correction receipt")
 	}
 	corrected := openOneReview(t, s, "task-a", "correction", map[string]any{
@@ -690,6 +693,8 @@ func TestWorkLegacyBlockedResolvesFromEvidenceAndIsNeverLost(t *testing.T) {
 func TestWorkLegacyBlockedFiltersPartitionTheTasksAcrossPages(t *testing.T) {
 	s, _ := newTestSessionDB(t)
 	seedStoredStatus(t, s, "task-04", "unknown")
+	const legacyValue = "old-unclassified"
+	seedStoredStatus(t, s, "task-09", legacyValue)
 	// Four legacy rows: two that read as review and two as running, interleaved
 	// with the live ones so a page boundary falls between them.
 	for _, id := range []string{"task-05", "task-07"} {
@@ -736,8 +741,8 @@ func TestWorkLegacyBlockedFiltersPartitionTheTasksAcrossPages(t *testing.T) {
 			all[id]++
 		}
 	}
-	if len(all) != 8 {
-		t.Fatalf("the buckets do not cover the tasks: %v", all)
+	if len(all) != 9 || all["task-09"] != 1 {
+		t.Errorf("legacy raw=%q, unknown filter=%v, all buckets=%v", storedStatusOf(t, s, "task-09"), pageAll("unknown", 1), all)
 	}
 	for id, count := range all {
 		if count != 1 {
@@ -746,7 +751,7 @@ func TestWorkLegacyBlockedFiltersPartitionTheTasksAcrossPages(t *testing.T) {
 	}
 	// The unfiltered page sees the same set, and the alias sees exactly what
 	// review sees.
-	if got := pageAll("", 3); len(got) != 8 {
+	if got := pageAll("", 3); len(got) != 9 || got[8] != "task-09" || storedStatusOf(t, s, "task-09") != legacyValue {
 		t.Fatalf("unfiltered = %v", got)
 	}
 	review := strings.Join(pageAll(workStatusReview, 2), ",")
@@ -1579,7 +1584,7 @@ func TestWorkReviewCompletesFromTheReceiptStatus(t *testing.T) {
 	s, _ := newTestSessionDB(t)
 
 	newWorkTask(t, s, "task-b", "c1", map[string]any{"status": workStatusRunning})
-	acceptedb := submitResultChoice(t, s, "task-b", "pick-b", openResultReview(t, s, "task-b", "terminal-b"))
+	acceptedB := submitResultChoice(t, s, "task-b", "pick-b", openResultReview(t, s, "task-b", "terminal-b"))
 	// The words the person sent are answered and closed — a completion over an
 	// unanswered request is refused, which is its own check below.
 	receiptTurns := mustWork(t, s, "turn_list", map[string]any{"task_id": "task-b"})["turns"].([]any)
@@ -1589,8 +1594,8 @@ func TestWorkReviewCompletesFromTheReceiptStatus(t *testing.T) {
 		"task_id": "task-b", "turn_id": turn["id"], "request_id": "close-1",
 		"expected_version": taskVersionOf(t, s, "task-b"), "expected_turn_version": turnVersion,
 		"turn": map[string]any{
-			"response": "세션의 최종 답", "explanation": "사람에게 쓴 설명",
-			"ended_at": "2026-11-28T12:00:00Z",
+			"explanation": "수락한 결과와 완료 기준을 대조했다",
+			"ended_at":    "2026-11-28T12:00:00Z",
 		},
 	})
 	criteria := "PR 이 머지되면 끝"
@@ -1600,7 +1605,7 @@ func TestWorkReviewCompletesFromTheReceiptStatus(t *testing.T) {
 		"task_id": "task-b", "request_id": "done-1",
 		"expected_version": taskVersionOf(t, s, "task-b"), "expected_book_version": bookVersion,
 		"outcome": map[string]any{
-			"accepted": true, "completion_criteria": criteria, "evidence": accepted, "accepted_turn_id": acceptedb.ID, "accepted_request": *acceptedb.Request,
+			"accepted": true, "completion_criteria": criteria, "evidence": accepted, "accepted_turn_id": acceptedB.ID, "accepted_request": *acceptedB.Request,
 		},
 	})
 	if code != "" || done["task"].(map[string]any)["status"] != workStatusCompleted {
@@ -1618,7 +1623,7 @@ func TestWorkReviewCompletesFromTheReceiptStatus(t *testing.T) {
 	// Atomic: the status and the history are one write. A completion refused
 	// for an unanswered request leaves neither.
 	newWorkTask(t, s, "task-c", "c2", map[string]any{"status": workStatusRunning})
-	acceptedc := submitResultChoice(t, s, "task-c", "pick-c", openResultReview(t, s, "task-c", "terminal-c"))
+	acceptedC := submitResultChoice(t, s, "task-c", "pick-c", openResultReview(t, s, "task-c", "terminal-c"))
 	// The person's words are still sitting there unanswered — which is what a
 	// stored request leaves behind, and a completion over one claims work
 	// nobody did.
@@ -1631,7 +1636,7 @@ func TestWorkReviewCompletesFromTheReceiptStatus(t *testing.T) {
 		"task_id": "task-c", "request_id": "done-c",
 		"expected_version": taskVersionOf(t, s, "task-c"), "expected_book_version": bookVersion,
 		"outcome": map[string]any{
-			"accepted": true, "completion_criteria": criteria, "evidence": accepted, "accepted_turn_id": acceptedc.ID, "accepted_request": *acceptedc.Request,
+			"accepted": true, "completion_criteria": criteria, "evidence": accepted, "accepted_turn_id": acceptedC.ID, "accepted_request": *acceptedC.Request,
 		},
 	}); code != "conflict" {
 		t.Fatalf("completion over an open request = %q", code)
