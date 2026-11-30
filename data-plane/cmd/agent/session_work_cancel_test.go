@@ -462,8 +462,12 @@ func TestCancelledIsReachedFromLiveWorkByTheOrdinaryWriteOnly(t *testing.T) {
 	s, _ := newTestSessionDB(t)
 	// planned is where a stored request leaves a task that had been in review
 	// (session_work_views.go, workRequestReceiptStatus).
-	created := newWorkTask(t, s, "task-live", "seed-1", map[string]any{"status": "planned"})
-	bookWithDetails(t, s, "task-live", "book-1", map[string]any{"cancelled": true})
+	newWorkTask(t, s, "task-live", "seed-1", map[string]any{"status": workStatusRunning})
+	offered := openResultReview(t, s, "task-live", "cancel-result")
+	receipt := submitTerminalChoice(t, s, "task-live", "cancel-choice", offered, cancelResultText, workDecisionCancel, 2)
+	details := taskBookDetails(t, s, "task-live")
+	details["cancelled"] = true
+	bookWithDetails(t, s, "task-live", "book-1", details)
 
 	// The scan will not touch it, however loudly the bookkeeping states it.
 	answer := mustWork(t, s, taskCancelBackfillTool, map[string]any{"request_id": "run-1"})
@@ -471,8 +475,14 @@ func TestCancelledIsReachedFromLiveWorkByTheOrdinaryWriteOnly(t *testing.T) {
 		t.Fatalf("the scan acted on live work: %v", answer)
 	}
 
+	newWorkTask(t, s, "planned-row", "new-planned", nil)
+	bookWithDetails(t, s, "planned-row", "cancel-from-planned", map[string]any{"cancelled": true})
+	putWorkTaskStatus(t, s, "planned-row", "cancel-planned", workStatusCancelled)
+
 	// The parent's own write does, with the version it read.
-	version := int64(created["version"].(float64))
+	_, received := resumeOneReview(t, s, "task-live", "cancel-choice", "취소 선택을 확인했다", "작업을 취소하고 기록한다")
+	answerWorkTurn(t, s, "task-live", "cancel-assignment", receipt.ID, received)
+	version := int64(taskVersionOf(t, s, "task-live"))
 	moved := mustWork(t, s, "task_put", map[string]any{
 		"id": "task-live", "request_id": "put-1", "expected_version": version,
 		"task": map[string]any{
@@ -483,8 +493,8 @@ func TestCancelledIsReachedFromLiveWorkByTheOrdinaryWriteOnly(t *testing.T) {
 	if moved["status"] != "cancelled" {
 		t.Fatalf("the ordinary write = %v, want cancelled", moved)
 	}
-	if moved["version"].(float64) <= created["version"].(float64) {
-		t.Fatalf("version %v did not move past %v", moved["version"], created["version"])
+	if int64(moved["version"].(float64)) != version+1 {
+		t.Fatalf("cancel version %v, before %v", moved["version"], version)
 	}
 	// And a stale version is still refused, so the narrowing did not loosen the
 	// ordinary write's own guard.
