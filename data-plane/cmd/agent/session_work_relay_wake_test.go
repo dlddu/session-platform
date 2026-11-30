@@ -133,8 +133,12 @@ func wakeTestTask(t *testing.T, db *sessionDB, id, status string) {
 			"expected_version": version, "task": fields(want),
 		})
 	}
-	// Somebody actually taking the work: the instruction that went out, and the
-	// ownership the platform mints when that turn is picked up.
+	// Somebody actually taking the work, the whole hand-over in the order it
+	// happens: the instruction that went out, the ownership the platform mints
+	// when that turn is picked up, the operation key recorded **before**
+	// anything leaves, the other side's own position for the exchange, and only
+	// then the hand-over as a fact. Each step is something a writer could not
+	// have asserted by itself (AC-N15).
 	claim := func() int64 {
 		t.Helper()
 		version, turnVersion, _ := cursors()
@@ -143,14 +147,38 @@ func wakeTestTask(t *testing.T, db *sessionDB, id, status string) {
 			"expected_version": version, "expected_turn_version": turnVersion,
 			"turn": map[string]any{"instruction": "이 작업을 세션에 맡긴다"},
 		})["turn"].(map[string]any)
+		turnID := int64(turn["id"].(float64))
+
 		version, turnVersion, _ = cursors()
-		call("take", "turn_patch", map[string]any{
-			"task_id": id, "turn_id": turn["id"], "request_id": "take-" + id,
+		taken := call("take", "turn_patch", map[string]any{
+			"task_id": id, "turn_id": turnID, "request_id": "take-" + id,
 			"expected_version": version, "expected_turn_version": turnVersion,
 			"turn": map[string]any{"started_at": "2026-11-30T00:00:00Z"},
 		})
+		token, _ := taken["claim_token"].(string)
+		if token == "" {
+			t.Fatalf("taking turn %d on %s issued no claim token: %v", turnID, id, taken)
+		}
+		dispatch := func(tag, state string) {
+			t.Helper()
+			version, turnVersion, _ := cursors()
+			call(tag, "turn_dispatch", map[string]any{
+				"task_id": id, "turn_id": turnID, "request_id": tag + "-" + id,
+				"expected_version": version, "expected_turn_version": turnVersion,
+				"claim_token": token, "operation_key": "op-" + id,
+				"operation_target": "worker-session-for-" + id, "dispatch_state": state,
+			})
+		}
+		dispatch("intended", dispatchIntended)
+		version, turnVersion, _ = cursors()
+		call("seq", "turn_patch", map[string]any{
+			"task_id": id, "turn_id": turnID, "request_id": "seq-" + id,
+			"expected_version": version, "expected_turn_version": turnVersion,
+			"turn": map[string]any{"session_seq": 7},
+		})
+		dispatch("dispatched", dispatchDispatched)
 		put("run", workStatusRunning)
-		return int64(turn["id"].(float64))
+		return turnID
 	}
 
 	call("create", "task_put", map[string]any{
