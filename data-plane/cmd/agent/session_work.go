@@ -131,7 +131,7 @@ CREATE TABLE IF NOT EXISTS sp_work_request_wake (
 	recorded_at TEXT NOT NULL,
 	claimed_at TEXT NOT NULL
 );
-`
+` + workTransitionIntentDDL
 
 // The records that existed only to manage the move onto the work records, and
 // that this image removes once a slot is past it: the step logs of the
@@ -187,6 +187,20 @@ const (
 	// with the rest of the transition's bookkeeping and the version is the whole
 	// answer.
 	workSchemaVersionFinal = 3
+	// workSchemaVersionEnforced is the version this image writes and reads: the
+	// work records with the transition fence beside them (AC-N15,
+	// session_work_transitions.go). The step up from workSchemaVersionFinal adds
+	// the intent table and the two triggers, and is taken once, on open.
+	//
+	// The bump is the compatibility story, not an afterthought. The triggers
+	// refuse a status change with no recorded event — which is every status
+	// change an image without this file makes. Left at version 3 such an image
+	// would keep writing and start failing on a constraint it has never heard
+	// of, reporting a SQLite abort to a person who asked to move a task. With
+	// the bump it fails on the schema gate instead, on the first call, with the
+	// sentence the gate already has: serve this slot with the image that knows
+	// this shape. Fail closed, early, and for a reason a reader can act on.
+	workSchemaVersionEnforced = 4
 )
 
 const (
@@ -569,7 +583,7 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionFinal)
+		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionEnforced)
 		return err
 	}
 	var version int
@@ -582,8 +596,25 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	// are never in this statement, so the step below cannot be undone by the
 	// next open recreating them as empty ones.
 	switch version {
-	case workSchemaVersionFinal:
+	case workSchemaVersionEnforced:
 		_, err := tx.ExecContext(ctx, workSchemaLive)
+		return err
+	case workSchemaVersionFinal:
+		// A slot this image's predecessor wrote: the records are already the
+		// right shape and the only thing missing is the fence. Creating it and
+		// writing the version is one transaction with the caller's own work, so
+		// a crash leaves either the old shape or the new one and never a
+		// half-fenced database.
+		//
+		// Nothing is backfilled. The intent table starts empty on purpose: it
+		// records events from here on, and inventing rows for moves this image
+		// never saw would be writing a history nobody observed. A task whose
+		// status predates the fence is read exactly as before — the triggers
+		// only ask about a status that is *changing*.
+		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionEnforced)
 		return err
 	case workSchemaVersionRetired:
 		// A slot an older image retired: its records are already the work

@@ -507,7 +507,20 @@ func openTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 	if err = writeReviewDetails(ctx, tx, a.TaskID, details); err != nil {
 		return nil, err
 	}
-	moved, err := setWorkTaskStatus(ctx, tx, task, workStatusReview, now)
+	openShown, err := workStatusAsShown(ctx, tx, task)
+	if err != nil {
+		return nil, err
+	}
+	openEvent := workEventAsk
+	if openShown == workStatusCompleted {
+		// The repair the product documents: a task recorded finished when the
+		// person had decided nothing goes back to review on their stated
+		// correction. A separate event because what it means is different, and a
+		// reader of the history should be able to tell the two apart.
+		openEvent = workEventCorrect
+	}
+	moved, err := setWorkTaskStatus(ctx, tx, task, workStatusReview, openEvent,
+		workTransitionEvidence{turnID: a.TurnID, note: "review opened"}, now)
 	if err != nil {
 		return nil, err
 	}
@@ -665,7 +678,12 @@ func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time,
 	if err = writeReviewDetails(ctx, tx, a.TaskID, details); err != nil {
 		return nil, err
 	}
-	moved, err := setWorkTaskStatus(ctx, tx, task, to, now)
+	closeEvent := workEventResume
+	if to == workStatusCompleted {
+		closeEvent = workEventComplete
+	}
+	moved, err := setWorkTaskStatus(ctx, tx, task, to, closeEvent,
+		workTransitionEvidence{note: "review " + string(closeEvent)}, now)
 	if err != nil {
 		return nil, err
 	}
@@ -741,13 +759,24 @@ func taskOpenRequestCount(ctx context.Context, tx *sql.Tx, taskID string) (int, 
 // setWorkTaskStatus writes one status under the version the caller held. The
 // expected version is in the WHERE clause and the row count is checked, so a
 // status move is the same single-winner swap task_put is.
-func setWorkTaskStatus(ctx context.Context, tx *sql.Tx, task workTask, status string, now time.Time) (workTask, error) {
+func setWorkTaskStatus(
+	ctx context.Context, tx *sql.Tx, task workTask, status string,
+	event workEvent, evidence workTransitionEvidence, now time.Time,
+) (workTask, error) {
+	shown, err := workStatusAsShown(ctx, tx, task)
+	if err != nil {
+		return workTask{}, err
+	}
+	if err := recordWorkTransition(ctx, tx, task, shown, event, status,
+		task.Version+1, evidence, now); err != nil {
+		return workTask{}, err
+	}
 	stamp := workNow(now)
 	result, err := tx.ExecContext(ctx,
 		"UPDATE sp_work_tasks SET status=?,version=?,updated_at=? WHERE id=? AND version=?",
 		status, task.Version+1, stamp, task.ID, task.Version)
 	if err != nil {
-		return workTask{}, err
+		return workTask{}, translateWorkTransitionAbort(err)
 	}
 	changed, err := result.RowsAffected()
 	if err != nil {

@@ -20,7 +20,30 @@ import (
 // seedStoredStatus writes a task row with a status this image does not write,
 // the way an older image left it. It is raw SQL because that is the only way to
 // get the old word onto disk: task_put turns it into review.
+// beforeTheFence plants rows the way an image older than the transition fence
+// really left them: at schema version 3, with the triggers gone, which is the
+// only state in which such a row can exist. The next call through workTx
+// migrates the slot to the fenced version, so a fixture built this way is the
+// genuine upgrade path rather than a back door around the rule — and the rule
+// itself stays absolute, because nothing can write these rows once the fence is
+// up (session_work_transitions.go).
+func beforeTheFence(t *testing.T, s *sessionDB, plant func()) {
+	t.Helper()
+	workExec(t, s, "DROP TRIGGER IF EXISTS sp_work_tasks_insert_is_planned")
+	workExec(t, s, "DROP TRIGGER IF EXISTS sp_work_tasks_status_needs_an_event")
+	workExec(t, s, "UPDATE sp_work_meta SET version=?", workSchemaVersionFinal)
+	plant()
+	// Left at version 3 on purpose: the next workTx takes the 3 -> 4 step, so
+	// the test also exercises the migration on a database that already holds
+	// rows the fence would not have allowed.
+}
+
 func seedStoredStatus(t *testing.T, s *sessionDB, id, status string) {
+	t.Helper()
+	beforeTheFence(t, s, func() { seedStoredStatusRaw(t, s, id, status) })
+}
+
+func seedStoredStatusRaw(t *testing.T, s *sessionDB, id, status string) {
 	t.Helper()
 	workExec(t, s,
 		`INSERT INTO sp_work_tasks
@@ -35,7 +58,9 @@ func seedStoredStatus(t *testing.T, s *sessionDB, id, status string) {
 // aged back to the byte an older image would have left.
 func rewriteStoredStatus(t *testing.T, s *sessionDB, id, status string) {
 	t.Helper()
-	workExec(t, s, `UPDATE sp_work_tasks SET status=? WHERE id=?`, status, id)
+	beforeTheFence(t, s, func() {
+		workExec(t, s, `UPDATE sp_work_tasks SET status=? WHERE id=?`, status, id)
+	})
 	if got := storedStatusOf(t, s, id); got != status {
 		t.Fatalf("stored status of %s = %q, want %q seeded", id, got, status)
 	}

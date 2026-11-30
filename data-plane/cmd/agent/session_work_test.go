@@ -130,6 +130,18 @@ func wantWorkCode(t *testing.T, s *sessionDB, name string, args map[string]any, 
 	}
 }
 
+// newWorkTask puts a task into the state a fixture asks for by **walking the
+// real path to it**, because a task can only be created at `planned` now
+// (AC-N15, session_work_transitions.go) and every move after that needs the
+// evidence its event needs.
+//
+// This is deliberately not a seeding back door. A fixture that wants a
+// `running` task gets one that was claimed, with the instruction on a turn; one
+// that wants `completed` gets one that was claimed and then finished against
+// its own criteria. So the fixtures exercise the contract on the way in instead
+// of asserting against states nothing could have produced — and a fixture that
+// asks for a state the contract cannot reach fails here, loudly, rather than
+// silently testing a shape the server would never answer with.
 func newWorkTask(t *testing.T, s *sessionDB, id, requestID string, fields map[string]any) map[string]any {
 	t.Helper()
 	task := map[string]any{
@@ -139,9 +151,69 @@ func newWorkTask(t *testing.T, s *sessionDB, id, requestID string, fields map[st
 	for key, value := range fields {
 		task[key] = value
 	}
-	return mustWork(t, s, "task_put", map[string]any{
+	want, _ := task["status"].(string)
+	task["status"] = workStatusPlanned
+	created := mustWork(t, s, "task_put", map[string]any{
 		"id": id, "request_id": requestID, "expected_version": 0, "task": task,
 	})["task"].(map[string]any)
+	if want == "" || want == workStatusPlanned {
+		return created
+	}
+	return walkWorkTaskTo(t, s, id, requestID, task, want)
+}
+
+// walkWorkTaskTo drives a freshly created task to `want` through the events the
+// table allows, supplying each event's evidence the way the monitor would.
+func walkWorkTaskTo(
+	t *testing.T, s *sessionDB, id, requestID string, task map[string]any, want string,
+) map[string]any {
+	t.Helper()
+	put := func(status string, tag string) map[string]any {
+		body := map[string]any{}
+		for k, v := range task {
+			body[k] = v
+		}
+		body["status"] = status
+		return mustWork(t, s, "task_put", map[string]any{
+			"id": id, "request_id": requestID + "-" + tag,
+			"expected_version": taskVersionOf(t, s, id), "task": body,
+		})["task"].(map[string]any)
+	}
+	// Every path out of `planned` that is not the receipt starts with somebody
+	// taking the work on, and the instruction on a turn is what says so.
+	claim := func() {
+		_, turnVersion := taskGuardsOf(t, s, id)
+		mustWork(t, s, "turn_append", map[string]any{
+			"task_id": id, "request_id": requestID + "-turn",
+			"expected_version": taskVersionOf(t, s, id), "expected_turn_version": turnVersion,
+			"turn": map[string]any{"instruction": "이 작업을 세션에 맡긴다"},
+		})
+	}
+	switch want {
+	case workStatusRunning:
+		claim()
+		return put(workStatusRunning, "run")
+	case workStatusCompleted:
+		claim()
+		put(workStatusRunning, "run")
+		return put(workStatusCompleted, "done")
+	case workStatusReview, workStatusBlockedLegacy:
+		// `review` is reached by asking somebody something, which is
+		// task_review_open's job — the status alone is not the event.
+		claim()
+		put(workStatusRunning, "run")
+		openOneReview(t, s, id, "fixture-"+id, repoApproval())
+		return mustWork(t, s, "task_get", map[string]any{"id": id})["task"].(map[string]any)
+	case workStatusCancelled:
+		// Calling work off is a statement in the parent's own bookkeeping, read
+		// through the same path the backfill reads.
+		claim()
+		put(workStatusRunning, "run")
+		bookWithDetails(t, s, id, requestID+"-cancelled", map[string]any{"cancelled": true})
+		return put(workStatusCancelled, "off")
+	}
+	t.Fatalf("newWorkTask cannot reach %q through any event the table allows", want)
+	return nil
 }
 
 func TestWorkTaskCRUDVersionAndRetire(t *testing.T) {

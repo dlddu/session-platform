@@ -199,11 +199,16 @@ func receiveRequestOnReviewTask(ctx context.Context, tx *sql.Tx, task workTask, 
 	// version, and the row count is checked rather than assumed — the same
 	// single-winner swap a task write is, so a move that matched nothing is
 	// reported as a lost race instead of passing for a move.
+	if err := recordWorkTransition(ctx, tx, task, workStatusReview, workEventReceiveRequest,
+		workRequestReceiptStatus, task.Version+1,
+		workTransitionEvidence{note: "request submitted and stored"}, now); err != nil {
+		return err
+	}
 	result, err := tx.ExecContext(ctx,
 		"UPDATE sp_work_tasks SET status=?,version=?,updated_at=? WHERE id=? AND version=? AND status=?",
 		workRequestReceiptStatus, task.Version+1, workNow(now), task.ID, task.Version, task.Status)
 	if err != nil {
-		return err
+		return translateWorkTransitionAbort(err)
 	}
 	changed, err := result.RowsAffected()
 	if err != nil {
