@@ -197,6 +197,17 @@ type workReviewOutcome struct {
 	// Accepted says the final result was accepted. Only a completion reads it,
 	// and only `true` completes.
 	Accepted *bool `json:"accepted,omitempty"`
+	// AcceptedTurnID is the turn carrying the person's own submitted request
+	// that *is* the acceptance. Required by a completion, and checked rather
+	// than trusted: it has to be this task's **latest** request turn.
+	//
+	// The boolean above was not enough, and #150 measured why — a writer that
+	// set `accepted: true` completed a task whose person had actually rejected
+	// the result on their last message. "Accepted" is a fact about what they
+	// said, so it is read from what they said: naming an older turn is refused,
+	// which means a rejection that arrived after the acceptance cannot be
+	// stepped over.
+	AcceptedTurnID *int64 `json:"accepted_turn_id,omitempty"`
 	// CompletionCriteria is the task's own completion criteria, echoed back
 	// verbatim. It is how "the criteria were met" is a statement about *these*
 	// criteria rather than about whatever the caller remembers — a mismatch is
@@ -340,6 +351,11 @@ func validateReviewTool(name string, a workArgs) error {
 				"which is " + taskReviewCompleteTool)
 		}
 		return nil
+	}
+	if a.Outcome.AcceptedTurnID == nil || *a.Outcome.AcceptedTurnID < 1 {
+		return bad("outcome.accepted_turn_id must be the turn carrying the person's own " +
+			"submitted request that accepts the result — a boolean on its own is the writer's " +
+			"word for what somebody else said")
 	}
 	if a.Outcome.Accepted == nil || !*a.Outcome.Accepted {
 		return bad("outcome.accepted must be true — a result that was not accepted is not a completion")
@@ -765,6 +781,30 @@ func reviewAnsweredByARequest(ctx context.Context, tx *sql.Tx, taskID string, op
 // the task's own, nothing is left, and no request is still waiting for an
 // answer.
 func requireCompletableTask(ctx context.Context, tx *sql.Tx, task workTask, outcome *workReviewOutcome) error {
+	// The acceptance, read from what the person actually said last. Three
+	// questions, and each of them is one a writer cannot answer for them:
+	// is there a submitted request on this task at all, is the turn named
+	// *that* request, and is it the latest one — so a rejection that arrived
+	// after an earlier acceptance cannot be stepped over by naming the older
+	// turn (#150's second false positive).
+	if outcome.AcceptedTurnID != nil {
+		latest, author, found, err := latestRequestTurnOf(ctx, tx, task.ID)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return workFail("conflict",
+				"no submitted request on this task, so there is nothing here that accepted "+
+					"anything — the acceptance a completion names is the person's own stored request")
+		}
+		if *outcome.AcceptedTurnID != latest {
+			return workFail("conflict", fmt.Sprintf(
+				"outcome.accepted_turn_id is turn %d, and this task's latest submitted request is "+
+					"turn %d (from %s) — a completion reads the acceptance from what they said "+
+					"last, so naming an earlier turn would step over whatever came after it",
+				*outcome.AcceptedTurnID, latest, author))
+		}
+	}
 	if task.CompletionCriteria == nil || strings.TrimSpace(*task.CompletionCriteria) == "" {
 		return workFail("conflict", "this task records no completion criteria, so there is nothing to have met — "+
 			"write them with task_put first")

@@ -511,16 +511,18 @@ func requireGenericWriteEvidence(ctx context.Context, tx *sql.Tx, task workTask,
 		// assignment that has already been served. A replayed receipt moves
 		// nothing, because the receipt leaves the request turn open and a claim
 		// needs an instruction on it.
-		claimed, why, err := taskLatestTurnCarriesAnAssignment(ctx, tx, task.ID)
+		claimed, why, err := taskLatestTurnWasActuallyTaken(ctx, tx, task.ID)
 		if err != nil {
 			return err
 		}
 		if !claimed {
 			return workFail("conflict",
 				"nothing on this task's current turn says the work was taken on ("+why+") — "+
-					workStatusRunning+" is written once the task's latest, still-open turn carries "+
-					"the instruction that went to the session (turn_append/turn_patch). A received "+
-					"request is not a claim by arriving, and an instruction on a turn somebody "+
+					workStatusRunning+" is written once the task's latest, still-open turn has "+
+					"actually been taken: the instruction that went out *and* the ownership the "+
+					"platform issues when somebody picks it up (turn_patch started_at, which mints "+
+					"the claim token). An instruction on its own is a sentence somebody typed; a "+
+					"received request is not a claim by arriving; and an instruction on a turn "+
 					"already ended is an assignment that was already served")
 		}
 		return nil
@@ -660,4 +662,72 @@ func taskCarriesAnOutcome(ctx context.Context, tx *sql.Tx, taskID string) (bool,
 	}
 	return false, fmt.Sprintf(
 		"%d turn(s), none with a response and none with an explanation on an ended turn", turns), nil
+}
+
+// taskLatestTurnWasActuallyTaken is the claim's evidence, and it asks for two
+// things on the task's own newest turn: the instruction that went out, and the
+// ownership the platform issues when somebody picks that turn up.
+//
+// The second half is the one #150 found missing. An instruction is a sentence a
+// writer typed — it says what *would* go to a session, not that anything did.
+// What says a session took it is the claim: `started_at` on the turn, with the
+// token the platform minted beside it in sp_work_turn_claim. That token is not
+// something a writer can assert; it is issued by the write that takes the turn
+// and destroyed by the write that hands it back. So a `running` status now
+// stands on a record the writer could not have written by itself.
+func taskLatestTurnWasActuallyTaken(ctx context.Context, tx *sql.Tx, taskID string) (bool, string, error) {
+	var id int64
+	var instruction, started, ended sql.NullString
+	err := tx.QueryRowContext(ctx,
+		`SELECT id,instruction,started_at,ended_at FROM sp_work_turns
+		  WHERE task_id=? ORDER BY id DESC LIMIT 1`, taskID).Scan(&id, &instruction, &started, &ended)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, "this task has no turns", nil
+	}
+	if err != nil {
+		return false, "", err
+	}
+	if ended.Valid && strings.TrimSpace(ended.String) != "" {
+		return false, fmt.Sprintf("turn %d is the newest and it is already ended", id), nil
+	}
+	if !instruction.Valid || strings.TrimSpace(instruction.String) == "" {
+		return false, fmt.Sprintf("turn %d is the newest and carries no instruction", id), nil
+	}
+	if !started.Valid || strings.TrimSpace(started.String) == "" {
+		return false, fmt.Sprintf(
+			"turn %d carries an instruction but nobody has taken it (no started_at)", id), nil
+	}
+	var claimed int
+	if err := tx.QueryRowContext(ctx,
+		"SELECT count(*) FROM sp_work_turn_claim WHERE turn_id=?", id).Scan(&claimed); err != nil {
+		return false, "", err
+	}
+	if claimed == 0 {
+		return false, fmt.Sprintf(
+			"turn %d says it was started but the platform issued no ownership for it", id), nil
+	}
+	return true, "", nil
+}
+
+// latestRequestTurnOf is the person's most recent submitted request on this
+// task: the turn the request route stored, identified by its origin rather than
+// by its shape. "Most recent" is the point — an acceptance has to be read from
+// what they said *last*, or a writer could keep pointing at an older message
+// after they changed their mind.
+func latestRequestTurnOf(ctx context.Context, tx *sql.Tx, taskID string) (int64, string, bool, error) {
+	var id int64
+	var author string
+	err := tx.QueryRowContext(ctx,
+		`SELECT t.id, o.author FROM sp_work_turns t
+		   JOIN sp_work_turn_origin o ON o.turn_id = t.id
+		  WHERE t.task_id=? AND o.origin IN (?,?)
+		  ORDER BY t.id DESC LIMIT 1`,
+		taskID, workTurnOriginAppRequest, workTurnOriginUserRequest).Scan(&id, &author)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", false, nil
+	}
+	if err != nil {
+		return 0, "", false, err
+	}
+	return id, author, true, nil
 }

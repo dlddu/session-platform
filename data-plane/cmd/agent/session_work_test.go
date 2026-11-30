@@ -198,10 +198,19 @@ func walkWorkTaskTo(
 	// taking the work on, and the instruction on a turn is what says so.
 	claim := func() {
 		turnVersion, _ := taskGuardsOf(t, s, id)
-		mustWork(t, s, "turn_append", map[string]any{
+		turn := mustWork(t, s, "turn_append", map[string]any{
 			"task_id": id, "request_id": requestID + "-turn",
 			"expected_version": taskVersionOf(t, s, id), "expected_turn_version": turnVersion,
 			"turn": map[string]any{"instruction": "이 작업을 세션에 맡긴다"},
+		})["turn"].(map[string]any)
+		// Taking the turn is the other half of a claim: started_at is what mints
+		// the ownership the platform issues, and a `running` status stands on
+		// that rather than on the instruction alone.
+		turnVersion, _ = taskGuardsOf(t, s, id)
+		mustWork(t, s, "turn_patch", map[string]any{
+			"task_id": id, "turn_id": turn["id"], "request_id": requestID + "-take",
+			"expected_turn_version": turnVersion,
+			"turn":                  map[string]any{"started_at": "2026-11-30T00:00:00Z"},
 		})
 	}
 	switch want {
