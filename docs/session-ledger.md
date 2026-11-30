@@ -377,6 +377,18 @@ status onto those tasks. It names no task and holds no task version — it is no
 a parent changing a task it read — and it finds its own candidates from what the
 bookkeeping already says.
 
+**Only a task that had already stopped is written.** The rows this exists for
+are the ones sitting at `completed` while a status filter counted them as
+delivered. A task that is still live — `planned`, `running`, `blocked`, `review`,
+or a status this image does not know — is refused with its status in the reason,
+however plainly its bookkeeping states the cancellation: what is recorded there
+is a cancellation that was *asked for*, and whether it took effect is not
+settled. A scan is the wrong thing to settle it with, because the cost of being
+wrong is a task somebody is in the middle of, closed under them. Live work
+reaches `cancelled` the ordinary way instead — a stored request moves `review` to
+`planned`, and a parent then writes the status holding the version it read.
+There is no path from `review` straight to `cancelled`.
+
 **Only a structured, explicit statement counts**: `details.cancelled` as a JSON
 boolean `true`, or `details.cancellation` as a JSON object. The object's presence
 is the whole statement; what is inside it (when, by whom, why) is the parent's

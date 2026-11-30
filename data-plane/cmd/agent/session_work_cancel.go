@@ -21,7 +21,18 @@
 // went on counting as delivered (session_work.go, workStatuses).
 //
 // task_cancel_backfill writes the status onto those tasks, and its rule for
-// which ones is deliberately narrow: only a structured, explicit statement in
+// which ones is deliberately narrow in two ways at once.
+//
+// It only looks at tasks that had already stopped at completed — the rows a
+// status filter had been counting as delivered, which is the whole reason this
+// exists. A task that is still live carries, at most, a cancellation somebody
+// asked for; whether it took effect is not settled, and a one-off is the wrong
+// thing to settle it with. Those are refused by name and left for a person.
+// Live work reaches cancelled the ordinary way instead: a stored request moves
+// review to planned (session_work_views.go) and a parent writes the status with
+// the version it read.
+//
+// And only a structured, explicit statement in
 // the parent's own bookkeeping counts. Prose is not a statement, a string that
 // reads as cancellation is not a statement, and the title prefix is not one
 // either — a title is written for a person to read, and reading one as a
@@ -66,7 +77,11 @@ func taskCancelBackfillDefinition() map[string]any {
 		"A task is only written when the bookkeeping states it in a structured field — details.cancelled " +
 		"as a JSON boolean true, or details.cancellation as a JSON object. Prose, a string that reads as " +
 		"cancellation and a \"[취소]\" title prefix are never taken as the statement, and two fields that " +
-		"disagree are reported instead of resolved. Each task written has the management prefix taken off " +
+		"disagree are reported instead of resolved. Only a task that had already stopped at completed is " +
+		"written: a task that is still live (planned, running, blocked, review, or an unknown status) is " +
+		"refused with its status in the reason, because its bookkeeping records a cancellation that was " +
+		"asked for rather than one that took effect. Reaching cancelled from a live status is the ordinary " +
+		"request path's job, not this one-off's. Each task written has the management prefix taken off " +
 		"its title, and the title it had is kept verbatim and answered by task_get as original_title. " +
 		"Turns are untouched: an open turn stays open and a recorded dispatch stays recorded. " +
 		"dry_run reports exactly what it would write and writes nothing. Pages with after_id/limit; " +
@@ -276,6 +291,30 @@ func backfillCancelledTasks(ctx context.Context, tx *sql.Tx, a workArgs, now tim
 		if !evidence.Cancelled {
 			continue
 		}
+		// The statement is only acted on where the one-off has something to
+		// correct: a task that stopped. A task that is still live — planned,
+		// running, blocked, review, or a status this code does not know — is
+		// being worked on now, and its bookkeeping is the record of a
+		// cancellation that was asked for, not of one that took effect. Writing
+		// the status here would take a task a person is in the middle of and
+		// call it off, which is the one thing a backfill over existing work must
+		// not do. Reported rather than passed over, because a live task carrying
+		// a cancellation statement is exactly what a reader of this answer needs
+		// to go and settle by hand.
+		//
+		// Reaching cancelled from a live status is not forbidden, only out of
+		// this one-off's reach: it goes through the ordinary request path, where
+		// a stored request moves review to planned (session_work_views.go) and a
+		// parent then writes the status with the version it read.
+		if !isTerminalWorkStatus(task.status) {
+			result.Refused = append(result.Refused, cancelRefusal{
+				ID: task.id,
+				Reason: "task is " + task.status + ", not a status a task stopped at, so " +
+					evidence.Field + " is a cancellation that was recorded but never took " +
+					"effect; the backfill does not call live work off",
+			})
+			continue
+		}
 		title, cleaned := cleanCancelTitle(task.title)
 		written := cancelledTask{
 			ID: task.id, FromStatus: task.status, Evidence: evidence.Field, Title: title,
@@ -285,13 +324,13 @@ func backfillCancelledTasks(ctx context.Context, tx *sql.Tx, a workArgs, now tim
 		} else if titleCarriesCancelPrefix(task.title) {
 			written.TitleKept = true
 		}
-		if isTerminalWorkStatus(task.status) {
-			// It was already finished — under the one terminal name that says
-			// the completion criteria were met. These are the rows the one-off
-			// exists for, so they are counted on their own rather than left for
-			// a reader to pick out of the list.
-			result.CountedAsDelivered++
-		}
+		// Everything written here was already finished under the one terminal
+		// name that says the completion criteria were met: cancelled was skipped
+		// above and every live status was refused. These are the rows the
+		// one-off exists for, so the count is kept rather than derived — a
+		// reader comparing it with len(cancelled) is checking that selection
+		// stayed narrow, and a day when the two differ is a day this changed.
+		result.CountedAsDelivered++
 		result.Cancelled = append(result.Cancelled, written)
 		if dryRun {
 			continue
@@ -376,10 +415,19 @@ func writeCancelledTask(
 	// holding the version it read has to read again, exactly as after any other
 	// state change. The version is in the WHERE clause so the test and the
 	// write are one statement.
+	//
+	// The status the scan selected on is in the WHERE clause beside it, the same
+	// way the request path tests the status it read (session_work_views.go,
+	// receiveRequestOnReviewTask). The version alone would be enough only for as
+	// long as every writer moves it; this one does not have to take that on
+	// trust, and it is the status — not the version — that decides eligibility.
+	// So a task that stopped being finished between the read and this write
+	// fails the test and is reported as a race, instead of being called off on
+	// the strength of a status it no longer has.
 	written, err := tx.ExecContext(ctx,
 		`UPDATE sp_work_tasks SET title=?,status=?,version=version+1,updated_at=?
-		 WHERE id=? AND version=?`,
-		title, "cancelled", workNow(now), task.id, task.version)
+		 WHERE id=? AND version=? AND status=?`,
+		title, "cancelled", workNow(now), task.id, task.version, task.status)
 	if err != nil {
 		return err
 	}

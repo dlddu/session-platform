@@ -69,9 +69,11 @@ func TestCancelBackfillWritesOnlyStructuredStatements(t *testing.T) {
 		"status": "completed", "title": "[취소] 결제 재시도",
 	})
 	bookWithDetails(t, s, "t1-flag", "b1", map[string]any{"cancelled": true})
-	// Recorded as an object beside the task, on work that was still running.
+	// Recorded as an object beside the task. The status is one a task stopped
+	// at, because that is the only kind this one-off writes — what this case is
+	// about is the shape of the statement, not which status carried it.
 	newWorkTask(t, s, "t2-note", "c2", map[string]any{
-		"status": "running", "title": "영수증 메일 재발송",
+		"status": "completed", "title": "영수증 메일 재발송",
 	})
 	bookWithDetails(t, s, "t2-note", "b2", map[string]any{
 		"cancellation": map[string]any{"at": "2026-11-20T01:00:00Z", "by": "부모 1", "reason": "요구가 바뀜"},
@@ -99,8 +101,9 @@ func TestCancelBackfillWritesOnlyStructuredStatements(t *testing.T) {
 		"cancelled": false, "cancellation": map[string]any{"by": "부모 2"},
 	})
 	// A title that is nothing but the prefix: a task has to have a title, so
-	// this one keeps the one it has and the run says it did.
-	newWorkTask(t, s, "t8-bare", "c8", map[string]any{"status": "planned", "title": "[취소]"})
+	// this one keeps the one it has and the run says it did. Stopped, for the
+	// same reason as t2-note — the case is about the title.
+	newWorkTask(t, s, "t8-bare", "c8", map[string]any{"status": "completed", "title": "[취소]"})
 	bookWithDetails(t, s, "t8-bare", "b8", map[string]any{"cancelled": true})
 
 	answer := mustWork(t, s, taskCancelBackfillTool, map[string]any{"request_id": "run-1"})
@@ -122,7 +125,7 @@ func TestCancelBackfillWritesOnlyStructuredStatements(t *testing.T) {
 	// The object says which field spoke, and an undecorated title is not
 	// reported as having had something taken off it.
 	note := wrote["t2-note"]
-	if note["from_status"] != "running" || note["evidence"] != "details.cancellation" {
+	if note["from_status"] != "completed" || note["evidence"] != "details.cancellation" {
 		t.Fatalf("t2-note = %v", note)
 	}
 	if note["title"] != "영수증 메일 재발송" || note["original_title"] != nil {
@@ -132,10 +135,12 @@ func TestCancelBackfillWritesOnlyStructuredStatements(t *testing.T) {
 	if bare["title"] != "[취소]" || bare["title_kept"] != true || bare["original_title"] != nil {
 		t.Fatalf("t8-bare = %v", bare)
 	}
-	// One of the three had been counted as delivered. That number is the whole
-	// reason this status is not a flavour of completed.
-	if answer["counted_as_delivered"].(float64) != 1 {
-		t.Fatalf("counted_as_delivered = %v, want the one written as completed", answer["counted_as_delivered"])
+	// All three had been counted as delivered — which is now the only kind this
+	// one-off writes at all, and the whole reason the status is not a flavour of
+	// completed. A live task carrying the same statement is refused instead
+	// (TestCancelBackfillRefusesLiveTasksAndChangesNothingAboutThem).
+	if answer["counted_as_delivered"].(float64) != 3 {
+		t.Fatalf("counted_as_delivered = %v, want the three written as completed", answer["counted_as_delivered"])
 	}
 	refused := backfilled(t, answer, "refused")
 	if len(refused) != 2 {
@@ -185,7 +190,9 @@ func TestCancelBackfillWritesOnlyStructuredStatements(t *testing.T) {
 // stays recorded.
 func TestCancelBackfillLeavesTurnsAndDispatchAlone(t *testing.T) {
 	s, _ := newTestSessionDB(t)
-	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": "running"})
+	// Stopped, because that is the only kind the one-off writes — what this
+	// case is about is what cancelling does not touch.
+	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": "completed"})
 	appended := mustWork(t, s, "turn_append", map[string]any{
 		"task_id": "task-a", "request_id": "t1", "expected_version": 1,
 		"turn": map[string]any{"request": "이거 해 줘"},
@@ -320,4 +327,143 @@ func TestCancelBackfillSaysNothingAboutTasksWithNoBookkeeping(t *testing.T) {
 	if answer["next_cursor"] != "" {
 		t.Fatalf("a finished scan handed back a cursor: %v", answer)
 	}
+}
+
+// The one-off does not call live work off. A task that is still planned,
+// running, blocked, review — or at a status this image does not know — carries,
+// at most, a cancellation somebody asked for; whether it took effect is not
+// settled, and settling it by scan is how a task a person is in the middle of
+// gets closed under them. The live rows are refused by name, nothing about them
+// moves, and the one row that had really stopped is still migrated in the same
+// run: narrowing the rule must not cost the rule its purpose.
+func TestCancelBackfillRefusesLiveTasksAndChangesNothingAboutThem(t *testing.T) {
+	s, _ := newTestSessionDB(t)
+	live := []string{"planned", "running", "blocked", "review", "unknown"}
+	for _, status := range live {
+		id := "live-" + status
+		newWorkTask(t, s, id, "seed-"+status, map[string]any{
+			"status": status, "title": "[취소] 살아 있는 작업 " + status,
+		})
+		bookWithDetails(t, s, id, "book-"+status, map[string]any{"cancelled": true})
+	}
+	// The row the one-off exists for, in the same page as the live ones.
+	newWorkTask(t, s, "stopped-done", "seed-done", map[string]any{
+		"status": "completed", "title": "[취소] 끝난 작업",
+	})
+	bookWithDetails(t, s, "stopped-done", "book-done", map[string]any{"cancelled": true})
+
+	// Before anything is written, what the live rows looked like.
+	before := map[string]map[string]any{}
+	for _, status := range live {
+		id := "live-" + status
+		before[id] = mustWork(t, s, "task_get", map[string]any{"id": id})["task"].(map[string]any)
+	}
+
+	// The dry run and the real run have to pick the same rows — a rehearsal that
+	// does not predict the write is not a rehearsal.
+	rehearsal := mustWork(t, s, taskCancelBackfillTool,
+		map[string]any{"request_id": "dry-1", "dry_run": true})
+	applied := mustWork(t, s, taskCancelBackfillTool, map[string]any{"request_id": "run-1"})
+	for _, answer := range []map[string]any{rehearsal, applied} {
+		written := backfilled(t, answer, "cancelled")
+		if len(written) != 1 || written["stopped-done"] == nil {
+			t.Fatalf("selected %v, want the stopped row alone", written)
+		}
+		if answer["counted_as_delivered"].(float64) != 1 {
+			t.Fatalf("counted_as_delivered = %v, want 1", answer["counted_as_delivered"])
+		}
+		refused := backfilled(t, answer, "refused")
+		if len(refused) != len(live) {
+			t.Fatalf("refused %v, want every live row named", refused)
+		}
+		for _, status := range live {
+			entry := refused["live-"+status]
+			if entry == nil {
+				t.Fatalf("live %s was not reported: %v", status, refused)
+			}
+			// The reason carries the status, so a reader knows which live row
+			// this was and does not have to go and look it up.
+			if reason := entry["reason"].(string); !strings.Contains(reason, status) {
+				t.Fatalf("live %s refusal = %q, want its status named", status, reason)
+			}
+		}
+	}
+
+	// Nothing about a refused row moved: not its status, not the decorated
+	// title, not its version, and no original-title record was laid down.
+	for _, status := range live {
+		id := "live-" + status
+		now := mustWork(t, s, "task_get", map[string]any{"id": id})["task"].(map[string]any)
+		was := before[id]
+		if now["status"] != was["status"] || now["title"] != was["title"] ||
+			now["version"].(float64) != was["version"].(float64) {
+			t.Fatalf("live %s moved: %v -> %v", status, was, now)
+		}
+		if got := mustWork(t, s, "task_get", map[string]any{"id": id}); got["original_title"] != nil {
+			t.Fatalf("live %s had an original title recorded: %v", status, got)
+		}
+	}
+
+	// The eligible legacy row still migrated, prefix off and original kept.
+	done := mustWork(t, s, "task_get", map[string]any{"id": "stopped-done"})
+	if task := done["task"].(map[string]any); task["status"] != "cancelled" || task["title"] != "끝난 작업" {
+		t.Fatalf("the stopped row = %v, want cancelled with the prefix off", task)
+	}
+	if done["original_title"] != "[취소] 끝난 작업" {
+		t.Fatalf("original_title = %v, want the decorated title kept", done["original_title"])
+	}
+
+	// Running it again writes nothing new and still refuses the same live rows,
+	// so a retry is safe rather than merely harmless once.
+	again := mustWork(t, s, taskCancelBackfillTool, map[string]any{"request_id": "run-2"})
+	if len(again["cancelled"].([]any)) != 0 || again["already_cancelled"].(float64) != 1 {
+		t.Fatalf("a second run = %v, want nothing new and the one row counted", again)
+	}
+	if len(again["refused"].([]any)) != len(live) {
+		t.Fatalf("a second run refused %v, want the live rows named again", again["refused"])
+	}
+}
+
+// Live work still reaches cancelled — just not by scan. The status the stored
+// request leaves a reviewed task at is planned, and from there a parent writes
+// cancelled the ordinary way, holding the version it read. This is the positive
+// half of the rule above: the one-off is narrow, and the deliberate write is
+// not blocked by its narrowness.
+func TestCancelledIsReachedFromLiveWorkByTheOrdinaryWriteOnly(t *testing.T) {
+	s, _ := newTestSessionDB(t)
+	// planned is where a stored request leaves a task that had been in review
+	// (session_work_views.go, workRequestReceiptStatus).
+	created := newWorkTask(t, s, "task-live", "seed-1", map[string]any{"status": "planned"})
+	bookWithDetails(t, s, "task-live", "book-1", map[string]any{"cancelled": true})
+
+	// The scan will not touch it, however loudly the bookkeeping states it.
+	answer := mustWork(t, s, taskCancelBackfillTool, map[string]any{"request_id": "run-1"})
+	if len(answer["cancelled"].([]any)) != 0 || len(answer["refused"].([]any)) != 1 {
+		t.Fatalf("the scan acted on live work: %v", answer)
+	}
+
+	// The parent's own write does, with the version it read.
+	version := int64(created["version"].(float64))
+	moved := mustWork(t, s, "task_put", map[string]any{
+		"id": "task-live", "request_id": "put-1", "expected_version": version,
+		"task": map[string]any{
+			"session_id": "worker-1", "title": "작업 '하나'", "description": "목적과 요구",
+			"completion_criteria": "PR 이 머지되면 끝", "status": "cancelled",
+		},
+	})["task"].(map[string]any)
+	if moved["status"] != "cancelled" {
+		t.Fatalf("the ordinary write = %v, want cancelled", moved)
+	}
+	if moved["version"].(float64) <= created["version"].(float64) {
+		t.Fatalf("version %v did not move past %v", moved["version"], created["version"])
+	}
+	// And a stale version is still refused, so the narrowing did not loosen the
+	// ordinary write's own guard.
+	wantWorkCode(t, s, "task_put", map[string]any{
+		"id": "task-live", "request_id": "put-2", "expected_version": version,
+		"task": map[string]any{
+			"session_id": "worker-1", "title": "작업 '하나'", "description": "목적과 요구",
+			"completion_criteria": "PR 이 머지되면 끝", "status": "completed",
+		},
+	}, "conflict")
 }
