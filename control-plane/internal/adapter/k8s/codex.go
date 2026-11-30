@@ -32,6 +32,23 @@ const (
 	// Keep in sync with data-plane/cmd/agent.
 	CodexReasoningEffortEnvVar    = "CODEX_REASONING_EFFORT"
 	CodexReasoningEffortConfigKey = "reasoning-effort"
+	// codex exports its logs, traces and metrics straight to Grafana Cloud's
+	// OTLP gateway. The endpoint (the gateway base URL) and username (the
+	// stack's instance id) are the type ConfigMap's optional `otel-endpoint`
+	// and `otel-username`; the token is the type Secret's optional
+	// `otel-token`. Unset endpoint exports nothing.
+	//
+	// The token is the one platform credential the workload container holds,
+	// an exception to AC-J6 made on purpose: it is write-only to telemetry,
+	// the agent hands it to codex as an OTLP header rather than a file, and
+	// it is redacted from output like the others.
+	// Keep in sync with data-plane/cmd/agent (codexOTel*Env).
+	CodexOTelEndpointEnvVar    = "CODEX_OTEL_ENDPOINT"
+	CodexOTelEndpointConfigKey = "otel-endpoint"
+	CodexOTelUsernameEnvVar    = "CODEX_OTEL_USERNAME"
+	CodexOTelUsernameConfigKey = "otel-username"
+	CodexOTelTokenEnvVar       = "CODEX_OTEL_TOKEN"
+	CodexOTelTokenSecretKey    = "otel-token"
 	// K3SMCPProxyContainerName is the loopback sidecar that holds the K3s MCP
 	// token in a claude-code, codex-manager or codex-task pod.
 	K3SMCPProxyContainerName = "k3s-mcp-proxy"
@@ -142,6 +159,16 @@ func (o *ClientOrchestrator) codexPod(container *corev1.Container, sessionID str
 		effortEnv = corev1.EnvVar{Name: CodexReasoningEffortEnvVar, Value: workload.ReasoningEffort}
 	}
 	container.Env = append(container.Env, effortEnv)
+	// codex-task has a shell, so a token in its environment is the model's to
+	// read: telemetry is wired for codex-manager only.
+	if workloadType == session.WorkloadTypeCodexManager {
+		container.Env = append(container.Env,
+			optionalConfigMapEnv(CodexOTelEndpointEnvVar, profile.configConfigMap, CodexOTelEndpointConfigKey),
+			optionalConfigMapEnv(CodexOTelUsernameEnvVar, profile.configConfigMap, CodexOTelUsernameConfigKey),
+			optionalSecretEnv(CodexOTelTokenEnvVar, profile.credentialsSecret, CodexOTelTokenSecretKey),
+			// Telemetry names the session it came from (OTEL_RESOURCE_ATTRIBUTES).
+			corev1.EnvVar{Name: SessionIDEnvVar, Value: sessionID})
+	}
 	return []corev1.Container{o.codexK3SMCPProxy(sessionID, image, profile, workload.Plugins)}, volumes
 }
 

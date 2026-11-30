@@ -69,7 +69,9 @@ func TestCodex2_OnePodTokenOnlyInSidecar(t *testing.T) {
 					t.Errorf("sidecar reads Secret %s into %s", e.ValueFrom.SecretKeyRef.Name, e.Name)
 				}
 			default:
-				if secret {
+				// AC-J6's one exception: the telemetry token, from the same Secret.
+				if secret && (e.Name != "CODEX_OTEL_TOKEN" || e.ValueFrom.SecretKeyRef.Name != "codex-credentials" ||
+					e.ValueFrom.SecretKeyRef.Key != "otel-token") {
 					t.Errorf("container %s reads Secret %s into %s", c.Name, e.ValueFrom.SecretKeyRef.Name, e.Name)
 				}
 				if e.Name == "K3S_MCP_PROXY_URL" && e.Value != "http://127.0.0.1:8093" {

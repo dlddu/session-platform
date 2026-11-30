@@ -74,6 +74,24 @@ type codexConfig struct {
 	// agentURL is the agent on loopback; set, the skills MCP offers
 	// refresh_skills (AC-J7).
 	agentURL string
+	// otelEndpoint is the OTLP/HTTP base URL (no /v1/... suffix);
+	// set, codex exports its logs, traces and metrics there instead of
+	// nowhere (logs, traces) and OpenAI's statsig (metrics). The credential
+	// is not here: it reaches codex as OTEL_EXPORTER_OTLP_HEADERS
+	// (codexOTel.runEnv), so this file — archived with HOME — never holds it.
+	otelEndpoint string
+	// otelEnvironment is codex's `env` resource attribute: the lane for a
+	// paired manager, the workload type otherwise, so the two agents of one
+	// pod are told apart in Grafana.
+	otelEnvironment string
+}
+
+// codexOTelSignals are codex's three exporters and the OTLP/HTTP path each
+// one posts to. codex does not append the signal path itself.
+var codexOTelSignals = [][2]string{
+	{"exporter", "/v1/logs"},
+	{"trace_exporter", "/v1/traces"},
+	{"metrics_exporter", "/v1/metrics"},
 }
 
 func renderCodexConfig(cfg codexConfig) []byte {
@@ -136,6 +154,19 @@ func renderCodexConfig(cfg codexConfig) []byte {
 	doc.set("env", tomlInlineStringTable(skillsEnv))
 	doc.set("default_tools_approval_mode", tomlString("approve"))
 	doc.set("tool_timeout_sec", tomlInt(int64(codexSkillsToolTimeout/time.Second)))
+
+	if cfg.otelEndpoint != "" {
+		base := strings.TrimRight(cfg.otelEndpoint, "/")
+		doc.table("otel")
+		doc.set("environment", tomlString(cfg.otelEnvironment))
+		// Prompts are the person's words; they stay out of the telemetry.
+		doc.set("log_user_prompt", tomlBool(false))
+		for _, signal := range codexOTelSignals {
+			doc.table("otel", signal[0], "otlp-http")
+			doc.set("endpoint", tomlString(base+signal[1]))
+			doc.set("protocol", tomlString("binary"))
+		}
+	}
 	return doc.bytes()
 }
 
