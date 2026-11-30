@@ -195,6 +195,8 @@ const (
 // of itself and the resolution narrows it.
 func workStatusCandidates(want string) (string, []any) {
 	switch want {
+	case "unknown":
+		return unknownWorkCandidates()
 	case "":
 		return "1=1", nil
 	case workStatusReview, workStatusRunning:

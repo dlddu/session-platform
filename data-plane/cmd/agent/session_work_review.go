@@ -1099,7 +1099,7 @@ type workTaskAnswer struct {
 // a task's status is.
 func resolveWorkTaskAnswer(ctx context.Context, tx *sql.Tx, task workTask) (workTaskAnswer, error) {
 	if task.Status != workStatusBlockedLegacy {
-		return workTaskAnswer{workTask: task}, nil
+		return projectUnknownWorkStatus(workTaskAnswer{workTask: task}), nil
 	}
 	effective, basis, err := resolveWorkStatus(ctx, tx, task)
 	if err != nil {

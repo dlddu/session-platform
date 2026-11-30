@@ -363,31 +363,6 @@ func unknownWorkCandidates() (string, []any) {
 	return "status NOT IN (" + strings.TrimSuffix(strings.Repeat("?,", len(args)), ",") + ")", args
 }
 
-func listWorkTasksForView(ctx context.Context, tx *sql.Tx, a workArgs) (any, error) {
-	if a.Status != "unknown" {
-		return listWorkTasks(ctx, tx, a)
-	}
-	limit := a.Limit
-	if limit == 0 {
-		limit = workListLimitDefault
-	}
-	predicate, args := unknownWorkCandidates()
-	rows, err := readWorkTaskBatch(ctx, tx, a, predicate, args, a.AfterID, limit+1)
-	if err != nil {
-		return nil, err
-	}
-	cursor := ""
-	if len(rows) > limit {
-		rows = rows[:limit]
-		cursor = rows[limit-1].ID
-	}
-	tasks := make([]workTaskAnswer, 0, len(rows))
-	for _, row := range rows {
-		tasks = append(tasks, projectUnknownWorkStatus(workTaskAnswer{workTask: row}))
-	}
-	return map[string]any{"tasks": tasks, "next_cursor": cursor}, nil
-}
-
 // workTasksView answers one page of this slot's work tasks. It refuses rather
 // than answers while the migration holds the database: a page read mid-copy
 // could show a task whose turns have not arrived yet.
@@ -398,7 +373,7 @@ func (s *sessionDB) workTasksView(ctx context.Context, a workArgs) (any, error) 
 	}
 	var page map[string]any
 	err = s.workTx(ctx, db, func(tx *sql.Tx) error {
-		listed, listErr := listWorkTasksForView(ctx, tx, a)
+		listed, listErr := listWorkTasks(ctx, tx, a)
 		if listErr != nil {
 			return listErr
 		}
@@ -426,7 +401,7 @@ func workTaskViewOf(ctx context.Context, tx *sql.Tx, task workTaskAnswer) (workT
 	if err != nil {
 		return workTaskView{}, err
 	}
-	view := workTaskView{Task: projectUnknownWorkStatus(task), TurnsTotal: total}
+	view := workTaskView{Task: task, TurnsTotal: total}
 	if latest != nil {
 		turnView, turnErr := workTurnViewOf(ctx, tx, *latest)
 		if turnErr != nil {
@@ -487,7 +462,7 @@ func (s *sessionDB) workTurnsView(ctx context.Context, a workArgs) (any, error) 
 			return answerErr
 		}
 		page = map[string]any{
-			"task_id": task.ID, "task_version": task.Version, "task": projectUnknownWorkStatus(answer), "turns": views,
+			"task_id": task.ID, "task_version": task.Version, "task": answer, "turns": views,
 		}
 		if next, ok := decoded["next_cursor"]; ok {
 			page["next_cursor"] = next
