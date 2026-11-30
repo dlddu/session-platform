@@ -551,7 +551,7 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	// instead of asserting a state nothing could have produced.
 	rollout := map[string]any{
 		"session_id": nil, "title": "staged rollout",
-		"description": "roll the release out in stages", "completion_criteria": "every stage is live",
+		"description": "verify delivery of the staged rollout request", "completion_criteria": "the monitor lane contains the original request",
 		"status": "planned",
 	}
 	laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "task_put", map[string]any{
@@ -561,25 +561,38 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	appended := laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "turn_append", map[string]any{
 		"task_id": lanePairTaskID, "request_id": "e2e-monitor-turn-1",
 		"expected_version": 1, "expected_turn_version": 1,
-		"turn": map[string]any{"instruction": "stage 1"},
+		"turn": map[string]any{"instruction": lanePairRequest},
 	})
 	// The turn lane's counter moved and the task's did not, so both are read
 	// back rather than assumed: a turn is an event on the task, not a new state
 	// of it, and `turn_patch` takes the task version too.
 	held := laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "task_get",
 		map[string]any{"id": lanePairTaskID})
-	laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "turn_patch", map[string]any{
+	claimed := laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "turn_patch", map[string]any{
 		"task_id": lanePairTaskID, "turn_id": appended["turn"].(map[string]any)["id"],
 		"request_id":            "e2e-monitor-take-1",
 		"expected_version":      held["task"].(map[string]any)["version"],
 		"expected_turn_version": held["turn_version"],
-		"turn":                  map[string]any{"started_at": "2026-11-30T00:00:00Z"},
+		"turn":                  map[string]any{"started_at": asked.UTC().Format(time.RFC3339Nano), "session_seq": answer["seq"]},
 	})
 	taken := map[string]any{}
 	for key, value := range rollout {
 		taken[key] = value
 	}
 	taken["status"] = "running"
+	dispatch := map[string]any{
+		"task_id": lanePairTaskID, "turn_id": appended["turn"].(map[string]any)["id"],
+		"expected_version": held["task"].(map[string]any)["version"], "expected_turn_version": claimed["turn_version"],
+		"claim_token": claimed["claim_token"], "operation_key": "e2e-parent-ask-1", "operation_target": s.ID + "/monitor",
+		"request_id": "e2e-monitor-intent", "dispatch_state": "intended",
+	}
+	intent := laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "turn_dispatch", dispatch)
+	requireTransitionConflict(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "task_put", map[string]any{
+		"id": lanePairTaskID, "request_id": "e2e-not-dispatched", "expected_version": held["task"].(map[string]any)["version"], "task": taken,
+	}, "intended")
+	dispatch["expected_turn_version"] = intent["turn_version"]
+	dispatch["request_id"], dispatch["dispatch_state"] = "e2e-monitor-dispatched", "dispatched"
+	laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "turn_dispatch", dispatch)
 	laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "task_put", map[string]any{
 		"id": lanePairTaskID, "request_id": "e2e-monitor-task-2",
 		"expected_version": held["task"].(map[string]any)["version"],
@@ -594,8 +607,24 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	if len(turns["turns"].([]any)) != 1 {
 		t.Fatalf("the monitor's turn is not on the task: %v", turns)
 	}
+	taken["status"] = "completed"
+	finish := map[string]any{"id": lanePairTaskID, "request_id": "e2e-no-outcome", "expected_version": task["version"], "task": taken}
+	requireTransitionConflict(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "task_put", finish, "what the work produced")
+	laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "turn_patch", map[string]any{
+		"task_id": lanePairTaskID, "turn_id": appended["turn"].(map[string]any)["id"], "request_id": "e2e-delivery-proof",
+		"expected_version": task["version"], "expected_turn_version": record["turn_version"],
+		"turn": map[string]any{"explanation": "Observed on the monitor lane: " + lanePairRequest, "ended_at": time.Now().UTC().Format(time.RFC3339Nano)},
+	})
+	finish["request_id"] = "e2e-delivery-complete"
+	laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "task_put", finish)
+	if status := laneCall(t, ctx, cs, cfg, p.pod.Name, parentMCP, "task_get", map[string]any{"id": lanePairTaskID})["task"].(map[string]any)["status"]; status != "completed" {
+		t.Fatalf("delivery proof did not complete the task: %v", status)
+	}
 
 	// ---- two conversations, two cursors ----------------------------------
+	t.Run("result review decisions", func(t *testing.T) {
+		checkResultDecisions(t, ctx, cs, cfg, p.pod.Name, monitorMCP, s.ID)
+	})
 	parentRead := readLane(t, s.ID, "parent", 0)
 	monitorRead := readLane(t, s.ID, "monitor", 0)
 	if !strings.Contains(parentRead.Payload, lanePairParentPrompt) {
