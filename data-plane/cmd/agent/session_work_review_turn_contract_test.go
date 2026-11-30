@@ -62,16 +62,18 @@ func TestReviewTurnUnknownAcrossPagesAndAmend(t *testing.T) {
 		seedStoredStatusRaw(t, s, "b", "awaiting-external")
 	})
 	for _, tc := range []struct{ id, raw, after, next string }{{"a", "old-paused", "", "a"}, {"b", "awaiting-external", "a", ""}} {
-		t.Run(tc.id, func(t *testing.T) {
+		t.Run(tc.id+"/read", func(t *testing.T) {
 			view := mustWork(t, s, "task_get", map[string]any{"id": tc.id})["task"].(map[string]any)
 			if view["status"] != "unknown" || view["stored_status"] != tc.raw {
 				t.Errorf("single: %v", view)
 			}
 			page := mustWork(t, s, "task_list", map[string]any{"status": "unknown", "limit": 1, "after_id": tc.after})
 			rows := page["tasks"].([]any)
-			if len(rows) != 1 || rows[0].(map[string]any)["id"] != tc.id || rows[0].(map[string]any)["stored_status"] != tc.raw || page["next_cursor"] != tc.next {
+			if len(rows) != 1 || rows[0].(map[string]any)["id"] != tc.id || rows[0].(map[string]any)["status"] != "unknown" || rows[0].(map[string]any)["stored_status"] != tc.raw || page["next_cursor"] != tc.next {
 				t.Errorf("filtered: %v", page)
 			}
+		})
+		t.Run(tc.id+"/amend", func(t *testing.T) {
 			mustWork(t, s, "task_put", map[string]any{"id": tc.id, "request_id": "amend-" + tc.id, "expected_version": 1, "task": map[string]any{"title": "corrected title", "description": "목적과 요구", "completion_criteria": "PR 이 머지되면 끝", "status": "unknown"}})
 			if got := storedStatusOf(t, s, tc.id); got != tc.raw {
 				t.Fatalf("amend changed %q to %q", tc.raw, got)
