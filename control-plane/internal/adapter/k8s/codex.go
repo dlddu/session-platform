@@ -158,12 +158,17 @@ func (o *ClientOrchestrator) codexPod(container *corev1.Container, sessionID str
 	if workload.ReasoningEffort != "" {
 		effortEnv = corev1.EnvVar{Name: CodexReasoningEffortEnvVar, Value: workload.ReasoningEffort}
 	}
-	container.Env = append(container.Env, effortEnv,
-		optionalConfigMapEnv(CodexOTelEndpointEnvVar, profile.configConfigMap, CodexOTelEndpointConfigKey),
-		optionalConfigMapEnv(CodexOTelUsernameEnvVar, profile.configConfigMap, CodexOTelUsernameConfigKey),
-		optionalSecretEnv(CodexOTelTokenEnvVar, profile.credentialsSecret, CodexOTelTokenSecretKey),
-		// Telemetry names the session it came from (OTEL_RESOURCE_ATTRIBUTES).
-		corev1.EnvVar{Name: SessionIDEnvVar, Value: sessionID})
+	container.Env = append(container.Env, effortEnv)
+	// codex-task has a shell, so a token in its environment is the model's to
+	// read: telemetry is wired for codex-manager only.
+	if workloadType == session.WorkloadTypeCodexManager {
+		container.Env = append(container.Env,
+			optionalConfigMapEnv(CodexOTelEndpointEnvVar, profile.configConfigMap, CodexOTelEndpointConfigKey),
+			optionalConfigMapEnv(CodexOTelUsernameEnvVar, profile.configConfigMap, CodexOTelUsernameConfigKey),
+			optionalSecretEnv(CodexOTelTokenEnvVar, profile.credentialsSecret, CodexOTelTokenSecretKey),
+			// Telemetry names the session it came from (OTEL_RESOURCE_ATTRIBUTES).
+			corev1.EnvVar{Name: SessionIDEnvVar, Value: sessionID})
+	}
 	return []corev1.Container{o.codexK3SMCPProxy(sessionID, image, profile, workload.Plugins)}, volumes
 }
 

@@ -94,11 +94,10 @@ func TestCodexTask_PodShape(t *testing.T) {
 	}
 	for _, e := range agent.Env {
 		if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil {
-			// AC-J6's one exception: the telemetry token (k8s.CodexOTelTokenEnvVar).
-			if e.Name == k8s.CodexOTelTokenEnvVar && e.ValueFrom.SecretKeyRef.Key == k8s.CodexOTelTokenSecretKey {
-				continue
-			}
 			t.Errorf("agent env %s reads a Secret", e.Name)
+		}
+		if e.Name == k8s.CodexOTelEndpointEnvVar || e.Name == k8s.CodexOTelUsernameEnvVar {
+			t.Errorf("codex-task is wired for telemetry (%s): its shell could read the token", e.Name)
 		}
 		if e.Name == k8s.CodexModelEnvVar && (e.ValueFrom == nil || e.ValueFrom.ConfigMapKeyRef == nil || e.ValueFrom.ConfigMapKeyRef.Name != "codex-task-cfg") {
 			t.Errorf("platform-default model must come from codex-task-cfg, got %+v", e)
