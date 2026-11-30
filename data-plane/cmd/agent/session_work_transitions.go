@@ -645,11 +645,16 @@ func taskLatestTurnCarriesAnAssignment(ctx context.Context, tx *sql.Tx, taskID s
 func taskCarriesAnOutcome(ctx context.Context, tx *sql.Tx, taskID string) (bool, string, error) {
 	var withResponse, directlyAnswered, turns int
 	err := tx.QueryRowContext(ctx,
+		// coalesce, because sum() over zero rows is NULL and a NULL into an int
+		// is a Scan error — which is what made the "no turns" refusal below
+		// unreachable: a completion on a task with no turns answered
+		// storage_error ("whether it committed is unknown") instead of saying
+		// what was missing. Same rule as session_work_views.go.
 		`SELECT
 		   count(*),
-		   sum(CASE WHEN response IS NOT NULL AND trim(response) <> '' THEN 1 ELSE 0 END),
-		   sum(CASE WHEN explanation IS NOT NULL AND trim(explanation) <> ''
-		             AND ended_at IS NOT NULL AND trim(ended_at) <> '' THEN 1 ELSE 0 END)
+		   coalesce(sum(CASE WHEN response IS NOT NULL AND trim(response) <> '' THEN 1 ELSE 0 END), 0),
+		   coalesce(sum(CASE WHEN explanation IS NOT NULL AND trim(explanation) <> ''
+		             AND ended_at IS NOT NULL AND trim(ended_at) <> '' THEN 1 ELSE 0 END), 0)
 		  FROM sp_work_turns WHERE task_id=?`, taskID).Scan(&turns, &withResponse, &directlyAnswered)
 	if err != nil {
 		return false, "", err
@@ -706,7 +711,44 @@ func taskLatestTurnWasActuallyTaken(ctx context.Context, tx *sql.Tx, taskID stri
 		return false, fmt.Sprintf(
 			"turn %d says it was started but the platform issued no ownership for it", id), nil
 	}
+	// And the dispatch. `started_at` with a claim token is still only this
+	// image talking to itself — a writer can take a turn it never handed to
+	// anybody, which is what #150 measured: v1 → running v2 with no dispatch at
+	// all. What says the work actually went somewhere is the record the
+	// platform writes when the turn is handed to a target
+	// (sp_work_turn_admin: operation key, target, dispatch state).
+	var dispatched int
+	var state, target sql.NullString
+	if err := tx.QueryRowContext(ctx,
+		`SELECT count(*), max(dispatch_state), max(operation_target)
+		   FROM sp_work_turn_admin WHERE turn_id=?`, id).Scan(&dispatched, &state, &target); err != nil {
+		return false, "", err
+	}
+	if dispatched == 0 {
+		return false, fmt.Sprintf(
+			"turn %d was taken but never dispatched — nothing says the work was handed to a "+
+				"session (turn_dispatch writes the operation key, its target and the state)", id), nil
+	}
+	if !state.Valid || strings.TrimSpace(state.String) == "" {
+		return false, fmt.Sprintf("turn %d has a dispatch record with no state", id), nil
+	}
 	return true, "", nil
+}
+
+// storedRequestOfTurn is one turn's request as it is stored. Read back rather
+// than taken from the caller, because the whole point of the echo is that the
+// two are compared.
+func storedRequestOfTurn(ctx context.Context, tx *sql.Tx, taskID string, turnID int64) (string, error) {
+	var request sql.NullString
+	err := tx.QueryRowContext(ctx,
+		"SELECT request FROM sp_work_turns WHERE id=? AND task_id=?", turnID, taskID).Scan(&request)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", workFail("conflict", "that turn is not a turn of this task")
+	}
+	if err != nil {
+		return "", err
+	}
+	return request.String, nil
 }
 
 // latestRequestTurnOf is the person's most recent submitted request on this

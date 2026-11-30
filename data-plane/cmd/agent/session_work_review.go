@@ -208,6 +208,13 @@ type workReviewOutcome struct {
 	// which means a rejection that arrived after the acceptance cannot be
 	// stepped over.
 	AcceptedTurnID *int64 `json:"accepted_turn_id,omitempty"`
+	// AcceptedRequest is that turn's stored request, verbatim. Naming the turn
+	// was not enough — it is the latest turn whether they accepted, held,
+	// rejected or asked for something else, so an id match said nothing about
+	// *what* they said (#150). Echoing it puts the sentence the completion
+	// claims to be acting on into the call, where the server compares it with
+	// what is stored and a reader of the history can see it.
+	AcceptedRequest string `json:"accepted_request,omitempty"`
 	// CompletionCriteria is the task's own completion criteria, echoed back
 	// verbatim. It is how "the criteria were met" is a statement about *these*
 	// criteria rather than about whatever the caller remembers — a mismatch is
@@ -304,11 +311,13 @@ func reviewToolDefinitions() []map[string]any {
 				"expected_version":      integer(1),
 				"expected_book_version": integer(1),
 				"outcome": outcome(map[string]any{
-					"accepted":            map[string]any{"type": "boolean", "description": "The final result was accepted. Only true completes."},
+					"accepted":            map[string]any{"type": "boolean", "description": "The final result was accepted. Only true completes, and true on its own does not — the acceptance is read from accepted_turn_id and accepted_request."},
+					"accepted_turn_id":    integer(1),
+					"accepted_request":    map[string]any{"type": "string", "description": "The person's own submitted request, verbatim, from the turn named by accepted_turn_id. Checked against what is stored: a completion that cannot echo what they actually said is not reading their acceptance."},
 					"evidence":            map[string]any{"type": "string", "description": "How that acceptance was observed. Required — a submitted sentence, a deferral or an approval that was never applied is not an acceptance. The submission is what makes this call reachable at all; the acceptance is a separate observation on top of it."},
 					"completion_criteria": map[string]any{"type": "string", "description": "The task's own completion_criteria, verbatim."},
 					"remaining":           map[string]any{"type": "string", "description": "What is left. Must be empty or absent."},
-				}, []string{"accepted", "evidence", "completion_criteria"}),
+				}, []string{"accepted", "accepted_turn_id", "accepted_request", "evidence", "completion_criteria"}),
 			}, "required": []string{"task_id", "request_id", "expected_version", "expected_book_version", "outcome"},
 				"additionalProperties": false},
 		},
@@ -356,6 +365,11 @@ func validateReviewTool(name string, a workArgs) error {
 		return bad("outcome.accepted_turn_id must be the turn carrying the person's own " +
 			"submitted request that accepts the result — a boolean on its own is the writer's " +
 			"word for what somebody else said")
+	}
+	if strings.TrimSpace(a.Outcome.AcceptedRequest) == "" {
+		return bad("outcome.accepted_request must be that turn's request verbatim — naming the " +
+			"turn is not enough, because it is the latest turn whether they accepted, held or " +
+			"asked for something else")
 	}
 	if a.Outcome.Accepted == nil || !*a.Outcome.Accepted {
 		return bad("outcome.accepted must be true — a result that was not accepted is not a completion")
@@ -803,6 +817,25 @@ func requireCompletableTask(ctx context.Context, tx *sql.Tx, task workTask, outc
 					"turn %d (from %s) — a completion reads the acceptance from what they said "+
 					"last, so naming an earlier turn would step over whatever came after it",
 				*outcome.AcceptedTurnID, latest, author))
+		}
+		// And what they said has to be what the completion says they said. The
+		// id matched whether they accepted, held, rejected or asked for
+		// something else, so the sentence is compared with the stored one —
+		// byte for byte, not by looking for words that read like approval.
+		// Keyword matching would be the server guessing at natural language,
+		// and a writer that cannot quote the person is a writer that is not
+		// reading them.
+		stored, err := storedRequestOfTurn(ctx, tx, task.ID, latest)
+		if err != nil {
+			return err
+		}
+		if outcome.AcceptedRequest != stored {
+			return workFail("conflict", fmt.Sprintf(
+				"outcome.accepted_request is not turn %d's request verbatim — stored is %q. "+
+					"A completion acts on what the person actually submitted, so it has to be "+
+					"able to quote it; if that sentence is not an acceptance of this result, this "+
+					"task is not finished and what they asked for is the next thing to do",
+				latest, stored))
 		}
 	}
 	if task.CompletionCriteria == nil || strings.TrimSpace(*task.CompletionCriteria) == "" {
