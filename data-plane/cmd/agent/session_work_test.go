@@ -178,14 +178,25 @@ func answerTheOpenTurn(t *testing.T, s *sessionDB, id, requestID string) {
 }
 
 // takeWorkTurn is the evidence a claim happened, written the way the monitor
-// writes it: the instruction that went out on a turn of this task, and then the
-// ownership the platform mints when somebody picks that turn up.
+// writes it and in the order it happens — because every shortcut through this
+// is a `running` status standing on something a writer could have asserted by
+// itself, which is what the audits measured (AC-N15,
+// session_work_transitions.go).
 //
-// Both halves are needed and neither is assertable by a writer: an instruction
-// on its own is a sentence somebody typed, and `started_at` is what issues the
-// claim token (AC-N15, session_work_transitions.go). It answers the turn it
-// took, so a caller that needs to write the result onto the same turn has it.
-func takeWorkTurn(t *testing.T, s *sessionDB, id, requestID string) int64 {
+// The whole cycle, and each step is load-bearing:
+//
+//  1. the instruction that went out, on a turn of this task;
+//  2. taking that turn — `started_at`, whose reply carries the claim token the
+//     platform mints and a writer cannot forge;
+//  3. `intended`: the operation key and its target recorded **before** anything
+//     leaves, so a crash between deciding and sending is recoverable;
+//  4. the external side confirming it took the work — here, the worker session's
+//     own position for this exchange, written as the turn's `session_seq`;
+//  5. `dispatched`: the same operation key, now that the hand-over is a fact.
+//
+// It answers the turn it took and the claim token, so a caller that has to
+// write the result or dispatch again on the same turn has both.
+func takeWorkTurn(t *testing.T, s *sessionDB, id, requestID string) (int64, string) {
 	t.Helper()
 	turnVersion, _ := taskGuardsOf(t, s, id)
 	turn := mustWork(t, s, "turn_append", map[string]any{
@@ -193,13 +204,62 @@ func takeWorkTurn(t *testing.T, s *sessionDB, id, requestID string) int64 {
 		"expected_version": taskVersionOf(t, s, id), "expected_turn_version": turnVersion,
 		"turn": map[string]any{"instruction": "이 작업을 세션에 맡긴다"},
 	})["turn"].(map[string]any)
+	turnID := int64(turn["id"].(float64))
+
 	turnVersion, _ = taskGuardsOf(t, s, id)
-	mustWork(t, s, "turn_patch", map[string]any{
-		"task_id": id, "turn_id": turn["id"], "request_id": requestID + "-take",
+	taken := mustWork(t, s, "turn_patch", map[string]any{
+		"task_id": id, "turn_id": turnID, "request_id": requestID + "-take",
 		"expected_version": taskVersionOf(t, s, id), "expected_turn_version": turnVersion,
 		"turn": map[string]any{"started_at": "2026-11-30T00:00:00Z"},
 	})
-	return int64(turn["id"].(float64))
+	token, _ := taken["claim_token"].(string)
+	if token == "" {
+		t.Fatalf("taking turn %d on %s issued no claim token: %v", turnID, id, taken)
+	}
+
+	key := "op-" + id + "-" + requestID
+	dispatch := func(tag, state string, extra map[string]any) {
+		t.Helper()
+		turnVersion, _ := taskGuardsOf(t, s, id)
+		args := map[string]any{
+			"task_id": id, "turn_id": turnID, "request_id": requestID + "-" + tag,
+			"expected_version": taskVersionOf(t, s, id), "expected_turn_version": turnVersion,
+			"claim_token": token, "operation_key": key,
+			"operation_target": "worker-session-for-" + id, "dispatch_state": state,
+		}
+		for k, v := range extra {
+			args[k] = v
+		}
+		mustWork(t, s, "turn_dispatch", args)
+	}
+	// Decided, not sent.
+	dispatch("intended", dispatchIntended, nil)
+	// The other side took it: the worker session's own position for this
+	// exchange is what says so, and it is read back below rather than assumed.
+	turnVersion, _ = taskGuardsOf(t, s, id)
+	mustWork(t, s, "turn_patch", map[string]any{
+		"task_id": id, "turn_id": turnID, "request_id": requestID + "-seq",
+		"expected_version": taskVersionOf(t, s, id), "expected_turn_version": turnVersion,
+		"turn": map[string]any{"session_seq": 7},
+	})
+	if seq := turnFieldOf(t, s, id, turnID, "session_seq"); seq == nil {
+		t.Fatalf("turn %d on %s carries no session seq after the hand-over", turnID, id)
+	}
+	// Handed over, under the same operation key.
+	dispatch("dispatched", dispatchDispatched, nil)
+	return turnID, token
+}
+
+// turnFieldOf reads one field off one turn, so a fixture asserts on what the
+// slot holds rather than on what it just sent.
+func turnFieldOf(t *testing.T, s *sessionDB, taskID string, turnID int64, column string) any {
+	t.Helper()
+	row := workRow(t, s,
+		"SELECT "+column+" AS v FROM sp_work_turns WHERE task_id=? AND id=?", taskID, turnID)
+	if row == nil {
+		t.Fatalf("task %s has no turn %d", taskID, turnID)
+	}
+	return row["v"]
 }
 
 // putWorkTaskStatus moves one task with the ordinary writer, holding the version
