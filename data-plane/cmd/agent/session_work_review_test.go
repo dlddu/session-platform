@@ -139,6 +139,8 @@ func openOneReview(t *testing.T, s *sessionDB, id, tag string, review map[string
 // is a conflict, so every fixture that uses this helper submits first.
 func resumeOneReview(t *testing.T, s *sessionDB, id, tag, evidence, remaining string) map[string]any {
 	t.Helper()
+	request := mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)
+	takeTaskTurn(t, s, id, tag+"-assign", int64(request["id"].(float64)), remaining)
 	_, bookVersion := taskGuardsOf(t, s, id)
 	return mustWork(t, s, taskReviewResumeTool, map[string]any{
 		"task_id": id, "request_id": "resume-" + tag,
@@ -193,8 +195,9 @@ func TestWorkStatusDomainFoldsBlockedIntoReview(t *testing.T) {
 	}
 	// An older writer's word is accepted, answered as what landed, and stored
 	// as review — so nothing new accumulates under the old name.
+	newWorkTask(t, s, "task-old-writer", "create-before-amend", map[string]any{"status": workStatusReview})
 	put := mustWork(t, s, "task_put", map[string]any{
-		"id": "task-old-writer", "request_id": "c1", "expected_version": 0,
+		"id": "task-old-writer", "request_id": "c1", "expected_version": taskVersionOf(t, s, "task-old-writer"),
 		"task": map[string]any{
 			"session_id": "worker-1", "title": "옛 writer 가 만든 작업", "description": "d",
 			"completion_criteria": "c", "status": workStatusBlockedLegacy,
@@ -238,18 +241,8 @@ func TestWorkStatusDomainFoldsBlockedIntoReview(t *testing.T) {
 	if rec := workViewGet(t, h, sessionDBWorkTasksPath, "status=held"); rec.Code != http.StatusBadRequest {
 		t.Fatalf("view status=held = %d", rec.Code)
 	}
-	// task_put has no transition *table*: going into review is not gated on
-	// where the task came from, and the new word is not treated worse than the
-	// legacy alias — both land. (Coming back *out* of review is the one thing
-	// it will not do, which is TestNoWriterLeavesShownReviewWithoutASubmission.)
 	newWorkTask(t, s, "task-running", "c2", map[string]any{"status": workStatusRunning})
-	intoReview := mustWork(t, s, "task_put", map[string]any{
-		"id": "task-running", "request_id": "to-review", "expected_version": 1,
-		"task": map[string]any{
-			"session_id": "worker-1", "title": "t", "description": "d",
-			"completion_criteria": "c", "status": workStatusReview,
-		},
-	})
+	intoReview := openOneReview(t, s, "task-running", "review", repoApproval())
 	if intoReview["task"].(map[string]any)["status"] != workStatusReview {
 		t.Fatalf("task_put into review = %v", intoReview)
 	}
@@ -268,7 +261,7 @@ func TestWorkStatusDomainFoldsBlockedIntoReview(t *testing.T) {
 	// rule it is supposed to be combined with. The exit itself is covered by
 	// TestWorkNoWriterLeavesReviewWithoutTheRequest.
 	aliasAgain := mustWork(t, s, "task_put", map[string]any{
-		"id": "task-old-writer", "request_id": "alias-again", "expected_version": 1,
+		"id": "task-old-writer", "request_id": "alias-again", "expected_version": taskVersionOf(t, s, "task-old-writer"),
 		"task": map[string]any{
 			"session_id": "worker-1", "title": "별칭으로 다시", "description": "d",
 			"completion_criteria": "c", "status": workStatusBlockedLegacy,
@@ -281,11 +274,8 @@ func TestWorkStatusDomainFoldsBlockedIntoReview(t *testing.T) {
 	if on := storedStatusOf(t, s, "task-old-writer"); on != workStatusReview {
 		t.Fatalf("on disk = %q — no new %q byte is written", on, workStatusBlockedLegacy)
 	}
-	// A review written bare records no decision, which is the whole difference
-	// between it and the call that carries one — and it is what a reader is
-	// then shown rather than something hidden.
-	if details := taskBookDetails(t, s, "task-running"); len(details) != 0 {
-		t.Fatalf("a bare review wrote bookkeeping: %v", details)
+	if open, _ := taskBookDetails(t, s, "task-running")[workReviewKey].(map[string]any); open["target"] != "dlddu/session-platform" {
+		t.Fatalf("review lost its target: %v", open)
 	}
 }
 
@@ -324,8 +314,7 @@ func TestWorkRegistrationSynthesizesNoExecutionGate(t *testing.T) {
 			t.Fatalf("registration synthesized %q: %v", field, task)
 		}
 	}
-	// planned → running needs no second call, no approval and no token: the
-	// answer carries the task and nothing else.
+	turnID, result := takeWorkTurn(t, s, "task-feature", "feature-assign")
 	moved := mustWork(t, s, "task_put", map[string]any{
 		"id": "task-feature", "request_id": "reg-2", "expected_version": 1,
 		"task": map[string]any{
@@ -336,7 +325,7 @@ func TestWorkRegistrationSynthesizesNoExecutionGate(t *testing.T) {
 	if len(moved) != 1 || moved["task"].(map[string]any)["status"] != workStatusRunning {
 		t.Fatalf("planned → running = %v", moved)
 	}
-	// And so does running → completed, for work that never needed a judgement.
+	answerWorkTurn(t, s, "task-feature", "feature-final", turnID, result)
 	done := mustWork(t, s, "task_put", map[string]any{
 		"id": "task-feature", "request_id": "reg-3", "expected_version": 2,
 		"task": map[string]any{
@@ -377,7 +366,7 @@ func TestWorkCompletedIsCorrectedBackIntoReviewInOneCall(t *testing.T) {
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": workStatusRunning})
 	// The monitor delivered an investigation result and wrote completed without
 	// the person having decided anything.
-	mustWork(t, s, "turn_append", map[string]any{
+	delivered := mustWork(t, s, "turn_append", map[string]any{
 		"task_id": "task-a", "request_id": "t1",
 		"turn": map[string]any{
 			"instruction": "조사만 한다", "response": "조사 결과",
@@ -385,7 +374,7 @@ func TestWorkCompletedIsCorrectedBackIntoReviewInOneCall(t *testing.T) {
 		},
 	})
 	mustWork(t, s, "task_put", map[string]any{
-		"id": "task-a", "request_id": "done-early", "expected_version": 1,
+		"id": "task-a", "request_id": "done-early", "expected_version": taskVersionOf(t, s, "task-a"),
 		"task": map[string]any{
 			"session_id": "worker-1", "title": "작업 '하나'", "description": "목적과 요구",
 			"completion_criteria": "PR 이 머지되면 끝", "status": workStatusCompleted,
@@ -414,7 +403,7 @@ func TestWorkCompletedIsCorrectedBackIntoReviewInOneCall(t *testing.T) {
 	// The turns are untouched: the result that was delivered is still the
 	// record of what happened.
 	turns := mustWork(t, s, "turn_list", map[string]any{"task_id": "task-a"})["turns"].([]any)
-	if first := turns[0].(map[string]any); first["response"] != "조사 결과" || first["ended_at"] == nil {
+	if first := turns[len(turns)-2].(map[string]any); first["id"] != delivered["turn"].(map[string]any)["id"] || first["response"] != "조사 결과" || first["ended_at"] == nil {
 		t.Fatalf("the correction rewrote the turns: %v", first)
 	}
 }
@@ -1093,9 +1082,9 @@ func TestWorkPreApprovedPathNeedsNoJudgement(t *testing.T) {
 	newWorkTask(t, s, "task-a", "c1", nil)
 	// The path still needs nobody's judgement — but each move needs its own
 	// event's evidence (AC-N15): the work taken on, then what it produced.
-	takeWorkTurn(t, s, "task-a", "c1")
+	turnID, answer := takeWorkTurn(t, s, "task-a", "c1")
 	putWorkTaskStatus(t, s, "task-a", "move-running", workStatusRunning)
-	answerTheOpenTurn(t, s, "task-a", "c1")
+	answerWorkTurn(t, s, "task-a", "c1", turnID, answer)
 	putWorkTaskStatus(t, s, "task-a", "move-completed", workStatusCompleted)
 
 	got := mustWork(t, s, "task_get", map[string]any{"id": "task-a"})["task"].(map[string]any)
@@ -1118,6 +1107,7 @@ func TestWorkReviewOpenHasOneWinnerAndTheLoserDoesNotDuplicate(t *testing.T) {
 		"task_id": "task-a", "request_id": "t1",
 		"turn": map[string]any{"instruction": "권한을 확인한다"},
 	})["turn"].(map[string]any)
+	turnsAtOpen := taskTurnCount(t, s, "task-a")
 	turnVersion, bookVersion := taskGuardsOf(t, s, "task-a")
 	firstTurnVersion, firstBookVersion := turnVersion, bookVersion
 	version := taskVersionOf(t, s, "task-a")
@@ -1172,7 +1162,7 @@ func TestWorkReviewOpenHasOneWinnerAndTheLoserDoesNotDuplicate(t *testing.T) {
 	if retry["already_open"] != true {
 		t.Fatalf("the retry opened a second review: %v", retry)
 	}
-	if turns := mustWork(t, s, "turn_list", map[string]any{"task_id": "task-a"})["turns"].([]any); len(turns) != 1 {
+	if turns := mustWork(t, s, "turn_list", map[string]any{"task_id": "task-a"})["turns"].([]any); int64(len(turns)) != turnsAtOpen {
 		t.Fatalf("turns = %d, want the one the question was asked on", len(turns))
 	}
 	history, named := taskBookDetails(t, s, "task-a")[workReviewHistoryKey]
@@ -1305,7 +1295,7 @@ func TestWorkReviewMovesOverTheSidecarWire(t *testing.T) {
 		"id": "task-wire", "request_id": "c1", "expected_version": 0,
 		"task": map[string]any{
 			"session_id": "worker-1", "title": "와이어로 도는 작업", "description": "d",
-			"completion_criteria": criteria, "status": workStatusRunning,
+			"completion_criteria": criteria, "status": workStatusPlanned,
 		},
 	}); isErr {
 		t.Fatal("task_put over the wire failed")
@@ -1347,6 +1337,13 @@ func TestWorkReviewMovesOverTheSidecarWire(t *testing.T) {
 		t.Fatalf("a submitted request counted as execution: %v", read["task"])
 	}
 	version := read["task"].(map[string]any)["version"]
+	dispatchFixtureTurn(t, func(name string, args map[string]any) map[string]any {
+		p, bad := call(name, args)
+		if bad {
+			t.Fatalf("%s: %v", name, p)
+		}
+		return p
+	}, "task-wire", "assign-wire", int64(read["latest_turn"].(map[string]any)["id"].(float64)), "대조를 끝낸다")
 	resumed, isErr := call(taskReviewResumeTool, map[string]any{
 		"task_id": "task-wire", "request_id": "resume-1",
 		"expected_version": version, "expected_book_version": read["book_version"],
@@ -1443,7 +1440,7 @@ func TestWorkReviewIsSettledFromTheReceiptStatus(t *testing.T) {
 	// The exchanges are untouched: the question stays asked, its choices stay
 	// beside it, and the turn is not closed.
 	turns := mustWork(t, s, "turn_list", map[string]any{"task_id": "task-a"})["turns"].([]any)
-	asked := turns[0].(map[string]any)
+	asked := turns[len(turns)-2].(map[string]any)
 	if asked["question"] == nil || asked["ended_at"] != nil {
 		t.Fatalf("the resume rewrote what was asked: %v", asked)
 	}

@@ -111,6 +111,10 @@ func TestCancelBackfillWritesOnlyStructuredStatements(t *testing.T) {
 	newWorkTask(t, s, "t8-bare", "c8", map[string]any{"status": "completed", "title": "[취소]"})
 	bookWithDetails(t, s, "t8-bare", "b8", map[string]any{"cancelled": true})
 
+	versions := map[string]float64{}
+	for _, id := range []string{"t1-flag", "t3-not", "t4-prose", "t5-title", "t6-string", "t7-both"} {
+		versions[id] = taskVersionOf(t, s, id)
+	}
 	answer := mustWork(t, s, taskCancelBackfillTool, map[string]any{"request_id": "run-1"})
 	if answer["scanned"].(float64) != 8 {
 		t.Fatalf("scanned = %v, want every task on the page", answer["scanned"])
@@ -174,7 +178,7 @@ func TestCancelBackfillWritesOnlyStructuredStatements(t *testing.T) {
 		if s, named := task["stored_status"].(string); named {
 			stored = s
 		}
-		if stored != want || task["version"].(float64) != 1 {
+		if stored != want || task["version"].(float64) != versions[id] {
 			t.Fatalf("%s = %v, want %s at version 1", id, task, want)
 		}
 		if want == workStatusBlockedLegacy && task["status"] != workStatusReview {
@@ -198,7 +202,7 @@ func TestCancelBackfillWritesOnlyStructuredStatements(t *testing.T) {
 	if task["status"] != "cancelled" || task["title"] != "결제 재시도" {
 		t.Fatalf("t1-flag after the run = %v", task)
 	}
-	if task["version"].(float64) != 2 {
+	if task["version"].(float64) != versions["t1-flag"]+1 {
 		t.Fatalf("the status was written without moving the version: %v", task)
 	}
 	if written["original_title"] != "[취소] 결제 재시도" {
@@ -215,18 +219,11 @@ func TestCancelBackfillLeavesTurnsAndDispatchAlone(t *testing.T) {
 	// case is about is what cancelling does not touch.
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": "completed"})
 	appended := mustWork(t, s, "turn_append", map[string]any{
-		"task_id": "task-a", "request_id": "t1", "expected_version": 1,
+		"task_id": "task-a", "request_id": "t1", "expected_version": taskVersionOf(t, s, "task-a"),
 		"turn": map[string]any{"request": "이거 해 줘"},
 	})["turn"].(map[string]any)
 	turnID := appended["id"].(float64)
-	mustWork(t, s, "turn_patch", map[string]any{
-		"task_id": "task-a", "turn_id": turnID, "request_id": "take-1", "expected_version": 1,
-		"turn": map[string]any{"started_at": "2026-11-20T00:00:00Z"},
-	})
-	mustWork(t, s, "turn_dispatch", map[string]any{
-		"task_id": "task-a", "turn_id": turnID, "request_id": "d1", "expected_version": 1,
-		"operation_key": "op-1", "operation_target": "session/worker-1", "dispatch_state": "dispatched",
-	})
+	takeTaskTurn(t, s, "task-a", "op-1", int64(turnID), "이거 해 줘")
 	bookWithDetails(t, s, "task-a", "b1", map[string]any{"cancellation": map[string]any{}})
 	mustWork(t, s, taskCancelBackfillTool, map[string]any{"request_id": "run-1"})
 
@@ -258,10 +255,12 @@ func TestCancelBackfillLeavesTurnsAndDispatchAlone(t *testing.T) {
 // page is resumed with the cursor it was given.
 func TestCancelBackfillDryRunsPagesAndRepeats(t *testing.T) {
 	s, _ := newTestSessionDB(t)
+	versions := map[string]float64{}
 	for _, id := range []string{"task-a", "task-b", "task-c"} {
 		newWorkTask(t, s, id, "c-"+id, map[string]any{
 			"status": "completed", "title": "[취소] " + id,
 		})
+		versions[id] = taskVersionOf(t, s, id)
 		bookWithDetails(t, s, id, "b-"+id, map[string]any{"cancelled": true})
 	}
 	// A dry run reports exactly what it would do and leaves the records alone.
@@ -308,7 +307,7 @@ func TestCancelBackfillDryRunsPagesAndRepeats(t *testing.T) {
 		if task["status"] != "cancelled" || task["title"] != id {
 			t.Fatalf("%s after two runs = %v", id, task)
 		}
-		if task["version"].(float64) != 2 {
+		if task["version"].(float64) != versions[id]+1 {
 			t.Fatalf("%s was written twice: %v", id, task)
 		}
 		if answer["original_title"] != "[취소] "+id {

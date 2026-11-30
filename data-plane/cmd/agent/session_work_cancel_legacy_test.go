@@ -241,8 +241,9 @@ func TestTheWriterInThisImageNeverStoresTheBlockedByte(t *testing.T) {
 
 	// Created with the word. It is an alias on the way in, and the answer says
 	// so rather than quietly swallowing it.
+	newWorkTask(t, s, "fresh", "create-fresh", map[string]any{"status": workStatusReview})
 	created := mustWork(t, s, "task_put", map[string]any{
-		"id": "fresh", "request_id": "seed-fresh", "expected_version": 0,
+		"id": "fresh", "request_id": "amend-fresh", "expected_version": taskVersionOf(t, s, "fresh"),
 		"task": map[string]any{
 			"session_id": "worker-1", "title": "새 작업", "description": "목적과 요구",
 			"completion_criteria": "PR 이 머지되면 끝", "status": workStatusBlockedLegacy,
@@ -256,9 +257,10 @@ func TestTheWriterInThisImageNeverStoresTheBlockedByte(t *testing.T) {
 	}
 
 	// Updated with the word, from running. Same on both paths.
-	newWorkTask(t, s, "moved", "seed-moved", map[string]any{"status": "running"})
+
+	newWorkTask(t, s, "moved", "create-moved", map[string]any{"status": workStatusReview})
 	put := mustWork(t, s, "task_put", map[string]any{
-		"id": "moved", "request_id": "put-moved", "expected_version": 1,
+		"id": "moved", "request_id": "put-moved", "expected_version": taskVersionOf(t, s, "moved"),
 		"task": map[string]any{
 			"session_id": "worker-1", "title": "작업 '하나'", "description": "목적과 요구",
 			"completion_criteria": "PR 이 머지되면 끝", "status": workStatusBlockedLegacy,
@@ -387,6 +389,9 @@ func TestCancellingATaskAPersonIsWaitingOnGoesThroughTheirRequest(t *testing.T) 
 	if got := taskStatusOf(t, s, "asked"); got != "running" {
 		t.Fatalf("after the resume = %q, want running", got)
 	}
+	details := taskBookDetails(t, s, "asked")
+	details["cancelled"] = true
+	bookWithDetails(t, s, "asked", "record-cancellation", details)
 	done := mustWork(t, s, "task_put", map[string]any{
 		"id": "asked", "request_id": "cancel-asked",
 		"expected_version": taskVersionOf(t, s, "asked"),

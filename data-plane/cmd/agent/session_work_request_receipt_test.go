@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -126,6 +127,7 @@ func TestWorkRequestOnAReviewTaskIsReceivedAsPlanned(t *testing.T) {
 	book := int64(mustWork(t, s, taskBookGetTool,
 		map[string]any{"task_id": "task-review"})["book_version"].(float64))
 
+	beforeTurns := taskTurnCount(t, s, "task-review")
 	stored, replayed, err := storeWorkRequest(t, s, "req-1", "task-review", "이 선택지로 해 주세요", nil)
 	if err != nil || replayed {
 		t.Fatalf("store = %v replayed=%v", err, replayed)
@@ -147,7 +149,7 @@ func TestWorkRequestOnAReviewTaskIsReceivedAsPlanned(t *testing.T) {
 	if moved != version+1 {
 		t.Fatalf("version = %d, want %d", moved, version+1)
 	}
-	if got := taskTurnCount(t, s, "task-review"); got != 1 {
+	if got := taskTurnCount(t, s, "task-review"); got != beforeTurns+1 {
 		t.Fatalf("turns = %d, want the one request", got)
 	}
 	// The turn lane moved because a turn arrived; the parent's own bookkeeping
@@ -184,8 +186,9 @@ func TestWorkRequestLeavesEveryOtherStatusAlone(t *testing.T) {
 	for i, status := range []string{"planned", "running", "completed", "unknown"} {
 		taskID := "task-" + status
 		newWorkTask(t, s, taskID, "c"+status, map[string]any{"status": status})
+		beforeTurns := taskTurnCount(t, s, taskID)
 		_, version := taskStatusAndVersion(t, s, taskID)
-		if _, _, err := storeWorkRequest(t, s, "req-"+status, taskID, "요청 하나", nil); err != nil {
+		if stored, replay, err := storeWorkRequest(t, s, "req-"+status, taskID, "요청 하나", nil); err != nil || replay || stored.Request == nil || *stored.Request != "요청 하나" {
 			t.Fatalf("[%d] store on %s: %v", i, status, err)
 		}
 		got, nowVersion := taskStatusAndVersion(t, s, taskID)
@@ -197,7 +200,7 @@ func TestWorkRequestLeavesEveryOtherStatusAlone(t *testing.T) {
 		if nowVersion != version {
 			t.Fatalf("[%s] version = %d, want %d — a turn alone moved the version", status, nowVersion, version)
 		}
-		if got := taskTurnCount(t, s, taskID); got != 1 {
+		if got := taskTurnCount(t, s, taskID); got != beforeTurns+1 {
 			t.Fatalf("[%s] turns = %d", status, got)
 		}
 	}
@@ -374,19 +377,17 @@ func TestWorkRequestOnAnOldImagesRowFollowsWhatTheApiAnswers(t *testing.T) {
 func TestWorkRequestReplayDoesNotMoveATaskTheMonitorTook(t *testing.T) {
 	s, _ := newTestSessionDB(t)
 	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "review"})
-	if _, _, err := storeWorkRequest(t, s, "req-1", "task-review", "이어서 해 주세요", nil); err != nil {
+	beforeTurns := taskTurnCount(t, s, "task-review")
+	original, replay, err := storeWorkRequest(t, s, "req-1", "task-review", "이어서 해 주세요", nil)
+	if err != nil || replay || original.Request == nil || *original.Request != "이어서 해 주세요" {
 		t.Fatal(err)
 	}
-	_, version := taskStatusAndVersion(t, s, "task-review")
+	shown, version := taskStatusAndVersion(t, s, "task-review")
 
-	// The monitor reads what came back, checks it, and assigns the work. That
-	// is the only thing that puts a task in running.
-	mustWork(t, s, "task_put", map[string]any{
-		"id": "task-review", "request_id": "m1", "expected_version": version, "task": map[string]any{
-			"session_id": "worker-1", "title": "작업 '하나'", "description": "목적과 요구",
-			"completion_criteria": "PR 이 머지되면 끝", "status": "running",
-		},
-	})
+	if shown != "planned" {
+		t.Fatalf("receipt status = %q", shown)
+	}
+	resumeOneReview(t, s, "task-review", "replay-assign", "요청 원문을 확인했다", *original.Request)
 
 	// The app's POST answer was lost, so it sends the same id and the same
 	// words again.
@@ -394,14 +395,14 @@ func TestWorkRequestReplayDoesNotMoveATaskTheMonitorTook(t *testing.T) {
 	if err != nil || !replayed {
 		t.Fatalf("replay = %v replayed=%v, want the turn already appended", err, replayed)
 	}
-	if stored.Request == nil || *stored.Request != "이어서 해 주세요" {
+	if stored.ID != original.ID || stored.Request == nil || *stored.Request != "이어서 해 주세요" {
 		t.Fatalf("the replay answered with other words: %+v", stored)
 	}
-	status, _ := taskStatusAndVersion(t, s, "task-review")
-	if status != "running" {
+	status, settledVersion := taskStatusAndVersion(t, s, "task-review")
+	if status != "running" || settledVersion != version+1 {
 		t.Fatalf("status = %q, want running — a late retry reverted work the monitor had taken", status)
 	}
-	if got := taskTurnCount(t, s, "task-review"); got != 1 {
+	if got := taskTurnCount(t, s, "task-review"); got != beforeTurns+1 {
 		t.Fatalf("turns = %d, want one — the replay stored a second turn", got)
 	}
 }
@@ -411,6 +412,7 @@ func TestWorkRequestReplayDoesNotMoveATaskTheMonitorTook(t *testing.T) {
 func TestWorkSecondRequestOnAReceivedTaskMovesNothing(t *testing.T) {
 	s, _ := newTestSessionDB(t)
 	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "review"})
+	beforeTurns := taskTurnCount(t, s, "task-review")
 	if _, _, err := storeWorkRequest(t, s, "req-1", "task-review", "첫 요청", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +424,7 @@ func TestWorkSecondRequestOnAReceivedTaskMovesNothing(t *testing.T) {
 	if status != "planned" || nowVersion != version {
 		t.Fatalf("status/version = %q/%d, want planned/%d", status, nowVersion, version)
 	}
-	if got := taskTurnCount(t, s, "task-review"); got != 2 {
+	if got := taskTurnCount(t, s, "task-review"); got != beforeTurns+2 {
 		t.Fatalf("turns = %d, want both requests", got)
 	}
 }
@@ -491,6 +493,8 @@ func TestWorkRefusedRequestLeavesAReviewTaskInReview(t *testing.T) {
 func TestWorkRequestReceiptRollsBackWithTheTransaction(t *testing.T) {
 	s, _ := newTestSessionDB(t)
 	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "review"})
+	beforeTurns := taskTurnCount(t, s, "task-review")
+	beforeVersion, beforeGuard := turnCursor(t, s, "task-review")
 	ctx := context.Background()
 	db, err := s.handle(ctx)
 	if err != nil {
@@ -512,10 +516,11 @@ func TestWorkRequestReceiptRollsBackWithTheTransaction(t *testing.T) {
 		t.Fatalf("transaction = %v, want conflict", txErr)
 	}
 	status, version := taskStatusAndVersion(t, s, "task-review")
-	if status != "review" || version != 1 {
+	_, guard := turnCursor(t, s, "task-review")
+	if status != "review" || version != beforeVersion || guard != beforeGuard {
 		t.Fatalf("status/version = %q/%d, want review/1 — a rolled back receipt was committed", status, version)
 	}
-	if got := taskTurnCount(t, s, "task-review"); got != 0 {
+	if got := taskTurnCount(t, s, "task-review"); got != beforeTurns {
 		t.Fatalf("turns = %d, want none", got)
 	}
 }
@@ -526,16 +531,18 @@ func TestWorkRequestReceiptIsScopedToItsOwnTask(t *testing.T) {
 	s, _ := newTestSessionDB(t)
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": "review"})
 	newWorkTask(t, s, "task-b", "c2", map[string]any{"status": "review"})
+	beforeTurns := taskTurnCount(t, s, "task-b")
+	_, beforeVersion := taskStatusAndVersion(t, s, "task-b")
 	if _, _, err := storeWorkRequest(t, s, "req-1", "task-a", "A 작업 요청", nil); err != nil {
 		t.Fatal(err)
 	}
 	if status, _ := taskStatusAndVersion(t, s, "task-a"); status != "planned" {
 		t.Fatalf("task-a = %q", status)
 	}
-	if status, version := taskStatusAndVersion(t, s, "task-b"); status != "review" || version != 1 {
+	if status, version := taskStatusAndVersion(t, s, "task-b"); status != "review" || version != beforeVersion {
 		t.Fatalf("task-b = %q/%d — a request on another task moved it", status, version)
 	}
-	if got := taskTurnCount(t, s, "task-b"); got != 0 {
+	if got := taskTurnCount(t, s, "task-b"); got != beforeTurns {
 		t.Fatalf("task-b turns = %d", got)
 	}
 	// A task this slot does not have is not found, and nothing is created for
@@ -570,6 +577,7 @@ func TestWorkRequestReceiptKeepsWhatWasAsked(t *testing.T) {
 	})
 	askedID := int64(asked["turn"].(map[string]any)["id"].(float64))
 
+	before := apiTurnsFor(t, h, "task-review").Turns
 	// The person presses a choice on the latest turn and sends it.
 	if _, _, err := storeWorkRequest(t, s, "req-1", "task-review", "A 안으로 해 주세요", &askedID); err != nil {
 		t.Fatal(err)
@@ -585,10 +593,11 @@ func TestWorkRequestReceiptKeepsWhatWasAsked(t *testing.T) {
 		t.Fatalf("the task lost what it is for: %+v", detail)
 	}
 	turns := apiTurnsFor(t, h, "task-review").Turns
-	if len(turns) != 2 {
+	if len(turns) != len(before)+1 || !reflect.DeepEqual(turns[:len(before)], before) {
 		t.Fatalf("turns = %d, want the question and the answer", len(turns))
 	}
-	if turns[0].Question == nil || *turns[0].Question != "둘 중 어느 쪽으로 할까요?" {
+	turns = turns[len(before)-1:]
+	if turns[0].ID != askedID || turns[0].Question == nil || *turns[0].Question != "둘 중 어느 쪽으로 할까요?" {
 		t.Fatalf("the question was rewritten: %+v", turns[0])
 	}
 	if len(turns[0].Choices) != 2 || turns[0].Choices[0].RequestText != "A 안으로 해 주세요" {
@@ -602,7 +611,7 @@ func TestWorkRequestReceiptKeepsWhatWasAsked(t *testing.T) {
 	if turns[0].EndedAt != nil {
 		t.Fatalf("the receipt ended the turn the question was asked on: %+v", turns[0])
 	}
-	if turns[1].Origin != workTurnOriginAppRequest {
+	if turns[1].Request == nil || *turns[1].Request != "A 안으로 해 주세요" || turns[1].Origin != workTurnOriginAppRequest {
 		t.Fatalf("the answer is not recorded as the person's own: %+v", turns[1])
 	}
 }
@@ -611,6 +620,8 @@ func TestWorkRequestReceiptKeepsWhatWasAsked(t *testing.T) {
 func TestWorkRequestReceiptHappensOnceUnderARace(t *testing.T) {
 	s, _ := newTestSessionDB(t)
 	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "review"})
+	beforeTurns := taskTurnCount(t, s, "task-review")
+	_, beforeVersion := taskStatusAndVersion(t, s, "task-review")
 	var wait sync.WaitGroup
 	for i := 0; i < 2; i++ {
 		wait.Add(1)
@@ -624,10 +635,10 @@ func TestWorkRequestReceiptHappensOnceUnderARace(t *testing.T) {
 	}
 	wait.Wait()
 	status, version := taskStatusAndVersion(t, s, "task-review")
-	if status != "planned" || version != 2 {
+	if status != "planned" || version != beforeVersion+1 {
 		t.Fatalf("status/version = %q/%d, want planned/2 — the move ran twice", status, version)
 	}
-	if got := taskTurnCount(t, s, "task-review"); got != 1 {
+	if got := taskTurnCount(t, s, "task-review"); got != beforeTurns+1 {
 		t.Fatalf("turns = %d, want one", got)
 	}
 }
@@ -650,6 +661,8 @@ func TestWorkRequestReceiptOverTheSubmitRoute(t *testing.T) {
 	}
 	body := `{"id":"req-1","task_id":"task-review","text":"A 안으로 해 주세요","author":"user-7"}`
 
+	beforeTurns := taskTurnCount(t, s, "task-review")
+	_, beforeVersion := taskStatusAndVersion(t, s, "task-review")
 	rec := post(body)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("store answered %d: %s", rec.Code, rec.Body.String())
@@ -671,11 +684,12 @@ func TestWorkRequestReceiptOverTheSubmitRoute(t *testing.T) {
 		t.Fatalf("the answer is not the open turn the request became: %+v", stored)
 	}
 	status, version := taskStatusAndVersion(t, s, "task-review")
-	if status != "planned" || version != 2 {
+	if status != "planned" || version != beforeVersion+1 {
 		t.Fatalf("status/version = %q/%d, want planned/2", status, version)
 	}
 
 	// The caller never saw the 201 and sends the same request again.
+	originalID := stored.Turn.ID
 	rec = post(body)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("replay answered %d: %s", rec.Code, rec.Body.String())
@@ -683,14 +697,14 @@ func TestWorkRequestReceiptOverTheSubmitRoute(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &stored); err != nil {
 		t.Fatal(err)
 	}
-	if !stored.Replayed {
+	if !stored.Replayed || stored.Turn.ID != originalID || stored.Turn.Request == nil || *stored.Turn.Request != "A 안으로 해 주세요" {
 		t.Fatalf("the replay did not say so: %+v", stored)
 	}
 	nowStatus, nowVersion := taskStatusAndVersion(t, s, "task-review")
 	if nowStatus != status || nowVersion != version {
 		t.Fatalf("the replay moved the task again: %q/%d", nowStatus, nowVersion)
 	}
-	if got := taskTurnCount(t, s, "task-review"); got != 1 {
+	if got := taskTurnCount(t, s, "task-review"); got != beforeTurns+1 {
 		t.Fatalf("turns = %d, want one", got)
 	}
 
@@ -717,6 +731,7 @@ func TestWorkRequestReceiptIsVisibleToTheReaderOutside(t *testing.T) {
 		t.Fatalf("the review filter = %+v", page.Tasks)
 	}
 
+	beforeTurns := taskTurnCount(t, s, "task-review")
 	if _, _, err := storeWorkRequest(t, s, "req-1", "task-review", "요청 하나", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -731,7 +746,7 @@ func TestWorkRequestReceiptIsVisibleToTheReaderOutside(t *testing.T) {
 	if len(page.Tasks) != 1 || page.Tasks[0].Task.Status != "planned" {
 		t.Fatalf("the planned filter = %+v", page.Tasks)
 	}
-	if page.Tasks[0].TurnsTotal != 1 || page.Tasks[0].LatestTurn == nil {
+	if page.Tasks[0].TurnsTotal != beforeTurns+1 || page.Tasks[0].LatestTurn == nil {
 		t.Fatalf("the page does not carry the request that moved it: %+v", page.Tasks[0])
 	}
 }
