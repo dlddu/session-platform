@@ -288,12 +288,6 @@ func walkWorkTaskTo(
 		put(workStatusRunning, "run")
 		openOneReview(t, s, id, "fixture-"+id, repoApproval())
 		return mustWork(t, s, "task_get", map[string]any{"id": id})["task"].(map[string]any)
-	case "unknown":
-		// No event writes `unknown` — it is what a read answers about a value
-		// this image cannot place. A fixture that wants one plants it the only
-		// way it can exist: as a byte an older image left, before the fence.
-		rewriteStoredStatus(t, s, id, "unknown")
-		return mustWork(t, s, "task_get", map[string]any{"id": id})["task"].(map[string]any)
 	case workStatusCancelled:
 		// Cancelling needs no outcome — the work was called off rather than
 		// finished — so this path stops at the statement.

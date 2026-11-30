@@ -62,6 +62,7 @@ func TestCancelledIsItsOwnSelectableStatus(t *testing.T) {
 // the ones that are a decision rather than silence are reported.
 func TestCancelBackfillWritesOnlyStructuredStatements(t *testing.T) {
 	s, _ := newTestSessionDB(t)
+	seedStoredStatus(t, s, "t4-prose", "blocked")
 	// Recorded as a boolean, on a task that had been written as delivered and
 	// decorated so a person could see it anyway. This is the case the one-off
 	// exists for.
@@ -88,7 +89,6 @@ func TestCancelBackfillWritesOnlyStructuredStatements(t *testing.T) {
 	// writer stores as `review`, so `task_put` can no longer build a row an
 	// older image left — raw SQL is the only way, and it is what this fixture
 	// has always been about. The expectation below is unchanged.
-	seedStoredStatus(t, s, "t4-prose", "blocked")
 	bookWithDetails(t, s, "t4-prose", "b4", map[string]any{"note": "사용자가 취소했다고 함"})
 	// A title prefix is not a statement either, and this is the task that would
 	// be wrecked if it were: it is *about* cancellation.
@@ -358,6 +358,11 @@ func TestCancelBackfillSaysNothingAboutTasksWithNoBookkeeping(t *testing.T) {
 // run: narrowing the rule must not cost the rule its purpose.
 func TestCancelBackfillRefusesLiveTasksAndChangesNothingAboutThem(t *testing.T) {
 	s, _ := newTestSessionDB(t)
+	for _, status := range []string{workStatusBlockedLegacy, "unknown"} {
+		id := "live-" + status
+		seedStoredStatus(t, s, id, status)
+		workExec(t, s, "UPDATE sp_work_tasks SET title=? WHERE id=?", "[취소] 살아 있는 작업 "+status, id)
+	}
 	live := []string{"planned", "running", "blocked", "review", "unknown"}
 	for _, status := range live {
 		id := "live-" + status
@@ -365,15 +370,8 @@ func TestCancelBackfillRefusesLiveTasksAndChangesNothingAboutThem(t *testing.T) 
 		// task_put it is an input alias that stores `review`, which would make
 		// this row a second copy of live-review and drop the legacy case the
 		// list is here to cover.
-		seedStatus := status
-		if status == workStatusBlockedLegacy {
-			seedStatus = workStatusReview
-		}
-		newWorkTask(t, s, id, "seed-"+status, map[string]any{
-			"status": seedStatus, "title": "[취소] 살아 있는 작업 " + status,
-		})
-		if status == workStatusBlockedLegacy {
-			rewriteStoredStatus(t, s, id, workStatusBlockedLegacy)
+		if status != workStatusBlockedLegacy && status != "unknown" {
+			newWorkTask(t, s, id, "seed-"+status, map[string]any{"status": status, "title": "[취소] 살아 있는 작업 " + status})
 		}
 		bookWithDetails(t, s, id, "book-"+status, map[string]any{"cancelled": true})
 	}

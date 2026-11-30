@@ -31,7 +31,6 @@ func legacyBlockedFixture(t *testing.T, s *sessionDB) {
 	t.Helper()
 	// A live task first, so the work namespace and its tables exist before raw
 	// SQL reaches for them.
-	newWorkTask(t, s, "anchor", "seed-anchor", map[string]any{"status": "running"})
 
 	// Waiting on a person, with no basis recorded. The commonest old row.
 	seedStoredStatus(t, s, "old-silent", workStatusBlockedLegacy)
@@ -92,6 +91,7 @@ func legacyBlockedFixture(t *testing.T, s *sessionDB) {
 			 VALUES (?,?,?,'[]','[]','2026-11-01T00:00:00Z','2026-11-01T01:00:00Z')`,
 			id, "이거 해 줘", "돌려 뒀고 CI 결과만 기다리는 중")
 	}
+	newWorkTask(t, s, "anchor", "seed-anchor", map[string]any{"status": "running"})
 }
 
 // TestLegacyStoredBlockedIsReadThroughItsEvidenceAndTheBackfillLeavesItAlone
@@ -239,8 +239,10 @@ func TestLegacyStoredBlockedIsReadThroughItsEvidenceAndTheBackfillLeavesItAlone(
 func TestTheWriterInThisImageNeverStoresTheBlockedByte(t *testing.T) {
 	s, _ := newTestSessionDB(t)
 
-	// Created with the word. It is an alias on the way in, and the answer says
-	// so rather than quietly swallowing it.
+	// Creation is planned-only, even when the caller spells review as blocked.
+	wantWorkCode(t, s, "task_put", map[string]any{"id": "fresh", "request_id": "invalid-create", "expected_version": 0,
+		"task": map[string]any{"session_id": "worker-1", "title": "새 작업", "description": "목적과 요구", "completion_criteria": "PR 이 머지되면 끝", "status": workStatusBlockedLegacy}}, "conflict")
+	// Reach review legally, then amend its metadata using the old spelling.
 	newWorkTask(t, s, "fresh", "create-fresh", map[string]any{"status": workStatusReview})
 	created := mustWork(t, s, "task_put", map[string]any{
 		"id": "fresh", "request_id": "amend-fresh", "expected_version": taskVersionOf(t, s, "fresh"),
@@ -256,9 +258,10 @@ func TestTheWriterInThisImageNeverStoresTheBlockedByte(t *testing.T) {
 		t.Fatalf("stored %q, want %q: the byte must not reach the table", got, workStatusReview)
 	}
 
-	// Updated with the word, from running. Same on both paths.
+	// The same alias is accepted on the review raised by a question on running work.
 
-	newWorkTask(t, s, "moved", "create-moved", map[string]any{"status": workStatusReview})
+	newWorkTask(t, s, "moved", "create-moved", map[string]any{"status": workStatusRunning})
+	openOneReview(t, s, "moved", "moved", repoApproval())
 	put := mustWork(t, s, "task_put", map[string]any{
 		"id": "moved", "request_id": "put-moved", "expected_version": taskVersionOf(t, s, "moved"),
 		"task": map[string]any{
@@ -415,8 +418,7 @@ func TestCancellingATaskAPersonIsWaitingOnGoesThroughTheirRequest(t *testing.T) 
 		t.Fatalf("the review history was dropped: %v", taskBookDetails(t, s, "asked"))
 	}
 	// One request, one receipt. Re-sending it does not take a second turn.
-	if code := submitRequest(t, h, "req-1", "asked", "그만하고 취소해 주세요", nil); code != http.StatusOK &&
-		code != http.StatusCreated {
+	if code := submitRequest(t, h, "req-1", "asked", "그만하고 취소해 주세요", nil); code != http.StatusOK {
 		t.Fatalf("re-sending the request = %d, want the stored receipt replayed", code)
 	}
 	if got := taskStatusOf(t, s, "asked"); got != "cancelled" {
@@ -426,6 +428,7 @@ func TestCancellingATaskAPersonIsWaitingOnGoesThroughTheirRequest(t *testing.T) 
 	// With nobody waiting on anything, the same write is ordinary. There is no
 	// gate on cancelling as such — only on leaving a question unanswered.
 	newWorkTask(t, s, "quiet", "seed-quiet", map[string]any{"status": "running"})
+	bookWithDetails(t, s, "quiet", "cancel-statement", map[string]any{"cancelled": true})
 	straight := mustWork(t, s, "task_put", map[string]any{
 		"id": "quiet", "request_id": "cancel-quiet",
 		"expected_version": taskVersionOf(t, s, "quiet"),

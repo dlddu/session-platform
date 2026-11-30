@@ -101,7 +101,8 @@ func TestTheReviewSurfaceDoesNotPromiseADirectExitFromReview(t *testing.T) {
 	// ③ And the behaviour those sentences describe. Measured, not asserted from
 	// the text: a task shown at review refuses all three writers.
 	newWorkTask(t, s, "asked", "seed-asked", map[string]any{"status": workStatusRunning})
-	openOneReview(t, s, "asked", "asked", repoApproval())
+	offered := openResultReview(t, s, "asked", "asked")
+	other := otherResultReceipt(t, s, "surface")
 	if got := taskStatusOf(t, s, "asked"); got != workStatusReview {
 		t.Fatalf("fixture is at %q, want review", got)
 	}
@@ -109,7 +110,7 @@ func TestTheReviewSurfaceDoesNotPromiseADirectExitFromReview(t *testing.T) {
 
 	refusals := map[string]string{}
 	for _, name := range []string{taskReviewResumeTool, taskReviewCompleteTool} {
-		answer, code := workCall(t, s, name, closingArgs(t, s, name, "asked", "in-review-"+name))
+		answer, code := workCall(t, s, name, closingArgs(t, s, name, "asked", "in-review-"+name, other))
 		if code != "conflict" {
 			t.Fatalf("%s on a task shown at review = %s %v, want conflict", name, code, answer)
 		}
@@ -140,10 +141,7 @@ func TestTheReviewSurfaceDoesNotPromiseADirectExitFromReview(t *testing.T) {
 
 	// ④ The positive half, so ③ is not passing because the calls are broken: the
 	// person submits, and then the call the description points at works.
-	view := workViewHandler(t, s)
-	if c := submitRequest(t, view, "req-1", "asked", "설치 범위에 레포를 더해 뒀습니다", nil); c != http.StatusCreated {
-		t.Fatalf("submitting the request = %d, want 201", c)
-	}
+	accepted := submitResultChoice(t, s, "asked", "req-1", offered)
 	if got := taskStatusOf(t, s, "asked"); got != workStatusPlanned {
 		t.Fatalf("after the submission = %q, want %s — the description says this is the exit",
 			got, workStatusPlanned)
@@ -151,12 +149,13 @@ func TestTheReviewSurfaceDoesNotPromiseADirectExitFromReview(t *testing.T) {
 	// Completion is still not reachable here, exactly as the corrected
 	// description now says: their request arrived on a turn nobody has closed.
 	blocked, code := workCall(t, s, taskReviewCompleteTool,
-		closingArgs(t, s, taskReviewCompleteTool, "asked", "too-early"))
+		closingArgs(t, s, taskReviewCompleteTool, "asked", "too-early", accepted))
 	if code != "conflict" || !strings.Contains(blocked["error"].(string), "ended_at") {
 		t.Fatalf("complete straight after the submission = %s %v, want the open request refusal",
 			code, blocked)
 	}
 	// Resume is, and it is what the description points at.
+	takeTaskTurn(t, s, "asked", "surface-claim", accepted.ID, "검증을 이어간다")
 	resumed := mustWork(t, s, taskReviewResumeTool,
 		closingArgs(t, s, taskReviewResumeTool, "asked", "after-submission"))
 	if got := resumed["task"].(map[string]any)["status"]; got != workStatusRunning {
@@ -171,9 +170,10 @@ func TestTheReviewSurfaceDoesNotPromiseADirectExitFromReview(t *testing.T) {
 // was explaining.
 func TestALegacyTechnicalWaitIsRefusedUnderTheStatusItIsShownAt(t *testing.T) {
 	s, _ := newTestSessionDB(t)
+	seedStoredStatus(t, s, "wait", workStatusBlockedLegacy)
+	seedStoredStatus(t, s, "silent", workStatusBlockedLegacy)
 	newWorkTask(t, s, "anchor", "seed-anchor", map[string]any{"status": workStatusRunning})
 
-	seedStoredStatus(t, s, "wait", workStatusBlockedLegacy)
 	seedTaskBook(t, s, "wait", map[string]any{
 		workTechnicalWaitKey: map[string]any{
 			"owner": "ci", "due": "2026-11-28T10:00:00Z", "retry": true,
@@ -198,7 +198,6 @@ func TestALegacyTechnicalWaitIsRefusedUnderTheStatusItIsShownAt(t *testing.T) {
 	// A legacy row with no statement reads as review, and there the note does say
 	// review — so the fix is the resolved status travelling through, not the word
 	// being swapped for another constant.
-	seedStoredStatus(t, s, "silent", workStatusBlockedLegacy)
 	seedTaskBook(t, s, "silent", map[string]any{"note": "승인 기다리는 중"})
 	if got := taskStatusOf(t, s, "silent"); got != workStatusReview {
 		t.Fatalf("the silent legacy row is shown at %q, want review", got)
@@ -215,7 +214,7 @@ func TestALegacyTechnicalWaitIsRefusedUnderTheStatusItIsShownAt(t *testing.T) {
 
 // closingArgs is one well-formed call to either closing tool, so a refusal under
 // test is the rule being checked and not a missing argument.
-func closingArgs(t *testing.T, s *sessionDB, tool, id, tag string) map[string]any {
+func closingArgs(t *testing.T, s *sessionDB, tool, id, tag string, receipt ...workTurnView) map[string]any {
 	t.Helper()
 	args := map[string]any{
 		"task_id": id, "request_id": tag,
@@ -233,26 +232,10 @@ func closingArgs(t *testing.T, s *sessionDB, tool, id, tag string) map[string]an
 	// somebody else said (AC-N15).
 	args["outcome"] = map[string]any{
 		"accepted": true, "evidence": "본인이 결과를 수락했다",
-		"accepted_turn_id":    latestSubmittedRequestTurn(t, s, id),
+		"accepted_turn_id": receipt[0].ID, "accepted_request": *receipt[0].Request,
 		"completion_criteria": "PR 이 머지되면 끝",
 	}
 	return args
-}
-
-// latestSubmittedRequestTurn answers the turn id of the task's newest turn that
-// carries a person's submitted request. Fixtures read it rather than counting:
-// the walk to a state puts turns on a task, so which turn the acceptance is on
-// is a fact about the task and not a number a test can know.
-func latestSubmittedRequestTurn(t *testing.T, s *sessionDB, id string) int64 {
-	t.Helper()
-	row := workRow(t, s,
-		`SELECT id AS v FROM sp_work_turns
-		  WHERE task_id=? AND request IS NOT NULL AND trim(request) <> ''
-		  ORDER BY id DESC LIMIT 1`, id)
-	if row == nil {
-		t.Fatalf("task %s carries no submitted request to accept", id)
-	}
-	return row["v"].(int64)
 }
 
 func bookVersionOf(t *testing.T, s *sessionDB, id string) float64 {

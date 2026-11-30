@@ -213,14 +213,7 @@ func wakeTestTask(t *testing.T, db *sessionDB, id, status string) {
 		})
 		put("off", workStatusCancelled)
 		return
-	case workStatusBlockedLegacy, "unknown":
-		// No event writes either: `blocked` is a word an older image left and
-		// `unknown` is what a read answers about a value this image cannot
-		// place. A fixture that wants one plants it the only way it can exist —
-		// on a database still at the pre-fence version, which the next call
-		// then migrates.
-		rewriteStoredStatus(t, db, id, status)
-		return
+
 	}
 	t.Fatalf("wakeTestTask cannot reach %q through any event the table allows", status)
 }
@@ -461,8 +454,11 @@ func TestARequestOnATaskWaitingForAPersonReachesTheMonitorLaneAtOnce(t *testing.
 // unblock.
 func TestNothingIsHandedOverForARequestNobodyWasWaitingOn(t *testing.T) {
 	db, sidecar, lane := newWakeTestSlot(t)
+	seedStoredStatus(t, db, "task-unknown", "unknown")
 	for _, status := range []string{"planned", "running", "completed", "unknown"} {
-		wakeTestTask(t, db, "task-"+status, status)
+		if status != "unknown" {
+			wakeTestTask(t, db, "task-"+status, status)
+		}
 		code, answer := storeRequestOverHTTP(t, sidecar, map[string]any{
 			"id": "req-" + status, "task_id": "task-" + status, "text": "한 마디 더", "author": "user-1",
 		})
@@ -1110,8 +1106,11 @@ func TestTheAwaitedJudgementIsReadFromTheReadPathNotTheStoredByte(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	seedStoredStatus(t, db, "t-unknown", "unknown")
 	for _, status := range workStatuses {
-		wakeTestTask(t, db, "t-"+status, status)
+		if status != "unknown" {
+			wakeTestTask(t, db, "t-"+status, status)
+		}
 		var got bool
 		if err := db.workTx(context.Background(), handle, func(tx *sql.Tx) error {
 			var judgeErr error

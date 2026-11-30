@@ -183,9 +183,12 @@ func TestWorkRequestOnAReviewTaskIsReceivedAsPlanned(t *testing.T) {
 // tree this runs on.
 func TestWorkRequestLeavesEveryOtherStatusAlone(t *testing.T) {
 	s, _ := newTestSessionDB(t)
+	seedStoredStatus(t, s, "task-unknown", "unknown")
 	for i, status := range []string{"planned", "running", "completed", "unknown"} {
 		taskID := "task-" + status
-		newWorkTask(t, s, taskID, "c"+status, map[string]any{"status": status})
+		if status != "unknown" {
+			newWorkTask(t, s, taskID, "c"+status, map[string]any{"status": status})
+		}
 		beforeTurns := taskTurnCount(t, s, taskID)
 		_, version := taskStatusAndVersion(t, s, taskID)
 		if stored, replay, err := storeWorkRequest(t, s, "req-"+status, taskID, "요청 하나", nil); err != nil || replay || stored.Request == nil || *stored.Request != "요청 하나" {
@@ -204,29 +207,6 @@ func TestWorkRequestLeavesEveryOtherStatusAlone(t *testing.T) {
 			t.Fatalf("[%s] turns = %d", status, got)
 		}
 	}
-}
-
-// seedOldImageRow writes a task row carrying a status word straight to disk,
-// which is the only way to get one this image does not write. task_put cannot
-// stand in for it: on a tree that folds the older word, a put stores the folded
-// one, and then the row under test is not the row a slot actually holds.
-func seedOldImageRow(t *testing.T, s *sessionDB, id, status string) {
-	t.Helper()
-	// Planted on a database still at the pre-fence version, which the next call
-	// migrates: that is the only way such a row can exist now, and it is how it
-	// actually came to exist — an older image wrote it before the fence, and
-	// this image met it on the 3 -> 4 step (session_work_transitions.go,
-	// beforeTheFence).
-	beforeTheFence(t, s, func() { seedOldImageRowRaw(t, s, id, status) })
-}
-
-func seedOldImageRowRaw(t *testing.T, s *sessionDB, id, status string) {
-	t.Helper()
-	workExec(t, s,
-		`INSERT INTO sp_work_tasks
-		 (id,session_id,title,description,completion_criteria,status,version,created_at,updated_at)
-		 VALUES (?,?,?,?,?,?,1,'2026-11-01T00:00:00Z','2026-11-01T00:00:00Z')`,
-		id, "worker-1", "옛 이미지가 적은 작업 "+id, "목적과 요구", "PR 이 머지되면 끝", status)
 }
 
 // seedOldImageBook writes the parent's own bookkeeping beside such a row, the
@@ -263,13 +243,15 @@ func storedWordOf(t *testing.T, s *sessionDB, id string) string {
 func TestWorkRequestOnAnOldImagesRowFollowsWhatTheApiAnswers(t *testing.T) {
 	s, _ := newTestSessionDB(t)
 	h := workViewHandler(t, s)
+	for _, id := range []string{"old-review", "old-wait", "old-silent"} {
+		seedStoredStatus(t, s, id, workStatusBlockedLegacy)
+	}
 	// The namespace first, so the rows land in a database this image has already
 	// opened — which is what a slot that has been served looks like.
 	newWorkTask(t, s, "live-one", "c0", map[string]any{"status": "running"})
 
 	// A decision somebody recorded and nobody settled, with the question and the
 	// choices on the turn it was asked on.
-	seedOldImageRow(t, s, "old-review", "blocked")
 	seedOldImageBook(t, s, "old-review", map[string]any{
 		"review": map[string]any{
 			"target": "dlddu/x#1", "scope": "이 PR 하나", "route": "review/manual-approval",
@@ -290,7 +272,6 @@ func TestWorkRequestOnAnOldImagesRowFollowsWhatTheApiAnswers(t *testing.T) {
 		},
 	})
 	// A pre-approved technical wait, stated with the three facts such a wait has.
-	seedOldImageRow(t, s, "old-wait", "blocked")
 	seedOldImageBook(t, s, "old-wait", map[string]any{
 		"technical_wait": map[string]any{
 			"owner": "ci", "due": "2026-11-28T10:00:00Z",
@@ -298,7 +279,6 @@ func TestWorkRequestOnAnOldImagesRowFollowsWhatTheApiAnswers(t *testing.T) {
 		},
 	})
 	// A row whose bookkeeping says nothing at all.
-	seedOldImageRow(t, s, "old-silent", "blocked")
 
 	for _, id := range []string{"old-review", "old-wait", "old-silent"} {
 		shown, version, turns := apiAnswerFor(t, h, id)
@@ -622,18 +602,23 @@ func TestWorkRequestReceiptHappensOnceUnderARace(t *testing.T) {
 	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "review"})
 	beforeTurns := taskTurnCount(t, s, "task-review")
 	_, beforeVersion := taskStatusAndVersion(t, s, "task-review")
+	_, guardBefore := turnCursor(t, s, "task-review")
+	var turns [2]workTurnView
+	var replays [2]bool
+	var errs [2]error
 	var wait sync.WaitGroup
-	for i := 0; i < 2; i++ {
+	for i := range turns {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			// Either outcome is correct for one of the two callers: a store, or
-			// the turn already appended. What may not happen is two turns or
-			// two moves.
-			_, _, _ = storeWorkRequest(t, s, "req-1", "task-review", "같은 요청", nil)
+			turns[i], replays[i], errs[i] = storeWorkRequest(t, s, "req-1", "task-review", "같은 요청", nil)
 		}()
 	}
 	wait.Wait()
+	_, guardAfter := turnCursor(t, s, "task-review")
+	if errs[0] != nil || errs[1] != nil || replays[0] == replays[1] || turns[0].ID == 0 || turns[0].Request == nil || *turns[0].Request != "같은 요청" || turns[0].Origin != workTurnOriginAppRequest || !reflect.DeepEqual(turns[0], turns[1]) || guardAfter != guardBefore+1 {
+		t.Fatalf("concurrent receipts: %+v replay=%v err=%v turn_version=%v->%v", turns, replays, errs, guardBefore, guardAfter)
+	}
 	status, version := taskStatusAndVersion(t, s, "task-review")
 	if status != "planned" || version != beforeVersion+1 {
 		t.Fatalf("status/version = %q/%d, want planned/2 — the move ran twice", status, version)
