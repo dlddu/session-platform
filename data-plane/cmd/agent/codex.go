@@ -58,6 +58,9 @@ const (
 	// managed config.toml, which is archived with HOME.
 	otelHeadersEnv            = "OTEL_EXPORTER_OTLP_HEADERS"
 	otelResourceAttributesEnv = "OTEL_RESOURCE_ATTRIBUTES"
+	// codex exports metrics as delta, which Grafana Cloud (Mimir) drops: only
+	// target_info arrived. Cumulative is what it ingests.
+	otelMetricsTemporalityEnv = "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE"
 	defaultCodexRunnerBinary  = "/usr/local/bin/codex-runner"
 
 	// codexSkillsDirEnv tells the skills MCP which directory it serves.
@@ -478,7 +481,10 @@ func (o codexOTel) runEnv(sessionID, workload, lane string) []string {
 		"session.id=" + otelResourceValue(sessionID),
 		"session.workload=" + otelResourceValue(name),
 	}
-	env := []string{otelResourceAttributesEnv + "=" + strings.Join(attrs, ",")}
+	env := []string{
+		otelResourceAttributesEnv + "=" + strings.Join(attrs, ","),
+		otelMetricsTemporalityEnv + "=cumulative",
+	}
 	if o.authorization != "" {
 		// The header list is W3C-baggage encoded: the space is %20.
 		env = append(env, otelHeadersEnv+"=Authorization="+url.PathEscape(o.authorization))
