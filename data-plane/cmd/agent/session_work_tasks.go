@@ -281,7 +281,7 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 	if *a.ExpectedVersion == 0 || *a.ExpectedVersion != current.Version {
 		return nil, workFail("conflict", "expected_version does not match")
 	}
-	if err := refuseToOrphanAnOpenReview(ctx, tx, a.ID, status); err != nil {
+	if err := refuseToLeaveReviewWithoutTheRequest(ctx, tx, current, status); err != nil {
 		return nil, err
 	}
 	task := workTask{
@@ -349,66 +349,86 @@ func workTaskPutAnswer(task workTask, aliased bool) map[string]any {
 // legacy alias through — so `status: "blocked"` landed and `status: "review"`
 // did not, which is the reverse of what folding the two statuses was for.
 
-// refuseToOrphanAnOpenReview is the one thing a bare status write is stopped
-// from doing: walking away from a decision this slot has recorded and nobody
-// has settled.
+// refuseToLeaveReviewWithoutTheRequest is the one guard the ordinary task
+// writer passes. It checks two things and writes nothing.
 //
-// It is **not** the transition fence this file used to have, and the difference
-// is the whole point. That one asked "which status is this moving between" and
-// was wrong for it — the agreed contract has no transition constraint, and the
-// `completed` correction depends on there being none. This asks "is there an
-// open record that this write would leave behind", which is a question about
-// consistency rather than about permission:
+// **① A task shown as `review` is not left by this writer at all.** `review` is
+// where the work stopped because somebody has to settle something, and the one
+// thing that settles it is that person acting: a sentence they picked from the
+// ones offered, or their own words, submitted and stored — which receives the
+// task as `planned` in the transaction that stores it
+// (session_work_views.go). That path does not come through here. So every other
+// status this writer could put over a shown `review` is refused, **`planned`
+// included**: an empty queue slot is not an answer, and a task moved there with
+// no request stored says somebody replied when nobody did. `unknown` is refused
+// for the same reason — "this slot cannot say" is not their answer either.
 //
-//   - A task with no recorded review moves anywhere, as before. planned →
-//     running, running → completed, a `completed` put back to review, an older
-//     writer's alias — every one of those is untouched, because none of them
-//     orphans anything.
-//   - A task that **carries an open review** may not be written to running or
-//     completed by a bare put. Those two are the statuses that say the work
-//     moved on, and a task that reads as moved-on while holding an unsettled
-//     question hides that question from every reader: the status filter puts it
-//     with the work in flight, and the only record that somebody is waiting
-//     sits in bookkeeping nothing on the read path shows.
+// It asks the **shown** status, computed from the persisted row by the same read
+// path the receipt and the read views ask (`workStatusAsShown`), and compares it
+// against the **resolved** target, after the legacy alias has been read. Two
+// consequences, both deliberate: a row an older image wrote as the old word is
+// covered because it is *shown* as review, and writing that same old word over
+// such a task is **not** an exit — it resolves to `review`, so it is the
+// meta-update case below. A guard that compared the raw input string would
+// refuse exactly the old clients this branch exists to keep working.
 //
-// Why those two and not every status: `planned` is where a stored request
-// legitimately puts such a task — received, nobody has picked it up, decision
-// still open (session_work_views.go) — and `review` is where it already is.
-// `unknown` is "this slot cannot say", and refusing a writer who is admitting
-// that would be insisting on a certainty nobody has.
+// What is **not** refused by ①, on purpose: a write that keeps the shown status
+// at `review` (correcting the title, the description, the completion criteria,
+// the session, or writing the alias) — that is bookkeeping about the question
+// rather than an answer to it; a task shown as anything else, including a legacy
+// row whose technical wait reads as `running`; and creating a task, which the
+// caller above returns before reaching here because a task that does not exist
+// has no question open on it.
 //
-// It is also not a dead end, which is what keeps it from being a gate. There
-// are two ways past it and both are honest: settle the review with the call
-// that carries the evidence (task_review_resume / task_review_complete), or —
-// if there is genuinely nothing to settle — replace the bookkeeping with
-// task_book_put, which is the parent's own lane and has always been how
-// `details` is written. What is refused is only doing neither.
-// workStatusKeepsAQuestionOpen reports whether a task written at this status
-// can still be waiting on somebody — the three that do not claim the work moved
-// on. It is phrased as the allow-list rather than as the list of statuses to
-// refuse so that a status added beside the terminal ones is covered the day it
-// lands rather than the day somebody remembers this function: a second name for
-// "finished" would otherwise be a hole here, and the one in flight
-// (dlddu/session-platform#274, `cancelled`) is exactly that shape.
+// An earlier revision of this function only did ② and let `planned` and
+// `unknown` through — measured on this branch's own binary: with zero
+// submissions and zero request turns, `task_put(planned)` took a task from
+// review v2 to planned v3 with the turn count unchanged. The comparison
+// contract (dlddu/session-platform#289) fences the same writer from its own
+// side, but a fence that only exists once the two are combined does not close
+// the hole in this binary, which is what this one is for.
 //
-//   - `planned` is where the person's own stored request legitimately receives
-//     such a task (session_work_views.go).
-//   - `review` is where it already is.
-//   - `unknown` is "this slot cannot say", and insisting on a certainty from a
-//     writer that is admitting it has none would strand the task.
-func workStatusKeepsAQuestionOpen(status string) bool {
-	switch status {
-	case workStatusPlanned, workStatusReview, "unknown":
-		return true
+// **② A task already out of review does not have its open record orphaned.**
+// This is the receipt state: the person's request moved the task to `planned`
+// and the recorded decision is still open, so the monitor has something to
+// settle. A bare write to a status that claims the work moved on would leave
+// that record behind — the status filter would file the task with the work in
+// flight while the only note that somebody is waiting sits in bookkeeping
+// nothing on the read path shows. Settling it with the call that carries the
+// evidence, or replacing the bookkeeping with task_book_put when there is
+// genuinely nothing to settle, are both still open: what is refused is doing
+// neither.
+//
+// Neither clause is a transition table and neither branches per status pair.
+// ① is one comparison against the shown status; ② is one question about the
+// record. Combining this with #289 double-checks but never double-writes, and
+// the message a caller gets is whichever fence it meets first.
+func refuseToLeaveReviewWithoutTheRequest(
+	ctx context.Context, tx *sql.Tx, current workTask, status string,
+) error {
+	shown, err := workStatusAsShown(ctx, tx, current)
+	if err != nil {
+		return err
 	}
-	return false
-}
-
-func refuseToOrphanAnOpenReview(ctx context.Context, tx *sql.Tx, taskID, status string) error {
+	if shown == workStatusReview {
+		if status == workStatusReview {
+			return nil
+		}
+		return workFail("conflict", "this task is at "+workStatusReview+
+			", and the only thing that leaves it is the person it is waiting on submitting a request — "+
+			"their pick or their own words, stored on the task, which receives it as "+
+			workStatusPlanned+" in the same transaction. Writing "+status+
+			" here would answer their question for them, and "+workStatusPlanned+
+			" without a stored request is an empty queue slot rather than an answer. "+
+			"An earlier application, a choice they drafted but did not send, an approval granted elsewhere, "+
+			"a result somebody accepted and a version read before any of it are none of them that request. "+
+			"Correcting this task while the question stays open is allowed: write it with "+
+			workStatusReview+" and change what else needs changing")
+	}
 	if workStatusKeepsAQuestionOpen(status) {
 		return nil
 	}
-	details, err := readReviewDetails(ctx, tx, taskID)
+	details, err := readReviewDetails(ctx, tx, current.ID)
 	if errors.Is(err, errUnparseableBook) {
 		// Bookkeeping this image cannot read says nothing either way, and it is
 		// left exactly as it is elsewhere for the same reason. Refusing an
@@ -428,6 +448,24 @@ func refuseToOrphanAnOpenReview(ctx context.Context, tx *sql.Tx, taskID, status 
 		"somebody is still waiting hides the question from every reader. Settle it with "+
 		taskReviewResumeTool+" (naming what confirmed the decision) or "+taskReviewCompleteTool+
 		", or — if there is nothing to settle — replace the bookkeeping with "+taskBookPutTool)
+}
+
+// workStatusKeepsAQuestionOpen reports whether a task written at this status can
+// still be waiting on somebody — the ones that do not claim the work moved on.
+// It is phrased as the allow-list rather than as the list of statuses to refuse
+// so that a status added beside the terminal ones is covered the day it lands
+// rather than the day somebody remembers this function: a second name for
+// "finished" would otherwise be a hole here, and the one in flight
+// (dlddu/session-platform#274, `cancelled`) is exactly that shape.
+//
+// This is clause ②'s question only. Leaving a shown `review` is clause ①'s, and
+// that one allows nothing but `review` itself.
+func workStatusKeepsAQuestionOpen(status string) bool {
+	switch status {
+	case workStatusPlanned, workStatusReview, "unknown":
+		return true
+	}
+	return false
 }
 
 // deleteWorkTask removes a task with its turns and retires the id. What a

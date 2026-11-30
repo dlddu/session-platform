@@ -379,7 +379,10 @@ task_review_complete({task_id, request_id, expected_version, expected_book_versi
   은 거절되고 작업은 그대로 있다. 플랫폼은 바깥의 적용 여부를 볼 수 없으므로
   **확인을 이름으로 요구**하고 그것을 작업 옆에 남긴다 — 추측으로 옮기지 않는다.
 - **`review` 를 떠나는 길은 사람의 제출 하나다.** 표시상 `review` 인 작업에서는
-  `task_review_resume`·`task_review_complete` 가 **거절된다**. 보류·다른 곳의 승인·
+  **일반 `task_put` 도** 거절된다 — `planned`·`unknown` 을 포함해 `review` 를 벗어나는
+  어떤 상태도 쓸 수 없고, 열린 정식 리뷰 기록이 있든 없든 같다. 같은 `review` 로 쓰는
+  메타 갱신(제목·「무엇을·왜」·완료 기준·세션, 그리고 옛 낱말 별칭)은 그대로 허용된다.
+  `task_review_resume`·`task_review_complete` 도 거절된다. 보류·다른 곳의 승인·
   누군가의 수락은 그 요청이 아니므로 질문 옆에 **근거로** 적고(`task_book_put`·
   `turn_patch`) 기다린다. 사람이 선택지를 고르거나 자기 말로 **제출**하면 그 트랜잭션
   에서 작업이 `planned` 로 접수되고, **그때부터** 기존 권한과 실제 잔여 업무로 판단해

@@ -425,9 +425,12 @@ selects exactly what `review` does.
 where the work stopped because somebody has to settle something, and the one
 thing that settles it is that person acting: a sentence they picked from the
 ones offered, or their own words, stored through the request route, which
-receives the task as `planned` in the transaction that stores it. **The two
-closing calls are not that exit either** — a task shown as `review` refuses both
-of them, and a deferral, an approval granted somewhere else and a result
+receives the task as `planned` in the transaction that stores it. **The ordinary
+writer and the two closing calls are none of them that exit** — a task
+shown as `review` refuses `task_put` at every status that leaves review,
+`planned` and `unknown` included and whether or not a formal review record or
+question is open (a task moved to `planned` with no request stored says somebody
+replied when nobody did), and it refuses both closing calls, and a deferral, an approval granted somewhere else and a result
 somebody accepted are things to record beside the question rather than answers
 to it. After the receipt the monitor judges on the permission actually in force
 and the work actually left, which is where `task_review_resume` and
