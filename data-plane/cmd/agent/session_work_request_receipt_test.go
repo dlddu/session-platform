@@ -209,6 +209,16 @@ func TestWorkRequestLeavesEveryOtherStatusAlone(t *testing.T) {
 // one, and then the row under test is not the row a slot actually holds.
 func seedOldImageRow(t *testing.T, s *sessionDB, id, status string) {
 	t.Helper()
+	// Planted on a database still at the pre-fence version, which the next call
+	// migrates: that is the only way such a row can exist now, and it is how it
+	// actually came to exist — an older image wrote it before the fence, and
+	// this image met it on the 3 -> 4 step (session_work_transitions.go,
+	// beforeTheFence).
+	beforeTheFence(t, s, func() { seedOldImageRowRaw(t, s, id, status) })
+}
+
+func seedOldImageRowRaw(t *testing.T, s *sessionDB, id, status string) {
+	t.Helper()
 	workExec(t, s,
 		`INSERT INTO sp_work_tasks
 		 (id,session_id,title,description,completion_criteria,status,version,created_at,updated_at)
