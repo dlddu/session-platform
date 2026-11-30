@@ -94,7 +94,7 @@ func TestNoWriterLeavesShownReviewWithoutASubmission(t *testing.T) {
 			// that records nothing. The guard must not depend on the record.
 			id: "task-no-record", shown: workStatusReview,
 			build: func(t *testing.T, s *sessionDB, _ http.Handler, id string) {
-				newWorkTask(t, s, id, "c-"+id, map[string]any{"status": workStatusBlockedLegacy})
+				seedStoredStatus(t, s, id, workStatusReview)
 			},
 		},
 		{
@@ -105,8 +105,8 @@ func TestNoWriterLeavesShownReviewWithoutASubmission(t *testing.T) {
 				// A live task first: the work tables are created on the first
 				// work call, and raw SQL is how a row an older image left is
 				// built — there is no tool in this image that writes that word.
-				newWorkTask(t, s, "task-live", "c-live", nil)
 				seedStoredStatus(t, s, id, workStatusBlockedLegacy)
+				newWorkTask(t, s, "task-live", "c-live", nil)
 			},
 		},
 	} {
@@ -124,6 +124,7 @@ func TestNoWriterLeavesShownReviewWithoutASubmission(t *testing.T) {
 			// ① the ordinary writer, every status in the domain
 			everyExitFromShownReviewIsRefused(t, s, fixture.id)
 
+			other := otherResultReceipt(t, s, "fence")
 			// ② and ③ the two review calls
 			version := taskVersionOf(t, s, fixture.id)
 			_, bookVersion := taskGuardsOf(t, s, fixture.id)
@@ -139,7 +140,7 @@ func TestNoWriterLeavesShownReviewWithoutASubmission(t *testing.T) {
 				"expected_version": version, "expected_book_version": bookVersion,
 				"outcome": map[string]any{
 					"accepted": true, "completion_criteria": "PR 이 머지되면 끝",
-					"evidence": "누군가 결과를 수락했다",
+					"evidence": "누군가 결과를 수락했다", "accepted_turn_id": other.ID, "accepted_request": *other.Request,
 				},
 			}, "conflict")
 
@@ -202,8 +203,8 @@ func TestShownReviewMetaUpdatesAreNotRefused(t *testing.T) {
 // ordinary moves still work on it.
 func TestLegacyTechnicalWaitIsNotFencedAsReview(t *testing.T) {
 	s, _ := newTestSessionDB(t)
-	newWorkTask(t, s, "task-live", "c0", nil)
 	seedStoredStatus(t, s, "task-wait", workStatusBlockedLegacy)
+	newWorkTask(t, s, "task-live", "c0", nil)
 	seedTaskBook(t, s, "task-wait", map[string]any{
 		workTechnicalWaitKey: map[string]any{
 			"owner": "ci", "due": "2026-11-30T14:00:00Z", "retry": true,
@@ -212,6 +213,7 @@ func TestLegacyTechnicalWaitIsNotFencedAsReview(t *testing.T) {
 	if got := taskStatusOf(t, s, "task-wait"); got != workStatusRunning {
 		t.Fatalf("a stated technical wait is shown as %q, want running", got)
 	}
+	mustWork(t, s, "turn_append", map[string]any{"task_id": "task-wait", "request_id": "direct-result", "turn": map[string]any{"explanation": "모니터가 CI 결과와 완료 조건을 대조했다", "ended_at": "2026-11-30T14:05:00Z"}})
 	moved, code := workCall(t, s, "task_put", map[string]any{
 		"id": "task-wait", "request_id": "wait-done", "expected_version": taskVersionOf(t, s, "task-wait"),
 		"task": map[string]any{
@@ -277,8 +279,8 @@ func TestASubmittedRequestIsTheOneExitFromReview(t *testing.T) {
 			}
 			// What was asked survives: the question, its choices, and the turn
 			// it was asked on are untouched.
-			stillAsked := mustWork(t, s, "turn_list", map[string]any{"task_id": "task-a"})["turns"].([]any)[0].(map[string]any)
-			if stillAsked["question"] == nil || len(stillAsked["choices"].([]any)) == 0 || stillAsked["ended_at"] != nil {
+			stillAsked := mustWork(t, s, "turn_list", map[string]any{"task_id": "task-a"})["turns"].([]any)[len(asked)-1].(map[string]any)
+			if stillAsked["id"] != last["id"] || stillAsked["question"] != last["question"] || stillAsked["question"] == nil || len(stillAsked["choices"].([]any)) == 0 || stillAsked["ended_at"] != nil {
 				t.Fatalf("the submission rewrote what was asked: %v", stillAsked)
 			}
 
@@ -300,7 +302,7 @@ func TestASubmittedRequestIsTheOneExitFromReview(t *testing.T) {
 
 			// And now the monitor's own exits are open, on the evidence and the
 			// work actually left.
-			resumed := resumeOneReview(t, s, "task-a", "a", "ls-remote 가 200 으로 답한다", "대조를 끝낸다")
+			resumed, _ := resumeOneReview(t, s, "task-a", "a", "ls-remote 가 200 으로 답한다", "대조를 끝낸다")
 			if resumed["task"].(map[string]any)["status"] != workStatusRunning {
 				t.Fatalf("resume after the submission = %v", resumed["task"])
 			}
