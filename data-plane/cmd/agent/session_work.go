@@ -8,7 +8,8 @@
 // token and the outside action it recorded — sits in records of its own beside
 // them, each named for what it is: sp_work_task_book
 // (session_work_parent.go), sp_work_monitor (session_work_monitor.go),
-// sp_work_turn_claim and sp_work_turn_admin.
+// sp_work_request_wake (session_work_relay_wake.go), sp_work_turn_claim and
+// sp_work_turn_admin.
 //
 // The ledger these records came from is gone, and so is everything that moved
 // it: the migration, the rollback export, the retirement, the snapshot tools
@@ -111,6 +112,16 @@ CREATE TABLE IF NOT EXISTS sp_work_monitor (
 	note TEXT NOT NULL,
 	version INTEGER NOT NULL,
 	updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sp_work_request_wake (
+	turn_id INTEGER PRIMARY KEY,
+	task_id TEXT NOT NULL,
+	source_id TEXT NOT NULL,
+	state TEXT NOT NULL,
+	attempts INTEGER NOT NULL,
+	ticket TEXT NOT NULL,
+	recorded_at TEXT NOT NULL,
+	claimed_at TEXT NOT NULL
 );
 `
 
@@ -319,13 +330,19 @@ type workArgs struct {
 	Status              string         `json:"status,omitempty"`
 	AfterID             string         `json:"after_id,omitempty"`
 	AfterTurnID         *int64         `json:"after_turn_id,omitempty"`
-	Open                *bool          `json:"open,omitempty"`
-	Limit               int            `json:"limit,omitempty"`
-	OperationKey        string         `json:"operation_key,omitempty"`
-	OperationTarget     string         `json:"operation_target,omitempty"`
-	DispatchState       string         `json:"dispatch_state,omitempty"`
-	Observed            string         `json:"observed,omitempty"`
-	DryRun              *bool          `json:"dry_run,omitempty"`
+	// BeforeTurnID set — even to zero — asks for the page from the other end:
+	// the turns before it, newest first. Zero is "from the newest turn", so a
+	// reader that wants the latest exchanges does not have to walk the record
+	// to find where its last page starts. It is a pointer because its presence
+	// is what picks the direction, and nil is the original oldest-first page.
+	BeforeTurnID    *int64 `json:"before_turn_id,omitempty"`
+	Open            *bool  `json:"open,omitempty"`
+	Limit           int    `json:"limit,omitempty"`
+	OperationKey    string `json:"operation_key,omitempty"`
+	OperationTarget string `json:"operation_target,omitempty"`
+	DispatchState   string `json:"dispatch_state,omitempty"`
+	Observed        string `json:"observed,omitempty"`
+	DryRun          *bool  `json:"dry_run,omitempty"`
 	// Paths are the snapshot files a prune call names. They are the one
 	// argument in this area that is not a record id: deleting a backup is a
 	// file operation, and naming it exactly is what keeps it deliberate

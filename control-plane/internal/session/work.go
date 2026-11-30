@@ -114,18 +114,44 @@ type WorkTaskPage struct {
 	NextCursor string           `json:"next_cursor"`
 }
 
-// WorkTurnPage is one keyset page of one task's turns, oldest id first.
-// TaskVersion is the version those turns were read against, so a caller that
-// then writes holds the value the slot will check.
+// WorkTurnCursor says which page of a task's turns to read, and from which end.
+//
+// Turn ids rise across the whole database, so ordering by id is ordering by
+// when the turns happened and there is no second key to tie on — which is what
+// lets the same record be paged from either end without a page boundary
+// landing differently than the order on screen.
+type WorkTurnCursor struct {
+	// After is an exclusive lower bound for the oldest-first page: zero starts
+	// at the task's oldest turn. It is what a parent folding a record walks.
+	After int64
+	// Newest asks for the newest-first page instead, which is what a screen
+	// that puts the latest exchange on top reads. Before is then an exclusive
+	// *upper* bound, and zero means "from the task's newest turn" — so the
+	// latest page is one call, not a walk to find where it begins.
+	Newest bool
+	Before int64
+}
+
+// WorkTurnPage is one keyset page of one task's turns. TaskVersion is the
+// version those turns were read against, so a caller that then writes holds the
+// value the slot will check.
 type WorkTurnPage struct {
 	TaskID      string `json:"task_id"`
 	TaskVersion int64  `json:"task_version"`
 	// Task travels with its turns, so a reader showing one task has its
 	// description and completion criteria beside the exchanges rather than
 	// needing a second call that could land on a different version.
-	Task       WorkTask   `json:"task"`
-	Turns      []WorkTurn `json:"turns"`
-	NextCursor int64      `json:"next_cursor,omitempty"`
+	Task  WorkTask   `json:"task"`
+	Turns []WorkTurn `json:"turns"`
+	// NextCursor continues the page in the direction it was read: the newest
+	// id on an oldest-first page, the oldest id on a newest-first one. It is
+	// empty on the last page.
+	NextCursor int64 `json:"next_cursor,omitempty"`
+	// Order is "desc" on a newest-first page and empty on the original
+	// oldest-first one. A reader that asked for newest-first and got a page
+	// without it is talking to a slot that does not have the parameter, and
+	// must not read that page as if it were reversed.
+	Order string `json:"order,omitempty"`
 }
 
 // WorkPageLimit bounds one page of either kind, matching the work records' own
@@ -173,7 +199,42 @@ type WorkRequestInput struct {
 type WorkRequestStored struct {
 	Turn     WorkTurn `json:"turn"`
 	Replayed bool     `json:"replayed"`
+	// Relay is the handover to the manager's monitor lane, present only when
+	// there was one to make: a request on a task that was waiting for a
+	// person's judgement is handed to that lane at once, because it is the lane
+	// that stopped looking at the task for exactly that reason. Absent is "no
+	// handover was due" — an ordinary request, or a session running a single
+	// lane — and a reader must not show it as a failed one.
+	Relay *WorkRequestRelay `json:"relay,omitempty"`
 }
+
+// WorkRequestRelay is what became of that handover. It carries no receipt: a
+// receipt names a run of a lane inside the session's pod, and the reader of this
+// answer is outside the session.
+//
+// The three facts a caller can tell apart are deliberately separate: the
+// request is stored (this answer exists at all), the monitor has been given it
+// (Accepted), and the work is done (which only the turn ending says). A caller
+// that collapses them tells a person their request has been dealt with when it
+// has only been filed.
+type WorkRequestRelay struct {
+	// State is "accepted" when the lane took it — immediately if that lane was
+	// idle, queued behind its current turn if it was busy — or "pending" when
+	// the intent is recorded and the lane could not be reached. Pending is not
+	// lost: the record is durable and the monitor's own standing round reads
+	// the same turn.
+	State string `json:"state"`
+	// Attempts is how many hops this handover has taken, so a caller can tell a
+	// first delivery from a re-delivery after a lost acknowledgement.
+	Attempts int64 `json:"attempts"`
+}
+
+// The two states a handover is reported in. Keep in sync with
+// data-plane/cmd/agent (workRelayAccepted, workRelayPending).
+const (
+	WorkRelayAccepted = "accepted"
+	WorkRelayPending  = "pending"
+)
 
 // WorkStatuses is the task status domain: the ledger's own with the two
 // statuses that meant one thing folded into one. `review` is where a task sits
