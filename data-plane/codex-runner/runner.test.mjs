@@ -65,6 +65,13 @@ test("minimalEnv passes only what codex needs", () => {
   );
   assert.deepEqual(env, { HOME: "/h", PATH: "/bin", LANG: "C.UTF-8", TZ: "UTC", CODEX_HOME: "/h/.codex" });
   assert.equal(minimalEnv({ HOME: "/h", SSL_CERT_FILE: "/ca.pem" }, "/c").SSL_CERT_FILE, "/ca.pem");
+  const otel = minimalEnv(
+    { HOME: "/h", OTEL_RESOURCE_ATTRIBUTES: "session.id=s", OTEL_EXPORTER_OTLP_HEADERS: "Authorization=Basic%20x", CODEX_OTEL_TOKEN: "t" },
+    "/c",
+  );
+  assert.equal(otel.OTEL_RESOURCE_ATTRIBUTES, "session.id=s");
+  assert.equal(otel.OTEL_EXPORTER_OTLP_HEADERS, "Authorization=Basic%20x");
+  assert.equal(otel.CODEX_OTEL_TOKEN, undefined);
 });
 
 test("threadParams pins the read-only, never-ask surface", () => {
