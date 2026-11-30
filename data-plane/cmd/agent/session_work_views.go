@@ -12,6 +12,7 @@
 package main
 
 import (
+	"fmt"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -105,10 +106,14 @@ func storeRequestAsTurn(
 		}
 		return workTurnView{}, false, err
 	}
+	var picked *workChoice
+	var pickedIndex int
 	if choiceTurn != nil {
-		if err = checkRequestChoiceTurn(ctx, tx, task, *choiceTurn); err != nil {
-			return workTurnView{}, false, err
+		index, offered, pickErr := checkRequestChoiceTurn(ctx, tx, task, *choiceTurn, text)
+		if pickErr != nil {
+			return workTurnView{}, false, pickErr
 		}
+		pickedIndex, picked = index, &offered
 	}
 	// Judged here, before a turn of this store's own exists. Whether this
 	// request is the receipt of an answer somebody was asked for is a fact about
@@ -132,6 +137,21 @@ func storeRequestAsTurn(
 	// still current.
 	if err = recordTurnOrigin(ctx, tx, turn.ID, workTurnOriginAppRequest, id, author); err != nil {
 		return workTurnView{}, false, err
+	}
+	// The decision, recorded in the transaction that stores the request. It is
+	// written only for a pick with a declared action: free text is the person's
+	// own words and decides nothing on its own, and a choice offered without an
+	// action is a sentence to send rather than a decision. Both of those leave
+	// no row here, which is what makes a terminal call refuse them.
+	if picked != nil && picked.Action != "" {
+		if _, err = tx.ExecContext(ctx,
+			`INSERT INTO sp_work_request_decision
+			 (turn_id,choice_turn_id,choice_index,action,target,recorded_at)
+			 VALUES (?,?,?,?,?,?)`,
+			turn.ID, *choiceTurn, pickedIndex, picked.Action,
+			openReviewTarget(ctx, tx, taskID), workNow(now)); err != nil {
+			return workTurnView{}, false, err
+		}
 	}
 	if err = touchWorkTask(ctx, tx, taskID, now); err != nil {
 		return workTurnView{}, false, err
@@ -273,15 +293,30 @@ func workStatusAsShown(ctx context.Context, tx *sql.Tx, task workTask) (string, 
 }
 
 // checkRequestChoiceTurn refuses a pick from a screen the task has moved past.
-func checkRequestChoiceTurn(ctx context.Context, tx *sql.Tx, task workTask, choiceTurn int64) error {
+func checkRequestChoiceTurn(
+	ctx context.Context, tx *sql.Tx, task workTask, choiceTurn int64, text string,
+) (int, workChoice, error) {
 	if err := checkWorkAnsweredTurn(ctx, tx, task.ID, choiceTurn); err != nil {
-		return err
+		return 0, workChoice{}, err
 	}
 	turn, err := loadWorkTurn(ctx, tx, task.ID, choiceTurn)
 	if err != nil || len(turn.Choices) == 0 {
-		return workFail("stale_choice", staleChoiceMessage)
+		return 0, workChoice{}, workFail("stale_choice", staleChoiceMessage)
 	}
-	return nil
+	// Which of the offered sentences this is. A pick says "I took one of the
+	// things you put in front of me", so it has to *be* one of them — and the
+	// index is what the decision is recorded against, rather than the text,
+	// because two choices may legitimately read the same while meaning
+	// different things.
+	for index, offered := range turn.Choices {
+		if offered.RequestText == text {
+			return index, offered, nil
+		}
+	}
+	return 0, workChoice{}, workFail("stale_choice",
+		"this does not match any sentence turn "+fmt.Sprint(choiceTurn)+" offered, so it is not a "+
+			"pick from it — send it as free text (omit choice_turn_id) and it is stored as the "+
+			"person's own words, or read the turn again for the choices that are current")
 }
 
 // workTaskView is one work task as a reader outside the session gets it: the

@@ -106,6 +106,14 @@ CREATE TABLE IF NOT EXISTS sp_work_task_title_original (
 	title TEXT NOT NULL,
 	recorded_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sp_work_request_decision (
+	turn_id INTEGER PRIMARY KEY,
+	choice_turn_id INTEGER NOT NULL,
+	choice_index INTEGER NOT NULL,
+	action TEXT NOT NULL,
+	target TEXT,
+	recorded_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS sp_work_turn_origin (
 	turn_id INTEGER PRIMARY KEY,
 	origin TEXT NOT NULL,
@@ -311,7 +319,49 @@ type workTask struct {
 type workChoice struct {
 	Label       string `json:"label"`
 	RequestText string `json:"request_text"`
+	// Action is what taking this choice *decides*, declared when it is offered.
+	//
+	// It exists because the words could not carry it. A completion used to be
+	// allowed on the person's latest request if the writer quoted that request
+	// verbatim — which a rejection satisfies as readily as an acceptance, since
+	// the rejection is the latest turn and its text is right there to copy. The
+	// server cannot read "이대로는 안 됩니다" and know it is a refusal without
+	// guessing at natural language, and guessing is what put a terminal status
+	// on a decision nobody made.
+	//
+	// So the monitor says it when it offers the choice, the platform records
+	// which choice the person took, and a terminal call reads the recorded
+	// decision rather than the sentence. Optional: a question that only needs
+	// the person's words back offers choices with no action, and those settle
+	// nothing on their own — which is the safe default for everything written
+	// before this field existed.
+	Action string `json:"action,omitempty"`
 }
+
+// The decisions a choice can stand for. Short, closed, and named for what the
+// person is doing rather than for the status that follows — the same decision
+// reaches different statuses depending on what is left to do.
+const (
+	// workDecisionAccept: this result is what I wanted. The only decision a
+	// completion may stand on.
+	workDecisionAccept = "accept"
+	// workDecisionReject: this result is not what I wanted. Received like any
+	// request, and settles nothing terminal.
+	workDecisionReject = "reject"
+	// workDecisionCancel: stop this work. What a cancellation stands on.
+	workDecisionCancel = "cancel"
+	// workDecisionCorrect: this was recorded wrong. What a correction stands on.
+	workDecisionCorrect = "correct"
+)
+
+var workDecisions = []string{
+	workDecisionAccept, workDecisionReject, workDecisionCancel, workDecisionCorrect,
+}
+
+// workDispatchStateDispatched is the dispatch_state that means the work went
+// out. A row in sp_work_turn_admin on its own only means somebody recorded an
+// intention — the state is what says it happened.
+const workDispatchStateDispatched = "dispatched"
 
 // workTurn is one exchange on a task: the person's own words, the instruction
 // the parent passed to the session that does the work, that session's final

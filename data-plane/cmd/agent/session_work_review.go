@@ -240,6 +240,7 @@ func reviewToolDefinitions() []map[string]any {
 		"type": "object",
 		"properties": map[string]any{
 			"label":        map[string]any{"type": "string", "description": "What the person sees on the choice (at most 80 characters)."},
+			"action":       map[string]any{"type": "string", "enum": workDecisions, "description": "What taking this choice decides: accept (this result is what I wanted — the only decision a completion may stand on), reject, cancel or correct. Optional: leave it out for a question that only wants their words back, and that choice settles nothing terminal. The words cannot carry this — a rejection reads as plainly as an acceptance — so it is declared here and recorded against the turn when they pick."},
 			"request_text": map[string]any{"type": "string", "description": "The sentence pressing it puts in their request box (at most 1000 characters)."},
 		},
 		"required": []string{"label", "request_text"}, "additionalProperties": false,
@@ -428,6 +429,11 @@ func validateReviewInput(review *workReviewInput) error {
 		}
 		if strings.TrimSpace(offered.RequestText) == "" || len(offered.RequestText) > workChoiceTextMax {
 			return bad(fmt.Sprintf("each choice request_text must be 1..%d characters", workChoiceTextMax))
+		}
+		if offered.Action != "" && !containsString(workDecisions, offered.Action) {
+			return bad("each choice action must be one of " + strings.Join(workDecisions, ", ") +
+				" — it is what taking the choice decides, and a word nothing reads is worse than " +
+				"none. Leave it out for a question that only wants their words back")
 		}
 		if !isFreeInputPlaceholder(offered.Label) && !isFreeInputPlaceholder(offered.RequestText) {
 			real++
@@ -828,6 +834,29 @@ func requireCompletableTask(ctx context.Context, tx *sql.Tx, task workTask, outc
 		stored, err := storedRequestOfTurn(ctx, tx, task.ID, latest)
 		if err != nil {
 			return err
+		}
+		// The decision the person took, recorded when they took it. This is the
+		// check the verbatim echo could not be: a rejection is the latest turn
+		// and its text is there to copy, so quoting it proved only that the
+		// writer could read. A choice they were offered, with the action the
+		// monitor declared on it, is a fact about what they decided.
+		decision, decided, err := decisionOfTurn(ctx, tx, latest)
+		if err != nil {
+			return err
+		}
+		if !decided {
+			return workFail("conflict", fmt.Sprintf(
+				"turn %d carries no decision — it is the person's own words (free text), or a "+
+					"sentence that was offered without an action, and neither settles this "+
+					"result. What they asked for is the next thing to do: claim the work, run it "+
+					"and complete it on the outcome, or ask them again with choices that say "+
+					"what taking them decides", latest))
+		}
+		if decision.Action != workDecisionAccept {
+			return workFail("conflict", fmt.Sprintf(
+				"turn %d is a %q decision, not an acceptance — a completion may only stand on %q. "+
+					"Their answer is what to do next, not a result to finish on",
+				latest, decision.Action, workDecisionAccept))
 		}
 		if outcome.AcceptedRequest != stored {
 			return workFail("conflict", fmt.Sprintf(

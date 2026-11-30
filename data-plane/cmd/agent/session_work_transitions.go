@@ -718,10 +718,11 @@ func taskLatestTurnWasActuallyTaken(ctx context.Context, tx *sql.Tx, taskID stri
 	// platform writes when the turn is handed to a target
 	// (sp_work_turn_admin: operation key, target, dispatch state).
 	var dispatched int
-	var state, target sql.NullString
+	var state, key, target sql.NullString
 	if err := tx.QueryRowContext(ctx,
-		`SELECT count(*), max(dispatch_state), max(operation_target)
-		   FROM sp_work_turn_admin WHERE turn_id=?`, id).Scan(&dispatched, &state, &target); err != nil {
+		`SELECT count(*), max(dispatch_state), max(operation_key), max(operation_target)
+		   FROM sp_work_turn_admin WHERE turn_id=?`, id).
+		Scan(&dispatched, &state, &key, &target); err != nil {
 		return false, "", err
 	}
 	if dispatched == 0 {
@@ -729,10 +730,42 @@ func taskLatestTurnWasActuallyTaken(ctx context.Context, tx *sql.Tx, taskID stri
 			"turn %d was taken but never dispatched — nothing says the work was handed to a "+
 				"session (turn_dispatch writes the operation key, its target and the state)", id), nil
 	}
-	if !state.Valid || strings.TrimSpace(state.String) == "" {
-		return false, fmt.Sprintf("turn %d has a dispatch record with no state", id), nil
+	// The state, not the row. A row appears the moment anybody records an
+	// *intention* to dispatch, and an intention is not work going out — which
+	// is what #150 measured: v1 → running v2 on a turn nothing had left.
+	if strings.TrimSpace(state.String) != workDispatchStateDispatched {
+		return false, fmt.Sprintf(
+			"turn %d's dispatch says %q, not %q — an intention to hand the work over is not the "+
+				"work having gone out", id, strings.TrimSpace(state.String),
+			workDispatchStateDispatched), nil
+	}
+	if strings.TrimSpace(key.String) == "" || strings.TrimSpace(target.String) == "" {
+		return false, fmt.Sprintf(
+			"turn %d's dispatch names no operation key or no target, so there is nothing that "+
+				"says *what* went *where*", id), nil
 	}
 	return true, "", nil
+}
+
+// openReviewTarget is what the open review on this task is about, so a decision
+// is recorded against the thing it decided. Best-effort on purpose: a task with
+// no readable review record still gets its decision stored, because *which*
+// choice they took is the fact that matters and the target is context for a
+// reader. Nothing downstream treats an empty target as permission.
+func openReviewTarget(ctx context.Context, tx *sql.Tx, taskID string) any {
+	details, err := readReviewDetails(ctx, tx, taskID)
+	if err != nil {
+		return nil
+	}
+	open, has := openReviewOf(details)
+	if !has {
+		return nil
+	}
+	target, _ := open["target"].(string)
+	if strings.TrimSpace(target) == "" {
+		return nil
+	}
+	return target
 }
 
 // storedRequestOfTurn is one turn's request as it is stored. Read back rather
@@ -772,4 +805,34 @@ func latestRequestTurnOf(ctx context.Context, tx *sql.Tx, taskID string) (int64,
 		return 0, "", false, err
 	}
 	return id, author, true, nil
+}
+
+// workRequestDecision is what the person decided, as it was recorded in the
+// transaction that stored their request.
+type workRequestDecision struct {
+	ChoiceTurnID int64
+	ChoiceIndex  int
+	Action       string
+	Target       string
+}
+
+// decisionOfTurn reads one request turn's decision. Absent is the ordinary
+// case and not an error: free text has no decision, and neither does a choice
+// offered without an action. Both of those are requests to act on rather than
+// results to finish on, which is why the caller refuses instead of guessing.
+func decisionOfTurn(ctx context.Context, tx *sql.Tx, turnID int64) (workRequestDecision, bool, error) {
+	var decision workRequestDecision
+	var target sql.NullString
+	err := tx.QueryRowContext(ctx,
+		`SELECT choice_turn_id,choice_index,action,target
+		   FROM sp_work_request_decision WHERE turn_id=?`, turnID).
+		Scan(&decision.ChoiceTurnID, &decision.ChoiceIndex, &decision.Action, &target)
+	if errors.Is(err, sql.ErrNoRows) {
+		return workRequestDecision{}, false, nil
+	}
+	if err != nil {
+		return workRequestDecision{}, false, err
+	}
+	decision.Target = target.String
+	return decision, true, nil
 }
