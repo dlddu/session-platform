@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -162,104 +164,76 @@ func newWorkTask(t *testing.T, s *sessionDB, id, requestID string, fields map[st
 	return walkWorkTaskTo(t, s, id, requestID, task, want)
 }
 
-// answerTheOpenTurn writes the session's answer onto the task's newest turn and
-// ends it, which is what a completion's outcome evidence is read from.
-func answerTheOpenTurn(t *testing.T, s *sessionDB, id, requestID string) {
+// dispatchFixtureTurn records the assignment on this exact turn. Only the model
+// runner is a stub: /write issues the ticket and the real worker resolves it
+// to the sequence and output of the accepted prompt.
+func dispatchFixtureTurn(t *testing.T, call func(string, map[string]any) map[string]any, id, tag string, turnID int64, instruction string) turnTicketAnswer {
 	t.Helper()
-	latest := mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)
-	turnVersion, _ := taskGuardsOf(t, s, id)
-	mustWork(t, s, "turn_patch", map[string]any{
-		"task_id": id, "turn_id": latest["id"], "request_id": requestID + "-answer",
-		"expected_version": taskVersionOf(t, s, id), "expected_turn_version": turnVersion,
-		"turn": map[string]any{
-			"response": "세션이 돌려준 결과", "ended_at": "2026-11-30T00:00:00Z",
-		},
-	})
-}
-
-// takeWorkTurn is the evidence a claim happened, written the way the monitor
-// writes it and in the order it happens — because every shortcut through this
-// is a `running` status standing on something a writer could have asserted by
-// itself, which is what the audits measured (AC-N15,
-// session_work_transitions.go).
-//
-// The whole cycle, and each step is load-bearing:
-//
-//  1. the instruction that went out, on a turn of this task;
-//  2. taking that turn — `started_at`, whose reply carries the claim token the
-//     platform mints and a writer cannot forge;
-//  3. `intended`: the operation key and its target recorded **before** anything
-//     leaves, so a crash between deciding and sending is recoverable;
-//  4. the external side confirming it took the work — here, the worker session's
-//     own position for this exchange, written as the turn's `session_seq`;
-//  5. `dispatched`: the same operation key, now that the hand-over is a fact.
-//
-// It answers the turn it took and the claim token, so a caller that has to
-// write the result or dispatch again on the same turn has both.
-func takeWorkTurn(t *testing.T, s *sessionDB, id, requestID string) (int64, string) {
-	t.Helper()
-	turnVersion, _ := taskGuardsOf(t, s, id)
-	turn := mustWork(t, s, "turn_append", map[string]any{
-		"task_id": id, "request_id": requestID + "-turn",
-		"expected_version": taskVersionOf(t, s, id), "expected_turn_version": turnVersion,
-		"turn": map[string]any{"instruction": "이 작업을 세션에 맡긴다"},
-	})["turn"].(map[string]any)
-	turnID := int64(turn["id"].(float64))
-
-	turnVersion, _ = taskGuardsOf(t, s, id)
-	taken := mustWork(t, s, "turn_patch", map[string]any{
-		"task_id": id, "turn_id": turnID, "request_id": requestID + "-take",
-		"expected_version": taskVersionOf(t, s, id), "expected_turn_version": turnVersion,
-		"turn": map[string]any{"started_at": "2026-11-30T00:00:00Z"},
-	})
-	token, _ := taken["claim_token"].(string)
-	if token == "" {
-		t.Fatalf("taking turn %d on %s issued no claim token: %v", turnID, id, taken)
-	}
-
-	key := "op-" + id + "-" + requestID
-	dispatch := func(tag, state string, extra map[string]any) {
+	runner := newFakeClaudeRunner()
+	runner.output = func(_ int, opts runnerOptions) { fmt.Fprintln(opts.Stdout, "검증 결과: "+instruction) }
+	worker, server := newClaudeTestServer(t, runner, platformDefaultModel, false, nil)
+	target := server.URL + "/write"
+	write := func(name, step string, fields map[string]any) map[string]any {
 		t.Helper()
-		turnVersion, _ := taskGuardsOf(t, s, id)
-		args := map[string]any{
-			"task_id": id, "turn_id": turnID, "request_id": requestID + "-" + tag,
-			"expected_version": taskVersionOf(t, s, id), "expected_turn_version": turnVersion,
-			"claim_token": token, "operation_key": key,
-			"operation_target": "worker-session-for-" + id, "dispatch_state": state,
-		}
-		for k, v := range extra {
-			args[k] = v
-		}
-		mustWork(t, s, "turn_dispatch", args)
+		state := call("task_get", map[string]any{"id": id})
+		fields["task_id"], fields["turn_id"], fields["request_id"] = id, turnID, tag+"-"+step
+		fields["expected_version"] = state["task"].(map[string]any)["version"]
+		fields["expected_turn_version"] = state["turn_version"]
+		return call(name, fields)
 	}
-	// Decided, not sent.
-	dispatch("intended", dispatchIntended, nil)
-	// The other side took it: the worker session's own position for this
-	// exchange is what says so, and it is read back below rather than assumed.
-	turnVersion, _ = taskGuardsOf(t, s, id)
-	mustWork(t, s, "turn_patch", map[string]any{
-		"task_id": id, "turn_id": turnID, "request_id": requestID + "-seq",
-		"expected_version": taskVersionOf(t, s, id), "expected_turn_version": turnVersion,
-		"turn": map[string]any{"session_seq": 7},
-	})
-	if seq := turnFieldOf(t, s, id, turnID, "session_seq"); seq == nil {
-		t.Fatalf("turn %d on %s carries no session seq after the hand-over", turnID, id)
+	taken := write("turn_patch", "take", map[string]any{"turn": map[string]any{
+		"instruction": instruction, "started_at": "2026-11-30T00:00:00Z",
+	}})
+	token, ok := taken["claim_token"].(string)
+	if !ok || token == "" {
+		t.Fatal("turn claim returned no ownership token")
 	}
-	// Handed over, under the same operation key.
-	dispatch("dispatched", dispatchDispatched, nil)
-	return turnID, token
+	dispatch := func(state string) {
+		t.Helper()
+		write("turn_dispatch", state, map[string]any{"claim_token": token, "operation_key": tag,
+			"operation_target": target, "dispatch_state": state})
+	}
+	dispatch(dispatchIntended)
+	response, err := http.Post(target, "application/octet-stream", strings.NewReader(instruction))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	var receipt struct{ Status, Ticket string }
+	if err = json.NewDecoder(response.Body).Decode(&receipt); err != nil || response.StatusCode != http.StatusOK || receipt.Status != "queued" || receipt.Ticket == "" {
+		t.Fatalf("worker write: http=%d receipt=%+v err=%v", response.StatusCode, receipt, err)
+	}
+	waitForIdleLane(t, worker)
+	answer, err := worker.answerTurnTicket(receipt.Ticket)
+	if err != nil || answer.State != turnTicketDone || answer.Status != "ok" || answer.Seq < 1 || !strings.Contains(answer.Response, "검증 결과: "+instruction) {
+		t.Fatalf("worker ticket %s = %+v, err=%v", receipt.Ticket, answer, err)
+	}
+	write("turn_patch", "seq", map[string]any{"turn": map[string]any{"session_seq": answer.Seq}})
+	dispatch(dispatchDispatched)
+	return answer
 }
 
-// turnFieldOf reads one field off one turn, so a fixture asserts on what the
-// slot holds rather than on what it just sent.
-func turnFieldOf(t *testing.T, s *sessionDB, taskID string, turnID int64, column string) any {
+func takeTaskTurn(t *testing.T, s *sessionDB, id, tag string, turnID int64, instruction string) turnTicketAnswer {
 	t.Helper()
-	row := workRow(t, s,
-		"SELECT "+column+" AS v FROM sp_work_turns WHERE task_id=? AND id=?", taskID, turnID)
-	if row == nil {
-		t.Fatalf("task %s has no turn %d", taskID, turnID)
-	}
-	return row["v"]
+	return dispatchFixtureTurn(t, func(name string, args map[string]any) map[string]any {
+		t.Helper()
+		return mustWork(t, s, name, args)
+	}, id, tag, turnID, instruction)
+}
+
+func takeWorkTurn(t *testing.T, s *sessionDB, id, tag string) (int64, turnTicketAnswer) {
+	t.Helper()
+	const instruction = "이 작업을 세션에 맡긴다"
+	turn := mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": tag + "-turn",
+		"turn": map[string]any{"instruction": instruction}})["turn"].(map[string]any)
+	turnID := int64(turn["id"].(float64))
+	return turnID, takeTaskTurn(t, s, id, tag, turnID, instruction)
+}
+
+func answerWorkTurn(t *testing.T, s *sessionDB, id, tag string, turnID int64, answer turnTicketAnswer) {
+	t.Helper()
+	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turnID, "request_id": tag + "-answer",
+		"turn": map[string]any{"response": answer.Response, "ended_at": answer.EndedAt}})
 }
 
 // putWorkTaskStatus moves one task with the ordinary writer, holding the version
@@ -300,12 +274,12 @@ func walkWorkTaskTo(
 		claim()
 		return put(workStatusRunning, "run")
 	case workStatusCompleted:
-		claim()
+		turnID, answer := takeWorkTurn(t, s, id, requestID)
 		put(workStatusRunning, "run")
 		// A completion needs what the work produced and the turn it ran on
 		// closed, so the fixture writes both the way the monitor would: the
 		// session's own answer, then the turn ended.
-		answerTheOpenTurn(t, s, id, requestID)
+		answerWorkTurn(t, s, id, requestID, turnID, answer)
 		return put(workStatusCompleted, "done")
 	case workStatusReview, workStatusBlockedLegacy:
 		// `review` is reached by asking somebody something, which is
@@ -361,6 +335,7 @@ func TestWorkTaskCRUDVersionAndRetire(t *testing.T) {
 		},
 	}, "conflict")
 	// An unassigned task is null, not an empty string.
+	takeWorkTurn(t, s, "task-a", "assign")
 	unassigned := mustWork(t, s, "task_put", map[string]any{
 		"id": "task-a", "request_id": "u1", "expected_version": 1, "task": map[string]any{
 			"session_id": nil, "title": "작업 '하나'", "description": "", "completion_criteria": "", "status": "running",

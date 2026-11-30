@@ -139,7 +139,7 @@ func wakeTestTask(t *testing.T, db *sessionDB, id, status string) {
 	// anything leaves, the other side's own position for the exchange, and only
 	// then the hand-over as a fact. Each step is something a writer could not
 	// have asserted by itself (AC-N15).
-	claim := func() int64 {
+	claim := func() (int64, turnTicketAnswer) {
 		t.Helper()
 		version, turnVersion, _ := cursors()
 		turn := call("turn", "turn_append", map[string]any{
@@ -149,36 +149,13 @@ func wakeTestTask(t *testing.T, db *sessionDB, id, status string) {
 		})["turn"].(map[string]any)
 		turnID := int64(turn["id"].(float64))
 
-		version, turnVersion, _ = cursors()
-		taken := call("take", "turn_patch", map[string]any{
-			"task_id": id, "turn_id": turnID, "request_id": "take-" + id,
-			"expected_version": version, "expected_turn_version": turnVersion,
-			"turn": map[string]any{"started_at": "2026-11-30T00:00:00Z"},
-		})
-		token, _ := taken["claim_token"].(string)
-		if token == "" {
-			t.Fatalf("taking turn %d on %s issued no claim token: %v", turnID, id, taken)
-		}
-		dispatch := func(tag, state string) {
+		answer := dispatchFixtureTurn(t, func(name string, args map[string]any) map[string]any {
 			t.Helper()
-			version, turnVersion, _ := cursors()
-			call(tag, "turn_dispatch", map[string]any{
-				"task_id": id, "turn_id": turnID, "request_id": tag + "-" + id,
-				"expected_version": version, "expected_turn_version": turnVersion,
-				"claim_token": token, "operation_key": "op-" + id,
-				"operation_target": "worker-session-for-" + id, "dispatch_state": state,
-			})
-		}
-		dispatch("intended", dispatchIntended)
-		version, turnVersion, _ = cursors()
-		call("seq", "turn_patch", map[string]any{
-			"task_id": id, "turn_id": turnID, "request_id": "seq-" + id,
-			"expected_version": version, "expected_turn_version": turnVersion,
-			"turn": map[string]any{"session_seq": 7},
-		})
-		dispatch("dispatched", dispatchDispatched)
+			return call("dispatch", name, args)
+		}, id, "dispatch-"+id, turnID, "이 작업을 세션에 맡긴다")
+
 		put("run", workStatusRunning)
-		return turnID
+		return turnID, answer
 	}
 
 	call("create", "task_put", map[string]any{
@@ -192,7 +169,7 @@ func wakeTestTask(t *testing.T, db *sessionDB, id, status string) {
 		claim()
 		return
 	case workStatusReview:
-		turnID := claim()
+		turnID, _ := claim()
 		version, turnVersion, bookVersion := cursors()
 		call("ask", taskReviewOpenTool, map[string]any{
 			"task_id": id, "request_id": "ask-" + id, "turn_id": turnID,
@@ -213,7 +190,7 @@ func wakeTestTask(t *testing.T, db *sessionDB, id, status string) {
 		})
 		return
 	case workStatusCompleted:
-		turnID := claim()
+		turnID, answer := claim()
 		// A completion stands on what the work produced and on that turn being
 		// closed, so the fixture writes both the way the monitor would.
 		version, turnVersion, _ := cursors()
@@ -221,7 +198,7 @@ func wakeTestTask(t *testing.T, db *sessionDB, id, status string) {
 			"task_id": id, "turn_id": turnID, "request_id": "answer-" + id,
 			"expected_version": version, "expected_turn_version": turnVersion,
 			"turn": map[string]any{
-				"response": "세션이 돌려준 결과", "ended_at": "2026-11-30T00:00:00Z",
+				"response": answer.Response, "ended_at": answer.EndedAt,
 			},
 		})
 		put("done", workStatusCompleted)
@@ -1020,31 +997,6 @@ func TestConcurrentRequestsOnOneTaskAreNeverLostAndNeverHandedOverTwice(t *testi
 // combination lost every request. The real sequencing — the receipt moving the
 // task inside the same transaction, before the handover is noted — belongs to
 // the other change and is verified by integrating the two trees, not here.
-func wakeAfterReceiptTaskRow(t *testing.T, db *sessionDB, taskID, status string) {
-	t.Helper()
-	handle, err := db.handle(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.workTx(context.Background(), handle, func(tx *sql.Tx) error {
-		result, execErr := tx.ExecContext(context.Background(),
-			"UPDATE sp_work_tasks SET status=? WHERE id=?", status, taskID)
-		if execErr != nil {
-			return execErr
-		}
-		moved, rowsErr := result.RowsAffected()
-		if rowsErr != nil {
-			return rowsErr
-		}
-		if moved != 1 {
-			t.Fatalf("moving %s to %q touched %d rows, want 1", taskID, status, moved)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // TestTheHandoverIsDecidedOnTheStatusTheRequestWasSentFrom pins the one thing
 // that made the real combination lose every request: the decision is an
 // argument, settled before the store, and noteRequestWake must not re-derive it
@@ -1070,7 +1022,9 @@ func TestTheHandoverIsDecidedOnTheStatusTheRequestWasSentFrom(t *testing.T) {
 
 	// The row now looks as a receipt leaves it. A second request on the same
 	// task is still owed its own handover, decided from what the person saw.
-	wakeAfterReceiptTaskRow(t, db, "permission", workRequestReceiptStatusForTest)
+	if status := taskStatusOf(t, db, "permission"); status != workStatusPlanned {
+		t.Fatalf("receipt status = %s", status)
+	}
 	handle, err := db.handle(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -1157,8 +1111,7 @@ func TestTheAwaitedJudgementIsReadFromTheReadPathNotTheStoredByte(t *testing.T) 
 		t.Fatal(err)
 	}
 	for _, status := range workStatuses {
-		wakeTestTask(t, db, "t-"+status, "review")
-		wakeAfterReceiptTaskRow(t, db, "t-"+status, status)
+		wakeTestTask(t, db, "t-"+status, status)
 		var got bool
 		if err := db.workTx(context.Background(), handle, func(tx *sql.Tx) error {
 			var judgeErr error

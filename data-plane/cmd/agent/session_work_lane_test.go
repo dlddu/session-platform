@@ -319,12 +319,9 @@ func TestTheParentKeepsTalkingWhileTheMonitorAnswers(t *testing.T) {
 				"expected_version": 1, "expected_turn_version": 1,
 				"turn": map[string]any{"instruction": "stage 1"},
 			})["turn"].(map[string]any)
-			read := mcpCall(t, monitorMCP, "task_get", map[string]any{"id": "rollout"})
-			mcpCall(t, monitorMCP, "turn_patch", map[string]any{
-				"task_id": "rollout", "turn_id": turn["id"], "request_id": "monitor-take-1",
-				"expected_turn_version": read["turn_version"],
-				"turn":                  map[string]any{"started_at": "2026-11-30T00:00:00Z"},
-			})
+			dispatchFixtureTurn(t, func(name string, args map[string]any) map[string]any {
+				return mcpCall(t, monitorMCP, name, args)
+			}, "rollout", "monitor-stage-1", int64(turn["id"].(float64)), "stage 1")
 			running := map[string]any{}
 			for k, v := range task {
 				running[k] = v
