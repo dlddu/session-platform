@@ -124,7 +124,7 @@ func main() {
 			logger.Error("unsafe agent credential configuration", "workload", workload, "err", err)
 			os.Exit(1)
 		}
-		runTimeout, err := durationEnv("CLAUDE_CODE_RUN_TIMEOUT", defaultClaudeRunTimeout)
+		runTimeout, err := claudeRunTimeoutFromEnv()
 		if err != nil {
 			logger.Error("invalid claude-code run timeout", "err", err)
 			os.Exit(1)
@@ -331,9 +331,18 @@ func main() {
 			handler = withSessionDBMCP(proxy, db)
 			logger.Info("session db mcp enabled", "path", sessionDBMCPPath, "raw_sql", rawSQL)
 		}
-		// A codex sidecar also keeps the session's schedules (AC-P1~P3).
+		// A codex sidecar also keeps the session's schedules (AC-P1~P4). The
+		// pair's opt-in is read again here rather than carried from above,
+		// because it is read here for a different question — which
+		// conversations this sidecar has to run a round in (AC-P4) — and a
+		// sidecar whose database is not mounted still keeps schedules.
 		if raw := os.Getenv(schedulerAgentURLEnv); raw != "" {
-			agent, err := newHTTPSchedulerAgent(raw)
+			paired, err := managerPairOptIn()
+			if err != nil {
+				logger.Error("invalid manager lane configuration", "err", err)
+				os.Exit(1)
+			}
+			agent, err := newHTTPSchedulerAgent(raw, paired)
 			if err != nil {
 				logger.Error("invalid scheduler agent URL", "err", err)
 				os.Exit(1)
@@ -848,6 +857,15 @@ func durationEnv(k string, def time.Duration) (time.Duration, error) {
 		return 0, fmt.Errorf("%s must be a positive duration, got %q", k, value)
 	}
 	return duration, nil
+}
+
+// claudeRunTimeoutFromEnv reads AC-E2's optional wall-clock cap on one
+// invocation, for every workload that runs turns through the claude worker.
+// Unset or empty means no cap — the turn runs until its own work, the user's
+// interruption or shutdown ends it. A set value must be a positive duration:
+// nonsense fails the boot rather than quietly installing a cap of its own.
+func claudeRunTimeoutFromEnv() (time.Duration, error) {
+	return durationEnv(claudeRunTimeoutEnv, 0)
 }
 
 // claudeAuth is how a Claude Code workload reaches its provider and what it
