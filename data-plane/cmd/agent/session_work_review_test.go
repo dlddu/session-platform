@@ -1518,13 +1518,20 @@ func TestWorkStatusWriteWillNotOrphanAnOpenReview(t *testing.T) {
 	if _, code := put(workStatusPlanned, "again-planned"); code != "" {
 		t.Fatalf("task_put → planned over an open review = %q", code)
 	}
-	if _, code := put(workStatusReview, "back-to-review"); code != "" {
-		t.Fatalf("task_put → review over an open review = %q", code)
-	}
 	// "this slot cannot say" is not refused either — insisting on a certainty
-	// from a writer who is admitting it has none would strand the task.
+	// from a writer that is admitting it has none would strand the task.
+	//
+	// Asserted here, from the receipt status, rather than after putting the task
+	// back to `review` below: from `review` every status but `review` is the
+	// server contract's business (AC-N7 7번 — only the person's submitted
+	// request leaves it), and this allow-list is about not orphaning a record,
+	// not about who may leave review. Ordering them the other way round would
+	// make this line assert the absence of somebody else's fence.
 	if _, code := put("unknown", "to-unknown"); code != "" {
 		t.Fatalf("task_put → unknown over an open review = %q", code)
+	}
+	if _, code := put(workStatusReview, "back-to-review"); code != "" {
+		t.Fatalf("task_put → review over an open review = %q", code)
 	}
 	// Settling it with the call that carries the evidence opens the way.
 	mustWork(t, s, "task_put", map[string]any{
