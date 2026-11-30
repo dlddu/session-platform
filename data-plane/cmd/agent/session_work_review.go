@@ -45,14 +45,28 @@
 // the cancellation backfill follows, for the same reason: this runs over work a
 // person already has.
 //
-// The three moves. They are the **complete** path into and out of `review` —
-// the one that carries the evidence — and not a fence around a bare status
-// write: the agreed contract is that a task record is a full replacement under
-// version CAS with no transition constraint on the status value, because the
-// correction it names (a task written `completed` when nobody had decided
-// anything, put back to `review`) depends on that (session_work_tasks.go). So
-// task_put still writes any status in the domain; what these add is the record
-// that makes the status mean something.
+// The three moves. They carry the evidence a status on its own cannot, and they
+// are not a fence around a bare status write: the agreed contract is that a task
+// record is a full replacement under version CAS with no transition *table* on
+// the status value, because the correction it names (a task written `completed`
+// when nobody had decided anything, put back to `review`) depends on that
+// (session_work_tasks.go). So task_put still writes any status in the domain,
+// with one exception that is not a transition table either: a task **shown** as
+// `review` is not left by task_put at all, because the one thing that leaves
+// review is the person it is waiting on submitting their request.
+//
+// Which is the thing to be clear about, since these three are easy to read as
+// the whole path: **none of them is the exit from `review`.**
+//
+//	the person's own submitted request
+//	                      review -> planned, in the transaction that stores
+//	                      their words (session_work_views.go). A sentence they
+//	                      picked from the ones offered, or their own words.
+//	                      This — and only this — is the exit. Everything a
+//	                      parent might mistake for it (a draft a pick filled,
+//	                      a deferral, an approval granted somewhere else, a
+//	                      result somebody accepted) is recorded *beside* the
+//	                      open question while the task stays in review.
 //
 //	task_review_open      -> review, from whatever the task is at. Records, in
 //	                      one transaction, the exact target, the scope, the
@@ -60,13 +74,20 @@
 //	                      answer and the basis for asking — and asks it on the
 //	                      turn the parent is already in. Asking the same thing
 //	                      twice is not a second review.
-//	task_review_resume    review -> running. Only with the confirmation named,
-//	                      and only when there is work left. An approval that is
-//	                      not applied leaves the task in review.
-//	task_review_complete  review -> completed. Only when the result was
-//	                      accepted, the task's own completion criteria are
-//	                      echoed back verbatim, no request is still open and
-//	                      nothing is left.
+//	task_review_resume    -> running, on a task that **already left** review on
+//	                      their stored request and still carries the open
+//	                      record. Called while the task is still shown at
+//	                      `review` it is a conflict. Only with the confirmation
+//	                      named, and only when there is work left — an approval
+//	                      that is not applied is not a confirmation, so the
+//	                      task stays where the request left it.
+//	task_review_complete  -> completed, on a task in that same state. Also a
+//	                      conflict while the task is shown at `review`. Only
+//	                      when the result was accepted, the task's own
+//	                      completion criteria are echoed back verbatim, no
+//	                      request is still open and nothing is left — so a
+//	                      completion cannot follow a submission directly: the
+//	                      request turn it arrived on has to be closed first.
 //
 // None of the three touches a turn's `request`, `instruction`, `response` or
 // `explanation`, and none closes a turn: the exchanges are what happened, and a
@@ -103,9 +124,11 @@ const (
 	workStatusPlanned       = "planned"
 	workStatusCompleted     = "completed"
 
-	// The three moves into and out of review. They are named for what they do
-	// to the task rather than for the status they write, because the status is
-	// the easy half — the checks are the point.
+	// The three review calls. They are named for what they do to the task
+	// rather than for the status they write, because the status is the easy
+	// half — the checks are the point. Only the first of them moves a task into
+	// review; the other two run after the person has answered, and neither is
+	// the way out of it (that is their submitted request).
 	taskReviewOpenTool     = "task_review_open"
 	taskReviewResumeTool   = "task_review_resume"
 	taskReviewCompleteTool = "task_review_complete"
@@ -240,25 +263,28 @@ func reviewToolDefinitions() []map[string]any {
 		},
 		{
 			"name": taskReviewResumeTool,
-			"description": "Moves a task in review back to running, once you have read what came back and confirmed the decision is actually in force and what else the work needs. " +
-				"outcome.evidence names what confirmed it — the status that appeared, the permission that now answers, the run that went green — and a resume that names nothing is refused: this platform cannot see out there, so the confirmation has to come from whoever did. " +
+			"description": "Moves a task to running once the person you were waiting on has submitted their request and you have read what came back: the decision is actually in force and there is more for the work to do. " +
+				"It does not take a task out of review, and calling it on a task still shown at review is a conflict — the one thing that leaves review is that person's own submitted request, which receives the task as " + workStatusPlanned + " in the transaction that stores their words. This call is what you do next, on a task that already left review that way and still carries the open record. " +
+				"So: pressing a choice fills a draft, submitting it becomes the next turn and moves the task to " + workStatusPlanned + ", and this is the separate third step where you say you have read it. A draft, a deferral, an approval granted somewhere else and a result somebody accepted are none of them that submission — record those beside the open question with " + taskBookPutTool + " or turn_patch and wait for it. " +
+				"outcome.evidence names what confirmed the decision is in force — the status that appeared, the permission that now answers, the run that went green — and a resume that names nothing is refused: this platform cannot see out there, so the confirmation has to come from whoever did. " +
 				"outcome.remaining says what is left; a task with nothing left is finished rather than resumed, so that is " + taskReviewCompleteTool + ". " +
-				"A pick or a submitted request does not resume anything on its own — pressing a choice fills a draft, submitting it becomes the next turn, and this call is the separate step where you say you have read it. " +
 				"The turns are left exactly as they are: the question stays asked and the exchanges stay as they happened. What this review was about goes onto details." + workReviewHistoryKey + " with the confirmation beside it.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 				"task_id": str(), "request_id": str(),
 				"expected_version":      integer(1),
 				"expected_book_version": integer(1),
 				"outcome": outcome(map[string]any{
-					"evidence":  map[string]any{"type": "string", "description": "What confirmed the decision is in force. Required — a resume that names nothing is refused."},
-					"remaining": map[string]any{"type": "string", "description": "What is left to do. Required — a task with nothing left is completed, not resumed."},
+					"evidence":  map[string]any{"type": "string", "description": "What confirmed the decision is in force, read from what came back after they submitted their request. Required — a resume that names nothing is refused, and their submission is a precondition of this call rather than the confirmation itself."},
+					"remaining": map[string]any{"type": "string", "description": "What is left to do. Required — a task with nothing left is completed, not resumed. Empty is not how you say the decision went unapplied: that leaves the task where it is."},
 				}, []string{"evidence", "remaining"}),
 			}, "required": []string{"task_id", "request_id", "expected_version", "expected_book_version", "outcome"},
 				"additionalProperties": false},
 		},
 		{
 			"name": taskReviewCompleteTool,
-			"description": "Completes a task that is in review, which is the only way out of review other than resuming. Every one of these has to hold: outcome.accepted is true (the final result was accepted), outcome.completion_criteria repeats the task's own criteria verbatim (so \"the criteria were met\" is about these criteria and not about what you remember — a mismatch is refused), outcome.remaining is empty, no request is still open on any turn, and no decision is left unapplied. " +
+			"description": "Completes a task once the person you were waiting on has submitted their request and what came back is the accepted final result with nothing left. " +
+				"It is not a way out of review: calling it on a task still shown at review is a conflict, because the one thing that leaves review is that person's own submitted request, which receives the task as " + workStatusPlanned + " in the transaction that stores their words. Like " + taskReviewResumeTool + ", this runs on a task that already left review that way and still carries the open record — and it cannot follow the submission directly, since the request turn their words arrived on has to be closed first (turn_patch). " +
+				"Every one of these has to hold: outcome.accepted is true (the final result was accepted), outcome.completion_criteria repeats the task's own criteria verbatim (so \"the criteria were met\" is about these criteria and not about what you remember — a mismatch is refused), outcome.remaining is empty, no request is still open on any turn, and no decision is left unapplied. " +
 				"It closes the open review rather than requiring one to have been closed already — the person accepting the result is what settles the decision they were asked about, and outcome.evidence has to say how that acceptance was observed. " +
 				"A task that records no completion criteria cannot be completed this way: write them with task_put first, because there is otherwise nothing to have met. " +
 				"The ordinary pre-approved path is untouched — a task that never needed anybody's judgement still goes planned → running → completed with task_put.",
@@ -268,7 +294,7 @@ func reviewToolDefinitions() []map[string]any {
 				"expected_book_version": integer(1),
 				"outcome": outcome(map[string]any{
 					"accepted":            map[string]any{"type": "boolean", "description": "The final result was accepted. Only true completes."},
-					"evidence":            map[string]any{"type": "string", "description": "How that acceptance was observed. Required — a submitted sentence, a deferral or an approval that was never applied is not an acceptance."},
+					"evidence":            map[string]any{"type": "string", "description": "How that acceptance was observed. Required — a submitted sentence, a deferral or an approval that was never applied is not an acceptance. The submission is what makes this call reachable at all; the acceptance is a separate observation on top of it."},
 					"completion_criteria": map[string]any{"type": "string", "description": "The task's own completion_criteria, verbatim."},
 					"remaining":           map[string]any{"type": "string", "description": "What is left. Must be empty or absent."},
 				}, []string{"accepted", "evidence", "completion_criteria"}),
@@ -491,10 +517,12 @@ func openTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 	}, nil
 }
 
-// closeTaskReview is the one way out of review, with the checks of whichever
-// way is being taken. Both ways share everything except what they have to be
-// sure of, so they share the code: a resume and a completion that drifted apart
-// would be two different ideas of what review means.
+// closeTaskReview settles a review that the person has **already answered** —
+// it is not the way out of review, which is their own submitted request. What
+// it does is take the task on from where that request left it, with the checks
+// of whichever way is being taken. Both ways share everything except what they
+// have to be sure of, so they share the code: a resume and a completion that
+// drifted apart would be two different ideas of what review means.
 func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time, to string) (any, error) {
 	task, err := loadWorkTask(ctx, tx, a.TaskID)
 	if err != nil {
@@ -509,8 +537,10 @@ func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time,
 		return nil, err
 	}
 	open, hasOpen := openReviewOf(details)
-	// A task leaves review when it is **at** review or when it still **carries**
-	// an open review — and the second is not the same sentence as the first.
+	// A review is settled here when the task still **carries** an open record —
+	// and not when it is merely **at** review, which is the clause right below
+	// and a refusal. The two are different sentences, and only the second one
+	// opens these calls.
 	//
 	// A stored request moves a task that was waiting on a person out of review
 	// and into `planned` in the transaction that stores it (receipt: the words
@@ -551,12 +581,13 @@ func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time,
 			workStatusPlanned+". "+to+" here would settle their question for them. "+
 			"A draft, a deferral, an approval granted elsewhere and a result somebody accepted are none of them that request: "+
 			"record those beside the question with "+taskBookPutTool+" or turn_patch and wait for it"+
-			legacyBasisSuffix(task, basis))
+			legacyBasisSuffix(task, effective, basis))
 	}
 	if !hasOpen {
 		return nil, workFail("conflict", "this task is at "+effective+
-			" and carries no open review, and only a task in review leaves review"+
-			legacyBasisSuffix(task, basis))
+			" and carries no open review, so there is no question here for this call to settle — "+
+			"only a task whose recorded review is still open is settled this way"+
+			legacyBasisSuffix(task, effective, basis))
 	}
 	// Out of review with the review still open: that is the receipt state, and
 	// the only thing that produces it is the request route. Asked positively
@@ -962,12 +993,16 @@ func resolveWorkStatus(ctx context.Context, tx *sql.Tx, task workTask) (string, 
 
 // legacyBasisSuffix adds what decided to a refusal about a legacy row, so
 // somebody told "this task is at review" can see which field said so.
-func legacyBasisSuffix(task workTask, basis string) string {
+func legacyBasisSuffix(task workTask, resolved, basis string) string {
 	if task.Status != workStatusBlockedLegacy || basis == "" {
 		return ""
 	}
+	// The resolved status is passed in rather than assumed to be `review`. A
+	// technical wait on a legacy row reads as `running`, and a message that
+	// said `review` there told the caller the opposite of what the
+	// classification had just decided.
 	return fmt.Sprintf(" (this slot holds %q on it; %s is what reads it as %s)",
-		workStatusBlockedLegacy, basis, workStatusReview)
+		workStatusBlockedLegacy, basis, resolved)
 }
 
 // technicalWait is what one task's bookkeeping says about being in a

@@ -67,7 +67,7 @@ func workToolDefinitions(lane string) []map[string]any {
 					"title":               str(),
 					"description":         map[string]any{"type": "string", "description": "What the task is for and what it requires."},
 					"completion_criteria": map[string]any{"type": "string", "description": "How this task will be known to be done."},
-					"status":              map[string]any{"type": "string", "description": "planned, running, review, completed or unknown. review is the one status a person's judgement puts a task in, and it is not written here — " + taskReviewOpenTool + " moves a task there with the question, the route and the basis, and " + taskReviewResumeTool + "/" + taskReviewCompleteTool + " are the two ways out. The older word \"blocked\" is still accepted and stored as review, so a writer that predates this keeps working."},
+					"status":              map[string]any{"type": "string", "description": "planned, running, review, completed or unknown. review is the one status a person's judgement puts a task in. Writing it here lands, but it is a task whose decision nobody recorded — " + taskReviewOpenTool + " is what moves a task there with the question, the route and the basis in the same transaction. Taking a task *off* review is what this call will not do: every other status is refused while a task is shown as review, planned and unknown included, because the one thing that leaves review is the person it is waiting on submitting their request, which receives the task as planned in the transaction that stores their words. " + taskReviewResumeTool + "/" + taskReviewCompleteTool + " then run on the task from there; they are not an exit either. A task that is off review but still carries an open review record is also not moved to running or completed here, so the record is not left behind. The older word \"blocked\" is still accepted and stored as review, so a writer that predates this keeps working."},
 				}, "required": []string{"session_id", "title", "description", "completion_criteria", "status"}, "additionalProperties": false},
 			}, "required": []string{"id", "request_id", "expected_version", "task"}, "additionalProperties": false},
 		},
@@ -126,10 +126,12 @@ func workToolDefinitions(lane string) []map[string]any {
 // (session_work.go, workRemovedTools).
 func workSurfaceTail(lane string) []map[string]any {
 	tail := append(taskBookToolDefinitions(), monitorToolDefinitions()...)
-	// The three moves into and out of review sit after the records' own calls
-	// and before the handover: they are about one task's status, so a reader
-	// meets them having already met the task calls they build on
-	// (session_work_review.go).
+	// The three review calls sit after the records' own calls and before the
+	// handover: they are about one task's status, so a reader meets them having
+	// already met the task calls they build on (session_work_review.go). The
+	// surface deliberately offers no call that takes a task out of review —
+	// that is the person's own submitted request, which arrives on the request
+	// route rather than through a tool.
 	tail = append(tail, reviewToolDefinitions()...)
 	return append(tail, laneHandoverToolDefinitions(lane)...)
 }

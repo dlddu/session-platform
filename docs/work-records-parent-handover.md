@@ -359,11 +359,15 @@ task_review_open({task_id, request_id, turn_id: <지금 쓰고 있는 턴>,
       choices:  [{label, request_text}, ...]          # 초안용. 권한이 아니다
     }})
 
-# review -> running : 내용을 확인하고 실제 적용·전제·이어갈 일을 확인한 뒤
+# (review 를 떠나는 것은 아래 두 호출이 아니라 사람의 제출이다. 제출이 작업을
+#  planned 로 받은 **뒤에** 아래를 부른다 — 표시상 review 인 작업에 부르면 conflict.)
+
+# -> running : 제출된 요청을 읽고 실제 적용·전제·이어갈 일을 확인한 뒤
 task_review_resume({task_id, request_id, expected_version, expected_book_version,
     outcome: {evidence: "무엇으로 확인했는지", remaining: "남은 일"}})
 
-# review -> completed : 최종 결과 수락 + 원래 완료 기준 충족 + 남은 것 없음
+# -> completed : 최종 결과 수락 + 원래 완료 기준 충족 + 남은 것 없음
+#   (요청이 도착한 턴을 turn_patch 로 닫은 뒤여야 한다 — 제출 직후에는 거절된다)
 task_review_complete({task_id, request_id, expected_version, expected_book_version,
     outcome: {accepted: true,
               evidence: "그 수락을 무엇으로 관측했는지",      # 제출·보류·설명은 수락이 아니다

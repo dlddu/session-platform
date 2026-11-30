@@ -96,8 +96,10 @@ func openOneReview(t *testing.T, s *sessionDB, id, tag string, review map[string
 	})
 }
 
-// resumeOneReview takes a task in review back to running the way the monitor
-// does once it has read what came back.
+// resumeOneReview takes a task to running the way the monitor does once it has
+// read what came back. The task has to have **left** review already, on the
+// person's own stored request — called while it is still shown at review this
+// is a conflict, so every fixture that uses this helper submits first.
 func resumeOneReview(t *testing.T, s *sessionDB, id, tag, evidence, remaining string) map[string]any {
 	t.Helper()
 	_, bookVersion := taskGuardsOf(t, s, id)
@@ -199,8 +201,10 @@ func TestWorkStatusDomainFoldsBlockedIntoReview(t *testing.T) {
 	if rec := workViewGet(t, h, sessionDBWorkTasksPath, "status=held"); rec.Code != http.StatusBadRequest {
 		t.Fatalf("view status=held = %d", rec.Code)
 	}
-	// task_put has no transition constraint, in either direction, and the new
-	// word is not treated worse than the legacy alias: both land.
+	// task_put has no transition *table*: going into review is not gated on
+	// where the task came from, and the new word is not treated worse than the
+	// legacy alias — both land. (Coming back *out* of review is the one thing
+	// it will not do, which is TestNoWriterLeavesShownReviewWithoutASubmission.)
 	newWorkTask(t, s, "task-running", "c2", map[string]any{"status": workStatusRunning})
 	intoReview := mustWork(t, s, "task_put", map[string]any{
 		"id": "task-running", "request_id": "to-review", "expected_version": 1,

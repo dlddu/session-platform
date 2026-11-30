@@ -443,10 +443,11 @@ real sentence to send; free text is always available beside it.
 moves a task that was waiting on a person out of `review` and into `planned` in
 the transaction that stores it — received, nobody has picked it up yet — and
 somebody sending a sentence settles no decision, so the recorded review stays
-open while the status byte no longer says `review`. A task leaves review when it
-is **at** review *or* when it still **carries** an open review; a task that
-carries none cannot, which is the same sentence as before for every task that
-never had one. The history entry records `from_status`, so a decision closed out
+open while the status byte no longer says `review`. That — carrying an open
+record while *not* being shown at `review` — is the state the two closing calls
+run in. Being **at** review is not: both of them refuse it, because the exit
+belongs to the person. A task that carries no open record cannot be settled
+either, which is the same sentence as before for every task that never had one. The history entry records `from_status`, so a decision closed out
 of the queue is distinguishable from one closed out of review.
 
 **And a bare status write may not walk away from an open review.** `task_put`
@@ -468,8 +469,8 @@ easy half:
 | Call | Moves | Will not do it without |
 | --- | --- | --- |
 | `task_review_open` | → review, from **any** status | the exact target, how far the decision reaches, the official approval route, a question the person can answer and what was observed — recorded on the turn the parent is in, in the same transaction. The question is stored verbatim. |
-| `task_review_resume` | review → running | `outcome.evidence` naming what confirmed the decision is in force, and `outcome.remaining` saying what is left. Either one missing is a refusal, and the task stays in review. |
-| `task_review_complete` | → completed, closing the open review | `outcome.accepted` true, `outcome.evidence` naming how that acceptance was observed, `outcome.completion_criteria` repeating the task's own criteria verbatim, nothing remaining, and no turn with an unanswered request. It **closes** the open review rather than requiring one to have been closed already — the person accepting the result is what settles the decision they were asked about. |
+| `task_review_resume` | → running, on a task that **already left** review on the person's stored request | `outcome.evidence` naming what confirmed the decision is in force, and `outcome.remaining` saying what is left. Either one missing is a refusal, and the task stays where the request left it. Called while the task is still shown as `review` it is a conflict: it is not the exit. |
+| `task_review_complete` | → completed, closing the open review, on a task in that same state — a conflict while the task is still shown as `review`, and not reachable directly after the submission because the request turn has to be closed first | `outcome.accepted` true, `outcome.evidence` naming how that acceptance was observed, `outcome.completion_criteria` repeating the task's own criteria verbatim, nothing remaining, and no turn with an unanswered request. It **closes** the open review rather than requiring one to have been closed already — the person accepting the result is what settles the decision they were asked about. |
 
 Asking the same thing twice is not a second review: a call naming the same
 target, scope and route while that review is open answers `already_open` and
