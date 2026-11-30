@@ -141,6 +141,9 @@ func appendWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 	if err != nil {
 		return nil, err
 	}
+	if err := validateTurnQuestion(nil, a.Turn); err != nil {
+		return nil, err
+	}
 	turn, err := insertWorkTurn(ctx, tx, a.TaskID, a.Turn, now)
 	if err != nil {
 		return nil, err
@@ -191,6 +194,12 @@ func patchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 	}
 	current, err := loadWorkTurn(ctx, tx, a.TaskID, *a.TurnID)
 	if err != nil {
+		return nil, err
+	}
+	if err := validateTurnQuestion(&current, a.Turn); err != nil {
+		return nil, err
+	}
+	if err := validateDispatchedTurnPatch(ctx, tx, current, a.Turn); err != nil {
 		return nil, err
 	}
 	// Taking a turn is writing its started_at, so writing one over a turn that
