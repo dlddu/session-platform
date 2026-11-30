@@ -63,7 +63,8 @@ func TestLaneSurfaceSplitsReadsFromWrites(t *testing.T) {
 	// belong to the lane that owns those rows (session_work_review.go, AC-N13).
 	writes := []string{"task_put", "task_delete", "turn_append", "turn_patch", "turn_dispatch",
 		taskBookPutTool, monitorPutTool, monitorDeleteTool,
-		taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool}
+		taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool,
+		taskCancelBackfillTool}
 	for _, name := range writes {
 		if containsString(parentTools, name) {
 			t.Errorf("the parent lane is offered %s; the monitor lane owns writing the records", name)

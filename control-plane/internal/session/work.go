@@ -236,16 +236,24 @@ const (
 	WorkRelayPending  = "pending"
 )
 
-// WorkStatuses is the task status domain: the ledger's own with the two
-// statuses that meant one thing folded into one. `review` is where a task sits
-// when a person has to settle something, and `blocked` is not here because it
-// never said anything `review` did not (AC-N13).
+// WorkStatuses is the task status domain: the ledger's own, with the two
+// statuses that meant one thing folded into one and one genuinely new status
+// added. The two changes are independent and neither subsumes the other.
 //
-// Folding is not renaming, and no status is added in its place. Keep in step
-// with the slot's own domain (data-plane/cmd/agent/session_work.go,
-// workStatuses) — a status the slot writes and this filter refuses would be
-// work nobody out here can select.
-var WorkStatuses = []string{"planned", "running", "review", "completed", "unknown"}
+// `review` is where a task sits when a person has to settle something, and
+// `blocked` is not in this list because it never said anything `review` did not
+// (AC-N13). Folding is not renaming and nothing is added in its place.
+//
+// `cancelled` is a task that was called off and will not be finished (AC-N12).
+// It is kept apart from completed because the two answer different questions:
+// completed says the completion criteria were met, and a filter that cannot tell
+// them apart counts abandoned work as delivered. Adding it moves no work a
+// person had already seen, which is why it is additive where the fold is not.
+//
+// Keep in step with the slot's own domain (data-plane/cmd/agent/session_work.go,
+// workStatuses) — a status the slot writes and this filter refuses would be work
+// nobody out here can select.
+var WorkStatuses = []string{"planned", "running", "review", "completed", "cancelled", "unknown"}
 
 // WorkStatusBlockedLegacy is the word an older image wrote for what `review`
 // now holds. It is accepted on every filter as an alias and is in no domain

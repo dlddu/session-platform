@@ -67,7 +67,7 @@ func workToolDefinitions(lane string) []map[string]any {
 					"title":               str(),
 					"description":         map[string]any{"type": "string", "description": "What the task is for and what it requires."},
 					"completion_criteria": map[string]any{"type": "string", "description": "How this task will be known to be done."},
-					"status":              map[string]any{"type": "string", "description": "planned, running, review, completed or unknown. review is the one status a person's judgement puts a task in. Writing it here lands, but it is a task whose decision nobody recorded — " + taskReviewOpenTool + " is what moves a task there with the question, the route and the basis in the same transaction. Taking a task *off* review is what this call will not do: every other status is refused while a task is shown as review, planned and unknown included, because the one thing that leaves review is the person it is waiting on submitting their request, which receives the task as planned in the transaction that stores their words. " + taskReviewResumeTool + "/" + taskReviewCompleteTool + " then run on the task from there; they are not an exit either. A task that is off review but still carries an open review record is also not moved to running or completed here, so the record is not left behind. The older word \"blocked\" is still accepted and stored as review, so a writer that predates this keeps working."},
+					"status":              map[string]any{"type": "string", "description": "planned, running, review, completed, cancelled or unknown. completed means the completion criteria were met; cancelled means the task was called off and will not be finished. Both are terminal, and they are not interchangeable — a reader that cannot tell them apart counts abandoned work as delivered. review is the one status a person's judgement puts a task in. Writing it here lands, but it is a task whose decision nobody recorded — " + taskReviewOpenTool + " is what moves a task there with the question, the route and the basis in the same transaction. Taking a task *off* review is what this call will not do: every other status is refused while a task is shown as review, planned and unknown included, because the one thing that leaves review is the person it is waiting on submitting their request, which receives the task as planned in the transaction that stores their words. " + taskReviewResumeTool + "/" + taskReviewCompleteTool + " then run on the task from there; they are not an exit either. A task that is off review but still carries an open review record is also not moved to running or completed here, so the record is not left behind. cancelled is reached the same way as any other status once they have answered, and the backfill never writes it over live work. The older word \"blocked\" is still accepted and stored as review, so a writer that predates this keeps working."},
 				}, "required": []string{"session_id", "title", "description", "completion_criteria", "status"}, "additionalProperties": false},
 			}, "required": []string{"id", "request_id", "expected_version", "task"}, "additionalProperties": false},
 		},
@@ -119,8 +119,12 @@ func workToolDefinitions(lane string) []map[string]any {
 
 // workSurfaceTail is everything after the agreed records, in the order a reader
 // of tools/list should meet it: the parent's own bookkeeping beside a task, its
-// monitoring loops, and — for the parent lane of a manager that runs the pair —
-// the two calls it hands work to the monitor with (session_work_lane.go).
+// monitoring loops, the one-off that writes the cancelled status onto tasks
+// whose cancellation only that bookkeeping recorded, and — for the parent lane
+// of a manager that runs the pair — the two calls it hands work to the monitor
+// with (session_work_lane.go). The one-off sits after the records' own calls
+// because it is the only one of them that is not part of running a task: it is
+// read once, run once and then has nothing to do (session_work_cancel.go).
 // Nothing from the transition is here — not the move, not its snapshots, and
 // not the state report, which is not re-offered under another name either
 // (session_work.go, workRemovedTools).
@@ -133,6 +137,10 @@ func workSurfaceTail(lane string) []map[string]any {
 	// that is the person's own submitted request, which arrives on the request
 	// route rather than through a tool.
 	tail = append(tail, reviewToolDefinitions()...)
+	// The cancellation one-off comes after them: it is a migration over work
+	// that already exists rather than a move anybody makes on a live task
+	// (session_work_cancel.go).
+	tail = append(tail, taskCancelBackfillDefinition())
 	return append(tail, laneHandoverToolDefinitions(lane)...)
 }
 
@@ -186,6 +194,17 @@ func validateWork(name string, a workArgs) error {
 	switch name {
 	case monitorGetTool, monitorListTool, monitorPutTool, monitorDeleteTool:
 		return validateMonitorTool(name, a)
+	case taskCancelBackfillTool:
+		// It names no task, so there is no version for a caller to hold: it finds
+		// its own candidates from what the bookkeeping already says
+		// (session_work_cancel.go).
+		if a.Limit < 0 || a.Limit > workListLimitMax {
+			return bad("invalid pagination")
+		}
+		if a.AfterID != "" && !workID.MatchString(a.AfterID) {
+			return bad("invalid after_id")
+		}
+		return nil
 	}
 	// The reads that take no version: they name no record whose state a caller
 	// could be holding, so there is no counter for them to hold.

@@ -29,6 +29,18 @@ func seedStoredStatus(t *testing.T, s *sessionDB, id, status string) {
 		id, "worker-1", "옛 이미지가 적은 작업 "+id, "목적과 요구", "PR 이 머지되면 끝", status)
 }
 
+// rewriteStoredStatus puts an old word onto a row that already exists, leaving
+// everything else — title, version, timestamps — exactly where it was. It is
+// for fixtures that need a live task built by the ordinary writer and *then*
+// aged back to the byte an older image would have left.
+func rewriteStoredStatus(t *testing.T, s *sessionDB, id, status string) {
+	t.Helper()
+	workExec(t, s, `UPDATE sp_work_tasks SET status=? WHERE id=?`, status, id)
+	if got := storedStatusOf(t, s, id); got != status {
+		t.Fatalf("stored status of %s = %q, want %q seeded", id, got, status)
+	}
+}
+
 // seedTaskBook writes the parent's own bookkeeping beside a task, the way an
 // older image left it.
 func seedTaskBook(t *testing.T, s *sessionDB, id string, details map[string]any) {
