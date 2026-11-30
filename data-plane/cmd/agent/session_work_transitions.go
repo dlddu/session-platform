@@ -118,6 +118,13 @@ const (
 	// (AC-N12). Separate from `cancel` because its entitlement is different: it
 	// runs over records that already exist and may touch nothing live.
 	workEventCancelBackfill workEvent = "cancel_backfill"
+	// workEventAcceptAndComplete is task_review_complete's own event: a task
+	// that was waiting on somebody, whose request they submitted and whose
+	// result they accepted, finished with the acceptance named. Distinct from
+	// workEventComplete because the generic completion may not run from the
+	// receipt state at all — "the person accepted" and "the work is done" are
+	// two claims, and only this event has a field for the first.
+	workEventAcceptAndComplete workEvent = "accept_and_complete"
 )
 
 // workTransition is one row of the table: an event, where it may run from, what
@@ -146,7 +153,19 @@ var workTransitions = []workTransition{
 	{workEventAsk, []string{workStatusPlanned, workStatusRunning}, workStatusReview, "the monitor, putting a decision to a person"},
 	{workEventReceiveRequest, []string{workStatusReview}, workStatusPlanned, "the person the task is waiting on, submitting a request"},
 	{workEventResume, []string{workStatusPlanned}, workStatusRunning, "the monitor, having read what came back"},
-	{workEventComplete, []string{workStatusRunning, workStatusPlanned}, workStatusCompleted, "the monitor, having checked the criteria"},
+	{workEventComplete, []string{workStatusRunning}, workStatusCompleted, "the monitor, having checked the criteria"},
+	// The dedicated completion the review path owns, and the only event that
+	// finishes a task from the receipt state. It is a separate row because its
+	// entitlement is different and strictly larger than the generic one: the
+	// person accepted the result, that acceptance was observed, and the task's
+	// own criteria are echoed back verbatim (task_review_complete).
+	//
+	// Product basis: the state table says 「사용자의 수락이 완료를 보장하지
+	// 않는다」 and routes the ordinary path planned → running → completed. So a
+	// bare `planned` is not completed by anybody — but a task whose open review
+	// the person answered and accepted is settled by the call that carries that
+	// acceptance, which is what #284 established and what this row keeps.
+	{workEventAcceptAndComplete, []string{workStatusPlanned, workStatusRunning}, workStatusCompleted, "the monitor, on the person's accepted result"},
 	{workEventCorrect, []string{workStatusCompleted}, workStatusReview, "the monitor, on the person's stated correction"},
 	{workEventCancel, []string{workStatusPlanned, workStatusRunning, workStatusCompleted}, workStatusCancelled, "the monitor, calling the work off"},
 	{workEventCancelBackfill, []string{workStatusCompleted}, workStatusCancelled, "the cancellation one-off, over records that already exist"},
@@ -443,11 +462,15 @@ func workEventForGenericWrite(shown, target string) (workEvent, bool) {
 			// the task carries an answered review, and requireGenericWriteEvidence
 			// asks that question rather than guessing from the status.
 			return workEventClaim, true
-		case workStatusCompleted:
-			return workEventComplete, true
 		case workStatusCancelled:
 			return workEventCancel, true
 		}
+		// `completed` is deliberately absent. A task nobody has claimed has no
+		// outcome to have met its criteria, and a completion written here would
+		// say the work was done by reading the criteria text back — which is
+		// the failure audit 358 named. The product's table routes it through
+		// running, and a task whose review the person accepted is finished by
+		// task_review_complete, which carries that acceptance.
 	case workStatusRunning:
 		switch target {
 		case workStatusCompleted:
@@ -477,21 +500,31 @@ func requireGenericWriteEvidence(ctx context.Context, tx *sql.Tx, task workTask,
 		return nil
 	case workEventClaim:
 		// "Only on a real follow-up assignment": the product's table is explicit
-		// that a received request does not become `running` by arriving. So a
-		// claim needs an instruction on one of this task's own turns — the thing
-		// the monitor writes when it hands the work to a session.
-		claimed, err := taskHasAnInstruction(ctx, tx, task.ID)
+		// that a received request does not become `running` by arriving. An
+		// instruction existing *somewhere* on the task is not that — a task that
+		// has been round this loop before has old instructions on closed turns,
+		// and reading one of those as today's assignment is exactly the stale
+		// evidence audit 360 named.
+		//
+		// So the claim is bound to the task's **latest** turn, and that turn has
+		// to be open: an instruction on a turn somebody already ended is an
+		// assignment that has already been served. A replayed receipt moves
+		// nothing, because the receipt leaves the request turn open and a claim
+		// needs an instruction on it.
+		claimed, why, err := taskLatestTurnCarriesAnAssignment(ctx, tx, task.ID)
 		if err != nil {
 			return err
 		}
 		if !claimed {
 			return workFail("conflict",
-				"nothing on this task says the work was taken on — "+workStatusRunning+
-					" is written once a turn carries the instruction that went to the session "+
-					"(turn_append/turn_patch). A received request is not a claim by arriving")
+				"nothing on this task's current turn says the work was taken on ("+why+") — "+
+					workStatusRunning+" is written once the task's latest, still-open turn carries "+
+					"the instruction that went to the session (turn_append/turn_patch). A received "+
+					"request is not a claim by arriving, and an instruction on a turn somebody "+
+					"already ended is an assignment that was already served")
 		}
 		return nil
-	case workEventComplete:
+	case workEventComplete, workEventAcceptAndComplete:
 		// The criteria the completion is measured against have to exist, and no
 		// request may still be waiting for an answer. Both are the checks the
 		// review path already makes; a completion through the generic writer is
@@ -510,6 +543,24 @@ func requireGenericWriteEvidence(ctx context.Context, tx *sql.Tx, task workTask,
 				"%d request(s) on this task have no ended_at — a completion over an unanswered "+
 					"request claims work nobody did. Close them with turn_patch, or say what is left",
 				open))
+		}
+		// An outcome, not just the criteria read back. A completion says the
+		// work produced something, and the turn the work ran on is where that
+		// something is: a `response` the worker returned, or an `explanation`
+		// the monitor wrote itself when it answered directly. Audit 368 is the
+		// reason both count and neither is inferred — a turn with both NULL is
+		// a worker result nobody collected, and reading it as a finished
+		// exchange is how a completion comes to stand for work that never ran.
+		produced, why, err := taskCarriesAnOutcome(ctx, tx, task.ID)
+		if err != nil {
+			return err
+		}
+		if !produced {
+			return workFail("conflict",
+				"no turn on this task carries what the work produced ("+why+") — a completion "+
+					"needs the session's own answer (turn.response) or, where the monitor answered "+
+					"without a worker, what it wrote and why (turn.explanation, with the turn ended). "+
+					"A turn with neither is a result nobody collected, not a finished task")
 		}
 		return nil
 	case workEventCancel:
@@ -555,4 +606,58 @@ func taskCarriesACancellation(ctx context.Context, tx *sql.Tx, taskID string) (b
 		return false, err
 	}
 	return statement.Cancelled, nil
+}
+
+// taskLatestTurnCarriesAnAssignment asks the one question a claim turns on: is
+// the task's own newest turn an open turn with an instruction on it. Returning
+// the reason as well as the answer keeps the refusal specific — "there are no
+// turns", "the newest turn is closed", "the newest turn carries no instruction"
+// are three different mistakes and a caller can act on each.
+func taskLatestTurnCarriesAnAssignment(ctx context.Context, tx *sql.Tx, taskID string) (bool, string, error) {
+	var id int64
+	var instruction, ended sql.NullString
+	err := tx.QueryRowContext(ctx,
+		`SELECT id,instruction,ended_at FROM sp_work_turns
+		  WHERE task_id=? ORDER BY id DESC LIMIT 1`, taskID).Scan(&id, &instruction, &ended)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, "this task has no turns", nil
+	}
+	if err != nil {
+		return false, "", err
+	}
+	if ended.Valid && strings.TrimSpace(ended.String) != "" {
+		return false, fmt.Sprintf("turn %d is the newest and it is already ended", id), nil
+	}
+	if !instruction.Valid || strings.TrimSpace(instruction.String) == "" {
+		return false, fmt.Sprintf("turn %d is the newest and carries no instruction", id), nil
+	}
+	return true, "", nil
+}
+
+// taskCarriesAnOutcome asks whether any turn of this task holds what the work
+// produced. Two shapes count, and they are the two the records actually have:
+// a `response` the session returned, and an `explanation` the monitor wrote on
+// a turn it ended itself — the direct-answer case audit 368 is about. Neither
+// is inferred from silence: a turn with both NULL is a turn whose result nobody
+// collected, and `ended_at` alone does not make one.
+func taskCarriesAnOutcome(ctx context.Context, tx *sql.Tx, taskID string) (bool, string, error) {
+	var withResponse, directlyAnswered, turns int
+	err := tx.QueryRowContext(ctx,
+		`SELECT
+		   count(*),
+		   sum(CASE WHEN response IS NOT NULL AND trim(response) <> '' THEN 1 ELSE 0 END),
+		   sum(CASE WHEN explanation IS NOT NULL AND trim(explanation) <> ''
+		             AND ended_at IS NOT NULL AND trim(ended_at) <> '' THEN 1 ELSE 0 END)
+		  FROM sp_work_turns WHERE task_id=?`, taskID).Scan(&turns, &withResponse, &directlyAnswered)
+	if err != nil {
+		return false, "", err
+	}
+	switch {
+	case turns == 0:
+		return false, "this task has no turns", nil
+	case withResponse != 0 || directlyAnswered != 0:
+		return true, "", nil
+	}
+	return false, fmt.Sprintf(
+		"%d turn(s), none with a response and none with an explanation on an ended turn", turns), nil
 }

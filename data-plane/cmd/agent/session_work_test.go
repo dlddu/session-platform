@@ -162,6 +162,21 @@ func newWorkTask(t *testing.T, s *sessionDB, id, requestID string, fields map[st
 	return walkWorkTaskTo(t, s, id, requestID, task, want)
 }
 
+// answerTheOpenTurn writes the session's answer onto the task's newest turn and
+// ends it, which is what a completion's outcome evidence is read from.
+func answerTheOpenTurn(t *testing.T, s *sessionDB, id, requestID string) {
+	t.Helper()
+	latest := mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)
+	turnVersion, _ := taskGuardsOf(t, s, id)
+	mustWork(t, s, "turn_patch", map[string]any{
+		"task_id": id, "turn_id": latest["id"], "request_id": requestID + "-answer",
+		"expected_turn_version": turnVersion,
+		"turn": map[string]any{
+			"response": "세션이 돌려준 결과", "ended_at": "2026-11-30T00:00:00Z",
+		},
+	})
+}
+
 // walkWorkTaskTo drives a freshly created task to `want` through the events the
 // table allows, supplying each event's evidence the way the monitor would.
 func walkWorkTaskTo(
@@ -182,7 +197,7 @@ func walkWorkTaskTo(
 	// Every path out of `planned` that is not the receipt starts with somebody
 	// taking the work on, and the instruction on a turn is what says so.
 	claim := func() {
-		_, turnVersion := taskGuardsOf(t, s, id)
+		turnVersion, _ := taskGuardsOf(t, s, id)
 		mustWork(t, s, "turn_append", map[string]any{
 			"task_id": id, "request_id": requestID + "-turn",
 			"expected_version": taskVersionOf(t, s, id), "expected_turn_version": turnVersion,
@@ -196,6 +211,10 @@ func walkWorkTaskTo(
 	case workStatusCompleted:
 		claim()
 		put(workStatusRunning, "run")
+		// A completion needs what the work produced and the turn it ran on
+		// closed, so the fixture writes both the way the monitor would: the
+		// session's own answer, then the turn ended.
+		answerTheOpenTurn(t, s, id, requestID)
 		return put(workStatusCompleted, "done")
 	case workStatusReview, workStatusBlockedLegacy:
 		// `review` is reached by asking somebody something, which is
@@ -204,7 +223,15 @@ func walkWorkTaskTo(
 		put(workStatusRunning, "run")
 		openOneReview(t, s, id, "fixture-"+id, repoApproval())
 		return mustWork(t, s, "task_get", map[string]any{"id": id})["task"].(map[string]any)
+	case "unknown":
+		// No event writes `unknown` — it is what a read answers about a value
+		// this image cannot place. A fixture that wants one plants it the only
+		// way it can exist: as a byte an older image left, before the fence.
+		rewriteStoredStatus(t, s, id, "unknown")
+		return mustWork(t, s, "task_get", map[string]any{"id": id})["task"].(map[string]any)
 	case workStatusCancelled:
+		// Cancelling needs no outcome — the work was called off rather than
+		// finished — so this path stops at the statement.
 		// Calling work off is a statement in the parent's own bookkeeping, read
 		// through the same path the backfill reads.
 		claim()

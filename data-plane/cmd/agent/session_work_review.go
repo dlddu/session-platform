@@ -391,6 +391,7 @@ func validateReviewInput(review *workReviewInput) error {
 	if len(review.Choices) > workChoiceMax {
 		return bad(fmt.Sprintf("at most %d choices — a person picks from a short list or writes their own", workChoiceMax))
 	}
+	real := 0
 	for _, offered := range review.Choices {
 		if strings.TrimSpace(offered.Label) == "" || len(offered.Label) > workChoiceLabelMax {
 			return bad(fmt.Sprintf("each choice label must be 1..%d characters", workChoiceLabelMax))
@@ -398,8 +399,48 @@ func validateReviewInput(review *workReviewInput) error {
 		if strings.TrimSpace(offered.RequestText) == "" || len(offered.RequestText) > workChoiceTextMax {
 			return bad(fmt.Sprintf("each choice request_text must be 1..%d characters", workChoiceTextMax))
 		}
+		if !isFreeInputPlaceholder(offered.Label) && !isFreeInputPlaceholder(offered.RequestText) {
+			real++
+		}
+	}
+	// Non-empty is not the same as meaningful. A question whose only offer is
+	// "write your own" offers nothing — free text is already there, on every
+	// question, so putting it in the list as the one choice is a question
+	// dressed as a question (audit 367). At least one of the offered sentences
+	// has to be something other than the input box they already have.
+	if real == 0 {
+		return bad("review.choices offers only free input, which every question already has — " +
+			"at least one choice has to be a real sentence the person can send as it stands. " +
+			"Their own words stay available either way, so this takes nothing away")
+	}
+	if isFreeInputPlaceholder(review.Question) {
+		return bad("review.question is a placeholder, not a question — write what the person is " +
+			"being asked, in your own words; it is stored verbatim and it is what a reader checks " +
+			"the basis against")
 	}
 	return nil
+}
+
+// workFreeInputPlaceholders are the phrases that mean "type something here".
+// It is a list rather than a rule because that is what the thing is: a handful
+// of labels an author reaches for when they have not written a choice yet. The
+// list cannot be complete and does not try to be — it catches the ones the
+// audit actually found, and the surrounding checks (non-empty, bounded, at
+// least one real offer) do the rest.
+var workFreeInputPlaceholders = []string{
+	"직접 입력", "직접입력", "자유 입력", "자유입력", "직접 작성", "직접 쓰기",
+	"write your own", "free text", "free input", "type your own", "other",
+	"기타", "...", "n/a",
+}
+
+func isFreeInputPlaceholder(text string) bool {
+	folded := strings.ToLower(strings.TrimSpace(text))
+	for _, placeholder := range workFreeInputPlaceholders {
+		if folded == strings.ToLower(placeholder) {
+			return true
+		}
+	}
+	return false
 }
 
 // reviewFieldReason says why a field cannot be left out, so a refusal teaches
@@ -680,7 +721,7 @@ func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time,
 	}
 	closeEvent := workEventResume
 	if to == workStatusCompleted {
-		closeEvent = workEventComplete
+		closeEvent = workEventAcceptAndComplete
 	}
 	moved, err := setWorkTaskStatus(ctx, tx, task, to, closeEvent,
 		workTransitionEvidence{note: "review " + string(closeEvent)}, now)
