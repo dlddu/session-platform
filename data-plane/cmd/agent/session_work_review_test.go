@@ -115,7 +115,33 @@ func repoApproval() map[string]any {
 		"question": "dlddu/session-platform 읽기 권한을 이 작업 범위로 더해 주시겠습니까? " +
 			"지금 상태로는 main 을 받아올 수 없어 대조를 시작할 수 없습니다.",
 		"basis": "git ls-remote 가 403 으로 거절됐고, 토큰의 설치 범위에 이 레포가 없다",
+		// At least one real sentence to send, because the one way out of review
+		// is the person's own submitted request. Their own words stay available
+		// whatever is offered here.
+		"choices": []any{
+			map[string]any{"label": "권한을 더해 뒀다", "request_text": "설치 범위에 레포를 더해 뒀습니다"},
+			map[string]any{"label": "지금은 보류", "request_text": "지금은 보류하겠습니다"},
+		},
 	}
+}
+
+// submitRequest stores one person's request the way the app does — the real
+// loopback route, which receives a task that was waiting on them as `planned`
+// in the same transaction (AC-N7 6번). It is the one exit from review, so every
+// fixture that needs a task *out* of review goes through here.
+func submitRequest(t *testing.T, h http.Handler, id, taskID, text string, choiceTurn *int64) int {
+	t.Helper()
+	body, err := json.Marshal(workRequestBody{
+		ID: id, TaskID: taskID, Text: text, Author: "silas", ChoiceTurnID: choiceTurn,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, sessionDBWorkRequestsPath, strings.NewReader(string(body)))
+	req.RemoteAddr = "127.0.0.1:54321"
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec.Code
 }
 
 // The domain carries one status for "a person has to settle this", and the
@@ -189,15 +215,30 @@ func TestWorkStatusDomainFoldsBlockedIntoReview(t *testing.T) {
 	if _, named := intoReview["alias_applied"]; named {
 		t.Fatalf("the new word was reported as an alias: %v", intoReview)
 	}
-	outOfReview := mustWork(t, s, "task_put", map[string]any{
-		"id": "task-old-writer", "request_id": "out-of-review", "expected_version": 1,
+	// Writing the alias over a task already in review is the *same* review
+	// again, and it lands exactly like writing the word itself. That is the
+	// invariant this test owns: the folded word is never treated worse than the
+	// one it replaced.
+	//
+	// What a bare write may do about *leaving* review is not asserted here. The
+	// server contract (AC-N7 7번, dlddu/session-platform#289) makes the person's
+	// own submitted request the one exit and fences this writer accordingly;
+	// asserting the pre-contract freedom would put this test at odds with the
+	// rule it is supposed to be combined with. The exit itself is covered by
+	// TestWorkNoWriterLeavesReviewWithoutTheRequest.
+	aliasAgain := mustWork(t, s, "task_put", map[string]any{
+		"id": "task-old-writer", "request_id": "alias-again", "expected_version": 1,
 		"task": map[string]any{
-			"session_id": "worker-1", "title": "t", "description": "d",
-			"completion_criteria": "c", "status": workStatusCompleted,
+			"session_id": "worker-1", "title": "별칭으로 다시", "description": "d",
+			"completion_criteria": "c", "status": workStatusBlockedLegacy,
 		},
 	})
-	if outOfReview["task"].(map[string]any)["status"] != workStatusCompleted {
-		t.Fatalf("task_put out of review = %v", outOfReview)
+	if aliasAgain["task"].(map[string]any)["status"] != workStatusReview ||
+		aliasAgain["alias_applied"] != workStatusBlockedLegacy {
+		t.Fatalf("the alias over a review task = %v", aliasAgain)
+	}
+	if on := storedStatusOf(t, s, "task-old-writer"); on != workStatusReview {
+		t.Fatalf("on disk = %q — no new %q byte is written", on, workStatusBlockedLegacy)
 	}
 	// A review written bare records no decision, which is the whole difference
 	// between it and the call that carries one — and it is what a reader is
@@ -317,6 +358,10 @@ func TestWorkCompletedIsCorrectedBackIntoReviewInOneCall(t *testing.T) {
 		"route": "사용자의 정정 진술 + 모니터의 턴 기록 대조",
 		"question": "조사 결과를 보셨고 아직 결정하지 않으셨다고 하셨습니다 — " +
 			"어느 쪽으로 이어갈까요?",
+		"choices": []any{
+			map[string]any{"label": "이대로 완료로 둔다", "request_text": "조사 결과로 충분하니 완료로 둬 주세요"},
+			map[string]any{"label": "이어서 구현한다", "request_text": "조사한 대로 구현까지 이어가 주세요"},
+		},
 		"basis": "턴 기록에 사용자의 수락·보류가 없는데 완료로 적혀 있었다",
 	})
 	if corrected["task"].(map[string]any)["status"] != workStatusReview {
@@ -741,6 +786,7 @@ func TestWorkReviewIsOneApprovalFromPermissionToCompletion(t *testing.T) {
 // an unapplied decision outranks all of it.
 func TestWorkReviewCompletionChecksTheCriteriaAndTheOpenWork(t *testing.T) {
 	s, _ := newTestSessionDB(t)
+	h := workViewHandler(t, s)
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": workStatusRunning})
 	openOneReview(t, s, "task-a", "a", repoApproval())
 	criteria := "PR 이 머지되면 끝"
@@ -764,26 +810,54 @@ func TestWorkReviewCompletionChecksTheCriteriaAndTheOpenWork(t *testing.T) {
 	if got := taskStatusOf(t, s, "task-a"); got != workStatusReview {
 		t.Fatalf("a refused completion moved the task to %v", got)
 	}
+	// Nothing leaves review until the person sends their request — not even a
+	// resume that names a confirmation.
+	wantWorkCode(t, s, taskReviewResumeTool, map[string]any{
+		"task_id": "task-a", "request_id": "resume-before-submit",
+		"expected_version":      taskVersionOf(t, s, "task-a"),
+		"expected_book_version": func() float64 { _, b := taskGuardsOf(t, s, "task-a"); return b }(),
+		"outcome":               map[string]any{"evidence": "소유자가 더했다고 들었다", "remaining": "구현을 올린다"},
+	}, "conflict")
+	if code := submitRequest(t, h, "req-a", "task-a", "설치 범위에 레포를 더해 뒀습니다", nil); code != http.StatusCreated {
+		t.Fatalf("submit = %d", code)
+	}
 	resumeOneReview(t, s, "task-a", "a", "소유자가 설치 범위에 레포를 더했다", "구현을 올린다")
-
-	// An older writer's word is the one door into review that records no
-	// decision, which is exactly the state the rest of the checks are about.
-	mustWork(t, s, "task_put", map[string]any{
-		"id": "task-a", "request_id": "legacy-hold", "expected_version": taskVersionOf(t, s, "task-a"),
-		"task": map[string]any{
-			"session_id": "worker-1", "title": "작업 '하나'", "description": "목적과 요구",
-			"completion_criteria": criteria, "status": workStatusBlockedLegacy,
+	// The monitor answers the words they sent — an open request left lying
+	// about would block every completion below for the wrong reason.
+	firstTurns := mustWork(t, s, "turn_list", map[string]any{"task_id": "task-a"})["turns"].([]any)
+	firstRequest := firstTurns[len(firstTurns)-1].(map[string]any)
+	firstTurnVersion, _ := taskGuardsOf(t, s, "task-a")
+	mustWork(t, s, "turn_patch", map[string]any{
+		"task_id": "task-a", "turn_id": firstRequest["id"], "request_id": "close-first",
+		"expected_version": taskVersionOf(t, s, "task-a"), "expected_turn_version": firstTurnVersion,
+		"turn": map[string]any{
+			"response": "권한을 확인했다", "explanation": "이어서 구현을 올린다",
+			"ended_at": "2026-11-28T08:30:00Z",
 		},
 	})
-	if got := taskStatusOf(t, s, "task-a"); got != workStatusReview {
-		t.Fatalf("the alias did not land in review: %v", got)
+
+	// Back into review with a formal review, then the person answers. Their
+	// submission receives the task and leaves their words as an unanswered
+	// turn, which is the next thing a completion has to get past.
+	openOneReview(t, s, "task-a", "b", map[string]any{
+		"target": "dlddu/session-platform#284", "scope": "이 PR 하나",
+		"route": "review/manual-approval 수동 승인", "question": "머지해도 될까요?",
+		"basis": "체크런은 전부 success 이고 필수 status 만 비어 있다",
+		"choices": []any{
+			map[string]any{"label": "머지해 달라", "request_text": "머지해 주세요"},
+			map[string]any{"label": "조금 더 본다", "request_text": "조금 더 보고 알려 드리겠습니다"},
+		},
+	})
+	if _, code = attempt("done-before-submit", map[string]any{
+		"accepted": true, "completion_criteria": criteria, "evidence": accepted,
+	}); code != "conflict" {
+		t.Fatalf("completion before the person submitted = %q", code)
 	}
-	// An unanswered request is work nobody did; a completion over it would
-	// claim otherwise.
-	turn := mustWork(t, s, "turn_append", map[string]any{
-		"task_id": "task-a", "request_id": "open-request",
-		"turn": map[string]any{"request": "아직 답하지 않은 요청"},
-	})["turn"].(map[string]any)
+	if submitted := submitRequest(t, h, "req-b", "task-a", "조금 더 보고 알려 드리겠습니다", nil); submitted != http.StatusCreated {
+		t.Fatalf("submit = %d", submitted)
+	}
+	turns := mustWork(t, s, "turn_list", map[string]any{"task_id": "task-a"})["turns"].([]any)
+	turn := turns[len(turns)-1].(map[string]any)
 	decoded, code = attempt("done-open-request", map[string]any{
 		"accepted": true, "completion_criteria": criteria, "evidence": accepted,
 	})
@@ -839,43 +913,78 @@ func TestWorkReviewCompletionChecksTheCriteriaAndTheOpenWork(t *testing.T) {
 	}
 }
 
-// A legacy row leaves review through the same calls, and the only account of
-// why it was ever held — the stored word and the field that read it — is kept
-// rather than erased by the move.
-func TestWorkReviewOnALegacyBlockedTaskKeepsWhyItWasHeld(t *testing.T) {
+// A row an older image wrote as `blocked` is one somebody is waiting on, so the
+// one way it leaves review is the same as for every other such task: that
+// person's own submitted request. And the only account of why it was ever held
+// — the stored word and the field that read it — survives the move.
+func TestWorkReviewOnALegacyBlockedTaskLeavesOnlyOnASubmission(t *testing.T) {
 	s, _ := newTestSessionDB(t)
+	h := workViewHandler(t, s)
 	newWorkTask(t, s, "task-live", "c0", nil)
 	seedStoredStatus(t, s, "task-legacy", workStatusBlockedLegacy)
+	if got := taskStatusOf(t, s, "task-legacy"); got != workStatusReview {
+		t.Fatalf("the legacy row reads as %q", got)
+	}
+	// Neither exit opens while it is shown as review — the word on disk makes no
+	// difference to that, because the fence asks the same read path the receipt
+	// asks.
 	version := taskVersionOf(t, s, "task-legacy")
 	_, bookVersion := taskGuardsOf(t, s, "task-legacy")
-	resumed := mustWork(t, s, taskReviewResumeTool, map[string]any{
-		"task_id": "task-legacy", "request_id": "resume-legacy",
-		"expected_version": version, "expected_book_version": bookVersion,
-		"outcome": map[string]any{
-			"evidence":  "소유자가 2026-11-20 에 승인했고 기장에 적히지 않았다",
-			"remaining": "원래 작업을 이어 간다",
-		},
-	})
-	moved := resumed["task"].(map[string]any)
-	if moved["status"] != workStatusRunning {
-		t.Fatalf("resumed = %v", moved)
+	for _, call := range []string{taskReviewResumeTool, taskReviewCompleteTool} {
+		outcome := map[string]any{"evidence": "소유자가 승인했다고 들었다", "remaining": "이어 간다"}
+		if call == taskReviewCompleteTool {
+			outcome = map[string]any{
+				"accepted": true, "completion_criteria": "PR 이 머지되면 끝",
+				"evidence": "수락했다고 들었다",
+			}
+		}
+		wantWorkCode(t, s, call, map[string]any{
+			"task_id": "task-legacy", "request_id": "before-" + call,
+			"expected_version": version, "expected_book_version": bookVersion,
+			"outcome": outcome,
+		}, "conflict")
+	}
+	if on := storedStatusOf(t, s, "task-legacy"); on != workStatusBlockedLegacy {
+		t.Fatalf("a refused exit rewrote the legacy row to %q", on)
+	}
+
+	// A formal review opened on it keeps the stored word in the record — that is
+	// the only place it survives, because the exit writes over the byte.
+	opened := openOneReview(t, s, "task-legacy", "legacy", repoApproval())
+	if got := opened["review"].(map[string]any)["from_status"]; got != workStatusBlockedLegacy {
+		t.Fatalf("open on a legacy row did not keep the stored word: %v", opened["review"])
+	}
+	if on := storedStatusOf(t, s, "task-legacy"); on != workStatusReview {
+		t.Fatalf("on disk = %q, want review — no new blocked is written", on)
+	}
+
+	// The person answers. That receives the task, and only then does the
+	// monitor's own exit open.
+	if code := submitRequest(t, h, "req-legacy", "task-legacy", "권한을 더해 뒀습니다", nil); code != http.StatusCreated {
+		t.Fatalf("submit = %d", code)
+	}
+	if got := taskStatusOf(t, s, "task-legacy"); got != workStatusPlanned {
+		t.Fatalf("after the submission = %q, want planned", got)
+	}
+	resumed := resumeOneReview(t, s, "task-legacy", "legacy",
+		"ls-remote 가 200 으로 답한다", "원래 작업을 이어 간다")
+	if resumed["task"].(map[string]any)["status"] != workStatusRunning {
+		t.Fatalf("resumed = %v", resumed["task"])
 	}
 	if on := storedStatusOf(t, s, "task-legacy"); on != workStatusRunning {
 		t.Fatalf("on disk = %q — the resume is a real write", on)
 	}
 	entry := taskBookDetails(t, s, "task-legacy")[workReviewHistoryKey].([]any)[0].(map[string]any)
 	kept := entry["review"].(map[string]any)
-	if kept["from_status"] != workStatusBlockedLegacy || kept["status_basis"] != "no recorded basis" {
-		t.Fatalf("the legacy reading was not kept: %v", kept)
+	if kept["from_status"] != workStatusBlockedLegacy {
+		t.Fatalf("the legacy word was not kept: %v", kept)
 	}
-	// Opening a review on a legacy row records the same fact.
-	seedStoredStatus(t, s, "task-legacy-2", workStatusBlockedLegacy)
-	opened := openOneReview(t, s, "task-legacy-2", "legacy-2", repoApproval())
-	if got := opened["review"].(map[string]any)["from_status"]; got != workStatusBlockedLegacy {
-		t.Fatalf("open on a legacy row did not keep the stored word: %v", opened["review"])
+	if entry["from_status"] != workStatusPlanned {
+		t.Fatalf("the entry does not say it was settled from the queue: %v", entry)
 	}
-	if on := storedStatusOf(t, s, "task-legacy-2"); on != workStatusReview {
-		t.Fatalf("on disk = %q, want review", on)
+	// And the row that was never touched is still the legacy byte.
+	if on := storedStatusOf(t, s, "task-live"); on != workStatusPlanned {
+		t.Fatalf("an unrelated task moved to %q", on)
 	}
 }
 
@@ -1214,16 +1323,12 @@ func TestWorkReviewMovesOverTheSidecarWire(t *testing.T) {
 // session_work_views.go). The state is the same one: the status is `planned`,
 // the version has moved with it, and the recorded review is untouched. The real
 // route was walked in a combined tree; what is pinned here is this slot's half.
-func receiveRequestState(t *testing.T, s *sessionDB, id, tag string, review map[string]any) {
+func receiveRequestState(t *testing.T, s *sessionDB, h http.Handler, id, tag string, review map[string]any) {
 	t.Helper()
 	openOneReview(t, s, id, tag, review)
-	mustWork(t, s, "task_put", map[string]any{
-		"id": id, "request_id": "receipt-" + tag, "expected_version": taskVersionOf(t, s, id),
-		"task": map[string]any{
-			"session_id": "worker-1", "title": "작업 '하나'", "description": "목적과 요구",
-			"completion_criteria": "PR 이 머지되면 끝", "status": workStatusPlanned,
-		},
-	})
+	if code := submitRequest(t, h, "req-"+tag, id, "설치 범위에 레포를 더해 뒀습니다", nil); code != http.StatusCreated {
+		t.Fatalf("submitting the request = %d", code)
+	}
 	if got := taskStatusOf(t, s, id); got != workStatusPlanned {
 		t.Fatalf("receipt state = %q, want planned", got)
 	}
@@ -1239,8 +1344,9 @@ func receiveRequestState(t *testing.T, s *sessionDB, id, tag string, review map[
 // own review from there.
 func TestWorkReviewIsSettledFromTheReceiptStatus(t *testing.T) {
 	s, _ := newTestSessionDB(t)
+	h := workViewHandler(t, s)
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": workStatusRunning})
-	receiveRequestState(t, s, "task-a", "a", repoApproval())
+	receiveRequestState(t, s, h, "task-a", "a", repoApproval())
 
 	// Submission alone is not a resume: a call that names no confirmation is
 	// refused and the task stays at the receipt with its review still open.
@@ -1305,14 +1411,13 @@ func TestWorkReviewIsSettledFromTheReceiptStatus(t *testing.T) {
 // status in one transaction.
 func TestWorkReviewCompletesFromTheReceiptStatus(t *testing.T) {
 	s, _ := newTestSessionDB(t)
+	h := workViewHandler(t, s)
 	newWorkTask(t, s, "task-b", "c1", map[string]any{"status": workStatusRunning})
-	receiveRequestState(t, s, "task-b", "b", repoApproval())
-	// The person's request is answered and closed — a completion over an
-	// unanswered one is refused, which is its own test.
-	turn := mustWork(t, s, "turn_append", map[string]any{
-		"task_id": "task-b", "request_id": "answer-1",
-		"turn": map[string]any{"request": "이대로 끝내 주세요"},
-	})["turn"].(map[string]any)
+	receiveRequestState(t, s, h, "task-b", "b", repoApproval())
+	// The words the person sent are answered and closed — a completion over an
+	// unanswered request is refused, which is its own check below.
+	receiptTurns := mustWork(t, s, "turn_list", map[string]any{"task_id": "task-b"})["turns"].([]any)
+	turn := receiptTurns[len(receiptTurns)-1].(map[string]any)
 	turnVersion, _ := taskGuardsOf(t, s, "task-b")
 	mustWork(t, s, "turn_patch", map[string]any{
 		"task_id": "task-b", "turn_id": turn["id"], "request_id": "close-1",
@@ -1347,7 +1452,7 @@ func TestWorkReviewCompletesFromTheReceiptStatus(t *testing.T) {
 	// Atomic: the status and the history are one write. A completion refused
 	// for an unanswered request leaves neither.
 	newWorkTask(t, s, "task-c", "c2", map[string]any{"status": workStatusRunning})
-	receiveRequestState(t, s, "task-c", "c", repoApproval())
+	receiveRequestState(t, s, h, "task-c", "c", repoApproval())
 	// The person's words are still sitting there unanswered — which is what a
 	// stored request leaves behind, and a completion over one claims work
 	// nobody did.
@@ -1379,8 +1484,9 @@ func TestWorkReviewCompletesFromTheReceiptStatus(t *testing.T) {
 // record.
 func TestWorkStatusWriteWillNotOrphanAnOpenReview(t *testing.T) {
 	s, _ := newTestSessionDB(t)
+	h := workViewHandler(t, s)
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": workStatusRunning})
-	receiveRequestState(t, s, "task-a", "a", repoApproval())
+	receiveRequestState(t, s, h, "task-a", "a", repoApproval())
 	put := func(status, requestID string) (map[string]any, string) {
 		return workCall(t, s, "task_put", map[string]any{
 			"id": "task-a", "request_id": requestID, "expected_version": taskVersionOf(t, s, "task-a"),
@@ -1428,6 +1534,9 @@ func TestWorkStatusWriteWillNotOrphanAnOpenReview(t *testing.T) {
 			"completion_criteria": "PR 이 머지되면 끝", "status": workStatusReview,
 		},
 	})
+	if code := submitRequest(t, h, "req-a2", "task-a", "다시 보내 드립니다", nil); code != http.StatusCreated {
+		t.Fatalf("submit = %d", code)
+	}
 	resumeOneReview(t, s, "task-a", "a", "권한이 붙었다", "구현을 올린다")
 	if _, code := put(workStatusCompleted, "after-settled"); code != "" {
 		t.Fatalf("task_put after the review was settled = %q", code)
@@ -1436,7 +1545,7 @@ func TestWorkStatusWriteWillNotOrphanAnOpenReview(t *testing.T) {
 	// The other way past it: a task whose bookkeeping says there is nothing to
 	// settle. Replacing the record is the parent's own lane and always was.
 	newWorkTask(t, s, "task-b", "c2", map[string]any{"status": workStatusRunning})
-	receiveRequestState(t, s, "task-b", "b", repoApproval())
+	receiveRequestState(t, s, h, "task-b", "b", repoApproval())
 	_, bookVersion := taskGuardsOf(t, s, "task-b")
 	mustWork(t, s, taskBookPutTool, map[string]any{
 		"task_id": "task-b", "request_id": "clear-1", "expected_book_version": bookVersion,
@@ -1477,8 +1586,9 @@ func TestWorkStatusWriteWillNotOrphanAnOpenReview(t *testing.T) {
 // lane's to do.
 func TestWorkReviewFromTheReceiptIsExclusiveAndRoleBound(t *testing.T) {
 	s, _ := newTestSessionDB(t)
+	h := workViewHandler(t, s)
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": workStatusRunning})
-	receiveRequestState(t, s, "task-a", "a", repoApproval())
+	receiveRequestState(t, s, h, "task-a", "a", repoApproval())
 	version := taskVersionOf(t, s, "task-a")
 	_, bookVersion := taskGuardsOf(t, s, "task-a")
 	resume := func(requestID string, v, b float64) (map[string]any, string) {
@@ -1523,5 +1633,132 @@ func TestWorkReviewFromTheReceiptIsExclusiveAndRoleBound(t *testing.T) {
 		if refusal == "" {
 			t.Fatalf("the parent lane was allowed to call %s", name)
 		}
+	}
+}
+
+// Negative control for the one exit (AC-N7 7번): with no request stored, **no**
+// writer leaves review. Three writers, three starting shapes.
+//
+// The generic writer's half of this is the server contract's own fence
+// (dlddu/session-platform#289) and lands with that PR; what this slot's PR owns
+// is the two review calls and the alias. So the generic writer is asserted here
+// only where this branch itself refuses it — over an open review record — and
+// the no-record case is pinned in the combined tree instead, where both fences
+// are present. That split is stated rather than papered over: a test that
+// claimed the whole fence from this branch alone would be asserting somebody
+// else's change.
+func TestWorkNoWriterLeavesReviewWithoutTheRequest(t *testing.T) {
+	s, _ := newTestSessionDB(t)
+	h := workViewHandler(t, s)
+
+	// (a) a formally opened review, (b) a review written bare by the alias,
+	// (c) a row an older image wrote as the old word.
+	newWorkTask(t, s, "task-formal", "c1", map[string]any{"status": workStatusRunning})
+	openOneReview(t, s, "task-formal", "formal", repoApproval())
+	newWorkTask(t, s, "task-alias", "c2", map[string]any{"status": workStatusBlockedLegacy})
+	seedStoredStatus(t, s, "task-legacy", workStatusBlockedLegacy)
+
+	for _, id := range []string{"task-formal", "task-alias", "task-legacy"} {
+		if got := taskStatusOf(t, s, id); got != workStatusReview {
+			t.Fatalf("%s is shown as %q, not review", id, got)
+		}
+		before := taskVersionOf(t, s, id)
+		_, bookVersion := taskGuardsOf(t, s, id)
+
+		// Special writer 1 — resume. Every shape, refused.
+		wantWorkCode(t, s, taskReviewResumeTool, map[string]any{
+			"task_id": id, "request_id": "neg-resume-" + id,
+			"expected_version": before, "expected_book_version": bookVersion,
+			"outcome": map[string]any{
+				"evidence": "다른 곳에서 승인을 받았다고 들었다", "remaining": "이어 간다",
+			},
+		}, "conflict")
+		// Special writer 2 — complete. Every shape, refused.
+		wantWorkCode(t, s, taskReviewCompleteTool, map[string]any{
+			"task_id": id, "request_id": "neg-done-" + id,
+			"expected_version": before, "expected_book_version": bookVersion,
+			"outcome": map[string]any{
+				"accepted": true, "completion_criteria": "PR 이 머지되면 끝",
+				"evidence": "누군가 결과를 수락했다",
+			},
+		}, "conflict")
+
+		// The alias is not an exit at all: it writes the same review it is
+		// already at, and it writes no new `blocked` byte.
+		aliased := mustWork(t, s, "task_put", map[string]any{
+			"id": id, "request_id": "neg-alias-" + id, "expected_version": taskVersionOf(t, s, id),
+			"task": map[string]any{
+				"session_id": "worker-1", "title": "별칭으로 다시 쓴다", "description": "d",
+				"completion_criteria": "PR 이 머지되면 끝", "status": workStatusBlockedLegacy,
+			},
+		})
+		if aliased["task"].(map[string]any)["status"] != workStatusReview {
+			t.Fatalf("%s: the alias landed as %v", id, aliased["task"])
+		}
+		if aliased["alias_applied"] != workStatusBlockedLegacy {
+			t.Fatalf("%s: the alias was not reported: %v", id, aliased)
+		}
+		if on := storedStatusOf(t, s, id); on != workStatusReview {
+			t.Fatalf("%s: a new %q byte was written", id, on)
+		}
+		if got := taskStatusOf(t, s, id); got != workStatusReview {
+			t.Fatalf("%s: the alias moved it to %q", id, got)
+		}
+
+		// Nothing above left review, and nothing above settled the record.
+		if _, open := taskBookDetails(t, s, id)[workReviewKey]; id == "task-formal" && !open {
+			t.Fatalf("%s: a refused exit closed the review", id)
+		}
+		if _, kept := taskBookDetails(t, s, id)[workReviewHistoryKey]; kept {
+			t.Fatalf("%s: a refused exit wrote history", id)
+		}
+	}
+
+	// Generic writer, over an open review record — this branch's own fence.
+	_, code := workCall(t, s, "task_put", map[string]any{
+		"id": "task-formal", "request_id": "neg-generic", "expected_version": taskVersionOf(t, s, "task-formal"),
+		"task": map[string]any{
+			"session_id": "worker-1", "title": "작업 '하나'", "description": "d",
+			"completion_criteria": "PR 이 머지되면 끝", "status": workStatusRunning,
+		},
+	})
+	if code != "conflict" {
+		t.Fatalf("the generic writer left an open review = %q", code)
+	}
+
+	// And the one exit does work, for each shape, with the two kinds of answer
+	// a person can send.
+	formalTurns := mustWork(t, s, "turn_list", map[string]any{"task_id": "task-formal"})["turns"].([]any)
+	asked := formalTurns[len(formalTurns)-1].(map[string]any)
+	offered := asked["choices"].([]any)
+	if len(offered) == 0 {
+		t.Fatal("the question offers nothing to pick")
+	}
+	picked := offered[0].(map[string]any)["request_text"].(string)
+	askedID := int64(asked["id"].(float64))
+	if got := submitRequest(t, h, "pick-1", "task-formal", picked, &askedID); got != http.StatusCreated {
+		t.Fatalf("a picked sentence = %d", got)
+	}
+	if got := taskStatusOf(t, s, "task-formal"); got != workStatusPlanned {
+		t.Fatalf("a pick left the task at %q", got)
+	}
+	if got := submitRequest(t, h, "free-1", "task-alias", "제 말로 적겠습니다", nil); got != http.StatusCreated {
+		t.Fatalf("free text = %d", got)
+	}
+	if got := taskStatusOf(t, s, "task-alias"); got != workStatusPlanned {
+		t.Fatalf("free text left the task at %q", got)
+	}
+	// Once only: the same id again replays and does not move the task twice.
+	if got := submitRequest(t, h, "free-1", "task-alias", "제 말로 적겠습니다", nil); got != http.StatusOK {
+		t.Fatalf("a replayed submission = %d, want 200", got)
+	}
+	if got, version := taskStatusOf(t, s, "task-alias"), taskVersionOf(t, s, "task-alias"); got != workStatusPlanned {
+		t.Fatalf("a replay moved the task to %q (version %v)", got, version)
+	}
+	// And now the monitor's exit opens — for the task that has a record.
+	resumed := resumeOneReview(t, s, "task-formal", "formal",
+		"설치 범위에 레포가 보인다", "대조를 끝낸다")
+	if resumed["task"].(map[string]any)["status"] != workStatusRunning {
+		t.Fatalf("resume after the pick = %v", resumed["task"])
 	}
 }

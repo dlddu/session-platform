@@ -352,6 +352,16 @@ func validateReviewInput(review *workReviewInput) error {
 			return bad(fmt.Sprintf("review.%s must be at most %d characters", field, workReviewTextMax))
 		}
 	}
+	// At least one, because the exit from review is now the person's own
+	// submission: a question that offers nothing leaves them only free text to
+	// get the work moving again. Free text is never taken away by this — the
+	// request route accepts their own words whether choices were offered or not
+	// — so what this requires is that there is also something to pick.
+	if len(review.Choices) == 0 {
+		return bad("review.choices must offer at least one real sentence the person can send — " +
+			"the one way out of review is their own submitted request, and a question that offers nothing " +
+			"leaves them only free text. Their own words stay available either way")
+	}
 	if len(review.Choices) > workChoiceMax {
 		return bad(fmt.Sprintf("at most %d choices — a person picks from a short list or writes their own", workChoiceMax))
 	}
@@ -515,10 +525,52 @@ func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time,
 	// a rule about `planned`: a task at any status that still carries an open
 	// review can be settled, and a task that carries none cannot — which is the
 	// old sentence, kept for every task that never had one.
-	if effective != workStatusReview && !hasOpen {
+	// The one exit from review is the person's own submitted request (AC-N7
+	// 7번): a sentence they picked from the ones offered, or their own words,
+	// stored through the request route, which receives the task as `planned` in
+	// the transaction that stores it. **These two calls are not that exit.**
+	//
+	// An earlier revision of this file let them be, and that was the hole the
+	// server contract names: with the generic writer fenced, `task_review_resume`
+	// still took a task from `review` to `running` with no request stored at
+	// all. A deferral, an approval granted elsewhere and a result somebody
+	// accepted are not the request either — they are things to record beside
+	// the question while it stays open.
+	//
+	// So the question is put to the same read path the receipt and the generic
+	// writer ask (`workStatusAsShown`): the three writers cannot disagree about
+	// which tasks are in review.
+	shown, err := workStatusAsShown(ctx, tx, task)
+	if err != nil {
+		return nil, err
+	}
+	if shown == workStatusReview {
+		return nil, workFail("conflict", "this task is at "+workStatusReview+
+			", and the only thing that leaves it is the person it is waiting on sending a request — "+
+			"their pick or their own words, stored on the task, which receives it as "+
+			workStatusPlanned+". "+to+" here would settle their question for them. "+
+			"A draft, a deferral, an approval granted elsewhere and a result somebody accepted are none of them that request: "+
+			"record those beside the question with "+taskBookPutTool+" or turn_patch and wait for it"+
+			legacyBasisSuffix(task, basis))
+	}
+	if !hasOpen {
 		return nil, workFail("conflict", "this task is at "+effective+
 			" and carries no open review, and only a task in review leaves review"+
 			legacyBasisSuffix(task, basis))
+	}
+	// Out of review with the review still open: that is the receipt state, and
+	// the only thing that produces it is the request route. Asked positively
+	// rather than assumed, so these calls cannot be opened by some other write
+	// that merely moved the status off `review`.
+	answered, err := reviewAnsweredByARequest(ctx, tx, a.TaskID, open)
+	if err != nil {
+		return nil, err
+	}
+	if !answered {
+		return nil, workFail("conflict", "this task left "+workStatusReview+
+			" without the person's request being stored on it, so there is nothing here that settled the question — "+
+			"the request route is the one exit, and it stores their words as the next turn. "+
+			"If the status was moved some other way, put it back with task_put and wait for them")
 	}
 	// Checked here as well as in the conditional UPDATE below, so a caller
 	// holding a version the task has moved past is told that before anything
@@ -589,6 +641,33 @@ func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time,
 	return map[string]any{
 		"task": workTaskAnswer{workTask: moved}, "closed": entry, "task_version": moved.Version,
 	}, nil
+}
+
+// reviewAnsweredByARequest reports whether a formal user request is stored on
+// this task *after* the review was opened — which is what makes the receipt
+// state the receipt state rather than some other write that moved the status.
+//
+// Both request origins count. `app_request` is one stored through the route
+// today; `user_request` is one a migration carried out of the ledger, and a
+// slot that still holds those must not be told its person never answered.
+// A review record with no turn recorded on it (one an older image wrote) is
+// answered by any stored request, because there is no point to compare against
+// and refusing would strand the task.
+func reviewAnsweredByARequest(ctx context.Context, tx *sql.Tx, taskID string, open map[string]any) (bool, error) {
+	after := int64(0)
+	switch recorded := open["turn_id"].(type) {
+	case float64:
+		after = int64(recorded)
+	case int64:
+		after = recorded
+	}
+	var stored int
+	err := tx.QueryRowContext(ctx,
+		`SELECT count(*) FROM sp_work_turns t
+		   JOIN sp_work_turn_origin o ON o.turn_id = t.id
+		  WHERE t.task_id=? AND t.id>=? AND o.origin IN (?,?)`,
+		taskID, after, workTurnOriginAppRequest, workTurnOriginUserRequest).Scan(&stored)
+	return stored != 0, err
 }
 
 // requireCompletableTask is everything a completion has to be sure of beyond

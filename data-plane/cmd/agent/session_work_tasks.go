@@ -383,8 +383,29 @@ func workTaskPutAnswer(task workTask, aliased bool) map[string]any {
 // if there is genuinely nothing to settle — replace the bookkeeping with
 // task_book_put, which is the parent's own lane and has always been how
 // `details` is written. What is refused is only doing neither.
+// workStatusKeepsAQuestionOpen reports whether a task written at this status
+// can still be waiting on somebody — the three that do not claim the work moved
+// on. It is phrased as the allow-list rather than as the list of statuses to
+// refuse so that a status added beside the terminal ones is covered the day it
+// lands rather than the day somebody remembers this function: a second name for
+// "finished" would otherwise be a hole here, and the one in flight
+// (dlddu/session-platform#274, `cancelled`) is exactly that shape.
+//
+//   - `planned` is where the person's own stored request legitimately receives
+//     such a task (session_work_views.go).
+//   - `review` is where it already is.
+//   - `unknown` is "this slot cannot say", and insisting on a certainty from a
+//     writer that is admitting it has none would strand the task.
+func workStatusKeepsAQuestionOpen(status string) bool {
+	switch status {
+	case workStatusPlanned, workStatusReview, "unknown":
+		return true
+	}
+	return false
+}
+
 func refuseToOrphanAnOpenReview(ctx context.Context, tx *sql.Tx, taskID, status string) error {
-	if status != workStatusRunning && status != workStatusCompleted {
+	if workStatusKeepsAQuestionOpen(status) {
 		return nil
 	}
 	details, err := readReviewDetails(ctx, tx, taskID)

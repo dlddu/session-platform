@@ -421,7 +421,22 @@ tasks — every task, legacy rows included, answers to exactly one — so paging
 status after another sees every task once and no task twice, and the alias
 selects exactly what `review` does.
 
-**Leaving review is decided by the record, not by the word.** A stored request
+**Leaving review at all is the person's own submitted request.** `review` is
+where the work stopped because somebody has to settle something, and the one
+thing that settles it is that person acting: a sentence they picked from the
+ones offered, or their own words, stored through the request route, which
+receives the task as `planned` in the transaction that stores it. **The two
+closing calls are not that exit either** — a task shown as `review` refuses both
+of them, and a deferral, an approval granted somewhere else and a result
+somebody accepted are things to record beside the question rather than answers
+to it. After the receipt the monitor judges on the permission actually in force
+and the work actually left, which is where `task_review_resume` and
+`task_review_complete` come in. They ask positively that the request is stored
+(a request-origin turn after the review's own), so a write that merely moved the
+status off `review` does not open them. The question itself offers at least one
+real sentence to send; free text is always available beside it.
+
+**Which of the two closing calls applies is decided by the record, not by the word.** A stored request
 moves a task that was waiting on a person out of `review` and into `planned` in
 the transaction that stores it — received, nobody has picked it up yet — and
 somebody sending a sentence settles no decision, so the recorded review stays
