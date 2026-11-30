@@ -139,8 +139,11 @@ func TestOpeningAPastSlotEndsTheTransitionRecords(t *testing.T) {
 	if workColumnIsThere(t, s, "sp_work_meta", "state") {
 		t.Fatal("the transition state column survived; nothing can change it, so it is not a fact")
 	}
+	// The retired step lands on the final shape, and the fence beside it is the
+	// *next* open's step (AC-N15): a slot this far back takes the chain one
+	// version at a time, and the assertion below is where it settles.
 	if version := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); version != workSchemaVersionFinal {
-		t.Fatalf("schema version = %d, want %d", version, workSchemaVersionFinal)
+		t.Fatalf("schema version after the retired step = %d, want %d", version, workSchemaVersionFinal)
 	}
 	// The work the move carried is untouched — only the bookkeeping about the
 	// move went.
@@ -155,8 +158,8 @@ func TestOpeningAPastSlotEndsTheTransitionRecords(t *testing.T) {
 	// Opening again is the same answer: the step is idempotent, and a second
 	// open must not move a version it did not step.
 	mustWork(t, s, "task_list", map[string]any{})
-	if version := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); version != workSchemaVersionFinal {
-		t.Fatalf("second open moved the version to %d", version)
+	if version := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); version != workSchemaVersionEnforced {
+		t.Fatalf("the chain did not settle on the fenced version: %d", version)
 	}
 }
 
@@ -166,8 +169,8 @@ func TestANewSlotIsBornPastTheMove(t *testing.T) {
 	s, _ := newTestSessionDB(t)
 	newWorkTask(t, s, "task-a", "seed-a", map[string]any{"title": "작업"})
 
-	if version := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); version != workSchemaVersionFinal {
-		t.Fatalf("new slot version = %d, want %d", version, workSchemaVersionFinal)
+	if version := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); version != workSchemaVersionEnforced {
+		t.Fatalf("new slot version = %d, want %d", version, workSchemaVersionEnforced)
 	}
 	if workColumnIsThere(t, s, "sp_work_meta", "state") {
 		t.Fatal("a new slot was given a transition state")
@@ -241,7 +244,7 @@ func TestASlotLeftMidMoveIsRefusedWithAnUpgradePath(t *testing.T) {
 func TestAnUnknownSchemaVersionIsRefused(t *testing.T) {
 	s, _ := newTestSessionDB(t)
 	newWorkTask(t, s, "task-a", "seed-a", map[string]any{"title": "작업"})
-	workExec(t, s, "UPDATE sp_work_meta SET version=?", workSchemaVersionFinal+1)
+	workExec(t, s, "UPDATE sp_work_meta SET version=?", workSchemaVersionEnforced+1)
 
 	wantWorkCode(t, s, "task_list", map[string]any{}, "schema_version")
 }
