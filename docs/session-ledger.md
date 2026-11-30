@@ -551,9 +551,9 @@ easy half:
 
 | Call | Moves | Will not do it without |
 | --- | --- | --- |
-| `task_review_open` | → review, from **any** status | the exact target, how far the decision reaches, the official approval route, a question the person can answer and what was observed — recorded on the turn the parent is in, in the same transaction. The question is stored verbatim. |
+| `task_review_open` | → review, from planned/running (or a correction from completed) | the exact target, how far the decision reaches, the official approval route, a question the person can answer and what was observed — recorded on the turn the parent is in, in the same transaction. The question is stored verbatim. |
 | `task_review_resume` | → running, on a task that **already left** review on the person's stored request | `outcome.evidence` naming what confirmed the decision is in force, and `outcome.remaining` saying what is left. Either one missing is a refusal, and the task stays where the request left it. Called while the task is still shown as `review` it is a conflict: it is not the exit. |
-| `task_review_complete` | → completed, closing the open review, on a task in that same state — a conflict while the task is still shown as `review`, and not reachable directly after the submission because the request turn has to be closed first | `outcome.accepted` true, `outcome.evidence` naming how that acceptance was observed, `outcome.completion_criteria` repeating the task's own criteria verbatim, nothing remaining, and no turn with an unanswered request. It **closes** the open review rather than requiring one to have been closed already — the person accepting the result is what settles the decision they were asked about. |
+| `task_review_complete` | → completed, closing the open review, on a task in that same state — a conflict while the task is still shown as `review`, and not reachable directly after the submission because the request turn has to be closed first | the latest submitted request on this task, named by `outcome.accepted_turn_id` and echoed verbatim in `outcome.accepted_request`, with a recorded `accept` choice; an outcome on the task, `outcome.accepted` true, `outcome.evidence` naming how that acceptance was observed, `outcome.completion_criteria` repeating the task's own criteria verbatim, nothing remaining, and no turn with an unanswered request. It **closes** the open review rather than requiring one to have been closed already — the person accepting the result is what settles the decision they were asked about. |
 
 Asking the same thing twice is not a second review: a call naming the same
 target, scope and route while that review is open answers `already_open` and
@@ -570,7 +570,7 @@ more: since AC-N15 the task record is still a full replacement under version
 CAS, but **the status cell is written by an event the server recognises**, and
 the move a bare write is allowed to make is decided here rather than by the
 caller (§「Transitions are events, and the server decides」). `task_review_open`
-still accepts **any** source status including `completed` — a correction is
+also accepts `completed` (but not `cancelled`) — a correction is
 precisely the move that has to carry the person's statement and the monitor's
 check, so refusing the call that records them would leave only the write that
 loses them. What the three add is the record that makes the status mean
@@ -579,8 +579,8 @@ which is exactly what a reader is then shown.
 
 **The ordinary pre-approved path is untouched in shape and narrowed in
 evidence** — a task that never needed anybody's judgement still goes planned →
-running → completed through `task_put` alone, with no second call, no token and
-no extra go-ahead; what each of those two steps now has to have actually
+running → completed through `task_put` with no extra go-ahead. Taking the
+turn and recording its dispatch still require ownership; what must have actually
 happened is in the AC-N15 section. And registration synthesizes nothing beside
 the task: one `task_put` writes the task row, its receipt and the one intent row
 that says a task was created, and every other record in the namespace stays
@@ -633,7 +633,7 @@ rows are named for the act:
 |---|---|---|---|---|
 | `create` | — (no task yet) | `planned` | the monitor, writing a task down | nothing beyond the record; **a new task is `planned` and nothing else** |
 | `amend` | `planned`·`running`·`review`·`completed` | unchanged | anyone holding the version | nothing beyond the version — correcting a title or the criteria is bookkeeping, not a move |
-| `claim` | `planned` | `running` | the monitor, handing work to a session | the task's **latest, still-open** turn carries the instruction that went out **and** the ownership the platform mints (`turn_patch started_at`) |
+| `claim` | `planned` | `running` | the monitor, handing work to a session | the task's **latest, still-open** turn carries the instruction that went out **and** the ownership the platform mints (`turn_patch started_at`) and a `turn_dispatch` record with `dispatch_state=dispatched`, a nonempty operation key and target; `intended` is not a hand-off. Record the observed `session_seq`, not a guessed number (the guard checks the dispatch, not the remote queue) |
 | `hold` | `running` | `running` | the monitor, recording a technical wait | a recorded technical wait; nobody is being asked anything, so it does not reach `review` |
 | `ask` | `planned`·`running` | `review` | the monitor, putting a decision to a person | the question and its basis, on a turn of this task, in the same transaction |
 | `receive_request` | `review` | `planned` | **the person the task waits on, submitting** | their stored request; raised by the request route and by no tool (AC-N7 6번) |
@@ -840,6 +840,8 @@ A pick carries the turn it was offered on, and a pick from a turn the task has
 moved past is refused as `stale_choice` so the words the person typed are theirs
 to keep.
 
+A submitted choice may carry an action declared by the review writer: `accept`, `reject`, `cancel` or `correct`. The slot, not the client, resolves the choice against the offered turn and text. In the request transaction it stores the request turn, origin and, only for an action-bearing pick, `sp_work_request_decision(turn_id, choice_turn_id, choice_index, action, target, recorded_at)`. The target is the open review subject when readable, not a result ID or an independently verified binding. The monitor must present the right result and verify its scope; this version checks the decision and task outcome but does not compare a result digest or target at completion. Reject/cancel/correct are not acceptance. Free text (even identical to an accept label), actionless choices and older responses have no inferred decision.
+
 Storing starts no turn, mints no claim, wakes nothing and restores no snapshot.
 It changes **one** thing beside the turn, and only for a task that was waiting
 on the person: a task **shown as** `review` is moved to `planned` in the same
@@ -947,7 +949,7 @@ reporting a step log that is gone, and this image refuses anything above it.
 
 **Version 4 is the transition fence (AC-N15).** A database created by this image
 is written at 4 directly; a slot its predecessor left at 3 takes a one-time step
-on open that creates `sp_work_transition_intent` and the two triggers and writes
+on open that creates `sp_work_request_decision`, `sp_work_transition_intent` and the two triggers and writes
 the new version — one transaction with the caller's own work, so a crash leaves
 either the old shape or the new one and never a half-fenced database. **Nothing
 is backfilled.** The intent table starts empty on purpose: it records events
