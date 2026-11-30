@@ -494,7 +494,13 @@ func TestWorkCompletedIsCorrectedBackIntoReviewInOneCall(t *testing.T) {
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": workStatusRunning})
 	// The monitor delivered an investigation result and wrote completed without
 	// the person having decided anything.
+	const statement = "결과를 받았지만 완료를 결정하지 않았습니다"
 	delivered, answer := takeWorkTurn(t, s, "task-a", "investigation")
+	target := fmt.Sprintf("task-a/turn/%d", delivered)
+	mustWork(t, s, "turn_patch", map[string]any{"task_id": "task-a", "turn_id": delivered, "request_id": "investigation-options", "turn": map[string]any{
+		"question": "조사 결과를 보고 어떤 후속 조치를 원하십니까?",
+		"choices":  []map[string]any{{"label": "완료 정정", "request_text": statement, "action": workDecisionCorrect}, {"label": "결과 수락", "request_text": acceptResultText, "action": workDecisionAccept}},
+	}})
 	answerWorkTurn(t, s, "task-a", "investigation", delivered, answer)
 	mustWork(t, s, "task_put", map[string]any{
 		"id": "task-a", "request_id": "done-early", "expected_version": taskVersionOf(t, s, "task-a"),
@@ -506,17 +512,23 @@ func TestWorkCompletedIsCorrectedBackIntoReviewInOneCall(t *testing.T) {
 	// The person says they never decided. The monitor checks the turns and puts
 	// it back — through the call that records what it is asking, not a bare
 	// status write.
-	const statement = "결과를 받았지만 완료를 결정하지 않았습니다"
-	receipt, replayed, err := storeWorkRequest(t, s, "correction-statement", "task-a", statement, nil)
+	priorVersion, priorTurnVersion := turnCursor(t, s, "task-a")
+	priorRequests := taskOpenRequests(t, s, "task-a")
+	receipt, replayed, err := storeWorkRequest(t, s, "correction-statement", "task-a", statement, &delivered)
 	if err != nil || replayed || receipt.Request == nil || *receipt.Request != statement || taskStatusOf(t, s, "task-a") != workStatusCompleted {
 		t.Fatalf("correction receipt: %+v replay=%v err=%v", receipt, replayed, err)
+	}
+	version, turnVersion := turnCursor(t, s, "task-a")
+	decision := workRow(t, s, "SELECT t.task_id,d.choice_turn_id,d.choice_index,d.action FROM sp_work_request_decision d JOIN sp_work_turns t ON t.id=d.choice_turn_id WHERE d.turn_id=?", receipt.ID)
+	if decision["task_id"] != "task-a" || decision["choice_turn_id"] != delivered || decision["choice_index"] != int64(0) || decision["action"] != workDecisionCorrect || version != priorVersion || turnVersion != priorTurnVersion+1 || taskOpenRequests(t, s, "task-a") != priorRequests+1 {
+		t.Fatalf("correction on %s: decision=%v version=%v/%v turn_version=%v/%v", target, decision, priorVersion, version, priorTurnVersion, turnVersion)
 	}
 	before := mustWork(t, s, "turn_list", map[string]any{"task_id": "task-a"})["turns"].([]any)
 	if int64(before[len(before)-2].(map[string]any)["id"].(float64)) != delivered || before[len(before)-2].(map[string]any)["response"] != answer.Response || int64(before[len(before)-1].(map[string]any)["id"].(float64)) != receipt.ID {
 		t.Fatal("missing delivered result or correction receipt")
 	}
 	corrected := openOneReview(t, s, "task-a", "correction", map[string]any{
-		"target": "조사 결과를 완료로 적은 작업", "scope": "이 작업 하나의 상태 정정",
+		"target": target, "scope": "이 작업 하나의 상태 정정",
 		"route": "사용자의 정정 진술 + 모니터의 턴 기록 대조",
 		"question": "조사 결과를 보셨고 아직 결정하지 않으셨다고 하셨습니다 — " +
 			"어느 쪽으로 이어갈까요?",
