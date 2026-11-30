@@ -532,6 +532,38 @@ actually holds, and only then assign the work. So:
   before the request landed is therefore told to read again instead of writing a
   status over the receipt.
 
+**And it is the only way out.** A task answered as `review` is one the work
+stopped on because somebody has to settle something, so the ordinary writer —
+`task_put`, and any other formal writer of a status — may put **no other
+status** over it: `running` and `completed` say the work moved on while the
+question is still open, `planned` says an empty queue slot is an answer, and the
+rest are refused for the same reason. The refusal (`conflict`) names the one
+exit, which is the receipt above: the person's own request, their pick or their
+own words, stored on the task.
+
+What that leaves alone is deliberate. A write that keeps the status at `review`
+is allowed and is what the refusal points at — correcting the title, the "what
+and why", the completion criteria or the session beside an open question is
+bookkeeping about the question rather than an answer to it. Every other starting
+status is untouched, including a `completed` or `running` task put back to
+`review` because somebody established the decision was never made: that does not
+leave review. Creating a task is untouched at any status, because nothing is
+open on a task that does not exist yet. And after the receipt the writer is
+ordinary again — the task sits at `planned`, and from there the monitor moves it
+on the permission it finds and the criteria that are left.
+
+What may **not** stand in for the request: a draft the person typed and did not
+send, a decision they are holding, an approval granted somewhere else, a result
+somebody accepted. The session may record all four beside the question — a
+turn's explanation, question and choices, an approval scope in the parent's own
+bookkeeping — and none of them moves the status or opens the exit.
+
+The fence asks the same read path the receipt asks (`workStatusAsShown`), so the
+two cannot disagree about which tasks are in review, and a tree that resolves a
+status word this image does not write follows that resolution here too. The
+version compare-and-swap is checked first: a caller holding a stale version is
+told about the version, because it has not read the task the answer is about.
+
 Delivering "a request arrived" to the monitor's existing lane is a separate
 concern that consumes this commit. It has to act on the stored turn rather than
 re-test the task for `review`: by the time it runs the status is `planned`, and

@@ -154,6 +154,12 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 	if *a.ExpectedVersion == 0 || *a.ExpectedVersion != current.Version {
 		return nil, workFail("conflict", "expected_version does not match")
 	}
+	// Checked after the version, so a caller holding a stale version is told
+	// that first: it has not read the task this answer is about, and the status
+	// it is reasoning from may not be the one on the slot.
+	if err := refuseReviewExitWithoutARequest(ctx, tx, current, *a.Task.Status); err != nil {
+		return nil, err
+	}
 	task := workTask{
 		ID: a.ID, SessionID: a.Task.SessionID, Title: *a.Task.Title,
 		Description: a.Task.Description, CompletionCriteria: a.Task.CompletionCriteria,
@@ -179,6 +185,59 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 		return nil, workFail("conflict", "expected_version does not match")
 	}
 	return map[string]any{"task": task}, nil
+}
+
+// refuseReviewExitWithoutARequest keeps `review` a status that only the person
+// it is waiting on can leave.
+//
+// A task in review is one the work has stopped on because somebody has to
+// settle something. The one thing that settles it is that person acting: an
+// official request — a sentence they picked from the ones offered, or their own
+// words — stored through the request route, which receives the task as
+// `planned` in the transaction that stores it (session_work_views.go). That
+// path does not come through here, and it is the only exit.
+//
+// So every other status this writer could put over `review` is refused:
+// `running` and `completed` because they say the work moved on while the
+// question is still open, `planned` because an empty queue slot is not an
+// answer, and anything else for the same reason. A draft the person has typed
+// but not sent, a decision they are holding, an approval granted somewhere
+// else, a result somebody accepted — none of those is the request, and none of
+// them may be written in its place. What happens *after* the request is
+// ordinary again: the receipt leaves the task at `planned`, and from there this
+// writer moves it on the evidence and the remaining criteria as it always has.
+//
+// What is **not** fenced, on purpose:
+//
+//   - A write that keeps the status at `review`. Correcting the title, the
+//     description, the completion criteria or the session beside an open
+//     question is bookkeeping about the question, not an answer to it.
+//   - Every other starting status. planned → running, running → completed, a
+//     `completed` put back to `review` because somebody established the
+//     decision was never made — none of those leaves review, so none of them
+//     is this rule's business.
+//   - Creating a task, at any status. There is no question open on a task that
+//     does not exist yet (the caller above returns before reaching this).
+//
+// The question is put to the read path, the same way the receipt asks it
+// (workStatusAsShown), so the fence and the one exit cannot disagree about
+// which tasks are in review — including on a tree that resolves a status word
+// this image does not itself write.
+func refuseReviewExitWithoutARequest(ctx context.Context, tx *sql.Tx, current workTask, want string) error {
+	shown, err := workStatusAsShown(ctx, tx, current)
+	if err != nil {
+		return err
+	}
+	if shown != workRequestReviewStatus || want == shown {
+		return nil
+	}
+	return workFail("conflict", "this task is at "+workRequestReviewStatus+
+		", and the only thing that leaves it is the person it is waiting on sending a request — "+
+		"their pick or their own words, stored on the task, which receives it as "+
+		workRequestReceiptStatus+". Writing "+want+" here would answer their question for them. "+
+		"A draft, a deferral, an approval granted elsewhere and a result somebody accepted are none of them that request. "+
+		"Correcting this task while the question stays open is allowed: write it with "+
+		workRequestReviewStatus+" and change what else needs changing")
 }
 
 // deleteWorkTask removes a task with its turns and retires the id. What a
