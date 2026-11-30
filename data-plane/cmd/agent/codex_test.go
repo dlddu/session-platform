@@ -345,6 +345,106 @@ func TestRenderCodexConfigRegistersSessionDB(t *testing.T) {
 	}
 }
 
+// A configured collector gets all three of codex's signals, each on its own
+// OTLP/HTTP path, prompts left out; no collector renders no [otel] at all, so
+// codex keeps exporting nothing.
+func TestRenderCodexConfigOTel(t *testing.T) {
+	doc := tomlCheck(t, string(renderCodexConfig(codexConfig{
+		agentBinary: "/agent", skillsDir: "/s",
+		otelEndpoint: "https://otlp-gateway-prod-ap-northeast-0.grafana.net/otlp/", otelEnvironment: "codex-manager/monitor",
+	})))
+	want := map[string]any{
+		"otel.environment":                         "codex-manager/monitor",
+		"otel.log_user_prompt":                     false,
+		"otel.exporter.otlp-http.endpoint":         "https://otlp-gateway-prod-ap-northeast-0.grafana.net/otlp/v1/logs",
+		"otel.exporter.otlp-http.protocol":         "binary",
+		"otel.trace_exporter.otlp-http.endpoint":   "https://otlp-gateway-prod-ap-northeast-0.grafana.net/otlp/v1/traces",
+		"otel.trace_exporter.otlp-http.protocol":   "binary",
+		"otel.metrics_exporter.otlp-http.endpoint": "https://otlp-gateway-prod-ap-northeast-0.grafana.net/otlp/v1/metrics",
+		"otel.metrics_exporter.otlp-http.protocol": "binary",
+	}
+	for key, value := range want {
+		if !reflect.DeepEqual(doc[key], value) {
+			t.Errorf("%s = %#v, want %#v", key, doc[key], value)
+		}
+	}
+	without := tomlCheck(t, string(renderCodexConfig(codexConfig{agentBinary: "/agent", skillsDir: "/s"})))
+	for key := range without {
+		if strings.HasPrefix(key, "otel.") {
+			t.Errorf("no collector still renders %s", key)
+		}
+	}
+}
+
+func TestCodexOTelFromEnv(t *testing.T) {
+	set := func(endpoint, user, token string) {
+		t.Setenv(codexOTelEndpointEnv, endpoint)
+		t.Setenv(codexOTelUsernameEnv, user)
+		t.Setenv(codexOTelTokenEnv, token)
+	}
+	set("", "", "")
+	if got, err := codexOTelFromEnv(); err != nil || got != (codexOTel{}) {
+		t.Errorf("unset = %+v, %v; want nothing", got, err)
+	}
+	set(" https://otlp-gateway-prod-ap-northeast-0.grafana.net/otlp/ ", "123456", "glc_secret")
+	got, err := codexOTelFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.endpoint != "https://otlp-gateway-prod-ap-northeast-0.grafana.net/otlp" ||
+		got.authorization != "Basic "+base64.StdEncoding.EncodeToString([]byte("123456:glc_secret")) {
+		t.Errorf("got %+v", got)
+	}
+	set("http://collector:4318", "", "")
+	if got, err := codexOTelFromEnv(); err != nil || got.authorization != "" {
+		t.Errorf("an unauthenticated collector = %+v, %v", got, err)
+	}
+	for _, c := range [][3]string{
+		{"collector:4318", "", ""},
+		{"ftp://collector", "", ""},
+		{"https://u:p@collector", "", ""},
+		{"https://collector?x=1", "", ""},
+		{"http://collector", "123", "tok"},
+	} {
+		set(c[0], c[1], c[2])
+		if _, err := codexOTelFromEnv(); err == nil {
+			t.Errorf("%q must be refused", c)
+		}
+	}
+	for _, c := range [][3]string{{"https://collector", "123", ""}, {"https://collector", "", "tok"}} {
+		set(c[0], c[1], c[2])
+		if got, err := codexOTelFromEnv(); !errors.Is(err, errCodexOTelIncomplete) || got != (codexOTel{}) {
+			t.Errorf("%q = %+v, %v; want telemetry off, not a failed pod", c, got, err)
+		}
+	}
+}
+
+// Each lane is its own instance, and the token travels as a header, never in
+// the archived config.
+func TestCodexOTelRunEnv(t *testing.T) {
+	otel := codexOTel{endpoint: "https://g/otlp", authorization: "Basic MTIzOnRvaw=="}
+	env := otel.runEnv("31d0", workloadCodexManager, laneMonitor)
+	want := []string{
+		"OTEL_RESOURCE_ATTRIBUTES=service.namespace=session-platform,service.instance.id=31d0/monitor," +
+			"session.id=31d0,session.workload=codex-manager/monitor",
+		"OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic%20MTIzOnRvaw==",
+	}
+	if !reflect.DeepEqual(env, want) {
+		t.Errorf("runEnv = %q, want %q", env, want)
+	}
+	if env := (codexOTel{}).runEnv("31d0", workloadCodexManager, laneParent); env != nil {
+		t.Errorf("no telemetry = %q, want nothing", env)
+	}
+	if env := (codexOTel{endpoint: "http://c"}).runEnv("a,b=c", workloadCodexTask, ""); len(env) != 1 ||
+		!strings.Contains(env[0], "session.id=a_b_c,") {
+		t.Errorf("separators must not split the list: %q", env)
+	}
+	if env := (codexOTel{endpoint: "http://c"}).runEnv("", workloadCodexTask, ""); len(env) != 1 ||
+		!strings.Contains(env[0], "service.instance.id=unknown,") {
+		t.Errorf("unauthenticated task = %q", env)
+	}
+}
+
 // Every value goes through the encoder, so a hostile path cannot add a key.
 func TestTOMLStringEscapes(t *testing.T) {
 	hostile := "a\"b\\c\nd\re\tf\x00g\x1fh\x7fié\U0001F600\xffj\n[features]\nshell_tool = true"

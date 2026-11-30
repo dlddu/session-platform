@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -181,6 +182,10 @@ type claudeConfig struct {
 	// AuthSlot, when set, is the pool slot whose login this session's CLI
 	// uses (docs/prd/agent-auth-pool.md, AC-N4).
 	AuthSlot *authSlot
+	// RunEnv is added to every runner invocation's environment, after the
+	// pod's: what one workload (one lane) needs and its sibling must not
+	// share, such as codex's telemetry identity.
+	RunEnv []string
 }
 
 // toolSurface is what the platform lets a session's agent reach beyond its own
@@ -288,6 +293,7 @@ type claudeWorkload struct {
 	runTimeout        time.Duration
 	runOutputLimit    int
 	scrollbackLimit   int
+	runEnv            []string
 
 	now        func() time.Time
 	ctx        context.Context
@@ -368,6 +374,7 @@ func newClaudeWorkload(cfg claudeConfig) (*claudeWorkload, error) {
 		runTimeout:      runTimeout,
 		runOutputLimit:  runOutputLimit,
 		scrollbackLimit: scrollbackLimit,
+		runEnv:          slices.Clone(cfg.RunEnv),
 		queue:           list.New(),
 		tickets:         newTurnTicketBook(),
 		now:             time.Now,
@@ -612,7 +619,7 @@ func (c *claudeWorkload) runWorker() {
 		stopSlotWatch := c.watchAuthSlot()
 		err := c.runner.Run(runCtx, c.argv(prompt, resume, job.toolApprovals), runnerOptions{
 			Dir:    c.workDir,
-			Env:    environmentWithHome(c.homeDir),
+			Env:    append(environmentWithHome(c.homeDir), c.runEnv...),
 			Stdin:  steerIn,
 			Stdout: stdout,
 			Stderr: stderr,

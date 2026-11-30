@@ -307,9 +307,26 @@ func backfillCancelledTasks(ctx context.Context, tx *sql.Tx, a workArgs, now tim
 		// a stored request moves review to planned (session_work_views.go) and a
 		// parent then writes the status with the version it read.
 		if !isTerminalWorkStatus(task.status) {
+			// MERGE (#284 + #274): the reason names the status the task is
+			// *shown* at, because that is the word the reader will see when
+			// they go and settle this row by hand. Where the stored byte says
+			// something else — a `blocked` an older image wrote, which the fold
+			// resolves rather than stores — the byte is named too, so the
+			// reader is not left looking for a status the task no longer
+			// reports. Terminality is still decided on the stored byte: no
+			// legacy byte resolves to a terminal status, so the two agree on
+			// the only question asked here.
+			shown, _, shownErr := resolveWorkStatus(ctx, tx, workTask{ID: task.id, Status: task.status})
+			if shownErr != nil {
+				return nil, shownErr
+			}
+			named := "task is " + shown
+			if shown != task.status {
+				named += " (stored as " + task.status + " by an older image)"
+			}
 			result.Refused = append(result.Refused, cancelRefusal{
 				ID: task.id,
-				Reason: "task is " + task.status + ", not a status a task stopped at, so " +
+				Reason: named + ", not a status a task stopped at, so " +
 					evidence.Field + " is a cancellation that was recorded but never took " +
 					"effect; the backfill does not call live work off",
 			})

@@ -62,6 +62,12 @@ func TestCodex_OnePodWithLoopbackK3SProxy(t *testing.T) {
 	}
 	for _, e := range agent.Env {
 		if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil {
+			// The telemetry token is AC-J6's one deliberate exception: the
+			// type Secret's optional otel-token key, nothing else.
+			if ref := e.ValueFrom.SecretKeyRef; e.Name == k8s.CodexOTelTokenEnvVar && ref.Name == "codex-k3s" &&
+				ref.Key == k8s.CodexOTelTokenSecretKey && ref.Optional != nil && *ref.Optional {
+				continue
+			}
 			t.Errorf("agent env %s reads Secret %s: the workload container must hold no platform credential (AC-J6)", e.Name, e.ValueFrom.SecretKeyRef.Name)
 		}
 		if e.Name == k8s.CodexModelEnvVar && (e.ValueFrom == nil || e.ValueFrom.ConfigMapKeyRef == nil ||
@@ -71,6 +77,12 @@ func TestCodex_OnePodWithLoopbackK3SProxy(t *testing.T) {
 	}
 	if ref := optionalConfigMapRef(agent, k8s.CodexReasoningEffortEnvVar); ref == nil || ref.Name != "codex-cfg" || ref.Key != k8s.CodexReasoningEffortConfigKey {
 		t.Errorf("%s must come from codex-cfg's optional reasoning-effort key (AC-J1), got %+v", k8s.CodexReasoningEffortEnvVar, ref)
+	}
+	if ref := optionalConfigMapRef(agent, k8s.CodexOTelEndpointEnvVar); ref == nil || ref.Name != "codex-cfg" || ref.Key != k8s.CodexOTelEndpointConfigKey {
+		t.Errorf("%s must come from codex-cfg's optional otel-endpoint key, got %+v", k8s.CodexOTelEndpointEnvVar, ref)
+	}
+	if ref := optionalConfigMapRef(agent, k8s.CodexOTelUsernameEnvVar); ref == nil || ref.Name != "codex-cfg" || ref.Key != k8s.CodexOTelUsernameConfigKey {
+		t.Errorf("%s must come from codex-cfg's optional otel-username key, got %+v", k8s.CodexOTelUsernameEnvVar, ref)
 	}
 	proxy := container(t, pod, k8s.K3SMCPProxyContainerName)
 	want := map[string]string{

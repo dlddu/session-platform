@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -40,10 +41,24 @@ const (
 	legacyWorkloadCodexChat = "codex-chat"
 
 	// Keep in sync with control-plane/internal/adapter/k8s (CodexModelEnvVar).
-	codexModelEnv            = "CODEX_MODEL"
-	codexReasoningEffortEnv  = "CODEX_REASONING_EFFORT"
-	codexRunnerBinaryEnv     = "CODEX_RUNNER_BIN"
-	defaultCodexRunnerBinary = "/usr/local/bin/codex-runner"
+	codexModelEnv           = "CODEX_MODEL"
+	codexReasoningEffortEnv = "CODEX_REASONING_EFFORT"
+	codexRunnerBinaryEnv    = "CODEX_RUNNER_BIN"
+	// codex's telemetry goes straight to Grafana Cloud's OTLP gateway. The
+	// endpoint is the gateway's base URL (…grafana.net/otlp); username is the
+	// stack's numeric instance id and token an access policy token with
+	// logs/metrics/traces:write. Unset endpoint exports nothing. Keep in sync
+	// with control-plane/internal/adapter/k8s (CodexOTel*EnvVar).
+	codexOTelEndpointEnv = "CODEX_OTEL_ENDPOINT"
+	codexOTelUsernameEnv = "CODEX_OTEL_USERNAME"
+	codexOTelTokenEnv    = "CODEX_OTEL_TOKEN"
+	// The variables codex's OpenTelemetry SDK reads itself. The runner passes
+	// exactly these through to codex (codex-runner/lib.mjs, minimalEnv), so
+	// the token reaches the exporter without ever being written into the
+	// managed config.toml, which is archived with HOME.
+	otelHeadersEnv            = "OTEL_EXPORTER_OTLP_HEADERS"
+	otelResourceAttributesEnv = "OTEL_RESOURCE_ATTRIBUTES"
+	defaultCodexRunnerBinary  = "/usr/local/bin/codex-runner"
 
 	// codexSkillsDirEnv tells the skills MCP which directory it serves.
 	codexSkillsDirEnv = "CODEX_SKILLS_DIR"
@@ -100,6 +115,12 @@ type codexCLI struct {
 	// schedulerURL is the sidecar's scheduler MCP (AC-P1); empty registers no
 	// `scheduler` server.
 	schedulerURL string
+	// otelEndpoint is the OTLP/HTTP base URL (codexOTelEndpointEnv); empty
+	// renders no [otel] table.
+	otelEndpoint string
+	// lane is this workload's manager lane, empty for a single-lane manager or
+	// codex-task; it names the telemetry's environment.
+	lane string
 	// probeSidecar reads what the sidecar offers; a field so tests need no
 	// server. It reports what it learned even when it also returns an error.
 	probeSidecar func(proxyURL string) (codexSidecar, error)
@@ -183,6 +204,13 @@ func (c codexCLI) ensureHome(homeDir string, _ toolSurface) error {
 		skillsDir:    skillsDir,
 		sessionDBURL: c.sessionDBURL,
 		schedulerURL: c.schedulerURL,
+		otelEndpoint: c.otelEndpoint,
+	}
+	if cfg.otelEndpoint != "" {
+		cfg.otelEnvironment = c.workloadName()
+		if c.lane != "" {
+			cfg.otelEnvironment += "/" + c.lane
+		}
 	}
 	if sidecar.configured {
 		mcpURL, err := k3sProxyMCPURL(c.k3sProxyURL)
@@ -342,6 +370,14 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 		return nil, fmt.Errorf("%s must be one of %s, got %q", codexReasoningEffortEnv, strings.Join(codexReasoningEfforts, ", "), effort)
 	}
 	cli.effort = effort
+	otel, err := codexOTelFromEnv()
+	if errors.Is(err, errCodexOTelIncomplete) {
+		logger.Warn("codex telemetry is off: its credential is incomplete", "err", err)
+	} else if err != nil {
+		return nil, err
+	}
+	cli.otelEndpoint = otel.endpoint
+	cli.lane = lane.role
 	if workload == workloadCodexTask {
 		cli.task = true
 	} else {
@@ -372,13 +408,102 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 		RunTimeout:  runTimeout,
 		CLI:         cli,
 		AuthSlot:    slot,
+		RunEnv:      otel.runEnv(os.Getenv(sessionIDEnv), cli.workloadName(), lane.role),
 	})
 }
+
+// codexOTel is where codex's telemetry goes and how it signs in there.
+type codexOTel struct {
+	endpoint string
+	// authorization is the HTTP Authorization value, empty when the
+	// endpoint needs none.
+	authorization string
+}
+
+// errCodexOTelIncomplete is a username without its token or the reverse:
+// the Secret and the ConfigMap arrive separately, so the session runs without
+// telemetry rather than failing to start over it.
+var errCodexOTelIncomplete = fmt.Errorf("%s and %s must be set together", codexOTelUsernameEnv, codexOTelTokenEnv)
+
+// codexOTelFromEnv reads the telemetry destination. The endpoint is a base
+// URL: the config appends each signal's /v1/... path. Username and token come
+// as a pair, and a credential is only ever sent over https.
+func codexOTelFromEnv() (codexOTel, error) {
+	raw := strings.TrimSpace(os.Getenv(codexOTelEndpointEnv))
+	user := strings.TrimSpace(os.Getenv(codexOTelUsernameEnv))
+	token := strings.TrimSpace(os.Getenv(codexOTelTokenEnv))
+	if raw == "" {
+		return codexOTel{}, nil
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
+		return codexOTel{}, fmt.Errorf("%s must be an http(s) URL, got %q", codexOTelEndpointEnv, raw)
+	}
+	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return codexOTel{}, fmt.Errorf("%s must be a bare base URL without credentials, query or fragment", codexOTelEndpointEnv)
+	}
+	if (user == "") != (token == "") {
+		return codexOTel{}, errCodexOTelIncomplete
+	}
+	out := codexOTel{endpoint: strings.TrimRight(raw, "/")}
+	if token != "" {
+		if parsed.Scheme != "https" {
+			return codexOTel{}, fmt.Errorf("%s must be https when a token is set", codexOTelEndpointEnv)
+		}
+		out.authorization = "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+token))
+	}
+	return out, nil
+}
+
+// runEnv is what one codex workload's runner is given for telemetry: the
+// credential as an OTLP header, and a resource identity naming the session
+// and lane, which Grafana Cloud turns into the job and instance labels. Each
+// lane gets its own, so the pod's two agents are two instances.
+func (o codexOTel) runEnv(sessionID, workload, lane string) []string {
+	if o.endpoint == "" {
+		return nil
+	}
+	instance := sessionID
+	if instance == "" {
+		instance = "unknown"
+	}
+	name := workload
+	if lane != "" {
+		instance += "/" + lane
+		name += "/" + lane
+	}
+	attrs := []string{
+		"service.namespace=session-platform",
+		"service.instance.id=" + otelResourceValue(instance),
+		"session.id=" + otelResourceValue(sessionID),
+		"session.workload=" + otelResourceValue(name),
+	}
+	env := []string{otelResourceAttributesEnv + "=" + strings.Join(attrs, ",")}
+	if o.authorization != "" {
+		// The header list is W3C-baggage encoded: the space is %20.
+		env = append(env, otelHeadersEnv+"=Authorization="+url.PathEscape(o.authorization))
+	}
+	return env
+}
+
+// otelResourceValue keeps a value from breaking the OTEL_RESOURCE_ATTRIBUTES
+// list. codex's SDK does not percent-decode values, so the list's separators
+// are replaced rather than escaped; the values are the platform's own (a hex
+// session id, fixed workload and lane names), so nothing real is lost.
+var otelResourceUnsafe = strings.NewReplacer(",", "_", "=", "_", " ", "_", "%", "_")
+
+func otelResourceValue(v string) string { return otelResourceUnsafe.Replace(v) }
 
 func codexRedactionLiterals() []string {
 	literals := credentialLiteralsFromEnv()
 	for _, name := range codexCredentialEnv {
 		literals = append(literals, os.Getenv(name))
+	}
+	// The telemetry token is in this container on purpose; neither it nor
+	// the header built from it may reach the person's output.
+	literals = append(literals, os.Getenv(codexOTelTokenEnv))
+	if otel, err := codexOTelFromEnv(); err == nil && otel.authorization != "" {
+		literals = append(literals, otel.authorization, strings.TrimPrefix(otel.authorization, "Basic "))
 	}
 	return normaliseRedactionLiterals(literals)
 }

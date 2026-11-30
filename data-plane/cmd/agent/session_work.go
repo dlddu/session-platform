@@ -215,28 +215,42 @@ const (
 	workSnapshotNameTries = 50
 )
 
-// workStatuses is the task status domain: the ledger's own, plus cancelled.
-// Nothing here is renamed — a rename would move work a person had already seen
-// as blocked or completed — and the one addition is additive for the same
-// reason, so every status a slot already holds still reads as itself.
+// workStatuses is the task status domain. Two changes met here and neither is
+// folded into the other, because they are about different words (AC-N13 for
+// `review`, AC-N12 for `cancelled`).
 //
-// cancelled is a task that was called off and will not be finished. It is its
-// own status rather than a flavour of completed because the two answer
-// different questions: completed says the completion criteria were met, and a
-// reader that cannot tell them apart counts abandoned work as delivered. Before
-// this status existed a parent had to write completed and say "cancelled"
-// somewhere a person could see — in the title, and in its own bookkeeping — so
-// the fact was recorded twice and in neither place the status filter reads.
+// `review` is where a task sits when a person has to settle something, and
+// `blocked` is no longer in this list because it never said anything `review`
+// did not (session_work_review.go). Folding is not renaming: `blocked` is still
+// accepted on every input as an alias of `review`, so an older writer and a
+// saved filter keep working, and a row an older image stored under the word is
+// resolved on the way out from evidence already beside it rather than rewritten
+// on disk. No status is added in its place — a second name for one fact is what
+// that removes.
 //
-// It is terminal in the same sense completed is: it is where a task stops, not
-// a step on the way. It carries no cleanup of its own — see
-// session_work_cancel.go for what cancelling a task deliberately does not do to
-// its turns and the outside actions they recorded.
-var workStatuses = []string{"planned", "running", "blocked", "review", "completed", "cancelled", "unknown"}
+// `cancelled` is a task that was called off and will not be finished. It *is*
+// added, and that is additive rather than a rename for the same reason: every
+// status a slot already holds still reads as itself. It is its own status rather
+// than a flavour of completed because the two answer different questions —
+// completed says the completion criteria were met, and a reader that cannot tell
+// them apart counts abandoned work as delivered. Before it existed a parent had
+// to write completed and say "cancelled" somewhere a person could see (in the
+// title, and in its own bookkeeping), so the fact was recorded twice and in
+// neither place the status filter reads.
+//
+// The two do not overlap: `blocked` is an alias that is never stored, and
+// `cancelled` is a status that is only ever stored. Making either one the other's
+// alias would lose the distinction the cancellation backfill has to read.
+var workStatuses = []string{workStatusPlanned, workStatusRunning, workStatusReview,
+	workStatusCompleted, "cancelled", "unknown"}
 
 // workTerminalStatuses are the statuses a task is finished at, whether or not
 // its criteria were met. Named once so a reader that groups "done" one way
 // cannot drift from one that groups it another.
+//
+// Kept verbatim from this branch through the merge: the backfill decides what it
+// may touch from this list, so rewording it would quietly change which rows a
+// one-off over existing work is allowed to write.
 var workTerminalStatuses = []string{"completed", "cancelled"}
 
 func isTerminalWorkStatus(s string) bool {
@@ -388,6 +402,12 @@ type workArgs struct {
 	// internal management state, not a field of the agreed turn
 	// (session_work_turns.go).
 	ClaimToken string `json:"claim_token,omitempty"`
+	// Review is the decision a person has to settle, as the monitor records it
+	// when it moves a task into review; Outcome is how that review ends. Both
+	// live in the parent's own bookkeeping beside the task rather than in the
+	// agreed records (session_work_review.go).
+	Review  *workReviewInput   `json:"review,omitempty"`
+	Outcome *workReviewOutcome `json:"outcome,omitempty"`
 }
 
 var workTools = []string{
@@ -400,6 +420,12 @@ var workTools = []string{
 	// became tasks. They used to be rows in the ledger; they are a record of
 	// their own now (session_work_monitor.go).
 	monitorGetTool, monitorListTool, monitorPutTool, monitorDeleteTool,
+	// The three review calls: entering the one status a person's judgement puts
+	// a task in, and the two that run after they have answered. They are their
+	// own calls rather than a status a task_put could write, because the status
+	// is the easy half — what makes a review real is the question, the route and
+	// the evidence landing with it (session_work_review.go).
+	taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool,
 	// The one-off that writes the cancelled status onto tasks whose cancellation
 	// the parent had already recorded in its own bookkeeping, back when there was
 	// no status to write it to (session_work_cancel.go).
@@ -419,7 +445,10 @@ func isWorkLedgerWrite(name string) bool {
 		taskBookPutTool, monitorPutTool, monitorDeleteTool, taskCancelBackfillTool:
 		return true
 	}
-	return false
+	// The review moves write a task's status and the question on its turn,
+	// which is exactly what a person reads, so they belong to the lane that
+	// owns those rows (session_work_review.go).
+	return isReviewTool(name)
 }
 
 // workRemovedTools names what to call instead of a tool that is gone. The
@@ -495,7 +524,7 @@ func isWorkMutation(name string) bool {
 		taskBookPutTool, monitorPutTool, monitorDeleteTool, taskCancelBackfillTool:
 		return true
 	}
-	return false
+	return isReviewTool(name)
 }
 
 // migrateWork creates this namespace transactionally on first use and refuses a
@@ -722,6 +751,8 @@ func (s *sessionDB) work(ctx context.Context, caller workCaller, name string, a 
 		result, err = putWorkLegacy(ctx, tx, a, now)
 	case monitorGetTool, monitorListTool, monitorPutTool, monitorDeleteTool:
 		result, err = runMonitorTool(ctx, tx, name, a, now)
+	case taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool:
+		result, err = runReviewTool(ctx, tx, name, a, now)
 	case taskCancelBackfillTool:
 		result, err = backfillCancelledTasks(ctx, tx, a, now)
 	default:
