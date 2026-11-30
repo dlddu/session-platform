@@ -170,7 +170,7 @@ func answerTheOpenTurn(t *testing.T, s *sessionDB, id, requestID string) {
 	turnVersion, _ := taskGuardsOf(t, s, id)
 	mustWork(t, s, "turn_patch", map[string]any{
 		"task_id": id, "turn_id": latest["id"], "request_id": requestID + "-answer",
-		"expected_turn_version": turnVersion,
+		"expected_version": taskVersionOf(t, s, id), "expected_turn_version": turnVersion,
 		"turn": map[string]any{
 			"response": "세션이 돌려준 결과", "ended_at": "2026-11-30T00:00:00Z",
 		},
@@ -209,8 +209,8 @@ func walkWorkTaskTo(
 		turnVersion, _ = taskGuardsOf(t, s, id)
 		mustWork(t, s, "turn_patch", map[string]any{
 			"task_id": id, "turn_id": turn["id"], "request_id": requestID + "-take",
-			"expected_turn_version": turnVersion,
-			"turn":                  map[string]any{"started_at": "2026-11-30T00:00:00Z"},
+			"expected_version": taskVersionOf(t, s, id), "expected_turn_version": turnVersion,
+			"turn": map[string]any{"started_at": "2026-11-30T00:00:00Z"},
 		})
 	}
 	switch want {

@@ -91,20 +91,147 @@ func newWakeTestSlot(t *testing.T) (*sessionDB, *httptest.Server, *stubLane) {
 	return db, sidecar, lane
 }
 
-// wakeTestTask puts one task in one status, as the monitor lane would.
+// wakeTestTask puts one task in one status **by walking the real path to it**
+// as the monitor lane would, because a task is created at `planned` and every
+// move after that needs its event's evidence (AC-N15,
+// session_work_transitions.go).
+//
+// It walks in the monitor lane rather than through the plain caller on purpose:
+// this slot is the paired-lane manager, the records are the monitor's to write,
+// and a fixture that reached around that would be setting up a state the lane
+// it tests could not have produced.
 func wakeTestTask(t *testing.T, db *sessionDB, id, status string) {
 	t.Helper()
-	payload, refusal := laneTool(t, db, laneCaller(laneMonitor, "monitor-run-1"), "task_put", map[string]any{
+	monitor := laneCaller(laneMonitor, "monitor-run-1")
+	fields := func(want string) map[string]any {
+		return map[string]any{"session_id": nil, "title": "decide " + id,
+			"description": "a task " + id, "completion_criteria": "decided", "status": want}
+	}
+	call := func(tag, name string, args map[string]any) map[string]any {
+		t.Helper()
+		payload, refusal := laneTool(t, db, monitor, name, args)
+		if refusal != "" {
+			t.Fatalf("%s %s (%s): %s", name, id, tag, refusal)
+		}
+		if failure, _ := payload["error"].(string); failure != "" {
+			t.Fatalf("%s %s (%s): %s", name, id, tag, failure)
+		}
+		return payload
+	}
+	// The cursors a writer has to hold, read the way the lane reads them.
+	cursors := func() (int64, int64, int64) {
+		t.Helper()
+		got := call("read", "task_get", map[string]any{"id": id})
+		return int64(got["task"].(map[string]any)["version"].(float64)),
+			int64(got["turn_version"].(float64)), int64(got["book_version"].(float64))
+	}
+	put := func(tag, want string) {
+		t.Helper()
+		version, _, _ := cursors()
+		call(tag, "task_put", map[string]any{
+			"id": id, "request_id": "put-" + id + "-" + tag,
+			"expected_version": version, "task": fields(want),
+		})
+	}
+	// Somebody actually taking the work: the instruction that went out, and the
+	// ownership the platform mints when that turn is picked up.
+	claim := func() int64 {
+		t.Helper()
+		version, turnVersion, _ := cursors()
+		turn := call("turn", "turn_append", map[string]any{
+			"task_id": id, "request_id": "turn-" + id,
+			"expected_version": version, "expected_turn_version": turnVersion,
+			"turn": map[string]any{"instruction": "이 작업을 세션에 맡긴다"},
+		})["turn"].(map[string]any)
+		version, turnVersion, _ = cursors()
+		call("take", "turn_patch", map[string]any{
+			"task_id": id, "turn_id": turn["id"], "request_id": "take-" + id,
+			"expected_version": version, "expected_turn_version": turnVersion,
+			"turn": map[string]any{"started_at": "2026-11-30T00:00:00Z"},
+		})
+		put("run", workStatusRunning)
+		return int64(turn["id"].(float64))
+	}
+
+	call("create", "task_put", map[string]any{
 		"id": id, "request_id": "put-" + id, "expected_version": 0,
-		"task": map[string]any{"session_id": nil, "title": "decide " + id,
-			"description": "a task " + id, "completion_criteria": "decided", "status": status},
+		"task": fields(workStatusPlanned),
 	})
+	switch status {
+	case workStatusPlanned:
+		return
+	case workStatusRunning:
+		claim()
+		return
+	case workStatusReview:
+		turnID := claim()
+		version, turnVersion, bookVersion := cursors()
+		call("ask", taskReviewOpenTool, map[string]any{
+			"task_id": id, "request_id": "ask-" + id, "turn_id": turnID,
+			"expected_version": version, "expected_turn_version": turnVersion,
+			"expected_book_version": bookVersion,
+			// A real sentence to send, because the one way out of review is the
+			// person's own submitted request and a question with nothing to
+			// answer is not a question (AC-N15).
+			"review": map[string]any{
+				"target": "dlddu/session-platform", "scope": "이 작업 하나",
+				"route": "review/manual-approval", "question": "decide " + id + "?",
+				"basis": "필수 체크가 사람 승인입니다",
+				"choices": []any{
+					map[string]any{"label": "그렇게 해 주세요", "request_text": "그렇게 해 주세요"},
+					map[string]any{"label": "지금은 보류", "request_text": "지금은 보류하겠습니다"},
+				},
+			},
+		})
+		return
+	case workStatusCompleted:
+		turnID := claim()
+		// A completion stands on what the work produced and on that turn being
+		// closed, so the fixture writes both the way the monitor would.
+		version, turnVersion, _ := cursors()
+		call("answer", "turn_patch", map[string]any{
+			"task_id": id, "turn_id": turnID, "request_id": "answer-" + id,
+			"expected_version": version, "expected_turn_version": turnVersion,
+			"turn": map[string]any{
+				"response": "세션이 돌려준 결과", "ended_at": "2026-11-30T00:00:00Z",
+			},
+		})
+		put("done", workStatusCompleted)
+		return
+	case workStatusCancelled:
+		claim()
+		_, _, bookVersion := cursors()
+		call("called-off", taskBookPutTool, map[string]any{
+			"task_id": id, "request_id": "off-" + id,
+			"expected_book_version": bookVersion,
+			"record":                map[string]any{"details": map[string]any{"cancelled": true}},
+		})
+		put("off", workStatusCancelled)
+		return
+	case workStatusBlockedLegacy, "unknown":
+		// No event writes either: `blocked` is a word an older image left and
+		// `unknown` is what a read answers about a value this image cannot
+		// place. A fixture that wants one plants it the only way it can exist —
+		// on a database still at the pre-fence version, which the next call
+		// then migrates.
+		rewriteStoredStatus(t, db, id, status)
+		return
+	}
+	t.Fatalf("wakeTestTask cannot reach %q through any event the table allows", status)
+}
+
+// wakeCursors reads the cursors a lane writer has to hold. Fixtures read them
+// rather than naming numbers: the task got where it is by walking real events,
+// so its version and turn counter are whatever that walk produced.
+func wakeCursors(t *testing.T, db *sessionDB, id string) (int64, int64, int64) {
+	t.Helper()
+	got, refusal := laneTool(t, db, laneCaller(laneMonitor, "monitor-run-1"), "task_get",
+		map[string]any{"id": id})
 	if refusal != "" {
-		t.Fatalf("task_put %s: %s", id, refusal)
+		t.Fatalf("task_get %s: %s", id, refusal)
 	}
-	if failure, _ := payload["error"].(string); failure != "" {
-		t.Fatalf("task_put %s: %s", id, failure)
-	}
+	return int64(got["task"].(map[string]any)["version"].(float64)),
+		int64(got["turn_version"].(float64)), int64(got["book_version"].(float64))
 }
 
 // storeRequestOverHTTP is one app request as the control plane sends it.
@@ -383,8 +510,10 @@ func TestAStoreThatFailedHandsNothingOver(t *testing.T) {
 	wakeTestTask(t, db, "permission", "review")
 
 	// A turn with choices, so a pick can be made stale by a later turn.
+	version, turnVersion, _ := wakeCursors(t, db, "permission")
 	first, refusal := laneTool(t, db, laneCaller(laneMonitor, "m1"), "turn_append", map[string]any{
-		"task_id": "permission", "request_id": "ask-1", "expected_version": 1, "expected_turn_version": 1,
+		"task_id": "permission", "request_id": "ask-1",
+		"expected_version": version, "expected_turn_version": turnVersion,
 		"turn": map[string]any{"question": "어느 쪽으로 할까요?", "choices": []any{
 			map[string]any{"label": "읽기만", "request_text": "읽기 권한만 주세요"},
 		}},
@@ -393,8 +522,10 @@ func TestAStoreThatFailedHandsNothingOver(t *testing.T) {
 		t.Fatal(refusal)
 	}
 	choiceTurn, _ := first["turn"].(map[string]any)["id"].(float64)
+	version, turnVersion, _ = wakeCursors(t, db, "permission")
 	if _, r := laneTool(t, db, laneCaller(laneMonitor, "m1"), "turn_append", map[string]any{
-		"task_id": "permission", "request_id": "ask-2", "expected_version": 1, "expected_turn_version": 2,
+		"task_id": "permission", "request_id": "ask-2",
+		"expected_version": version, "expected_turn_version": turnVersion,
 		"turn": map[string]any{"question": "생각이 바뀌었습니다, 다시 묻습니다"},
 	}); r != "" {
 		t.Fatal(r)
