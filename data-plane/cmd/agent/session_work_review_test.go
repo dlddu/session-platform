@@ -1091,18 +1091,20 @@ func TestWorkTechnicalWaitStaysRunningWithItsBasis(t *testing.T) {
 func TestWorkPreApprovedPathNeedsNoJudgement(t *testing.T) {
 	s, _ := newTestSessionDB(t)
 	newWorkTask(t, s, "task-a", "c1", nil)
-	for version, status := range []string{workStatusRunning, workStatusCompleted} {
-		mustWork(t, s, "task_put", map[string]any{
-			"id": "task-a", "request_id": "move-" + status, "expected_version": version + 1,
-			"task": map[string]any{
-				"session_id": "worker-1", "title": "작업 '하나'", "description": "목적과 요구",
-				"completion_criteria": "PR 이 머지되면 끝", "status": status,
-			},
-		})
-	}
+	// The path still needs nobody's judgement — but each move needs its own
+	// event's evidence (AC-N15): the work taken on, then what it produced.
+	takeWorkTurn(t, s, "task-a", "c1")
+	putWorkTaskStatus(t, s, "task-a", "move-running", workStatusRunning)
+	answerTheOpenTurn(t, s, "task-a", "c1")
+	putWorkTaskStatus(t, s, "task-a", "move-completed", workStatusCompleted)
+
 	got := mustWork(t, s, "task_get", map[string]any{"id": "task-a"})["task"].(map[string]any)
-	if got["status"] != workStatusCompleted || got["version"].(float64) != 3 {
+	if got["status"] != workStatusCompleted {
 		t.Fatalf("pre-approved path = %v", got)
+	}
+	// No review was opened anywhere on the way: the point of this path.
+	if _, open := openReviewOf(taskBookDetails(t, s, "task-a")); open {
+		t.Fatalf("the pre-approved path opened a review: %v", taskBookDetails(t, s, "task-a"))
 	}
 }
 

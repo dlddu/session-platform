@@ -177,6 +177,44 @@ func answerTheOpenTurn(t *testing.T, s *sessionDB, id, requestID string) {
 	})
 }
 
+// takeWorkTurn is the evidence a claim happened, written the way the monitor
+// writes it: the instruction that went out on a turn of this task, and then the
+// ownership the platform mints when somebody picks that turn up.
+//
+// Both halves are needed and neither is assertable by a writer: an instruction
+// on its own is a sentence somebody typed, and `started_at` is what issues the
+// claim token (AC-N15, session_work_transitions.go). It answers the turn it
+// took, so a caller that needs to write the result onto the same turn has it.
+func takeWorkTurn(t *testing.T, s *sessionDB, id, requestID string) int64 {
+	t.Helper()
+	turnVersion, _ := taskGuardsOf(t, s, id)
+	turn := mustWork(t, s, "turn_append", map[string]any{
+		"task_id": id, "request_id": requestID + "-turn",
+		"expected_version": taskVersionOf(t, s, id), "expected_turn_version": turnVersion,
+		"turn": map[string]any{"instruction": "이 작업을 세션에 맡긴다"},
+	})["turn"].(map[string]any)
+	turnVersion, _ = taskGuardsOf(t, s, id)
+	mustWork(t, s, "turn_patch", map[string]any{
+		"task_id": id, "turn_id": turn["id"], "request_id": requestID + "-take",
+		"expected_version": taskVersionOf(t, s, id), "expected_turn_version": turnVersion,
+		"turn": map[string]any{"started_at": "2026-11-30T00:00:00Z"},
+	})
+	return int64(turn["id"].(float64))
+}
+
+// putWorkTaskStatus moves one task with the ordinary writer, holding the version
+// the slot actually has rather than a number the test counted.
+func putWorkTaskStatus(t *testing.T, s *sessionDB, id, requestID, status string) map[string]any {
+	t.Helper()
+	return mustWork(t, s, "task_put", map[string]any{
+		"id": id, "request_id": requestID, "expected_version": taskVersionOf(t, s, id),
+		"task": map[string]any{
+			"session_id": "worker-1", "title": "작업 '하나'", "description": "목적과 요구",
+			"completion_criteria": "PR 이 머지되면 끝", "status": status,
+		},
+	})["task"].(map[string]any)
+}
+
 // walkWorkTaskTo drives a freshly created task to `want` through the events the
 // table allows, supplying each event's evidence the way the monitor would.
 func walkWorkTaskTo(
@@ -195,24 +233,8 @@ func walkWorkTaskTo(
 		})["task"].(map[string]any)
 	}
 	// Every path out of `planned` that is not the receipt starts with somebody
-	// taking the work on, and the instruction on a turn is what says so.
-	claim := func() {
-		turnVersion, _ := taskGuardsOf(t, s, id)
-		turn := mustWork(t, s, "turn_append", map[string]any{
-			"task_id": id, "request_id": requestID + "-turn",
-			"expected_version": taskVersionOf(t, s, id), "expected_turn_version": turnVersion,
-			"turn": map[string]any{"instruction": "이 작업을 세션에 맡긴다"},
-		})["turn"].(map[string]any)
-		// Taking the turn is the other half of a claim: started_at is what mints
-		// the ownership the platform issues, and a `running` status stands on
-		// that rather than on the instruction alone.
-		turnVersion, _ = taskGuardsOf(t, s, id)
-		mustWork(t, s, "turn_patch", map[string]any{
-			"task_id": id, "turn_id": turn["id"], "request_id": requestID + "-take",
-			"expected_version": taskVersionOf(t, s, id), "expected_turn_version": turnVersion,
-			"turn": map[string]any{"started_at": "2026-11-30T00:00:00Z"},
-		})
-	}
+	// taking the work on, which is takeWorkTurn's job.
+	claim := func() { takeWorkTurn(t, s, id, requestID) }
 	switch want {
 	case workStatusRunning:
 		claim()
