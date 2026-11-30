@@ -539,18 +539,51 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	// ---- what lasts is in the records: the monitor writes, the parent reads -
 	// Scripted at the monitor's own address, because its model cannot run here.
 	// The addresses, the role split and the database are the product's.
+	//
+	// Written down first, then taken on, and only then `running` — which is the
+	// order the contract requires and the order the monitor really works in. A
+	// task is `planned` when it is recorded (nothing creates one anywhere else),
+	// and `running` is an event that has to have happened: the instruction that
+	// went out *and* the ownership the platform mints when somebody picks the
+	// turn up (AC-N15, data-plane session_work_transitions.go). Writing
+	// `running` straight into the create is what this fixture used to do, and
+	// the server now refuses it — correctly, so the fixture walks the real path
+	// instead of asserting a state nothing could have produced.
+	rollout := map[string]any{
+		"session_id": nil, "title": "staged rollout",
+		"description": "roll the release out in stages", "completion_criteria": "every stage is live",
+		"status": "planned",
+	}
 	laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "task_put", map[string]any{
 		"id": lanePairTaskID, "request_id": "e2e-monitor-task-1", "expected_version": 0,
-		"task": map[string]any{
-			"session_id": nil, "title": "staged rollout",
-			"description": "roll the release out in stages", "completion_criteria": "every stage is live",
-			"status": "running",
-		},
+		"task": rollout,
 	})
-	laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "turn_append", map[string]any{
+	appended := laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "turn_append", map[string]any{
 		"task_id": lanePairTaskID, "request_id": "e2e-monitor-turn-1",
 		"expected_version": 1, "expected_turn_version": 1,
 		"turn": map[string]any{"instruction": "stage 1"},
+	})
+	// The turn lane's counter moved and the task's did not, so both are read
+	// back rather than assumed: a turn is an event on the task, not a new state
+	// of it, and `turn_patch` takes the task version too.
+	held := laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "task_get",
+		map[string]any{"id": lanePairTaskID})
+	laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "turn_patch", map[string]any{
+		"task_id": lanePairTaskID, "turn_id": appended["turn"].(map[string]any)["id"],
+		"request_id":            "e2e-monitor-take-1",
+		"expected_version":      held["task"].(map[string]any)["version"],
+		"expected_turn_version": held["turn_version"],
+		"turn":                  map[string]any{"started_at": "2026-11-30T00:00:00Z"},
+	})
+	taken := map[string]any{}
+	for key, value := range rollout {
+		taken[key] = value
+	}
+	taken["status"] = "running"
+	laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "task_put", map[string]any{
+		"id": lanePairTaskID, "request_id": "e2e-monitor-task-2",
+		"expected_version": held["task"].(map[string]any)["version"],
+		"task":             taken,
 	})
 	record := laneCall(t, ctx, cs, cfg, p.pod.Name, parentMCP, "task_get", map[string]any{"id": lanePairTaskID})
 	task := record["task"].(map[string]any)
