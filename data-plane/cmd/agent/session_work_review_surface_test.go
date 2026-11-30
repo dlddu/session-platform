@@ -228,11 +228,31 @@ func closingArgs(t *testing.T, s *sessionDB, tool, id, tag string) map[string]an
 		}
 		return args
 	}
+	// A completion names the turn the acceptance is on — the person's own
+	// latest submitted request — rather than asserting a boolean about what
+	// somebody else said (AC-N15).
 	args["outcome"] = map[string]any{
 		"accepted": true, "evidence": "본인이 결과를 수락했다",
+		"accepted_turn_id":    latestSubmittedRequestTurn(t, s, id),
 		"completion_criteria": "PR 이 머지되면 끝",
 	}
 	return args
+}
+
+// latestSubmittedRequestTurn answers the turn id of the task's newest turn that
+// carries a person's submitted request. Fixtures read it rather than counting:
+// the walk to a state puts turns on a task, so which turn the acceptance is on
+// is a fact about the task and not a number a test can know.
+func latestSubmittedRequestTurn(t *testing.T, s *sessionDB, id string) int64 {
+	t.Helper()
+	row := workRow(t, s,
+		`SELECT id AS v FROM sp_work_turns
+		  WHERE task_id=? AND request IS NOT NULL AND trim(request) <> ''
+		  ORDER BY id DESC LIMIT 1`, id)
+	if row == nil {
+		t.Fatalf("task %s carries no submitted request to accept", id)
+	}
+	return row["v"].(int64)
 }
 
 func bookVersionOf(t *testing.T, s *sessionDB, id string) float64 {
