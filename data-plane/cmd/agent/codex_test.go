@@ -413,7 +413,7 @@ func TestCodexOTelFromEnv(t *testing.T) {
 	}
 	for _, c := range [][3]string{{"https://collector", "123", ""}, {"https://collector", "", "tok"}} {
 		set(c[0], c[1], c[2])
-		if got, err := codexOTelFromEnv(); !errors.Is(err, errCodexOTelIncomplete) || got != (codexOTel{}) {
+		if got, err := codexOTelFromEnv(); !errors.Is(err, errOTelIncomplete) || got != (codexOTel{}) {
 			t.Errorf("%q = %+v, %v; want telemetry off, not a failed pod", c, got, err)
 		}
 	}

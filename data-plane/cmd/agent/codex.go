@@ -374,7 +374,7 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 	}
 	cli.effort = effort
 	otel, err := codexOTelFromEnv()
-	if errors.Is(err, errCodexOTelIncomplete) {
+	if errors.Is(err, errOTelIncomplete) {
 		logger.Warn("codex telemetry is off: its credential is incomplete", "err", err)
 	} else if err != nil {
 		return nil, err
@@ -423,35 +423,41 @@ type codexOTel struct {
 	authorization string
 }
 
-// errCodexOTelIncomplete is a username without its token or the reverse:
-// the Secret and the ConfigMap arrive separately, so the session runs without
+// errOTelIncomplete is a username without its token or the reverse: the
+// Secret and the ConfigMap arrive separately, so the session runs without
 // telemetry rather than failing to start over it.
-var errCodexOTelIncomplete = fmt.Errorf("%s and %s must be set together", codexOTelUsernameEnv, codexOTelTokenEnv)
+var errOTelIncomplete = errors.New("telemetry username and token must be set together")
 
-// codexOTelFromEnv reads the telemetry destination. The endpoint is a base
-// URL: the config appends each signal's /v1/... path. Username and token come
-// as a pair, and a credential is only ever sent over https.
+// codexOTelFromEnv reads codex's telemetry destination (CODEX_OTEL_*).
 func codexOTelFromEnv() (codexOTel, error) {
-	raw := strings.TrimSpace(os.Getenv(codexOTelEndpointEnv))
-	user := strings.TrimSpace(os.Getenv(codexOTelUsernameEnv))
-	token := strings.TrimSpace(os.Getenv(codexOTelTokenEnv))
+	return otelFromEnv(codexOTelEndpointEnv, codexOTelUsernameEnv, codexOTelTokenEnv)
+}
+
+// otelFromEnv reads a telemetry destination from the three variables a
+// workload's pod carries. The endpoint is a base URL: each signal's /v1/...
+// path goes after it. Username and token come as a pair, and a credential is
+// only ever sent over https.
+func otelFromEnv(endpointEnv, usernameEnv, tokenEnv string) (codexOTel, error) {
+	raw := strings.TrimSpace(os.Getenv(endpointEnv))
+	user := strings.TrimSpace(os.Getenv(usernameEnv))
+	token := strings.TrimSpace(os.Getenv(tokenEnv))
 	if raw == "" {
 		return codexOTel{}, nil
 	}
 	parsed, err := url.Parse(raw)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-		return codexOTel{}, fmt.Errorf("%s must be an http(s) URL, got %q", codexOTelEndpointEnv, raw)
+		return codexOTel{}, fmt.Errorf("%s must be an http(s) URL, got %q", endpointEnv, raw)
 	}
 	if parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return codexOTel{}, fmt.Errorf("%s must be a bare base URL without credentials, query or fragment", codexOTelEndpointEnv)
+		return codexOTel{}, fmt.Errorf("%s must be a bare base URL without credentials, query or fragment", endpointEnv)
 	}
 	if (user == "") != (token == "") {
-		return codexOTel{}, errCodexOTelIncomplete
+		return codexOTel{}, fmt.Errorf("%s and %s: %w", usernameEnv, tokenEnv, errOTelIncomplete)
 	}
 	out := codexOTel{endpoint: strings.TrimRight(raw, "/")}
 	if token != "" {
 		if parsed.Scheme != "https" {
-			return codexOTel{}, fmt.Errorf("%s must be https when a token is set", codexOTelEndpointEnv)
+			return codexOTel{}, fmt.Errorf("%s must be https when a token is set", endpointEnv)
 		}
 		out.authorization = "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+token))
 	}
