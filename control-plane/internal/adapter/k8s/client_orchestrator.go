@@ -102,7 +102,17 @@ const (
 	// ClaudeCodeOAuthTokenEnvVar (AC-E7). Keep in sync with data-plane/cmd/agent.
 	ClaudeCodeOAuthTokenSecretKey = "oauth-token"
 	ClaudeCodeOAuthTokenEnvVar    = "CLAUDE_CODE_OAUTH_TOKEN"
-	ClaudeCodeModelConfigKey      = "model"
+	// A subscription-mode session's telemetry goes to Grafana Cloud's OTLP
+	// gateway like codex-manager's: the type ConfigMap's optional
+	// otel-endpoint and otel-username and the type Secret's optional
+	// otel-token (the Codex* keys). Only subscription mode, whose CLI container
+	// already holds the OAuth token; the gateway mode keeps every credential
+	// in the proxy sidecar. Keep in sync with data-plane/cmd/agent
+	// (claudeOTel*Env).
+	ClaudeCodeOTelEndpointEnvVar = "CLAUDE_CODE_OTEL_ENDPOINT"
+	ClaudeCodeOTelUsernameEnvVar = "CLAUDE_CODE_OTEL_USERNAME"
+	ClaudeCodeOTelTokenEnvVar    = "CLAUDE_CODE_OTEL_TOKEN"
+	ClaudeCodeModelConfigKey     = "model"
 	// ClaudeCodeSubscriptionModelConfigKey is platform-default's model for a
 	// claude-code session in subscription mode (AC-E7).
 	ClaudeCodeSubscriptionModelConfigKey = "subscription-model"
@@ -677,6 +687,10 @@ func (o *ClientOrchestrator) buildPod(sessionID, checkpointRef, suffix string, w
 			container.Env = append(container.Env,
 				corev1.EnvVar{Name: ClaudeCodeAuthModeEnvVar, Value: string(ClaudeCodeAuthSubscription)},
 				secretEnv(ClaudeCodeOAuthTokenEnvVar, o.claudeCredentialsSecret, ClaudeCodeOAuthTokenSecretKey),
+				optionalConfigMapEnv(ClaudeCodeOTelEndpointEnvVar, o.claudeConfigConfigMap, CodexOTelEndpointConfigKey),
+				optionalConfigMapEnv(ClaudeCodeOTelUsernameEnvVar, o.claudeConfigConfigMap, CodexOTelUsernameConfigKey),
+				optionalSecretEnv(ClaudeCodeOTelTokenEnvVar, o.claudeCredentialsSecret, CodexOTelTokenSecretKey),
+				corev1.EnvVar{Name: SessionIDEnvVar, Value: sessionID},
 			)
 		} else {
 			container.Env = append(container.Env,

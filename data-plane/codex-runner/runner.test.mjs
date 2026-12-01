@@ -71,6 +71,11 @@ test("minimalEnv passes only what codex needs", () => {
   );
   assert.equal(otel.OTEL_RESOURCE_ATTRIBUTES, "session.id=s");
   assert.equal(otel.OTEL_EXPORTER_OTLP_HEADERS, "Authorization=Basic%20x");
+  assert.equal(
+    minimalEnv({ HOME: "/h", OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: "cumulative" }, "/c")
+      .OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE,
+    "cumulative",
+  );
   assert.equal(otel.CODEX_OTEL_TOKEN, undefined);
 });
 

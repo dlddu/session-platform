@@ -93,8 +93,8 @@ export function parseArgs(argv) {
 // minimalEnv is everything the codex child is given. The agent's own
 // environment is not passed on, so no variable a future pod spec adds can
 // reach codex or the tools it starts (AC-J3). The two OTEL_ variables are the
-// agent's per-lane telemetry identity and credential (codex.go, runEnv), which
-// codex's OpenTelemetry exporter reads itself.
+// agent's per-lane telemetry identity, credential and metric temporality
+// (codex.go, runEnv), which codex's OpenTelemetry exporter reads itself.
 export function minimalEnv(env, codexHome) {
   const out = {};
   for (const name of [
@@ -105,6 +105,7 @@ export function minimalEnv(env, codexHome) {
     "SSL_CERT_FILE",
     "OTEL_RESOURCE_ATTRIBUTES",
     "OTEL_EXPORTER_OTLP_HEADERS",
+    "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE",
   ]) {
     if (env[name]) {
       out[name] = env[name];

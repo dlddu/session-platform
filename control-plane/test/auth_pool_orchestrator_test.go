@@ -197,6 +197,26 @@ func TestClaudeCode_SubscriptionPodShape(t *testing.T) {
 		(oauth.Optional != nil && *oauth.Optional) {
 		t.Errorf("%s ref = %+v, want required key %q of claude-code-credentials", k8s.ClaudeCodeOAuthTokenEnvVar, oauth, k8s.ClaudeCodeOAuthTokenSecretKey)
 	}
+	// Telemetry: the ConfigMap's optional endpoint and username, the Secret's
+	// optional token, and the session id it names.
+	for name, key := range map[string]string{
+		k8s.ClaudeCodeOTelEndpointEnvVar: k8s.CodexOTelEndpointConfigKey,
+		k8s.ClaudeCodeOTelUsernameEnvVar: k8s.CodexOTelUsernameConfigKey,
+	} {
+		e, ok := envVarOf(agent, name)
+		if !ok || e.ValueFrom == nil || e.ValueFrom.ConfigMapKeyRef == nil || e.ValueFrom.ConfigMapKeyRef.Name != "claude-code-config" ||
+			e.ValueFrom.ConfigMapKeyRef.Key != key || e.ValueFrom.ConfigMapKeyRef.Optional == nil || !*e.ValueFrom.ConfigMapKeyRef.Optional {
+			t.Errorf("%s = %+v, want optional claude-code-config/%s", name, e, key)
+		}
+	}
+	if e, ok := envVarOf(agent, k8s.ClaudeCodeOTelTokenEnvVar); !ok || e.ValueFrom == nil || e.ValueFrom.SecretKeyRef == nil ||
+		e.ValueFrom.SecretKeyRef.Name != "claude-code-credentials" || e.ValueFrom.SecretKeyRef.Key != k8s.CodexOTelTokenSecretKey ||
+		e.ValueFrom.SecretKeyRef.Optional == nil || !*e.ValueFrom.SecretKeyRef.Optional {
+		t.Errorf("%s = %+v, want optional claude-code-credentials/%s", k8s.ClaudeCodeOTelTokenEnvVar, e, k8s.CodexOTelTokenSecretKey)
+	}
+	if got, _ := envValue(agent, k8s.SessionIDEnvVar); got != "cc01" {
+		t.Errorf("agent %s = %q, want cc01", k8s.SessionIDEnvVar, got)
+	}
 	if _, err := orch.Start(context.Background(), "cc02", k8s.WorkloadSpec{Type: session.WorkloadTypeClaudeCode, AuthSlot: slot(0)}); err == nil {
 		t.Fatal("subscription claude-code accepted an auth slot it would never use")
 	}
@@ -223,8 +243,11 @@ func TestClaudeCode_GatewayPodUnchanged(t *testing.T) {
 		t.Error("gateway agent receives the subscription marker")
 	}
 	for _, e := range agent.Env {
-		if e.Name == k8s.ClaudeCodeOAuthTokenEnvVar {
+		switch e.Name {
+		case k8s.ClaudeCodeOAuthTokenEnvVar:
 			t.Error("gateway agent receives the subscription OAuth token")
+		case k8s.ClaudeCodeOTelTokenEnvVar, k8s.ClaudeCodeOTelEndpointEnvVar:
+			t.Errorf("gateway agent receives %s: its credentials stay in the proxy sidecar", e.Name)
 		}
 	}
 	if v, _ := envValue(agent, k8s.ClaudeCodeEffortEnvVar); v != "low" {
