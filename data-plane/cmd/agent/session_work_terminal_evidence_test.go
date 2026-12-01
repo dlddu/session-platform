@@ -61,7 +61,7 @@ func terminalFixture(t *testing.T, s *sessionDB, h http.Handler, id string) (que
 		"expected_book_version": bookVersion,
 		"review": map[string]any{
 			"target": "결과 수락 여부", "scope": "이 작업의 최종 결과",
-			"route":  "앱의 작업 상세에서 선택지를 고르거나 직접 써서 제출한다",
+			"route":    "앱의 작업 상세에서 선택지를 고르거나 직접 써서 제출한다",
 			"question": "정리한 결과를 이대로 받아들이시겠습니까?",
 			"basis":    "세션이 결과를 돌려줬고 완료 기준은 전부 충족됐다",
 			"choices": []any{
@@ -101,9 +101,9 @@ func claimAndDispatch(t *testing.T, s *sessionDB, id string) {
 	mustWork(t, s, "turn_dispatch", map[string]any{
 		"task_id": id, "turn_id": turn["id"], "request_id": "dispatch-" + id,
 		"expected_version": taskVersionOf(t, s, id), "expected_turn_version": turnVersion,
-		"claim_token":      token,
-		"operation_key":    "op-" + id, "operation_target": "session-" + id,
-		"dispatch_state":   workDispatchStateDispatched,
+		"claim_token":   token,
+		"operation_key": "op-" + id, "operation_target": "session-" + id,
+		"dispatch_state": workDispatchStateDispatched,
 	})
 }
 

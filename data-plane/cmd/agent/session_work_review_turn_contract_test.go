@@ -59,11 +59,9 @@ func TestReviewTurnQuestions(t *testing.T) {
 
 func TestReviewTurnUnknownAcrossPagesAndAmend(t *testing.T) {
 	s, _ := newTestSessionDB(t)
+	seedStoredStatus(t, s, "a", "old-paused")
+	seedStoredStatus(t, s, "b", "awaiting-external")
 	newWorkTask(t, s, "normal", "seed", nil)
-	beforeTheFence(t, s, func() {
-		seedStoredStatusRaw(t, s, "a", "old-paused")
-		seedStoredStatusRaw(t, s, "b", "awaiting-external")
-	})
 	for _, tc := range []struct{ id, raw, after, next string }{{"a", "old-paused", "", "a"}, {"b", "awaiting-external", "a", ""}} {
 		t.Run(tc.id+"/read", func(t *testing.T) {
 			view := mustWork(t, s, "task_get", map[string]any{"id": tc.id})["task"].(map[string]any)
@@ -201,8 +199,9 @@ func TestReviewTurnPlannedAndRunningAsk(t *testing.T) {
 
 func TestReviewTurnUnknownViewPages(t *testing.T) {
 	s, _ := newTestSessionDB(t)
+	seedStoredStatus(t, s, "a", "paused-v1")
+	seedStoredStatus(t, s, "b", "owner-pending")
 	newWorkTask(t, s, "known", "seed", nil)
-	beforeTheFence(t, s, func() { seedStoredStatusRaw(t, s, "a", "paused-v1"); seedStoredStatusRaw(t, s, "b", "owner-pending") })
 	h := workViewHandler(t, s)
 	for _, tc := range []struct{ id, raw, cursor, next string }{{"a", "paused-v1", "", "a"}, {"b", "owner-pending", "a", ""}} {
 		single := workViewGet(t, h, sessionDBWorkTurnsPath, "task_id="+tc.id)
