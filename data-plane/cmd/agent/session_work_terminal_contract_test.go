@@ -141,3 +141,19 @@ func TestSubmittedAcceptanceCannotCloseALaterResult(t *testing.T) {
 		t.Fatal("completion aimed at a different result changed the task")
 	}
 }
+
+func TestAnotherTurnsExplanationCannotFinishCollectedWork(t *testing.T) {
+	s, _ := newTestSessionDB(t)
+	const id = "separate-explanation"
+	newWorkTask(t, s, id, "seed", nil)
+	answer := claimAndDispatch(t, s, id)
+	worker := mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)
+	mustWork(t, s, "task_put", terminalTaskPut(t, s, id, "start", workStatusRunning))
+	mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": "note", "turn": map[string]any{"explanation": "The parent explained progress.", "ended_at": "2026-11-30T00:01:00Z"}})
+	wantWorkCode(t, s, "task_put", terminalTaskPut(t, s, id, "uncollected", workStatusCompleted), "conflict")
+	if taskStatusOf(t, s, id) != workStatusRunning {
+		t.Fatal("unrelated note finished the assignment")
+	}
+	closeCollected(t, s, id, int64(worker["id"].(float64)), answer)
+	mustWork(t, s, "task_put", terminalTaskPut(t, s, id, "collected", workStatusCompleted))
+}
