@@ -94,21 +94,12 @@ func TestReviewTurnDispatchEvidence(t *testing.T) {
 	patch := func(key string, fields map[string]any) map[string]any {
 		return map[string]any{"task_id": id, "request_id": key, "turn_id": turn["id"], "turn": fields}
 	}
-	mustWork(t, s, "turn_patch", patch("accepted-seq", map[string]any{"session_seq": 7}))
-	wantWorkCode(t, s, "turn_patch", patch("wrong-seq", map[string]any{"session_seq": 8, "response": "worker result", "ended_at": "2026-11-30T00:01:00Z"}), "conflict")
+	wantWorkCode(t, s, "turn_patch", patch("wrong-seq", map[string]any{"session_seq": 7}), "conflict")
 	wantWorkCode(t, s, "turn_patch", patch("lost-seq", map[string]any{"session_seq": nil}), "conflict")
-	recordEnd := func(key, target string, end int) {
-		mustWork(t, s, taskBookPutTool, map[string]any{"task_id": id, "request_id": key, "record": map[string]any{"owner": "manager", "stage": "collecting", "details": map[string]any{}, "sessions": []any{map[string]any{"id": target, "seq": 7, "end_seq": end, "ownership": "created", "purpose": "worker", "cleanup": "pending"}}}})
+	got := mustWork(t, s, "task_get", map[string]any{"id": id})
+	if got["latest_turn"].(map[string]any)["session_seq"] != turn["session_seq"] {
+		t.Fatal("refused change replaced accepted seq")
 	}
-	closeFields := map[string]any{"response": "worker result", "ended_at": "2026-11-30T00:01:00Z"}
-	wantWorkCode(t, s, "turn_patch", patch("no-end", closeFields), "conflict")
-	recordEnd("other-worker", "different-worker", 7)
-	wantWorkCode(t, s, "turn_patch", patch("other-end", closeFields), "conflict")
-	recordEnd("other-seq", "session-"+id, 6)
-	wantWorkCode(t, s, "turn_patch", patch("old-end", closeFields), "conflict")
-	recordEnd("observed-end", "session-"+id, 7)
-	wantWorkCode(t, s, "turn_patch", patch("missing-final", map[string]any{"explanation": "I have a summary", "ended_at": "2026-11-30T00:01:00Z"}), "conflict")
-	mustWork(t, s, "turn_patch", patch("final", map[string]any{"session_seq": 7, "response": "worker result", "ended_at": "2026-11-30T00:01:00Z"}))
 }
 
 func TestReviewTurnPlannedAndRunningAsk(t *testing.T) {
@@ -294,10 +285,7 @@ func TestReviewTurnDirectRecord(t *testing.T) {
 	}
 	latest := latestRequestTurn(t, s, id)
 	const reply = "The dates are in the release report."
-	turn := mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": latest, "request_id": "direct-reply", "turn": map[string]any{"explanation": reply, "ended_at": "2026-11-30T00:01:00Z"}})["turn"].(map[string]any)
-	if turn["response"] != nil || turn["session_seq"] != nil || turn["explanation"] != reply || turn["ended_at"] == nil {
-		t.Fatalf("direct reply: %v", turn)
-	}
+	wantWorkCode(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": latest, "request_id": "direct-reply", "turn": map[string]any{"explanation": reply, "ended_at": "2026-11-30T00:01:00Z"}}, "conflict")
 }
 
 // The runner supplies deterministic messages. The agent assigns the ticket,
@@ -313,9 +301,9 @@ func TestReviewTurnPatchUsesWorkerOutput(t *testing.T) {
 		{"progress-only", "Comparing dates", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, _, monitor := newLaneTestDB(t)
+			s, parent, monitor := newLaneTestDB(t)
 			const id = "worker-output"
-			const target = "session-worker-output"
+			target := "session-worker-output"
 			newWorkTask(t, s, id, "seed", map[string]any{"session_id": target})
 			turn := mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": "instruct", "turn": map[string]any{"instruction": prompt}})["turn"].(map[string]any)
 			claimed := mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turn["id"], "request_id": "take", "turn": map[string]any{"started_at": "2026-11-30T00:00:00Z"}})
@@ -327,7 +315,7 @@ func TestReviewTurnPatchUsesWorkerOutput(t *testing.T) {
 			runner.release = make(chan struct{})
 			runner.output = func(_ int, opts runnerOptions) {
 				_, err := io.WriteString(opts.Stdout, `{"type":"session_platform.notice","text":"Comparing dates"}
-{"type":"item.completed","item":{"type":"agent_message","text":"The release date is Monday."}}
+{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":"The release date is Monday."}}
 `)
 				if err != nil {
 					t.Error(err)
@@ -336,28 +324,31 @@ func TestReviewTurnPatchUsesWorkerOutput(t *testing.T) {
 			cli := newCodexTestCLI(t, codexSidecar{}, nil)
 			cli.task = true
 			worker, server := newCodexTestServer(t, runner, platformDefaultModel, false, t.TempDir(), cli)
-			ticketClient := newMonitorLaneClient(server.URL + "/write")
+			target = server.URL + "/write"
+			s.monitorLane = newMonitorLaneClient(target)
 			dispatch("intended")
-			ticket, err := ticketClient.ask(context.Background(), prompt)
-			if err != nil {
-				t.Fatal(err)
+			queued, denied := laneTool(t, s, parent, laneAskTool, map[string]any{"task_id": id, "turn_id": turn["id"], "request_id": "compare", "request": prompt})
+			ticket, _ := queued["ticket"].(string)
+			if denied != "" || ticket == "" || queued["accepted_seq"] != float64(1) {
+				t.Fatalf("worker intake %v %s", queued, denied)
 			}
-			dispatch("dispatched")
+
 			_ = receiveClaudeRun(t, runner.started)
-			running, err := ticketClient.answer(context.Background(), ticket)
-			if err != nil || running["state"] != turnTicketRunning || running["seq"] != float64(1) {
-				t.Fatalf("queued worker did not start: %v %v", running, err)
+			running, denied := laneTool(t, s, parent, laneAnswerTool, map[string]any{"ticket": ticket})
+			if denied != "" || running["state"] != turnTicketRunning || running["seq"] != float64(1) {
+				t.Fatalf("queued worker did not start: %v %v", running, denied)
 			}
 			close(runner.release)
 			waitClaudeIdle(t, worker)
-			done, err := ticketClient.answer(context.Background(), ticket)
-			if err != nil || done["ticket"] != ticket || done["state"] != turnTicketDone || done["seq"] != running["seq"] || done["status"] != "ok" {
-				t.Fatalf("worker end: %v %v", done, err)
+			done, denied := laneTool(t, s, parent, laneAnswerTool, map[string]any{"ticket": ticket})
+			if denied != "" || done["ticket"] != ticket || done["state"] != turnTicketDone || done["seq"] != running["seq"] || done["status"] != "ok" {
+				t.Fatalf("worker end: %v %v", done, denied)
 			}
 			scroll, _ := readViaHTTP(t, server, 0)
 			if !strings.Contains(scroll, "end seq=1 status=ok") || !strings.Contains(scroll, final) {
 				t.Fatalf("read did not return worker output and end: %q", scroll)
 			}
+			dispatch("dispatched")
 			mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turn["id"], "request_id": "seq", "turn": map[string]any{"session_seq": running["seq"]}})
 			mustWork(t, s, taskBookPutTool, map[string]any{"task_id": id, "request_id": "cursor", "record": map[string]any{"owner": "manager", "stage": "collecting", "details": map[string]any{}, "sessions": []any{map[string]any{"id": target, "seq": running["seq"], "end_seq": done["seq"]}}}})
 			args := map[string]any{"task_id": id, "turn_id": turn["id"], "request_id": "close", "turn": map[string]any{"ended_at": done["ended_at"], "response": tc.text}}
@@ -434,6 +425,46 @@ func TestReviewTurnDirectReplyWriterRole(t *testing.T) {
 	if !reflect.DeepEqual(before, after) {
 		t.Fatal("refused writer changed the turn")
 	}
+	missing, _ := laneTool(t, s, monitor, "turn_patch", args)
+	if missing["code"] != "conflict" {
+		t.Fatalf("writer's explanation was accepted: %v", missing)
+	}
+	runner := newFakeClaudeRunner()
+	reply := "The comparison uses Monday's release."
+	runner.output = func(_ int, opts runnerOptions) {
+		binding, err := laneTool(t, s, parent, parentReplyTool, map[string]any{"task_id": id, "turn_id": args["turn_id"]})
+		if err != "" || binding["task_id"] != id {
+			t.Errorf("parent context %v %s", binding, err)
+			return
+		}
+		event := map[string]any{"type": "item.completed", "item": map[string]any{"type": "mcp_tool_call", "server": "db", "tool": parentReplyTool, "status": "completed", "result": sessionDBToolResult(binding, false)}}
+		enc := json.NewEncoder(opts.Stdout)
+		if err := enc.Encode(event); err != nil {
+			t.Error(err)
+		}
+		if err := enc.Encode(map[string]any{"type": "item.completed", "item": map[string]any{"type": "agent_message", "phase": "final_answer", "text": reply}}); err != nil {
+			t.Error(err)
+		}
+	}
+	cli := newCodexTestCLI(t, codexSidecar{}, nil)
+	agent, server := newCodexTestServer(t, runner, platformDefaultModel, false, t.TempDir(), cli)
+	s.parentAgent, _ = newHTTPSchedulerAgent(server.URL, false)
+	queued, err := agent.enqueueWithReceipt("Explain the comparison.", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitForIdleLane(t, agent)
+	final, err := agent.answerTurnTicket(queued.Ticket)
+	if err != nil || final.FinalAnswer != reply {
+		t.Fatalf("parent utterance %+v %v", final, err)
+	}
+	args["turn"].(map[string]any)["ended_at"] = final.EndedAt
+	args["turn"].(map[string]any)["explanation"] = "Different reply"
+	altered, _ := laneTool(t, s, monitor, "turn_patch", args)
+	if altered["code"] != "conflict" || !reflect.DeepEqual(before, mustWork(t, s, "task_get", map[string]any{"id": id})) {
+		t.Fatalf("altered reply %v", altered)
+	}
+	args["turn"].(map[string]any)["explanation"] = reply
 	got, rpcErr := laneTool(t, s, monitor, "turn_patch", args)
 	if rpcErr != "" || got["code"] != nil {
 		t.Fatalf("monitor recording the direct reply: %v %v", got, rpcErr)

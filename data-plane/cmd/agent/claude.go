@@ -655,7 +655,11 @@ func (c *claudeWorkload) runWorker() {
 		if projector, ok := stdout.(*codexStreamProjector); ok && turnStatus == "ok" && projector.finalAnswer != "" {
 			final := c.redactString(projector.finalAnswer)
 			if len(final) <= workTurnTextMax {
-				c.tickets.recordFinal(job.ticket, final)
+				binding := projector.reply
+				if projector.ambiguousReply {
+					binding = parentReplyContext{}
+				}
+				c.tickets.recordFinal(job.ticket, final, binding)
 			}
 		}
 		c.tickets.end(job.ticket, c.out.size(), turnStatus, c.timestamp())

@@ -24,8 +24,10 @@ type codexStreamProjector struct {
 	// discarding is set while the rest of an oversized line is skipped.
 	discarding bool
 	// steer, when set, receives the runner's turn/steer replies (AC-J9).
-	steer       *steerDesk
-	finalAnswer string
+	steer          *steerDesk
+	finalAnswer    string
+	reply          parentReplyContext
+	ambiguousReply bool
 }
 
 const (
@@ -115,6 +117,7 @@ type codexStreamRecord struct {
 }
 
 type codexStreamItem struct {
+	Result json.RawMessage `json:"result"`
 	Phase  string          `json:"phase"`
 	Type   string          `json:"type"`
 	Text   json.RawMessage `json:"text"`
@@ -182,6 +185,12 @@ func (p *codexStreamProjector) projectItem(event string, item codexStreamItem) e
 			return p.writeLine(text)
 		}
 	case "mcp_tool_call":
+		if event == "item.completed" && jsonString(item.Server) == codexSessionDBServerName && jsonString(item.Tool) == parentReplyTool {
+			if p.finalAnswer != "" {
+				p.ambiguousReply = true
+			}
+			p.readParentContext(item)
+		}
 		name := oneLine(jsonString(item.Server)) + "." + oneLine(jsonString(item.Tool))
 		if event == "item.started" {
 			return p.writeLine("· " + name)

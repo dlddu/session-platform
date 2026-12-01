@@ -94,9 +94,10 @@ type monitorLaneClient struct {
 
 // askedRequest is one answered lane_ask, kept so a retry can be replayed.
 type askedRequest struct {
-	ticket     string
-	request    string
-	assignment *workAssignment
+	acceptedSeq int
+	ticket      string
+	request     string
+	assignment  *workAssignment
 }
 
 // monitorWriteURLFromEnv reads the lane's write address. Only a loopback
@@ -133,63 +134,65 @@ func (c *monitorLaneClient) replay(requestID string) (askedRequest, bool) {
 }
 
 func (c *monitorLaneClient) remember(requestID, request, ticket string) {
-	c.rememberAssignment(requestID, request, ticket, nil)
+	c.rememberAssignment(requestID, request, queuedTurnReceipt{Ticket: ticket}, nil)
 }
 
-func (c *monitorLaneClient) rememberAssignment(requestID, request, ticket string, assignment *workAssignment) {
+func (c *monitorLaneClient) rememberAssignment(requestID, request string, receipt queuedTurnReceipt, assignment *workAssignment) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if _, seen := c.asked[requestID]; !seen {
 		c.order = append(c.order, requestID)
 	}
-	c.asked[requestID] = askedRequest{ticket: ticket, request: request, assignment: assignment}
+	c.asked[requestID] = askedRequest{ticket: receipt.Ticket, acceptedSeq: receipt.AcceptedSeq, request: request, assignment: assignment}
 	for len(c.order) > laneAskIdempotencyKept {
 		delete(c.asked, c.order[0])
 		c.order = c.order[1:]
 	}
 }
 
-func (c *monitorLaneClient) assignmentFor(ticket string) *workAssignment {
+func (c *monitorLaneClient) assignmentFor(ticket string) (*workAssignment, int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for _, sent := range c.asked {
 		if sent.ticket == ticket {
-			return sent.assignment
+			return sent.assignment, sent.acceptedSeq
 		}
 	}
-	return nil
+	return nil, 0
 }
 
 // ask queues one request on the monitor lane and returns the receipt the lane
 // issued for it. A non-2xx is an error rather than a receipt: there is no turn
 // to ask about.
 func (c *monitorLaneClient) ask(ctx context.Context, request string) (string, error) {
+	receipt, err := c.askQueued(ctx, request)
+	return receipt.Ticket, err
+}
+
+func (c *monitorLaneClient) askQueued(ctx context.Context, request string) (queuedTurnReceipt, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.writeURL, strings.NewReader(request))
 	if err != nil {
-		return "", err
+		return queuedTurnReceipt{}, err
 	}
 	req.Header.Set("Content-Type", "text/plain; charset=utf-8")
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return "", err
+		return queuedTurnReceipt{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return "", fmt.Errorf("the monitor lane did not take the request: %d %s",
+		return queuedTurnReceipt{}, fmt.Errorf("the monitor lane did not take the request: %d %s",
 			resp.StatusCode, strings.TrimSpace(string(body)))
 	}
-	var queued struct {
-		Status string `json:"status"`
-		Ticket string `json:"ticket"`
-	}
+	var queued queuedTurnReceipt
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&queued); err != nil {
-		return "", fmt.Errorf("the monitor lane's answer could not be read: %w", err)
+		return queuedTurnReceipt{}, fmt.Errorf("the monitor lane's answer could not be read: %w", err)
 	}
 	if strings.TrimSpace(queued.Ticket) == "" {
-		return "", fmt.Errorf("the monitor lane took the request without issuing a receipt")
+		return queuedTurnReceipt{}, fmt.Errorf("the monitor lane took the request without issuing a receipt")
 	}
-	return queued.Ticket, nil
+	return queued, nil
 }
 
 // answer resolves one receipt against the monitor lane.
@@ -304,15 +307,16 @@ func (s *sessionDB) callLaneHandover(ctx context.Context, caller workCaller, nam
 		if err != nil {
 			return sessionDBToolResult(map[string]string{"error": err.Error()}, true), nil
 		}
-		if assignment := s.monitorLane.assignmentFor(args.Ticket); assignment != nil && (answer["state"] == turnTicketRunning || answer["state"] == turnTicketDone) {
+		if assignment, acceptedSeq := s.monitorLane.assignmentFor(args.Ticket); assignment != nil && (answer["state"] == turnTicketRunning || answer["state"] == turnTicketDone) {
 			var observation turnTicketAnswer
 			body, err := json.Marshal(answer)
 			if err == nil {
 				err = json.Unmarshal(body, &observation)
 			}
-			if err != nil || observation.Ticket != args.Ticket {
+			if err != nil || observation.Ticket != args.Ticket || acceptedSeq < 1 || observation.Seq != acceptedSeq {
 				return sessionDBToolResult(map[string]string{"error": "invalid worker receipt"}, true), nil
 			}
+			observation.Response = observation.FinalAnswer
 			db, err := s.handle(ctx)
 			if err == nil {
 				err = s.workTx(ctx, db, func(tx *sql.Tx) error { return observeWorkIntake(ctx, tx, *assignment, observation) })
@@ -349,7 +353,7 @@ func (s *sessionDB) callLaneHandover(ctx context.Context, caller workCaller, nam
 			}, true), nil
 		}
 		return sessionDBToolResult(map[string]any{
-			"ticket": prior.ticket, "lane": laneMonitor, "state": turnTicketQueued, "replayed": true,
+			"ticket": prior.ticket, "accepted_seq": prior.acceptedSeq, "lane": laneMonitor, "state": turnTicketQueued, "replayed": true,
 		}, false), nil
 	}
 	var assignment *workAssignment
@@ -363,14 +367,14 @@ func (s *sessionDB) callLaneHandover(ctx context.Context, caller workCaller, nam
 			return sessionDBToolResult(map[string]string{"error": err.Error()}, true), nil
 		}
 	}
-	ticket, err := s.monitorLane.ask(ctx, request)
+	receipt, err := s.monitorLane.askQueued(ctx, request)
 	if err != nil {
 		// No receipt is issued for a request the lane did not take, so there is
 		// nothing dangling for the caller to ask about later.
 		return sessionDBToolResult(map[string]string{"error": err.Error()}, true), nil
 	}
-	s.monitorLane.rememberAssignment(args.RequestID, request, ticket, assignment)
+	s.monitorLane.rememberAssignment(args.RequestID, request, receipt, assignment)
 	return sessionDBToolResult(map[string]any{
-		"ticket": ticket, "lane": laneMonitor, "state": turnTicketQueued, "replayed": false,
+		"ticket": receipt.Ticket, "accepted_seq": receipt.AcceptedSeq, "lane": laneMonitor, "state": turnTicketQueued, "replayed": false,
 	}, false), nil
 }

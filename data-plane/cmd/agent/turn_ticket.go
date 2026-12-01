@@ -81,6 +81,7 @@ type turnTicket struct {
 	// status is the turn's end status: ok, error, timeout or canceled.
 	status      string
 	finalAnswer string
+	reply       parentReplyContext
 	// from and to bound this turn's answer in the scrollback. from is set when
 	// the turn begins — just after its input marker, so the request is not in
 	// its own answer — and to when it ends, before the end marker.
@@ -138,11 +139,12 @@ func (b *turnTicketBook) end(n uint64, to int, status, now string) {
 	}
 }
 
-func (b *turnTicketBook) recordFinal(n uint64, text string) {
+func (b *turnTicketBook) recordFinal(n uint64, text string, binding parentReplyContext) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if t := b.byNum[n]; t != nil {
 		t.finalAnswer = text
+		t.reply = binding
 	}
 }
 
@@ -245,7 +247,23 @@ func serveAgentTurn(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
 		http.Error(w, "a lane's receipts are only for the sidecar beside it", http.StatusForbidden)
 		return
 	}
-	answer, err := c.answerTurnTicket(r.URL.Query().Get("ticket"))
+	raw := r.URL.Query().Get("ticket")
+	if r.URL.Query().Has("task_id") {
+		ticket, err := directTicketQuery(r.URL.Query(), c.tickets)
+		if err != nil || ticket == "" {
+			http.Error(w, "parent reply unavailable", http.StatusNotFound)
+			return
+		}
+		answer, err := c.ticketOutcome(ticket, false)
+		if err != nil {
+			http.Error(w, "invalid parent receipt", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(answer)
+		return
+	}
+	answer, err := c.answerTurnTicket(raw)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
