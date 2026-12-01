@@ -568,6 +568,9 @@ func requireGenericWriteEvidence(ctx context.Context, tx *sql.Tx, task workTask,
 					"A turn with neither is a result nobody collected, not a finished task")
 		}
 		if event == workEventComplete {
+			if err := requireNoOutstandingAssignment(ctx, tx, task.ID); err != nil {
+				return err
+			}
 			result, err := currentResultTurn(ctx, tx, task.ID, 0)
 			if err != nil {
 				return err

@@ -23,19 +23,76 @@ CREATE TABLE IF NOT EXISTS sp_work_decided_result (
   result_ticket TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS sp_work_direct_receipt ON sp_work_observed_turn(ticket)
- WHERE operation_target IS NULL;`
+ WHERE operation_target IS NULL;
+CREATE TABLE IF NOT EXISTS sp_work_decided_basis (
+ receipt_id INTEGER PRIMARY KEY, request_text TEXT NOT NULL, criteria TEXT
+);`
 
 type workAssignment struct {
 	TaskID, SessionID, Instruction, ClaimToken, OperationKey, OperationTarget string
 	TurnID, Version                                                           int64
 }
 
+type collectedWorkTicket struct {
+	turnTicketAnswer
+	FinalText string `json:"final_answer"`
+}
+
 func workResultTarget(taskID string, turnID int64) string {
 	return fmt.Sprintf("%s/turn/%d", taskID, turnID)
 }
 
-func observeDirectWorkAnswer(ctx context.Context, tx *sql.Tx, taskID string, turnID int64, answer turnTicketAnswer) error {
-	if answer.Ticket == "" || answer.State != turnTicketDone || answer.Status != "ok" || answer.EndedAt == "" || strings.TrimSpace(answer.Response) == "" {
+func checkObservedPatch(ctx context.Context, tx *sql.Tx, a workArgs) error {
+	if a.Turn.cleared("ended_at") || a.Turn.cleared("started_at") {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM sp_work_decided_result WHERE task_id=? AND (receipt_id=? OR result_turn_id=?)`, a.TaskID, *a.TurnID, *a.TurnID); err != nil {
+			return err
+		}
+	}
+	if !a.Turn.named("session_seq") && a.Turn.Response == nil && a.Turn.EndedAt == nil {
+		return nil
+	}
+	var seq sql.NullInt64
+	var final, end sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT session_seq,final_text,ended_at FROM sp_work_observed_turn WHERE task_id=? AND turn_id=?`, a.TaskID, *a.TurnID).Scan(&seq, &final, &end)
+	if errors.Is(err, sql.ErrNoRows) {
+		if a.Turn.EndedAt != nil {
+			var worker bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sp_work_turn_admin WHERE turn_id=? AND dispatch_state='dispatched')`, *a.TurnID).Scan(&worker); err != nil {
+				return err
+			}
+			if worker {
+				return workFail("conflict", "no observed worker final and end for this dispatched turn")
+			}
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if a.Turn.named("session_seq") && (a.Turn.SessionSeq == nil || !seq.Valid || *a.Turn.SessionSeq != seq.Int64) {
+		return workFail("conflict", "session_seq does not match the observed ticket")
+	}
+	if a.Turn.Response != nil && (!final.Valid || *a.Turn.Response != final.String) {
+		return workFail("conflict", "response is not the worker's final_answer")
+	}
+	if a.Turn.EndedAt != nil {
+		return requireObservedEnd(ctx, tx, a.TaskID, *a.TurnID)
+	}
+	return nil
+}
+
+func requireNoOutstandingAssignment(ctx context.Context, tx *sql.Tx, taskID string) error {
+	var outstanding bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sp_work_turns t JOIN sp_work_turn_admin a ON a.turn_id=t.id
+	WHERE t.task_id=? AND t.ended_at IS NULL)`, taskID).Scan(&outstanding)
+	if err == nil && outstanding {
+		return workFail("conflict", "a dispatched assignment still lacks its end")
+	}
+	return err
+}
+
+func observeDirectWorkAnswer(ctx context.Context, tx *sql.Tx, taskID string, turnID int64, answer collectedWorkTicket) error {
+	if answer.Ticket == "" || answer.State != turnTicketDone || answer.Status != "ok" || answer.EndedAt == "" || strings.TrimSpace(answer.FinalText) == "" {
 		return workFail("conflict", "no final answer on the parent's observed ticket")
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO sp_work_observed_turn(turn_id,task_id,session_id,ticket,final_text,ended_at)
@@ -44,7 +101,7 @@ func observeDirectWorkAnswer(ctx context.Context, tx *sql.Tx, taskID string, tur
 	AND NOT EXISTS(SELECT 1 FROM sp_work_turn_admin a WHERE a.turn_id=t.id)
 	ON CONFLICT(turn_id) DO UPDATE SET ticket=excluded.ticket WHERE sp_work_observed_turn.operation_target IS NULL
 	AND sp_work_observed_turn.ticket=excluded.ticket AND sp_work_observed_turn.final_text=excluded.final_text AND sp_work_observed_turn.ended_at=excluded.ended_at`,
-		answer.Ticket, answer.Response, answer.EndedAt, taskID, turnID)
+		answer.Ticket, answer.FinalText, answer.EndedAt, taskID, turnID)
 	if err != nil {
 		return err
 	}
@@ -55,13 +112,13 @@ func observeDirectWorkAnswer(ctx context.Context, tx *sql.Tx, taskID string, tur
 	return err
 }
 
-func observeWorkIntake(ctx context.Context, tx *sql.Tx, assignment workAssignment, answer turnTicketAnswer) error {
+func observeWorkIntake(ctx context.Context, tx *sql.Tx, assignment workAssignment, answer collectedWorkTicket) error {
 	if answer.Seq < 1 || answer.Ticket == "" || (answer.State != turnTicketRunning && answer.State != turnTicketDone) {
 		return workFail("conflict", "the worker has not taken this ticket")
 	}
 	var final, end any
-	if answer.State == turnTicketDone && answer.Status == "ok" && strings.TrimSpace(answer.Response) != "" && answer.EndedAt != "" {
-		final, end = answer.Response, answer.EndedAt
+	if answer.State == turnTicketDone && answer.Status == "ok" && strings.TrimSpace(answer.FinalText) != "" && answer.EndedAt != "" {
+		final, end = answer.FinalText, answer.EndedAt
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO sp_work_observed_turn
 		(turn_id,task_id,session_id,instruction,claim_token,operation_key,operation_target,ticket,session_seq,final_text,ended_at)
@@ -159,6 +216,11 @@ func bindSubmittedResult(ctx context.Context, tx *sql.Tx, taskID string, receipt
 		(o.operation_target IS NULL AND t.response IS NULL AND t.explanation=o.final_text))
 		AND EXISTS(SELECT 1 FROM sp_work_request_decision d WHERE d.turn_id=? AND d.choice_turn_id=t.id)`,
 		receipt, taskID, offered, receipt)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO sp_work_decided_basis(receipt_id,request_text,criteria)
+	SELECT d.receipt_id,?,k.completion_criteria FROM sp_work_decided_result d JOIN sp_work_tasks k ON k.id=d.task_id WHERE d.receipt_id=?`, words, receipt)
 	return err
 }
 
@@ -201,7 +263,11 @@ func terminalDecisionResult(ctx context.Context, tx *sql.Tx, taskID, action stri
 	}
 	var bound int
 	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sp_work_decided_result d JOIN sp_work_observed_turn o
-	ON d.result_turn_id=o.turn_id AND d.result_ticket=o.ticket WHERE d.receipt_id=? AND d.task_id=? AND d.result_turn_id=?`,
+	ON d.result_turn_id=o.turn_id AND d.result_ticket=o.ticket
+	JOIN sp_work_decided_basis b ON b.receipt_id=d.receipt_id
+	JOIN sp_work_turns t ON t.id=d.receipt_id AND t.request=b.request_text
+	JOIN sp_work_tasks k ON k.id=d.task_id AND k.completion_criteria IS b.criteria
+	WHERE d.receipt_id=? AND d.task_id=? AND d.result_turn_id=?`,
 		receipt, taskID, result).Scan(&bound); err != nil {
 		return 0, err
 	}
