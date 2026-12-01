@@ -147,7 +147,7 @@ type workTransition struct {
 // row covers is refused. Order is the order a reader meets a task's life.
 var workTransitions = []workTransition{
 	{workEventCreate, nil, workStatusPlanned, "the monitor, writing a task down"},
-	{workEventAmend, []string{workStatusPlanned, workStatusRunning, workStatusReview, workStatusCompleted}, "", "anyone holding the version"},
+	{workEventAmend, []string{workStatusPlanned, workStatusRunning, workStatusReview, workStatusCompleted, workStatusCancelled, "unknown"}, "", "anyone holding the version"},
 	{workEventClaim, []string{workStatusPlanned}, workStatusRunning, "the monitor, handing the work to a session"},
 	{workEventHold, []string{workStatusRunning}, workStatusRunning, "the monitor, recording a technical wait"},
 	{workEventAsk, []string{workStatusPlanned, workStatusRunning}, workStatusReview, "the monitor, putting a decision to a person"},
@@ -165,7 +165,7 @@ var workTransitions = []workTransition{
 	// bare `planned` is not completed by anybody — but a task whose open review
 	// the person answered and accepted is settled by the call that carries that
 	// acceptance, which is what #284 established and what this row keeps.
-	{workEventAcceptAndComplete, []string{workStatusPlanned, workStatusRunning}, workStatusCompleted, "the monitor, on the person's accepted result"},
+	{workEventAcceptAndComplete, []string{workStatusRunning}, workStatusCompleted, "the monitor, on the person's accepted result"},
 	{workEventCorrect, []string{workStatusCompleted}, workStatusReview, "the monitor, on the person's stated correction"},
 	{workEventCancel, []string{workStatusPlanned, workStatusRunning, workStatusCompleted}, workStatusCancelled, "the monitor, calling the work off"},
 	{workEventCancelBackfill, []string{workStatusCompleted}, workStatusCancelled, "the cancellation one-off, over records that already exist"},
@@ -253,7 +253,7 @@ func recordWorkTransition(
 	task workTask, shown string, event workEvent, to string,
 	toVersion int64, evidence workTransitionEvidence, now time.Time,
 ) error {
-	if to == "unknown" {
+	if to == "unknown" && !(event == workEventAmend && shown == to) {
 		return errWorkTransitionUnknownStatus
 	}
 	row, found := workTransitionFor(event)
@@ -296,6 +296,9 @@ func recordWorkTransition(
 	var turn any
 	if evidence.turnID != nil {
 		turn = *evidence.turnID
+	}
+	if event == workEventAmend {
+		target = task.Status
 	}
 	_, err := tx.ExecContext(ctx,
 		`INSERT INTO sp_work_transition_intent
@@ -564,6 +567,26 @@ func requireGenericWriteEvidence(ctx context.Context, tx *sql.Tx, task workTask,
 					"without a worker, what it wrote and why (turn.explanation, with the turn ended). "+
 					"A turn with neither is a result nobody collected, not a finished task")
 		}
+		if event == workEventComplete {
+			result, err := currentResultTurn(ctx, tx, task.ID, 0)
+			if err != nil {
+				return err
+			}
+			request, _, found, err := latestRequestTurnOf(ctx, tx, task.ID)
+			if err != nil {
+				return err
+			}
+			if found {
+				_, decided, err := decisionOfTurn(ctx, tx, request)
+				if err != nil {
+					return err
+				}
+				if result < request || (decided && result == request) {
+					return workFail("conflict", "a submitted decision is not the result of a new assignment")
+				}
+			}
+			return rememberCompletedResult(ctx, tx, task.ID, result, task.Version+1)
+		}
 		return nil
 	case workEventCancel:
 		// Calling work off is a statement somebody made, not a status somebody
@@ -581,7 +604,8 @@ func requireGenericWriteEvidence(ctx context.Context, tx *sql.Tx, task workTask,
 					"write the status. Prose is not a statement, and a status with no statement "+
 					"behind it is a cancellation no reader can check")
 		}
-		return nil
+		_, err = terminalDecisionResult(ctx, tx, task.ID, workDecisionCancel)
+		return err
 	}
 	return nil
 }
@@ -743,6 +767,13 @@ func taskLatestTurnWasActuallyTaken(ctx context.Context, tx *sql.Tx, taskID stri
 		return false, fmt.Sprintf(
 			"turn %d's dispatch names no operation key or no target, so there is nothing that "+
 				"says *what* went *where*", id), nil
+	}
+	var observed int
+	if err := tx.QueryRowContext(ctx, "SELECT count(*)"+currentWorkObservation+" AND o.operation_target IS NOT NULL", taskID, id).Scan(&observed); err != nil {
+		return false, "", err
+	}
+	if observed != 1 {
+		return false, "no worker intake matches this dispatch and session_seq", nil
 	}
 	return true, "", nil
 }

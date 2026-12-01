@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -38,7 +39,7 @@ func terminalFixture(t *testing.T, s *sessionDB, h http.Handler, id string) (que
 	// about what the evidence has to be: the task is recorded, the turn is
 	// taken, the work is dispatched, and only then is it running.
 	newWorkTask(t, s, id, "seed-"+id, map[string]any{"status": workStatusPlanned})
-	claimAndDispatch(t, s, id)
+	result := claimAndDispatch(t, s, id)
 	mustWork(t, s, "task_put", map[string]any{
 		"id": id, "request_id": "run-" + id, "expected_version": taskVersionOf(t, s, id),
 		"task": map[string]any{
@@ -47,21 +48,16 @@ func terminalFixture(t *testing.T, s *sessionDB, h http.Handler, id string) (que
 		},
 	})
 	// The turn the question goes on, and the answer the session gave before it.
-	turnVersion, bookVersion := taskGuardsOf(t, s, id)
-	turn := mustWork(t, s, "turn_append", map[string]any{
-		"task_id": id, "request_id": "ask-turn-" + id,
-		"expected_version": taskVersionOf(t, s, id), "expected_turn_version": turnVersion,
-		"turn": map[string]any{"instruction": "결과를 정리한다", "response": "정리한 결과"},
-	})["turn"].(map[string]any)
+	turn := mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)
 	questionTurn = int64(turn["id"].(float64))
-	turnVersion, bookVersion = taskGuardsOf(t, s, id)
+	turnVersion, bookVersion := taskGuardsOf(t, s, id)
 	mustWork(t, s, taskReviewOpenTool, map[string]any{
 		"task_id": id, "request_id": "open-" + id, "turn_id": questionTurn,
 		"expected_version": taskVersionOf(t, s, id), "expected_turn_version": turnVersion,
 		"expected_book_version": bookVersion,
 		"review": map[string]any{
-			"target": "결과 수락 여부", "scope": "이 작업의 최종 결과",
-			"route":  "앱의 작업 상세에서 선택지를 고르거나 직접 써서 제출한다",
+			"target": workResultTarget(id, questionTurn), "scope": "이 작업의 최종 결과",
+			"route":    "앱의 작업 상세에서 선택지를 고르거나 직접 써서 제출한다",
 			"question": "정리한 결과를 이대로 받아들이시겠습니까?",
 			"basis":    "세션이 결과를 돌려줬고 완료 기준은 전부 충족됐다",
 			"choices": []any{
@@ -69,9 +65,11 @@ func terminalFixture(t *testing.T, s *sessionDB, h http.Handler, id string) (que
 					"action": workDecisionAccept},
 				map[string]any{"label": "다시 해 주세요", "request_text": "이대로는 안 됩니다, 다시 해 주세요",
 					"action": workDecisionReject},
+				map[string]any{"label": "취소", "request_text": "이 결과의 작업을 취소합니다", "action": workDecisionCancel},
 			},
 		},
 	})
+	closeCollected(t, s, id, questionTurn, result)
 	return questionTurn
 }
 
@@ -79,7 +77,7 @@ func terminalFixture(t *testing.T, s *sessionDB, h http.Handler, id string) (que
 // somebody takes the turn (which mints the ownership token), and the work is
 // handed out with an operation key and a target. Every one of those is a record
 // the writer could not have produced on its own, which is the point.
-func claimAndDispatch(t *testing.T, s *sessionDB, id string) {
+func claimAndDispatch(t *testing.T, s *sessionDB, id string) map[string]any {
 	t.Helper()
 	turnVersion, _ := taskGuardsOf(t, s, id)
 	turn := mustWork(t, s, "turn_append", map[string]any{
@@ -87,24 +85,54 @@ func claimAndDispatch(t *testing.T, s *sessionDB, id string) {
 		"expected_version": taskVersionOf(t, s, id), "expected_turn_version": turnVersion,
 		"turn": map[string]any{"instruction": "이 작업을 세션에 맡긴다"},
 	})["turn"].(map[string]any)
-	turnVersion, _ = taskGuardsOf(t, s, id)
+	return collectAssignedTurn(t, s, id, int64(turn["id"].(float64)))
+}
+
+func collectAssignedTurn(t *testing.T, s *sessionDB, id string, turnID int64) map[string]any {
+	t.Helper()
+	tag := fmt.Sprintf("%s-%d", id, turnID)
+	const instruction = "이 작업을 세션에 맡긴다"
+	runner := newFakeClaudeRunner()
+	runner.output = func(_ int, opts runnerOptions) { fmt.Fprintln(opts.Stdout, "actual result: "+tag) }
+	worker, server := newClaudeTestServer(t, runner, platformDefaultModel, false, nil)
+	s.monitorLane = newMonitorLaneClient(server.URL + "/write")
+	turnVersion, _ := taskGuardsOf(t, s, id)
 	taken := mustWork(t, s, "turn_patch", map[string]any{
-		"task_id": id, "turn_id": turn["id"], "request_id": "take-" + id,
+		"task_id": id, "turn_id": turnID, "request_id": "take-" + tag,
 		"expected_turn_version": turnVersion,
-		"turn":                  map[string]any{"started_at": "2026-11-30T00:00:00Z"},
+		"turn":                  map[string]any{"started_at": "2026-11-30T00:00:00Z", "instruction": instruction},
 	})
 	token, ok := taken["claim_token"].(string)
 	if !ok || token == "" {
 		t.Fatalf("taking the turn issued no ownership token: %v", taken)
 	}
-	turnVersion, _ = taskGuardsOf(t, s, id)
-	mustWork(t, s, "turn_dispatch", map[string]any{
-		"task_id": id, "turn_id": turn["id"], "request_id": "dispatch-" + id,
-		"expected_version": taskVersionOf(t, s, id), "expected_turn_version": turnVersion,
-		"claim_token":      token,
-		"operation_key":    "op-" + id, "operation_target": "session-" + id,
-		"dispatch_state":   workDispatchStateDispatched,
-	})
+	dispatch := func(state string) {
+		mustWork(t, s, "turn_dispatch", map[string]any{"task_id": id, "turn_id": turnID, "request_id": tag + state,
+			"claim_token": token, "operation_key": tag, "operation_target": s.monitorLane.writeURL, "dispatch_state": state})
+	}
+	dispatch(dispatchIntended)
+	parent := laneCaller(laneParent, "parent-run")
+	issued, refusal := laneTool(t, s, parent, laneAskTool, map[string]any{"task_id": id, "turn_id": turnID, "request_id": tag, "request": instruction})
+	if refusal != "" || issued["ticket"] == nil {
+		t.Fatalf("handover: %v %s", issued, refusal)
+	}
+	waitForIdleLane(t, worker)
+	answer, refusal := laneTool(t, s, parent, laneAnswerTool, map[string]any{"ticket": issued["ticket"]})
+	if refusal != "" || answer["state"] != turnTicketDone || answer["status"] != "ok" {
+		t.Fatalf("answer: %v %s", answer, refusal)
+	}
+	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turnID, "request_id": tag + "-seq", "turn": map[string]any{"session_seq": answer["seq"]}})
+	dispatch(dispatchDispatched)
+	return answer
+}
+
+func closeCollected(t *testing.T, s *sessionDB, id string, turnID int64, answer map[string]any) {
+	t.Helper()
+	tag := fmt.Sprintf("%s-close-%d", id, turnID)
+	book := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id})
+	mustWork(t, s, taskBookPutTool, map[string]any{"task_id": id, "request_id": tag + "-book", "record": map[string]any{
+		"details": book["details"], "owner": book["owner"], "stage": book["stage"], "sessions": []any{map[string]any{"id": s.monitorLane.writeURL, "seq": answer["seq"], "end_seq": answer["seq"]}}}})
+	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turnID, "request_id": tag, "turn": map[string]any{"response": answer["response"], "ended_at": answer["ended_at"]}})
 }
 
 func completeArgs(t *testing.T, s *sessionDB, id string, turnID int64, request string) map[string]any {
@@ -176,16 +204,22 @@ func TestACompletionFollowsTheAcceptanceTheyPicked(t *testing.T) {
 	latest := latestRequestTurn(t, s, "accepted")
 	// The request turn has to be closed first — a completion over an unanswered
 	// request claims work nobody did.
-	turnVersion, _ := taskGuardsOf(t, s, "accepted")
-	mustWork(t, s, "turn_patch", map[string]any{
-		"task_id": "accepted", "turn_id": latest, "request_id": "close-accepted",
-		"expected_turn_version": turnVersion,
-		"turn":                  map[string]any{"ended_at": "2026-11-30T01:00:00Z"},
-	})
-	done := mustWork(t, s, taskReviewCompleteTool,
-		completeArgs(t, s, "accepted", latest, acceptance))["task"].(map[string]any)
-	if done["status"] != workStatusCompleted {
-		t.Fatalf("completing on the acceptance they picked = %v, want completed", done)
+	before := taskVersionOf(t, s, "accepted")
+	wantWorkCode(t, s, taskReviewCompleteTool, completeArgs(t, s, "accepted", latest, acceptance), "conflict")
+	if taskVersionOf(t, s, "accepted") != before || taskStatusOf(t, s, "accepted") != workStatusPlanned {
+		t.Fatal("closing a receipt without taking the work moved the task")
+	}
+	answer := collectAssignedTurn(t, s, "accepted", latest)
+	_, bookVersion := taskGuardsOf(t, s, "accepted")
+	mustWork(t, s, taskReviewResumeTool, map[string]any{"task_id": "accepted", "request_id": "handle-accept", "expected_version": before, "expected_book_version": bookVersion,
+		"outcome": map[string]any{"evidence": "the submitted decision was received by the worker", "remaining": "verify the returned result"}})
+	closeCollected(t, s, "accepted", latest, answer)
+	args := completeArgs(t, s, "accepted", latest, acceptance)
+	mustWork(t, s, taskReviewCompleteTool, args)
+	version := taskVersionOf(t, s, "accepted")
+	mustWork(t, s, taskReviewCompleteTool, args)
+	if taskStatusOf(t, s, "accepted") != workStatusCompleted || taskVersionOf(t, s, "accepted") != version {
+		t.Fatal("terminal replay changed the result")
 	}
 }
 
@@ -258,15 +292,15 @@ func TestAClaimNeedsTheWorkToHaveGoneOut(t *testing.T) {
 	workExec(t, s,
 		"UPDATE sp_work_turn_admin SET dispatch_state=? WHERE turn_id=?",
 		workDispatchStateDispatched, turn["id"])
-	moved := mustWork(t, s, "task_put", map[string]any{
+	wantWorkCode(t, s, "task_put", map[string]any{
 		"id": "intended", "request_id": "run-intended-2", "expected_version": before,
 		"task": map[string]any{
 			"session_id": "worker-1", "title": "작업 '하나'", "description": "목적과 요구",
 			"completion_criteria": "PR 이 머지되면 끝", "status": workStatusRunning,
 		},
-	})["task"].(map[string]any)
-	if moved["status"] != workStatusRunning {
-		t.Fatalf("claiming on a real dispatch = %v, want running", moved)
+	}, "conflict")
+	if taskVersionOf(t, s, "intended") != before || taskStatusOf(t, s, "intended") != workStatusPlanned {
+		t.Fatal("a dispatched record without an intake advanced the task")
 	}
 }
 
