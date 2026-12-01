@@ -67,6 +67,8 @@ func workerGateway(t *testing.T, workers map[string]string) http.Handler {
 		writeJSONRPCResult(w, json.RawMessage(strconv.Itoa(call.ID)), map[string]any{"content": []any{resource}})
 	}))
 	t.Cleanup(upstream.Close)
+	// The codex-manager pod spec configures its sidecar with this policy.
+	t.Setenv(k3sMCPToolPolicyEnv, k3sMCPToolPolicyAllowAll)
 	proxy, err := newK3SMCPProxyWithTransport(upstream.URL+"/mcp", "test-only", "manager", testLogger(), upstream.Client().Transport)
 	if err != nil {
 		t.Fatal(err)
@@ -82,7 +84,14 @@ func TestRemoteDispatchReceiptAtTurnPatch(t *testing.T) {
 	dir := t.TempDir()
 	runnerPath := filepath.Join(dir, "runner")
 	gate := filepath.Join(dir, "release")
-	script := "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"session_platform.notice\",\"text\":\"Monday.\"}'\nwhile [ ! -f '" + gate + "' ]; do sleep 0.02; done\nprintf '%s\\n' '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"phase\":\"final_answer\",\"text\":\"Monday.\"}}'\n"
+	script := fmt.Sprintf(`#!/bin/sh
+for prompt do :; done
+printf '%%s\n' '{"type":"session_platform.notice","text":"Monday."}'
+if [ "$prompt" = "Compare release dates." ]; then
+  while [ ! -f %q ]; do sleep 0.02; done
+fi
+printf '%%s\n' '{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":"Monday."}}'
+`, gate)
 	if err := os.WriteFile(runnerPath, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -166,9 +175,14 @@ func TestRemoteDispatchReceiptAtTurnPatch(t *testing.T) {
 			t.Fatalf("dispatch: %v", got)
 		}
 	}
+	prior := call("k3s", "session_write", map[string]any{"id": target, "payload": "Previous request."})
+	waitForIdleLane(t, worker)
+	priorPage := call("k3s", "session_read", map[string]any{"id": target, "offset": 0})
+	priorTurn := priorPage["turns"].([]any)[0].(map[string]any)
+	cursor := priorPage["nextOffset"]
 	dispatch(dispatchIntended)
 	queued := call("k3s", "session_write", map[string]any{"id": target, "payload": prompt})
-	if queued["accepted_seq"] != float64(1) || queued["ticket"] == nil {
+	if queued["accepted_seq"] != float64(2) || queued["ticket"] == nil || queued["ticket"] == prior["ticket"] {
 		t.Fatal(queued)
 	}
 	dispatch(dispatchDispatched)
@@ -190,12 +204,12 @@ func TestRemoteDispatchReceiptAtTurnPatch(t *testing.T) {
 			t.Fatalf("expected atomic refusal for %s: %v", key, got)
 		}
 	}
-	patch("other-seq", map[string]any{"session_seq": 2}, false)
-	patch("accepted", map[string]any{"session_seq": 1}, true)
+	patch("other-seq", map[string]any{"session_seq": prior["accepted_seq"]}, false)
+	patch("accepted", map[string]any{"session_seq": queued["accepted_seq"]}, true)
 	var page map[string]any
 	until := time.Now().Add(5 * time.Second)
 	for time.Now().Before(until) {
-		page = call("k3s", "session_read", map[string]any{"id": target, "offset": 0})
+		page = call("k3s", "session_read", map[string]any{"id": target, "offset": cursor})
 		if strings.Contains(fmt.Sprint(page["payload"]), final) {
 			break
 		}
@@ -205,15 +219,17 @@ func TestRemoteDispatchReceiptAtTurnPatch(t *testing.T) {
 		t.Fatal("missing worker progress")
 	}
 	closeFields := func(end, words string) map[string]any { return map[string]any{"ended_at": end, "response": words} }
+	call("k3s", "session_read", map[string]any{"id": target, "offset": 0})
+	patch("same-text-from-old-ticket", closeFields(priorTurn["ended_at"].(string), final), false)
 	patch("no-end", closeFields("2026-11-30T00:00:01Z", final), false)
 	if err := os.WriteFile(gate, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
 	waitForIdleLane(t, worker)
-	other := call("k3s", "session_read", map[string]any{"id": "other-worker", "offset": 0})
+	other := call("k3s", "session_read", map[string]any{"id": "other-worker", "offset": cursor})
 	end := other["turns"].([]any)[0].(map[string]any)["ended_at"].(string)
 	patch("other-target", closeFields(end, final), false)
-	page = call("k3s", "session_read", map[string]any{"id": target, "offset": 0})
+	page = call("k3s", "session_read", map[string]any{"id": target, "offset": cursor})
 	actual := page["turns"].([]any)[0].(map[string]any)
 	if actual["ticket"] != queued["ticket"] || actual["seq"] != queued["accepted_seq"] || actual["final_answer"] != final || actual["ended_at"] != end {
 		t.Fatalf("worker outcome: %v", actual)
