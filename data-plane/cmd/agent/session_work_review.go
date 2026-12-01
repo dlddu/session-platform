@@ -511,6 +511,15 @@ func runReviewTool(ctx context.Context, tx *sql.Tx, name string, a workArgs, now
 // openTaskReview records one decision and moves the task to review in the same
 // transaction, so the question and the status cannot land apart.
 func openTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (any, error) {
+	// The app submits a choice by its text and turn. Check new offers after
+	// receipt replay so an older committed request can still be replayed.
+	offered := make(map[string]bool, len(a.Review.Choices))
+	for _, choice := range a.Review.Choices {
+		if offered[choice.RequestText] {
+			return nil, workFail("invalid_argument", "each review choice needs a distinct request_text")
+		}
+		offered[choice.RequestText] = true
+	}
 	task, err := loadWorkTask(ctx, tx, a.TaskID)
 	if err != nil {
 		return nil, err

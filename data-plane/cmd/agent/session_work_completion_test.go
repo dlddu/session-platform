@@ -41,3 +41,17 @@ func TestCompletionCheckRequiresASeparateResultJudgement(t *testing.T) {
 	mustWork(t, s, "task_put", finish)
 	mustWork(t, s, "task_put", finish)
 }
+
+func TestReviewChoiceTextMustIdentifyOneOfferedAction(t *testing.T) {
+	s, _ := newTestSessionDB(t)
+	const id = "duplicate-offer"
+	newWorkTask(t, s, id, "new", nil)
+	turn := mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": "draft", "turn": map[string]any{"instruction": "Review the report"}})["turn"].(map[string]any)
+	ask := repoApproval()
+	ask["choices"] = []any{map[string]any{"label": "Accept", "action": workDecisionAccept, "request_text": "Confirm"}, map[string]any{"label": "Reject", "action": workDecisionReject, "request_text": "Confirm"}}
+	tv, bv := taskGuardsOf(t, s, id)
+	wantWorkCode(t, s, taskReviewOpenTool, map[string]any{"task_id": id, "turn_id": turn["id"], "expected_version": taskVersionOf(t, s, id), "expected_turn_version": tv, "expected_book_version": bv, "request_id": "offer", "review": ask}, "invalid_argument")
+	if turnVersion, bookVersion := taskGuardsOf(t, s, id); turnVersion != tv || bookVersion != bv {
+		t.Fatal("malformed offer changed the task's guards")
+	}
+}
