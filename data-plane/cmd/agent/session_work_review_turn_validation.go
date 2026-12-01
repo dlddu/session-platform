@@ -3,7 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
+
 	"errors"
 	"strings"
 )
@@ -80,45 +80,6 @@ func validateDispatchedTurnPatch(ctx context.Context, tx *sql.Tx, current workTu
 	}
 	if changed {
 		return workFail("conflict", "the accepted session_seq belongs to this dispatch")
-	}
-	book, found, err := readTaskBook(ctx, tx, current.TaskID)
-	if err != nil {
-		return err
-	}
-	var sessions []workBookSession
-	if found && book.sessions != "" {
-		if err = json.Unmarshal([]byte(book.sessions), &sessions); err != nil {
-			return workFail("conflict", "the worker collection record cannot be read")
-		}
-	}
-	workerID := strings.TrimPrefix(target, "session/")
-	worker := seq != nil || workerID != target
-	if !worker {
-		task, err := loadWorkTask(ctx, tx, current.TaskID)
-		if err != nil {
-			return err
-		}
-		worker = task.SessionID != nil && *task.SessionID == workerID
-	}
-	matchingEnd := false
-	for _, session := range sessions {
-		if session.ID != workerID {
-			continue
-		}
-		worker = true
-		if seq != nil && session.Seq != nil && session.EndSeq != nil && *seq == *session.Seq && *seq == *session.EndSeq {
-			matchingEnd = true
-		}
-	}
-	if !worker {
-		return nil
-	}
-	response := current.Response
-	if input.named("response") {
-		response = input.Response
-	}
-	if !matchingEnd || response == nil || strings.TrimSpace(*response) == "" {
-		return workFail("conflict", "collect the dispatched worker's final and matching session end before closing this turn")
 	}
 	return nil
 }

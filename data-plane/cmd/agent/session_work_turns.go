@@ -317,6 +317,16 @@ func patchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 	if err != nil {
 		return nil, err
 	}
+	if proof, ok := ctx.Value(directEvidenceKey{}).(turnTicketAnswer); ok && input.EndedAt != nil && turn.SessionSeq == nil && turn.Response == nil {
+		if err := observeDirectWorkAnswer(ctx, tx, a.TaskID, turn.ID, proof); err != nil {
+			return nil, err
+		}
+	}
+	if input.EndedAt != nil && (turn.Request != nil || turn.Response != nil || turn.Explanation != nil || turn.SessionSeq != nil || turn.Instruction != nil) {
+		if err := requireObservedEnd(ctx, tx, a.TaskID, turn.ID); err != nil {
+			return nil, err
+		}
+	}
 	result := map[string]any{"turn": turn, "turn_version": turnVersion}
 	if issued != "" {
 		// Returned once, to the parent that took the turn. It is not in any

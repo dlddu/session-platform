@@ -33,11 +33,6 @@ type workAssignment struct {
 	TurnID, Version                                                           int64
 }
 
-type collectedWorkTicket struct {
-	turnTicketAnswer
-	FinalText string `json:"final_answer"`
-}
-
 func workResultTarget(taskID string, turnID int64) string {
 	return fmt.Sprintf("%s/turn/%d", taskID, turnID)
 }
@@ -91,8 +86,8 @@ func requireNoOutstandingAssignment(ctx context.Context, tx *sql.Tx, taskID stri
 	return err
 }
 
-func observeDirectWorkAnswer(ctx context.Context, tx *sql.Tx, taskID string, turnID int64, answer collectedWorkTicket) error {
-	if answer.Ticket == "" || answer.State != turnTicketDone || answer.Status != "ok" || answer.EndedAt == "" || strings.TrimSpace(answer.FinalText) == "" {
+func observeDirectWorkAnswer(ctx context.Context, tx *sql.Tx, taskID string, turnID int64, answer turnTicketAnswer) error {
+	if answer.Ticket == "" || answer.State != turnTicketDone || answer.Status != "ok" || answer.EndedAt == "" || strings.TrimSpace(answer.FinalAnswer) == "" {
 		return workFail("conflict", "no final answer on the parent's observed ticket")
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO sp_work_observed_turn(turn_id,task_id,session_id,ticket,final_text,ended_at)
@@ -101,7 +96,7 @@ func observeDirectWorkAnswer(ctx context.Context, tx *sql.Tx, taskID string, tur
 	AND NOT EXISTS(SELECT 1 FROM sp_work_turn_admin a WHERE a.turn_id=t.id)
 	ON CONFLICT(turn_id) DO UPDATE SET ticket=excluded.ticket WHERE sp_work_observed_turn.operation_target IS NULL
 	AND sp_work_observed_turn.ticket=excluded.ticket AND sp_work_observed_turn.final_text=excluded.final_text AND sp_work_observed_turn.ended_at=excluded.ended_at`,
-		answer.Ticket, answer.FinalText, answer.EndedAt, taskID, turnID)
+		answer.Ticket, answer.FinalAnswer, answer.EndedAt, taskID, turnID)
 	if err != nil {
 		return err
 	}
@@ -112,13 +107,13 @@ func observeDirectWorkAnswer(ctx context.Context, tx *sql.Tx, taskID string, tur
 	return err
 }
 
-func observeWorkIntake(ctx context.Context, tx *sql.Tx, assignment workAssignment, answer collectedWorkTicket) error {
+func observeWorkIntake(ctx context.Context, tx *sql.Tx, assignment workAssignment, answer turnTicketAnswer) error {
 	if answer.Seq < 1 || answer.Ticket == "" || (answer.State != turnTicketRunning && answer.State != turnTicketDone) {
 		return workFail("conflict", "the worker has not taken this ticket")
 	}
 	var final, end any
-	if answer.State == turnTicketDone && answer.Status == "ok" && strings.TrimSpace(answer.FinalText) != "" && answer.EndedAt != "" {
-		final, end = answer.FinalText, answer.EndedAt
+	if answer.State == turnTicketDone && answer.Status == "ok" && strings.TrimSpace(answer.FinalAnswer) != "" && answer.EndedAt != "" {
+		final, end = answer.FinalAnswer, answer.EndedAt
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO sp_work_observed_turn
 		(turn_id,task_id,session_id,instruction,claim_token,operation_key,operation_target,ticket,session_seq,final_text,ended_at)
