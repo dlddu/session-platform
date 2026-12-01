@@ -159,8 +159,9 @@ func renderCodexConfig(cfg codexConfig) []byte {
 		base := strings.TrimRight(cfg.otelEndpoint, "/")
 		doc.table("otel")
 		doc.set("environment", tomlString(cfg.otelEnvironment))
-		// Prompts are the person's words; they stay out of the telemetry.
-		doc.set("log_user_prompt", tomlBool(false))
+		// Prompts go in too (2026-12-01 user decision): the telemetry is the
+		// person's record of what the agents were asked and did.
+		doc.set("log_user_prompt", tomlBool(true))
 		for _, signal := range codexOTelSignals {
 			doc.table("otel", signal[0], "otlp-http")
 			doc.set("endpoint", tomlString(base+signal[1]))
