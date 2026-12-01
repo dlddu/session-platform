@@ -28,6 +28,9 @@ type codexStreamProjector struct {
 	finalAnswer    string
 	reply          parentReplyContext
 	ambiguousReply bool
+	workerReceipts *workerReceiptIndex
+	intended       *workAssignment
+	writing        *writeInFlight
 }
 
 const (
@@ -117,14 +120,16 @@ type codexStreamRecord struct {
 }
 
 type codexStreamItem struct {
-	Result json.RawMessage `json:"result"`
-	Phase  string          `json:"phase"`
-	Type   string          `json:"type"`
-	Text   json.RawMessage `json:"text"`
-	Server json.RawMessage `json:"server"`
-	Tool   json.RawMessage `json:"tool"`
-	Status json.RawMessage `json:"status"`
-	Error  json.RawMessage `json:"error"`
+	ID        string          `json:"id"`
+	Arguments json.RawMessage `json:"arguments"`
+	Result    json.RawMessage `json:"result"`
+	Phase     string          `json:"phase"`
+	Type      string          `json:"type"`
+	Text      json.RawMessage `json:"text"`
+	Server    json.RawMessage `json:"server"`
+	Tool      json.RawMessage `json:"tool"`
+	Status    json.RawMessage `json:"status"`
+	Error     json.RawMessage `json:"error"`
 }
 
 func (p *codexStreamProjector) projectLine(line []byte) error {
@@ -185,6 +190,7 @@ func (p *codexStreamProjector) projectItem(event string, item codexStreamItem) e
 			return p.writeLine(text)
 		}
 	case "mcp_tool_call":
+		p.workerToolEvent(event, item)
 		if event == "item.completed" && jsonString(item.Server) == codexSessionDBServerName && jsonString(item.Tool) == parentReplyTool {
 			if p.finalAnswer != "" {
 				p.ambiguousReply = true

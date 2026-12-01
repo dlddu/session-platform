@@ -199,6 +199,11 @@ func patchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 	if err := validateTurnQuestion(&current, a.Turn); err != nil {
 		return nil, err
 	}
+	if proof, ok := ctx.Value(remoteEvidenceKey{}).(collectedRemote); ok {
+		if err := proof.record(ctx, tx, a.Turn); err != nil {
+			return nil, err
+		}
+	}
 	if err := validateDispatchedTurnPatch(ctx, tx, current, a.Turn); err != nil {
 		return nil, err
 	}

@@ -85,8 +85,8 @@ type turnTicket struct {
 	// from and to bound this turn's answer in the scrollback. from is set when
 	// the turn begins — just after its input marker, so the request is not in
 	// its own answer — and to when it ends, before the end marker.
-	from, to int
-	queuedAt string
+	from, to, pageEnd int
+	queuedAt          string
 	startedAt,
 	endedAt string
 }
@@ -131,11 +131,11 @@ func (b *turnTicketBook) begin(n uint64, seq, from int, now string) {
 	}
 }
 
-func (b *turnTicketBook) end(n uint64, to int, status, now string) {
+func (b *turnTicketBook) end(n uint64, to, pageEnd int, status, now string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if t := b.byNum[n]; t != nil {
-		t.state, t.to, t.status, t.endedAt = turnTicketDone, to, status, now
+		t.state, t.to, t.pageEnd, t.status, t.endedAt = turnTicketDone, to, pageEnd, status, now
 	}
 }
 
@@ -146,6 +146,28 @@ func (b *turnTicketBook) recordFinal(n uint64, text string, binding parentReplyC
 		t.finalAnswer = text
 		t.reply = binding
 	}
+}
+
+// A cursor-only MCP client can collect concurrent tickets in one read.
+func (b *turnTicketBook) turnsInPage(offset, next int) []turnTicketAnswer {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var finals []turnTicketAnswer
+	for n := b.oldest + 1; n <= b.next; n++ {
+		t := b.byNum[n]
+		if t == nil {
+			continue
+		}
+		if t.state == turnTicketRunning && t.from <= next {
+			finals = append(finals, turnTicketAnswer{Ticket: formatTurnTicket(n), Epoch: agentEpoch, Seq: t.seq, State: t.state})
+			continue
+		}
+		if t.state != turnTicketDone || t.status != "ok" || t.finalAnswer == "" || t.pageEnd <= offset || t.pageEnd > next {
+			continue
+		}
+		finals = append(finals, turnTicketAnswer{Ticket: formatTurnTicket(n), Epoch: agentEpoch, Seq: t.seq, State: t.state, Status: t.status, EndedAt: t.endedAt, FinalAnswer: t.finalAnswer})
+	}
+	return finals
 }
 
 // lookup resolves a receipt within this run. The bool reports whether there is
@@ -245,6 +267,16 @@ func (c *claudeWorkload) ticketOutcome(raw string, includeOutput bool) (turnTick
 func serveAgentTurn(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
 	if !fromLoopback(r) {
 		http.Error(w, "a lane's receipts are only for the sidecar beside it", http.StatusForbidden)
+		return
+	}
+	if key := r.URL.Query().Get("assignment"); key != "" {
+		receipt, ok := c.workerReceipts.lookup(key)
+		if !ok {
+			http.Error(w, "no receipt for this assignment", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(receipt)
 		return
 	}
 	raw := r.URL.Query().Get("ticket")
