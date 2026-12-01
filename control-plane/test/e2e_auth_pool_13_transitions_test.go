@@ -129,6 +129,21 @@ func (h resultLanes) close(a resultAssignment, answer map[string]any) {
 	}
 }
 
+func (h resultLanes) verify(a resultAssignment, final map[string]any) {
+	h.t.Helper()
+	state := h.task(a.id)
+	criteria := state["task"].(map[string]any)["completion_criteria"]
+	if criteria != reportCriteria || final["final_answer"] != "Observed monitor instruction: "+a.prompt {
+		h.t.Fatalf("result for %v did not meet %v: %v", a.turn, criteria, final)
+	}
+	book := h.monitor("task_book_get", map[string]any{"task_id": a.id})
+	details := book["details"].(map[string]any)
+	details["criteria_met"], details["remaining"] = true, []string{}
+	h.monitor("task_book_put", map[string]any{"task_id": a.id, "request_id": a.key + "-verify", "expected_book_version": book["book_version"],
+		"record": map[string]any{"stage": book["stage"], "owner": book["owner"], "sessions": book["sessions"], "details": details,
+			"completion_check": map[string]any{"result_turn_id": a.turn, "completion_criteria": criteria, "evidence": fmt.Sprintf("Ticket %s returned the exact assigned instruction: %s", final["ticket"], a.prompt)}}})
+}
+
 func checkResultDecisions(t *testing.T, ctx context.Context, h resultLanes) {
 	t.Helper()
 	for _, path := range []string{"reject", "free-text", "actionless", "accept"} {
@@ -203,6 +218,8 @@ func checkResultDecisions(t *testing.T, ctx context.Context, h resultLanes) {
 		}
 		h.close(follow, verified)
 		if path == "accept" {
+			h.refuse("task_review_complete", complete("-unchecked"), "criteria_met")
+			h.verify(assignment, final)
 			h.monitor("task_review_complete", complete("-complete"))
 			if h.task(id)["task"].(map[string]any)["status"] != "completed" {
 				t.Fatal("accepted report did not complete")

@@ -548,6 +548,8 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	finish := h.putArgs(lanePairTaskID, "no-result", "completed", task["version"])
 	h.refuse("task_put", finish, "what the work produced")
 	h.close(assignment, final)
+	h.refuse("task_put", finish, "criteria_met")
+	h.verify(assignment, final)
 	finish["request_id"] = "complete"
 	h.monitor("task_put", finish)
 	if h.parent("task_get", map[string]any{"id": lanePairTaskID})["task"].(map[string]any)["status"] != "completed" {
