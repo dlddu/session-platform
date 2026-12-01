@@ -1,0 +1,64 @@
+package main
+
+import (
+	"net/http"
+	"testing"
+)
+
+func terminalTaskPut(t *testing.T, s *sessionDB, id, key, status string) map[string]any {
+	t.Helper()
+	return map[string]any{"id": id, "request_id": key, "expected_version": taskVersionOf(t, s, id), "task": map[string]any{
+		"session_id": "worker-1", "title": "result", "description": "report", "completion_criteria": "PR 이 머지되면 끝", "status": status}}
+}
+
+func TestTerminalCancelAndMetadataAmend(t *testing.T) {
+	s, _ := newTestSessionDB(t)
+	const id = "cancel-result"
+	question := terminalFixture(t, s, workViewHandler(t, s), id)
+	if status := submitRequest(t, workViewHandler(t, s), "cancel-receipt", id, "이 결과의 작업을 취소합니다", &question); status != http.StatusCreated {
+		t.Fatal(status)
+	}
+	receipt := latestRequestTurn(t, s, id)
+	result := collectAssignedTurn(t, s, id, receipt)
+	_, book := taskGuardsOf(t, s, id)
+	mustWork(t, s, taskReviewResumeTool, map[string]any{"task_id": id, "expected_version": taskVersionOf(t, s, id), "expected_book_version": book, "request_id": "cancel-taken", "outcome": map[string]any{"evidence": "cancel choice received", "remaining": "stop the work"}})
+	closeCollected(t, s, id, receipt, result)
+	wantWorkCode(t, s, taskReviewCompleteTool, completeArgs(t, s, id, receipt, "이 결과의 작업을 취소합니다"), "conflict")
+	bookWithDetails(t, s, id, "stop", map[string]any{"cancelled": true})
+	mustWork(t, s, "task_put", terminalTaskPut(t, s, id, "cancel", workStatusCancelled))
+	update := terminalTaskPut(t, s, id, "retitle", workStatusCancelled)
+	update["task"].(map[string]any)["title"] = "stopped report"
+	task := mustWork(t, s, "task_put", update)["task"].(map[string]any)
+	if task["status"] != workStatusCancelled || task["title"] != "stopped report" {
+		t.Fatal(task)
+	}
+}
+
+func TestTerminalCorrectNamesCompletedResult(t *testing.T) {
+	s, _ := newTestSessionDB(t)
+	const id = "correct-result"
+	newWorkTask(t, s, id, "create", nil)
+	answer := claimAndDispatch(t, s, id)
+	mustWork(t, s, "task_put", terminalTaskPut(t, s, id, "start", workStatusRunning))
+	record := mustWork(t, s, "task_get", map[string]any{"id": id})
+	result := int64(record["latest_turn"].(map[string]any)["id"].(float64))
+	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": result, "request_id": "offer-correction", "turn": map[string]any{
+		"question": "Does this report need correction?", "choices": []any{map[string]any{"label": "Correct report", "request_text": "Correct the report", "action": workDecisionCorrect}}}})
+	closeCollected(t, s, id, result, answer)
+	mustWork(t, s, "task_put", terminalTaskPut(t, s, id, "done", workStatusCompleted))
+	if status := submitRequest(t, workViewHandler(t, s), "correct-receipt", id, "Correct the report", &result); status != http.StatusCreated {
+		t.Fatal(status)
+	}
+	receipt := latestRequestTurn(t, s, id)
+	turnGuard, bookGuard := taskGuardsOf(t, s, id)
+	review := repoApproval()
+	review["target"] = workResultTarget(id, result+1)
+	open := map[string]any{"task_id": id, "turn_id": receipt, "expected_version": taskVersionOf(t, s, id), "expected_book_version": bookGuard, "expected_turn_version": turnGuard, "request_id": "wrong-result", "review": review}
+	wantWorkCode(t, s, taskReviewOpenTool, open, "conflict")
+	review["target"] = workResultTarget(id, result)
+	open["request_id"] = "correct-result"
+	mustWork(t, s, taskReviewOpenTool, open)
+	if taskStatusOf(t, s, id) != workStatusReview {
+		t.Fatal("correction did not reopen review")
+	}
+}

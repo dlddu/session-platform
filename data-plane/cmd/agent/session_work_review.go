@@ -530,7 +530,12 @@ func openTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 	// before any counter is taken, so a retry of an answer the caller never saw
 	// — and a fresh request from the person about the same decision — costs a
 	// repeated call and never a duplicate approval.
-	if open, found := openReviewOf(details); found {
+	openShown, err := workStatusAsShown(ctx, tx, task)
+	if err != nil {
+		return nil, err
+	}
+	open, found := openReviewOf(details)
+	if found && openShown != workStatusPlanned {
 		if sameReviewSubject(open, a.Review) {
 			answer, answerErr := resolveWorkTaskAnswer(ctx, tx, task)
 			if answerErr != nil {
@@ -555,6 +560,30 @@ func openTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 	if turn.Question != nil {
 		return nil, workFail("conflict", "that turn already asks a question — a person was shown it, "+
 			"so it is not rewritten here")
+	}
+	if openShown == workStatusCompleted {
+		resultID, err := terminalDecisionResult(ctx, tx, task.ID, workDecisionCorrect)
+		if err != nil {
+			return nil, err
+		}
+		if a.Review.Target != workResultTarget(task.ID, resultID) {
+			return nil, workFail("conflict", "correction names a different result")
+		}
+	} else {
+		source := task
+		source.Status = openShown
+		needsPerson := openShown == workStatusRunning
+		if openShown == workStatusPlanned && found {
+			_, decided, err := decisionOfTurn(ctx, tx, turn.ID)
+			if err != nil {
+				return nil, err
+			}
+			applied, known := open["applied"].(bool)
+			needsPerson = !decided && known && !applied && sameReviewSubject(open, a.Review)
+		}
+		if err := checkReviewAskSource(ctx, tx, source, turn.ID, a.Review, needsPerson); err != nil {
+			return nil, err
+		}
 	}
 	if _, _, err = requireWorkTaskVersion(ctx, tx, a.TaskID, *a.ExpectedVersion, a.ExpectedTurnVersion); err != nil {
 		return nil, err
@@ -584,10 +613,6 @@ func openTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 	if err = writeReviewDetails(ctx, tx, a.TaskID, details); err != nil {
 		return nil, err
 	}
-	openShown, err := workStatusAsShown(ctx, tx, task)
-	if err != nil {
-		return nil, err
-	}
 	openEvent := workEventAsk
 	if openShown == workStatusCompleted {
 		// The repair the product documents: a task recorded finished when the
@@ -596,7 +621,7 @@ func openTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 		// reader of the history should be able to tell the two apart.
 		openEvent = workEventCorrect
 	}
-	moved, err := setWorkTaskStatus(ctx, tx, task, workStatusReview, openEvent,
+	moved, err := setWorkTaskStatus(ctx, tx, task, openShown, workStatusReview, openEvent,
 		workTransitionEvidence{turnID: a.TurnID, note: "review opened"}, now)
 	if err != nil {
 		return nil, err
@@ -673,7 +698,7 @@ func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time,
 			"record those beside the question with "+taskBookPutTool+" or turn_patch and wait for it"+
 			legacyBasisSuffix(task, effective, basis))
 	}
-	if !hasOpen {
+	if !hasOpen && !(shown == workStatusRunning && to == workStatusCompleted) {
 		return nil, workFail("conflict", "this task is at "+effective+
 			" and carries no open review, so there is no question here for this call to settle — "+
 			"only a task whose recorded review is still open is settled this way"+
@@ -719,6 +744,34 @@ func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time,
 		if err = requireCompletableTask(ctx, tx, task, a.Outcome); err != nil {
 			return nil, err
 		}
+		if shown != workStatusRunning {
+			return nil, workFail("conflict", "take the submitted request before completing its result")
+		}
+		result, err := terminalDecisionResult(ctx, tx, task.ID, workDecisionAccept)
+		if err != nil {
+			return nil, err
+		}
+		if err = requireObservedEnd(ctx, tx, task.ID, *a.Outcome.AcceptedTurnID); err != nil {
+			return nil, err
+		}
+		if err = rememberCompletedResult(ctx, tx, task.ID, result, task.Version+1); err != nil {
+			return nil, err
+		}
+	} else {
+		latestRequest, _, _, err := latestRequestTurnOf(ctx, tx, task.ID)
+		if err != nil {
+			return nil, err
+		}
+		_, latest, err := workTurnTail(ctx, tx, task.ID)
+		if err != nil {
+			return nil, err
+		}
+		if latest == nil || latest.ID != latestRequest {
+			return nil, workFail("conflict", "take this review's submitted request, not another turn")
+		}
+		if err = requireGenericWriteEvidence(ctx, tx, task, workEventClaim); err != nil {
+			return nil, err
+		}
 	}
 	entry := map[string]any{
 		"closed_at": workNow(now), "to_status": to,
@@ -759,7 +812,7 @@ func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time,
 	if to == workStatusCompleted {
 		closeEvent = workEventAcceptAndComplete
 	}
-	moved, err := setWorkTaskStatus(ctx, tx, task, to, closeEvent,
+	moved, err := setWorkTaskStatus(ctx, tx, task, shown, to, closeEvent,
 		workTransitionEvidence{note: "review " + string(closeEvent)}, now)
 	if err != nil {
 		return nil, err
@@ -903,13 +956,9 @@ func taskOpenRequestCount(ctx context.Context, tx *sql.Tx, taskID string) (int, 
 // expected version is in the WHERE clause and the row count is checked, so a
 // status move is the same single-winner swap task_put is.
 func setWorkTaskStatus(
-	ctx context.Context, tx *sql.Tx, task workTask, status string,
+	ctx context.Context, tx *sql.Tx, task workTask, shown, status string,
 	event workEvent, evidence workTransitionEvidence, now time.Time,
 ) (workTask, error) {
-	shown, err := workStatusAsShown(ctx, tx, task)
-	if err != nil {
-		return workTask{}, err
-	}
 	if err := recordWorkTransition(ctx, tx, task, shown, event, status,
 		task.Version+1, evidence, now); err != nil {
 		return workTask{}, err
