@@ -79,7 +79,8 @@ type turnTicket struct {
 	// conversation and a holder of a receipt are talking about the same turn.
 	seq int
 	// status is the turn's end status: ok, error, timeout or canceled.
-	status string
+	status      string
+	finalAnswer string
 	// from and to bound this turn's answer in the scrollback. from is set when
 	// the turn begins — just after its input marker, so the request is not in
 	// its own answer — and to when it ends, before the end marker.
@@ -137,6 +138,14 @@ func (b *turnTicketBook) end(n uint64, to int, status, now string) {
 	}
 }
 
+func (b *turnTicketBook) recordFinal(n uint64, text string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if t := b.byNum[n]; t != nil {
+		t.finalAnswer = text
+	}
+}
+
 // lookup resolves a receipt within this run. The bool reports whether there is
 // an entry; the state carries why there is not.
 func (b *turnTicketBook) lookup(n uint64) (turnTicket, string) {
@@ -184,14 +193,19 @@ type turnTicketAnswer struct {
 	Status string `json:"status,omitempty"`
 	// Response is that turn's own output, and only that turn's: the bytes the
 	// scrollback holds between this turn's output marker and its end marker.
-	Response  string `json:"response,omitempty"`
-	QueuedAt  string `json:"queued_at,omitempty"`
-	StartedAt string `json:"started_at,omitempty"`
-	EndedAt   string `json:"ended_at,omitempty"`
+	Response    string `json:"response,omitempty"`
+	FinalAnswer string `json:"final_answer,omitempty"`
+	QueuedAt    string `json:"queued_at,omitempty"`
+	StartedAt   string `json:"started_at,omitempty"`
+	EndedAt     string `json:"ended_at,omitempty"`
 }
 
 // answerTurnTicket resolves a receipt against this lane.
 func (c *claudeWorkload) answerTurnTicket(raw string) (turnTicketAnswer, error) {
+	return c.ticketOutcome(raw, true)
+}
+
+func (c *claudeWorkload) ticketOutcome(raw string, includeOutput bool) (turnTicketAnswer, error) {
 	n, thisRun, err := parseTurnTicket(raw)
 	if err != nil {
 		return turnTicketAnswer{}, err
@@ -206,7 +220,13 @@ func (c *claudeWorkload) answerTurnTicket(raw string) (turnTicketAnswer, error) 
 	}
 	ticket, state := c.tickets.lookup(n)
 	answer.State, answer.Seq, answer.Status = state, ticket.seq, ticket.status
+	if state == turnTicketDone && ticket.status == "ok" {
+		answer.FinalAnswer = ticket.finalAnswer
+	}
 	answer.QueuedAt, answer.StartedAt, answer.EndedAt = ticket.queuedAt, ticket.startedAt, ticket.endedAt
+	if !includeOutput {
+		return answer, nil
+	}
 	switch state {
 	case turnTicketRunning, turnTicketDone:
 		to := ticket.to

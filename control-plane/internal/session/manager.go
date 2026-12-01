@@ -53,12 +53,29 @@ type ReadResult struct {
 	// NextOffset is the cursor to pass as offset on the next Read to receive
 	// only new output; offset 0 replays the full history (AC-D3/AC-E3).
 	NextOffset int64
+	Turn       *TicketTurn
 }
 
 // WriteResult is the state-branched result of a Write (AC-C3).
 type WriteResult struct {
 	Session *Session
 	Path    string
+	TurnAcceptance
+}
+
+type TurnAcceptance struct {
+	Ticket      string `json:"ticket,omitempty"`
+	AcceptedSeq int    `json:"accepted_seq,omitempty"`
+}
+
+type TicketTurn struct {
+	Ticket      string `json:"ticket"`
+	Epoch       string `json:"epoch"`
+	Seq         int    `json:"seq"`
+	State       string `json:"state"`
+	Status      string `json:"status,omitempty"`
+	EndedAt     string `json:"ended_at,omitempty"`
+	FinalAnswer string `json:"final_answer,omitempty"`
 }
 
 // PluginChanges is what a plugin refresh did inside the session (AC-J7):

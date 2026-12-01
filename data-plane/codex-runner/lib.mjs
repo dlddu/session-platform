@@ -292,7 +292,7 @@ export function execItem(item) {
   const id = item.id;
   switch (item.type) {
     case "agentMessage":
-      return { id, type: "agent_message", text: item.text ?? "" };
+      return { id, type: "agent_message", text: item.text ?? "", ...(item.phase ? { phase: item.phase } : {}) };
     case "reasoning": {
       const text = Array.isArray(item.summary) ? item.summary.join("\n") : "";
       return text.trim() ? { id, type: "reasoning", text } : null;
