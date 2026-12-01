@@ -206,7 +206,8 @@ func wakeTestTask(t *testing.T, db *sessionDB, id, status string) {
 		return
 	case workStatusCancelled:
 		turnID, answer := claim()
-		call("offer-stop", "turn_patch", map[string]any{"task_id": id, "turn_id": turnID, "request_id": "offer-" + id, "expected_turn_version": func() int64 { _, v, _ := cursors(); return v }(), "turn": map[string]any{"question": "결과를 확인한 뒤 작업을 취소하시겠습니까?", "choices": []map[string]string{{"label": "취소", "request_text": cancelResultText, "action": workDecisionCancel}}}})
+		offerVersion, offerTurnVersion, _ := cursors()
+		call("offer-stop", "turn_patch", map[string]any{"task_id": id, "turn_id": turnID, "request_id": "offer-" + id, "expected_version": offerVersion, "expected_turn_version": offerTurnVersion, "turn": map[string]any{"question": "결과를 확인한 뒤 작업을 취소하시겠습니까?", "choices": []map[string]string{{"label": "취소", "request_text": cancelResultText, "action": workDecisionCancel}, {"label": "계속", "request_text": "계속 진행합니다"}}}})
 		answer.recordEnd()
 		version, turnVersion, _ := cursors()
 		call("close", "turn_patch", map[string]any{"task_id": id, "turn_id": turnID, "request_id": "end-" + id, "expected_version": version, "expected_turn_version": turnVersion, "turn": map[string]any{"ended_at": answer.EndedAt, "response": answer.FinalAnswer}})

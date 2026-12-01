@@ -159,62 +159,59 @@ func TestWorkTurnDispatchIsOwnedBoundedAndIdempotent(t *testing.T) {
 		"operation_key": "op-1", "operation_target": "pull/1", "dispatch_state": "intended",
 	}, "conflict")
 
-	// Take it, then dispatch.
-	mustWork(t, s, "turn_patch", map[string]any{
-		"task_id": "task-a", "turn_id": turnID, "request_id": "claim",
-		"expected_version": version, "expected_turn_version": seq,
-		"turn": map[string]any{"started_at": "2026-11-19T00:00:00Z"},
-	})
-	_, seq = turnCursor(t, s, "task-a")
-	first := mustWork(t, s, "turn_dispatch", map[string]any{
-		"task_id": "task-a", "turn_id": turnID, "request_id": "d1",
-		"expected_version": version, "expected_turn_version": seq,
-		"operation_key": "op-1", "operation_target": "pull/1", "dispatch_state": "dispatched",
-	})
-	after := int64(first["turn_version"].(float64))
+	answer := dispatchFixtureTurnWithRetry(t, s, func(name string, args map[string]any) map[string]any { return mustWork(t, s, name, args) }, "task-a", "op-2", turnID, "작업 수행", func(target string) {
+		_, seq = turnCursor(t, s, "task-a")
+		first := mustWork(t, s, "turn_dispatch", map[string]any{
+			"task_id": "task-a", "turn_id": turnID, "request_id": "d1",
+			"expected_version": version, "expected_turn_version": seq,
+			"operation_key": "op-1", "operation_target": "pull/1", "dispatch_state": "dispatched",
+		})
+		after := int64(first["turn_version"].(float64))
 
-	// The same request_id replays the committed answer. It must not be a second
-	// permission: the counter does not move again, so the replay cannot be used
-	// to slip a further write in behind it.
-	replay := mustWork(t, s, "turn_dispatch", map[string]any{
-		"task_id": "task-a", "turn_id": turnID, "request_id": "d1",
-		"expected_version": version, "expected_turn_version": seq,
-		"operation_key": "op-1", "operation_target": "pull/1", "dispatch_state": "dispatched",
-	})
-	if int64(replay["turn_version"].(float64)) != after {
-		t.Fatalf("a replay moved the counter: %v vs %v", replay["turn_version"], after)
-	}
-	if replay["operation_key"] != "op-1" {
-		t.Fatalf("replay = %v", replay)
-	}
-	// A stale counter is refused even for the same key, so a retry that thinks
-	// it is first cannot act twice.
-	wantWorkCode(t, s, "turn_dispatch", map[string]any{
-		"task_id": "task-a", "turn_id": turnID, "request_id": "d1-again",
-		"expected_version": version, "expected_turn_version": seq,
-		"operation_key": "op-1", "operation_target": "pull/1", "dispatch_state": "dispatched",
-	}, "conflict")
+		// The same request_id replays the committed answer. It must not be a second
+		// permission: the counter does not move again, so the replay cannot be used
+		// to slip a further write in behind it.
+		replay := mustWork(t, s, "turn_dispatch", map[string]any{
+			"task_id": "task-a", "turn_id": turnID, "request_id": "d1",
+			"expected_version": version, "expected_turn_version": seq,
+			"operation_key": "op-1", "operation_target": "pull/1", "dispatch_state": "dispatched",
+		})
+		if int64(replay["turn_version"].(float64)) != after {
+			t.Fatalf("a replay moved the counter: %v vs %v", replay["turn_version"], after)
+		}
+		if replay["operation_key"] != "op-1" {
+			t.Fatalf("replay = %v", replay)
+		}
+		// A stale counter is refused even for the same key, so a retry that thinks
+		// it is first cannot act twice.
+		wantWorkCode(t, s, "turn_dispatch", map[string]any{
+			"task_id": "task-a", "turn_id": turnID, "request_id": "d1-again",
+			"expected_version": version, "expected_turn_version": seq,
+			"operation_key": "op-1", "operation_target": "pull/1", "dispatch_state": "dispatched",
+		}, "conflict")
 
-	// A different operation key needs evidence the first never landed.
-	_, seq = turnCursor(t, s, "task-a")
-	wantWorkCode(t, s, "turn_dispatch", map[string]any{
-		"task_id": "task-a", "turn_id": turnID, "request_id": "d2",
-		"expected_version": version, "expected_turn_version": seq,
-		"operation_key": "op-2", "operation_target": "pull/2", "dispatch_state": "intended",
-	}, "conflict")
-	mustWork(t, s, "turn_dispatch", map[string]any{
-		"task_id": "task-a", "turn_id": turnID, "request_id": "d3",
-		"expected_version": version, "expected_turn_version": seq,
-		"operation_key": "op-2", "operation_target": "pull/2", "dispatch_state": "intended",
-		"observed": "not_accepted",
-	})
+		// A different operation key needs evidence the first never landed.
+		_, seq = turnCursor(t, s, "task-a")
+		wantWorkCode(t, s, "turn_dispatch", map[string]any{
+			"task_id": "task-a", "turn_id": turnID, "request_id": "d2",
+			"expected_version": version, "expected_turn_version": seq,
+			"operation_key": "op-2", "operation_target": target, "dispatch_state": "intended",
+		}, "conflict")
+		mustWork(t, s, "turn_dispatch", map[string]any{
+			"task_id": "task-a", "turn_id": turnID, "request_id": "d3",
+			"expected_version": version, "expected_turn_version": seq,
+			"operation_key": "op-2", "operation_target": target, "dispatch_state": "intended",
+			"observed": "not_accepted",
+		})
 
+	})
+	answer.recordEnd()
 	// Finish the turn; dispatching for finished work is refused.
 	_, seq = turnCursor(t, s, "task-a")
 	mustWork(t, s, "turn_patch", map[string]any{
 		"task_id": "task-a", "turn_id": turnID, "request_id": "done",
 		"expected_version": version, "expected_turn_version": seq,
-		"turn": map[string]any{"response": "답", "explanation": "설명", "ended_at": "2026-11-19T01:00:00Z"},
+		"turn": map[string]any{"response": answer.FinalAnswer, "explanation": "설명", "ended_at": answer.EndedAt},
 	})
 	_, seq = turnCursor(t, s, "task-a")
 	wantWorkCode(t, s, "turn_dispatch", map[string]any{
