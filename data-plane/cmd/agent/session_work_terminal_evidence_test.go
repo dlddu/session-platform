@@ -51,7 +51,7 @@ func terminalFixture(t *testing.T, s *sessionDB, h http.Handler, id string) (que
 	turn := mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)
 	questionTurn = int64(turn["id"].(float64))
 	turnVersion, bookVersion := taskGuardsOf(t, s, id)
-	mustWork(t, s, taskReviewOpenTool, map[string]any{
+	open := map[string]any{
 		"task_id": id, "request_id": "open-" + id, "turn_id": questionTurn,
 		"expected_version": taskVersionOf(t, s, id), "expected_turn_version": turnVersion,
 		"expected_book_version": bookVersion,
@@ -68,7 +68,12 @@ func terminalFixture(t *testing.T, s *sessionDB, h http.Handler, id string) (que
 				map[string]any{"label": "취소", "request_text": "이 결과의 작업을 취소합니다", "action": workDecisionCancel},
 			},
 		},
-	})
+	}
+	wantWorkCode(t, s, taskReviewOpenTool, open, "conflict")
+	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": questionTurn, "request_id": "show-" + id, "turn": map[string]any{"response": result["final_answer"]}})
+	turnVersion, bookVersion = taskGuardsOf(t, s, id)
+	open["expected_turn_version"], open["expected_book_version"] = turnVersion, bookVersion
+	mustWork(t, s, taskReviewOpenTool, open)
 	closeCollected(t, s, id, questionTurn, result)
 	return questionTurn
 }
@@ -138,6 +143,10 @@ func closeCollected(t *testing.T, s *sessionDB, id string, turnID int64, answer 
 	mustWork(t, s, taskBookPutTool, map[string]any{"task_id": id, "request_id": tag + "-book", "record": map[string]any{
 		"details": book["details"], "owner": book["owner"], "stage": book["stage"], "sessions": []any{map[string]any{"id": s.monitorLane.writeURL, "seq": answer["seq"], "end_seq": answer["seq"]}}}})
 	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turnID, "request_id": tag, "turn": map[string]any{"response": answer["final_answer"], "ended_at": answer["ended_at"]}})
+	again, refusal := laneTool(t, s, laneCaller(laneParent, "parent-run"), laneAnswerTool, map[string]any{"ticket": answer["ticket"]})
+	if refusal != "" || again["final_answer"] != answer["final_answer"] {
+		t.Fatalf("replaying a collected final: %v %s", again, refusal)
+	}
 }
 
 func completeArgs(t *testing.T, s *sessionDB, id string, turnID int64, request string) map[string]any {

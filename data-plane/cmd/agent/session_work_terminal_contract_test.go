@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"reflect"
 	"testing"
 )
 
@@ -60,5 +61,58 @@ func TestTerminalCorrectNamesCompletedResult(t *testing.T) {
 	mustWork(t, s, taskReviewOpenTool, open)
 	if taskStatusOf(t, s, id) != workStatusReview {
 		t.Fatal("correction did not reopen review")
+	}
+}
+
+func TestAmbiguousTerminalChoiceRollsBackSubmission(t *testing.T) {
+	s, _ := newTestSessionDB(t)
+	const id = "ambiguous"
+	newWorkTask(t, s, id, "seed", nil)
+	mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": "offer", "turn": map[string]any{
+		"question": "Proceed?", "choices": []any{
+			map[string]any{"label": "Accept", "request_text": "Proceed", "action": workDecisionAccept},
+			map[string]any{"label": "Reject", "request_text": "Proceed", "action": workDecisionReject}}}})
+	get := func() map[string]any { return mustWork(t, s, "task_get", map[string]any{"id": id}) }
+	before := get()
+	turn := int64(before["latest_turn"].(map[string]any)["id"].(float64))
+	h := workViewHandler(t, s)
+	if got := submitRequest(t, h, "pick", id, "Proceed", &turn); got != http.StatusConflict {
+		t.Fatalf("ambiguous pick returned %d", got)
+	}
+	if !reflect.DeepEqual(before, get()) {
+		t.Fatal("ambiguous submission changed the task or turns")
+	}
+	if got := submitRequest(t, h, "pick", id, "Proceed", nil); got != http.StatusCreated {
+		t.Fatalf("free text with rolled-back request ID returned %d", got)
+	}
+}
+
+func TestUnappliedReviewReopensOnlyItsSubmittedSubject(t *testing.T) {
+	s, _ := newTestSessionDB(t)
+	const id = "pending-access"
+	newWorkTask(t, s, id, "seed", nil)
+	claimAndDispatch(t, s, id)
+	turn := mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)["id"]
+	open := func(key string, offered any, review map[string]any) map[string]any {
+		tv, bv := taskGuardsOf(t, s, id)
+		return map[string]any{"task_id": id, "turn_id": offered, "request_id": key, "expected_version": taskVersionOf(t, s, id), "expected_turn_version": tv, "expected_book_version": bv, "review": review}
+	}
+	review := repoApproval()
+	wantWorkCode(t, s, taskReviewOpenTool, open("fresh", turn, review), "conflict")
+	mustWork(t, s, "task_put", terminalTaskPut(t, s, id, "start", workStatusRunning))
+	mustWork(t, s, taskReviewOpenTool, open("ask", turn, review))
+	if got := submitRequest(t, workViewHandler(t, s), "access-request", id, "I requested access", nil); got != http.StatusCreated {
+		t.Fatal(got)
+	}
+	receipt := latestRequestTurn(t, s, id)
+	different := repoApproval()
+	different["target"] = "another repository"
+	wantWorkCode(t, s, taskReviewOpenTool, open("different", receipt, different), "conflict")
+	if taskStatusOf(t, s, id) != workStatusPlanned {
+		t.Fatal("refusal changed receipt status")
+	}
+	mustWork(t, s, taskReviewOpenTool, open("reopen", receipt, review))
+	if taskStatusOf(t, s, id) != workStatusReview {
+		t.Fatal("submitted pending permission did not reopen")
 	}
 }

@@ -153,7 +153,7 @@ func TestRemoteDispatchReceiptAtTurnPatch(t *testing.T) {
 		raw, _ := json.Marshal(result)
 		var decoded map[string]any
 		if !decodeToolResult(codexStreamItem{Status: json.RawMessage(`"completed"`), Result: raw}, &decoded) {
-			t.Fatal("invalid result from", tool)
+			t.Fatalf("invalid result from %s: %s", tool, raw)
 		}
 		return decoded
 	}

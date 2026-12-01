@@ -105,10 +105,11 @@ func (s *sessionDB) parentEvidence(ctx context.Context, raw json.RawMessage) con
 		return ctx
 	}
 	defer resp.Body.Close()
-	var answer collectedWorkTicket
-	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, workTurnTextMax*8)).Decode(&answer) != nil || answer.FinalText == "" {
+	var answer turnTicketAnswer
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, workTurnTextMax*8)).Decode(&answer) != nil || answer.FinalAnswer == "" {
 		return ctx
 	}
+	answer.Response = answer.FinalAnswer
 	return context.WithValue(ctx, directEvidenceKey{}, answer)
 }
 

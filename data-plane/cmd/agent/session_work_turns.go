@@ -322,7 +322,7 @@ func patchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 	if err != nil {
 		return nil, err
 	}
-	if proof, ok := ctx.Value(directEvidenceKey{}).(collectedWorkTicket); ok && input.EndedAt != nil && turn.SessionSeq == nil && turn.Response == nil {
+	if proof, ok := ctx.Value(directEvidenceKey{}).(turnTicketAnswer); ok && input.EndedAt != nil && turn.SessionSeq == nil && turn.Response == nil {
 		if err := observeDirectWorkAnswer(ctx, tx, a.TaskID, turn.ID, proof); err != nil {
 			return nil, err
 		}
