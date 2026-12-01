@@ -872,6 +872,12 @@ func (s *sessionDB) callWork(ctx context.Context, caller workCaller, name string
 	if err == nil {
 		err = checkWorkFields(caller.lane, name, fields)
 	}
+	if err == nil && fields["review"] != nil {
+		err = validateChoiceActions(fields["review"])
+	}
+	if err == nil && fields["turn"] != nil {
+		err = validateChoiceActions(fields["turn"])
+	}
 	if err == nil && fields["turn"] != nil {
 		err = readWorkTurnFields(&a, fields["turn"])
 	}

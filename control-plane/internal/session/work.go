@@ -65,6 +65,7 @@ type WorkTask struct {
 type WorkChoice struct {
 	Label       string `json:"label"`
 	RequestText string `json:"request_text"`
+	Action      string `json:"action,omitempty"`
 }
 
 // WorkTurn is one exchange on a task. Request is the person's words verbatim;

@@ -236,15 +236,6 @@ func reviewToolDefinitions() []map[string]any {
 	integer := func(min int) map[string]any {
 		return map[string]any{"type": "integer", "minimum": min, "maximum": requestSafeInt}
 	}
-	choice := map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"label":        map[string]any{"type": "string", "description": "What the person sees on the choice (at most 80 characters)."},
-			"action":       map[string]any{"type": "string", "enum": workDecisions, "description": "What taking this choice decides: accept (this result is what I wanted — the only decision a completion may stand on), reject, cancel or correct. Optional: leave it out for a question that only wants their words back, and that choice settles nothing terminal. The words cannot carry this — a rejection reads as plainly as an acceptance — so it is declared here and recorded against the turn when they pick."},
-			"request_text": map[string]any{"type": "string", "description": "The sentence pressing it puts in their request box (at most 1000 characters)."},
-		},
-		"required": []string{"label", "request_text"}, "additionalProperties": false,
-	}
 	review := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
@@ -253,7 +244,7 @@ func reviewToolDefinitions() []map[string]any {
 			"route":    map[string]any{"type": "string", "description": "The official way this is approved, so the person is not left to find the door."},
 			"question": map[string]any{"type": "string", "description": "What the person is asked, in your own words. Stored verbatim — it is not rewritten or dressed up."},
 			"basis":    map[string]any{"type": "string", "description": "What was observed that made this decision necessary. It is what a reader checks the question against."},
-			"choices":  map[string]any{"type": "array", "maxItems": workChoiceMax, "items": choice},
+			"choices":  workChoicesSchema(),
 		},
 		"required": []string{"target", "scope", "route", "question", "basis", "choices"}, "additionalProperties": false,
 	}
