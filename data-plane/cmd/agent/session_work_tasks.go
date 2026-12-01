@@ -310,9 +310,6 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 	if *a.ExpectedVersion == 0 || *a.ExpectedVersion != current.Version {
 		return nil, workFail("conflict", "expected_version does not match")
 	}
-	if err := refuseToLeaveReviewWithoutTheRequest(ctx, tx, current, status); err != nil {
-		return nil, err
-	}
 	// Which event this write is depends on where the task is and where it is
 	// going, and the table decides whether that event may run at all. The
 	// generic writer is deliberately limited to the events that need no evidence
@@ -325,6 +322,14 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 		return nil, err
 	}
 	event, eventKnown := workEventForGenericWrite(shown, status)
+	if event != workEventAmend {
+		if (current.SessionID == nil) != (a.Task.SessionID == nil) || (current.SessionID != nil && *current.SessionID != *a.Task.SessionID) {
+			return nil, workFail("conflict", "do not replace the assigned session in a status transition")
+		}
+		if err := refuseToLeaveReviewWithoutTheRequest(ctx, tx, current, status); err != nil {
+			return nil, err
+		}
+	}
 	if !eventKnown {
 		return nil, workFail("conflict",
 			"no event takes a task from "+shown+" to "+status+" through task_put"+
@@ -336,6 +341,12 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 	}
 	if err := requireGenericWriteEvidence(ctx, tx, current, event); err != nil {
 		return nil, err
+	}
+	if event == workEventAmend {
+		status = current.Status
+	}
+	if event == workEventComplete && (current.CompletionCriteria == nil || *current.CompletionCriteria != *a.Task.CompletionCriteria) {
+		return nil, workFail("conflict", "complete against the criteria already recorded on the task")
 	}
 	task := workTask{
 		ID: a.ID, SessionID: a.Task.SessionID, Title: *a.Task.Title,
@@ -361,7 +372,15 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 	if changed != 1 {
 		return nil, workFail("conflict", "expected_version does not match")
 	}
-	return workTaskPutAnswer(task, aliased), nil
+	answer := workTaskPutAnswer(task, aliased)
+	if event == workEventAmend && status != shown {
+		view, err := resolveWorkTaskAnswer(ctx, tx, task)
+		if err != nil {
+			return nil, err
+		}
+		answer["task"] = view
+	}
+	return answer, nil
 }
 
 // workTaskPutAnswer is what a put answers with. alias_applied names the word
