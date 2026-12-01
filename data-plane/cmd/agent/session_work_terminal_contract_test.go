@@ -86,3 +86,33 @@ func TestAmbiguousTerminalChoiceRollsBackSubmission(t *testing.T) {
 		t.Fatalf("free text with rolled-back request ID returned %d", got)
 	}
 }
+
+func TestUnappliedReviewReopensOnlyItsSubmittedSubject(t *testing.T) {
+	s, _ := newTestSessionDB(t)
+	const id = "pending-access"
+	newWorkTask(t, s, id, "seed", nil)
+	claimAndDispatch(t, s, id)
+	turn := mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)["id"]
+	open := func(key string, offered any, review map[string]any) map[string]any {
+		tv, bv := taskGuardsOf(t, s, id)
+		return map[string]any{"task_id": id, "turn_id": offered, "request_id": key, "expected_version": taskVersionOf(t, s, id), "expected_turn_version": tv, "expected_book_version": bv, "review": review}
+	}
+	review := repoApproval()
+	wantWorkCode(t, s, taskReviewOpenTool, open("fresh", turn, review), "conflict")
+	mustWork(t, s, "task_put", terminalTaskPut(t, s, id, "start", workStatusRunning))
+	mustWork(t, s, taskReviewOpenTool, open("ask", turn, review))
+	if got := submitRequest(t, workViewHandler(t, s), "access-request", id, "I requested access", nil); got != http.StatusCreated {
+		t.Fatal(got)
+	}
+	receipt := latestRequestTurn(t, s, id)
+	different := repoApproval()
+	different["target"] = "another repository"
+	wantWorkCode(t, s, taskReviewOpenTool, open("different", receipt, different), "conflict")
+	if taskStatusOf(t, s, id) != workStatusPlanned {
+		t.Fatal("refusal changed receipt status")
+	}
+	mustWork(t, s, taskReviewOpenTool, open("reopen", receipt, review))
+	if taskStatusOf(t, s, id) != workStatusReview {
+		t.Fatal("submitted pending permission did not reopen")
+	}
+}
