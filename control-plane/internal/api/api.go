@@ -4,6 +4,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -166,6 +167,7 @@ type writeReq struct {
 }
 
 type readReq struct {
+	Ticket string `json:"ticket,omitempty"`
 	// Offset is the read cursor defined by AC-D3.
 	Offset int64 `json:"offset"`
 	// Lane is which conversation of a manager pod to read (AC-N11). Each lane
@@ -176,13 +178,15 @@ type readReq struct {
 }
 
 type readResp struct {
-	Session    *session.Session `json:"session"`
-	Path       string           `json:"path"`
-	Payload    string           `json:"payload"`
-	NextOffset int64            `json:"nextOffset"`
+	Turn       *session.TicketTurn `json:"turn,omitempty"`
+	Session    *session.Session    `json:"session"`
+	Path       string              `json:"path"`
+	Payload    string              `json:"payload"`
+	NextOffset int64               `json:"nextOffset"`
 }
 
 type writeResp struct {
+	session.TurnAcceptance
 	Session *session.Session `json:"session"`
 	Path    string           `json:"path"`
 }
@@ -513,12 +517,19 @@ func (a *API) readSession(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	res, err := a.mgr.ReadLane(r.Context(), r.PathValue("id"), lane, req.Offset)
+	var res *session.ReadResult
+	if reader, ok := a.mgr.(interface {
+		ReadLaneTicket(context.Context, string, session.Lane, int64, string) (*session.ReadResult, error)
+	}); ok && req.Ticket != "" {
+		res, err = reader.ReadLaneTicket(r.Context(), r.PathValue("id"), lane, req.Offset, req.Ticket)
+	} else {
+		res, err = a.mgr.ReadLane(r.Context(), r.PathValue("id"), lane, req.Offset)
+	}
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, readResp{Session: res.Session, Path: res.Path, Payload: res.Payload, NextOffset: res.NextOffset})
+	writeJSON(w, http.StatusOK, readResp{Session: res.Session, Path: res.Path, Payload: res.Payload, NextOffset: res.NextOffset, Turn: res.Turn})
 }
 
 func (a *API) writeSession(w http.ResponseWriter, r *http.Request) {
@@ -541,7 +552,7 @@ func (a *API) writeSession(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, writeResp{Session: res.Session, Path: res.Path})
+	writeJSON(w, http.StatusOK, writeResp{Session: res.Session, Path: res.Path, TurnAcceptance: res.TurnAcceptance})
 }
 
 func (a *API) switchSession(w http.ResponseWriter, r *http.Request) {

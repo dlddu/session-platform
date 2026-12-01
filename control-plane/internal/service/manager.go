@@ -481,7 +481,15 @@ func (s *Service) WriteTurn(ctx context.Context, id, payload string, opts sessio
 	if err != nil {
 		return nil, err
 	}
-	if err := writer(ctx, sess.Pod, payload); err != nil {
+	var receipt session.TurnAcceptance
+	if client, ok := s.agent.(interface {
+		WriteQueued(context.Context, string, string, session.WriteOptions) (session.TurnAcceptance, error)
+	}); ok {
+		receipt, err = client.WriteQueued(ctx, sess.Pod, payload, opts)
+	} else {
+		err = writer(ctx, sess.Pod, payload)
+	}
+	if err != nil {
 		if adopted, lostErr := s.podLost(ctx, id, sess, err); !adopted {
 			return nil, lostErr
 		}
@@ -490,7 +498,7 @@ func (s *Service) WriteTurn(ctx context.Context, id, payload string, opts sessio
 	s.touch(ctx, id)
 	return &session.WriteResult{
 		Session: sess,
-		Path:    dispatchPath(branch, "write"),
+		Path:    dispatchPath(branch, "write"), TurnAcceptance: receipt,
 	}, nil
 }
 

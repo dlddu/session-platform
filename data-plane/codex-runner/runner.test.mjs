@@ -97,6 +97,9 @@ test("appServerArgs keeps web search off and opens the network only for codex-ta
 });
 
 test("execItem translates app-server items into the events codex exec printed", () => {
+  for (const phase of ["commentary", "final_answer"]) {
+    assert.deepEqual(execItem({ id: "a", type: "agentMessage", text: "hi", phase }), { id: "a", type: "agent_message", text: "hi", phase });
+  }
   assert.deepEqual(execItem({ id: "a", type: "agentMessage", text: "hi", phase: null }), { id: "a", type: "agent_message", text: "hi" });
   assert.equal(execItem({ id: "r", type: "reasoning", summary: [" "], content: [] }), null);
   assert.deepEqual(execItem({ id: "r", type: "reasoning", summary: ["x", "y"], content: [] }), { id: "r", type: "reasoning", text: "x\ny" });
