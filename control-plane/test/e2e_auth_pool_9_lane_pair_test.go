@@ -24,28 +24,9 @@
 // sidecar's loopback hop crosses a real container boundary onto a real lane's
 // queue. Those are the clauses the unit test is structurally unable to buy.
 //
-// What stands in for the model. There is no ChatGPT login on this SUT (AC-J3: a
-// codex session signs itself in, and that is outside e2e), so neither lane can
-// run a model turn that decides anything — and with no login the CLI hangs
-// rather than answering, until the agent's 30-minute run timeout. So:
-//
-//   - The parent's *decisions* are scripted: this test makes the calls a parent
-//     model would make, at the parent lane's own MCP address.
-//   - The monitor's ledger writes are scripted the same way, at the monitor's
-//     address, because its model cannot run them.
-//   - Everything between those calls is the product — the addresses, the
-//     sidecar, the handover hop, the receipt, the role split.
-//
-// What this file deliberately does NOT assert, and why:
-//
-//   - a receipt reaching `done` with the model's real answer. That needs a turn
-//     that finishes, which needs a login. The receipt is checked here up to
-//     `running` on the turn the handover started; that a finished receipt
-//     carries its own turn's words and no other turn's is owned by
-//     data-plane/cmd/agent/turn_ticket_test.go, where turns complete.
-//   - that a misspelt opt-in fails the pod's start. That needs a second SUT
-//     whose ConfigMap says something else — a deployment variant this overlay
-//     does not have. Still owned by managerPairOptIn's unit test.
+// The parent uses the ordinary no-login runner. The monitor's kind-only model
+// fixture holds its first reply until both lanes are busy and returns the prompt
+// it saw. The agent issues the ticket and records its final and end.
 package e2e_test
 
 import (
@@ -446,10 +427,25 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	// ---- the parent hands the request over and is not kept waiting --------
 	// Scripted: this is the call the parent's model would make. Everything it
 	// travels through is the product.
+	h := resultLanes{t: t, session: s.ID, target: write.Value,
+		monitor: func(name string, args map[string]any) map[string]any {
+			return laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, name, args)
+		},
+		parent: func(name string, args map[string]any) map[string]any {
+			return laneCall(t, ctx, cs, cfg, p.pod.Name, parentMCP, name, args)
+		},
+		refuse: func(name string, args map[string]any, reason string) {
+			requireTransitionConflict(t, ctx, cs, cfg, p.pod.Name, monitorMCP, name, args, reason)
+		},
+	}
+	gate := lanePairMonitorHome + "/.e2e-result-monitor"
+	execOut(t, ctx, cs, cfg, p.pod.Name, "mkdir", gate)
+	h.monitor("task_put", h.putArgs(lanePairTaskID, "create", "planned", 0))
+	assignment := h.intend(lanePairTaskID, nil, lanePairRequest)
+	runArgs := h.putArgs(lanePairTaskID, "run", "running", h.task(lanePairTaskID)["task"].(map[string]any)["version"])
+	h.refuse("task_put", runArgs, "intended")
 	asked := time.Now()
-	ask := laneCall(t, ctx, cs, cfg, p.pod.Name, parentMCP, "lane_ask", map[string]any{
-		"request": lanePairRequest, "request_id": "e2e-parent-ask-1",
-	})
+	ask := h.ask(assignment)
 	handed := time.Since(asked)
 	ticket, _ := ask["ticket"].(string)
 	if ticket == "" {
@@ -467,10 +463,8 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 
 	// A retry is not a second turn: the same id with the same words replays the
 	// receipt already issued.
-	retry := laneCall(t, ctx, cs, cfg, p.pod.Name, parentMCP, "lane_ask", map[string]any{
-		"request": lanePairRequest, "request_id": "e2e-parent-ask-1",
-	})
-	if retry["ticket"] != ticket || retry["replayed"] != true {
+	retry := h.ask(assignment)
+	if retry["ticket"] != ticket || retry["replayed"] != true || retry["accepted_seq"] != ask["accepted_seq"] {
 		t.Errorf("the retry = %v, want the first receipt (%s) replayed", retry, ticket)
 	}
 
@@ -536,94 +530,30 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 		}
 	}
 
-	// ---- what lasts is in the records: the monitor writes, the parent reads -
-	// Scripted at the monitor's own address, because its model cannot run here.
-	// The addresses, the role split and the database are the product's.
-	//
-	// Written down first, then taken on, and only then `running` — which is the
-	// order the contract requires and the order the monitor really works in. A
-	// task is `planned` when it is recorded (nothing creates one anywhere else),
-	// and `running` is an event that has to have happened: the instruction that
-	// went out *and* the ownership the platform mints when somebody picks the
-	// turn up (AC-N15, data-plane session_work_transitions.go). Writing
-	// `running` straight into the create is what this fixture used to do, and
-	// the server now refuses it — correctly, so the fixture walks the real path
-	// instead of asserting a state nothing could have produced.
-	rollout := map[string]any{
-		"session_id": nil, "title": "staged rollout",
-		"description": "verify delivery of the staged rollout request", "completion_criteria": "the monitor lane contains the original request",
-		"status": "planned",
-	}
-	laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "task_put", map[string]any{
-		"id": lanePairTaskID, "request_id": "e2e-monitor-task-1", "expected_version": 0,
-		"task": rollout,
-	})
-	appended := laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "turn_append", map[string]any{
-		"task_id": lanePairTaskID, "request_id": "e2e-monitor-turn-1",
-		"expected_version": 1, "expected_turn_version": 1,
-		"turn": map[string]any{"instruction": lanePairRequest},
-	})
-	// The turn lane's counter moved and the task's did not, so both are read
-	// back rather than assumed: a turn is an event on the task, not a new state
-	// of it, and `turn_patch` takes the task version too.
-	held := laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "task_get",
-		map[string]any{"id": lanePairTaskID})
-	claimed := laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "turn_patch", map[string]any{
-		"task_id": lanePairTaskID, "turn_id": appended["turn"].(map[string]any)["id"],
-		"request_id":            "e2e-monitor-take-1",
-		"expected_version":      held["task"].(map[string]any)["version"],
-		"expected_turn_version": held["turn_version"],
-		"turn":                  map[string]any{"started_at": asked.UTC().Format(time.RFC3339Nano), "session_seq": answer["seq"]},
-	})
-	taken := map[string]any{}
-	for key, value := range rollout {
-		taken[key] = value
-	}
-	taken["status"] = "running"
-	dispatch := map[string]any{
-		"task_id": lanePairTaskID, "turn_id": appended["turn"].(map[string]any)["id"],
-		"expected_version": held["task"].(map[string]any)["version"], "expected_turn_version": claimed["turn_version"],
-		"claim_token": claimed["claim_token"], "operation_key": "e2e-parent-ask-1", "operation_target": s.ID + "/monitor",
-		"request_id": "e2e-monitor-intent", "dispatch_state": "intended",
-	}
-	intent := laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "turn_dispatch", dispatch)
-	requireTransitionConflict(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "task_put", map[string]any{
-		"id": lanePairTaskID, "request_id": "e2e-not-dispatched", "expected_version": held["task"].(map[string]any)["version"], "task": taken,
-	}, "intended")
-	dispatch["expected_turn_version"] = intent["turn_version"]
-	dispatch["request_id"], dispatch["dispatch_state"] = "e2e-monitor-dispatched", "dispatched"
-	laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "turn_dispatch", dispatch)
-	laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "task_put", map[string]any{
-		"id": lanePairTaskID, "request_id": "e2e-monitor-task-2",
-		"expected_version": held["task"].(map[string]any)["version"],
-		"task":             taken,
-	})
-	record := laneCall(t, ctx, cs, cfg, p.pod.Name, parentMCP, "task_get", map[string]any{"id": lanePairTaskID})
+	execOut(t, ctx, cs, cfg, p.pod.Name, "touch", gate+"/release")
+	final := h.collect(ctx, assignment, ask)
+	h.monitor("task_put", runArgs)
+	record := h.parent("task_get", map[string]any{"id": lanePairTaskID})
 	task := record["task"].(map[string]any)
-	if task["title"] != "staged rollout" || task["status"] != "running" {
-		t.Fatalf("the parent does not see the record the monitor wrote: %v", record)
+	if task["title"] != "handover report" || task["status"] != "running" {
+		t.Fatalf("parent read: %v", record)
 	}
-	turns := laneCall(t, ctx, cs, cfg, p.pod.Name, parentMCP, "turn_list", map[string]any{"task_id": lanePairTaskID})
+	turns := h.parent("turn_list", map[string]any{"task_id": lanePairTaskID})
 	if len(turns["turns"].([]any)) != 1 {
-		t.Fatalf("the monitor's turn is not on the task: %v", turns)
+		t.Fatalf("parent turns: %v", turns)
 	}
-	taken["status"] = "completed"
-	finish := map[string]any{"id": lanePairTaskID, "request_id": "e2e-no-outcome", "expected_version": task["version"], "task": taken}
-	requireTransitionConflict(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "task_put", finish, "what the work produced")
-	laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "turn_patch", map[string]any{
-		"task_id": lanePairTaskID, "turn_id": appended["turn"].(map[string]any)["id"], "request_id": "e2e-delivery-proof",
-		"expected_version": task["version"], "expected_turn_version": record["turn_version"],
-		"turn": map[string]any{"explanation": "Observed on the monitor lane: " + lanePairRequest, "ended_at": time.Now().UTC().Format(time.RFC3339Nano)},
-	})
-	finish["request_id"] = "e2e-delivery-complete"
-	laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "task_put", finish)
-	if status := laneCall(t, ctx, cs, cfg, p.pod.Name, parentMCP, "task_get", map[string]any{"id": lanePairTaskID})["task"].(map[string]any)["status"]; status != "completed" {
-		t.Fatalf("delivery proof did not complete the task: %v", status)
+	finish := h.putArgs(lanePairTaskID, "no-result", "completed", task["version"])
+	h.refuse("task_put", finish, "what the work produced")
+	h.close(assignment, final)
+	finish["request_id"] = "complete"
+	h.monitor("task_put", finish)
+	if h.parent("task_get", map[string]any{"id": lanePairTaskID})["task"].(map[string]any)["status"] != "completed" {
+		t.Fatal("verified delivery did not complete")
 	}
-
 	// ---- two conversations, two cursors ----------------------------------
 	t.Run("result review decisions", func(t *testing.T) {
-		checkResultDecisions(t, ctx, cs, cfg, p.pod.Name, monitorMCP, s.ID)
+		h.t = t
+		checkResultDecisions(t, ctx, h)
 	})
 	parentRead := readLane(t, s.ID, "parent", 0)
 	monitorRead := readLane(t, s.ID, "monitor", 0)
