@@ -106,6 +106,7 @@ func (h resultLanes) collect(ctx context.Context, a resultAssignment, issued map
 			}
 			h.write(a.id, a.key+"-seq", "turn_patch", map[string]any{"turn_id": a.turn, "turn": map[string]any{"session_seq": seq}})
 			h.dispatch(a, "dispatched")
+			h.t.Logf("task=%s turn=%v ticket=%s seq=%.0f ended_at=%s", a.id, a.turn, ticket, seq, end)
 			return answer
 		default:
 			h.t.Fatalf("ticket no longer resolvable: %v", answer)

@@ -250,10 +250,8 @@ func writeLane(t *testing.T, id, lane, payload string) int {
 // lane's queue and $2 the parent's; it prints `BOTH yes|no` and each lane's
 // idle flag so a red run says which one was not running.
 //
-// It samples for a few seconds rather than once, because the monitor's turn
-// starts a moment after the handover commits. It does not need to be fast: with
-// no login a turn here runs until the agent's 30-minute timeout, so once both
-// are up they stay up.
+// The monitor starts after the handover commits and waits for the test to release
+// its model reply. The parent's no-login runner keeps its separate worker busy.
 const lanePairBothBusyProbe = `set -u
 mq=$1; pq=$2
 both=no; mi=unknown; pi=unknown
@@ -457,9 +455,8 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	if ask["lane"] != "monitor" || ask["replayed"] != false {
 		t.Errorf("lane_ask = %v, want a first handover to the monitor lane", ask)
 	}
-	// It returned without waiting for the turn — which on this SUT would have
-	// been a 30-minute wait, so any ordinary duration proves the point.
-	t.Logf("lane_ask returned a receipt in %s (the turn it started runs for far longer)", handed.Round(time.Millisecond))
+	// The monitor cannot finish until the test releases its reply.
+	t.Logf("lane_ask returned a receipt in %s while the monitor reply was held", handed.Round(time.Millisecond))
 	if handed > time.Minute {
 		t.Errorf("lane_ask took %s; it is supposed to return as soon as the prompt is queued", handed)
 	}
