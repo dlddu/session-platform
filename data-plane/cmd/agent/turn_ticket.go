@@ -38,6 +38,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -131,20 +132,32 @@ func (b *turnTicketBook) begin(n uint64, seq, from int, now string) {
 	}
 }
 
-func (b *turnTicketBook) end(n uint64, to, pageEnd int, status, now string) {
+// Publish the end marker and its outcome together. Otherwise a reader could
+// advance its cursor past the marker just before the ticket becomes visible.
+func (c *claudeWorkload) finishTicket(n uint64, seq int, status string, p *codexStreamProjector) {
+	b := c.tickets
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if t := b.byNum[n]; t != nil {
-		t.state, t.to, t.pageEnd, t.status, t.endedAt = turnTicketDone, to, pageEnd, status, now
+	outputEnd := c.out.size()
+	ended := c.timestamp()
+	marker := claudeTurnMarker("end", seq, "status="+status, "at="+ended)
+	c.appendTurnBlock(marker)
+	pageEnd := c.out.size()
+	t := b.byNum[n]
+	if t == nil {
+		return
 	}
-}
-
-func (b *turnTicketBook) recordFinal(n uint64, text string, binding parentReplyContext) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if t := b.byNum[n]; t != nil {
-		t.finalAnswer = text
-		t.reply = binding
+	t.state, t.to, t.pageEnd, t.status, t.endedAt = turnTicketDone, outputEnd, pageEnd, status, ended
+	if status != "ok" || p == nil || p.finalAnswer == "" || !bytes.HasSuffix(c.out.slice(outputEnd, pageEnd), []byte(marker)) {
+		return
+	}
+	final := c.redactString(p.finalAnswer)
+	if len(final) > workTurnTextMax {
+		return
+	}
+	t.finalAnswer = final
+	if !p.ambiguousReply {
+		t.reply = p.reply
 	}
 }
 
@@ -152,22 +165,22 @@ func (b *turnTicketBook) recordFinal(n uint64, text string, binding parentReplyC
 func (b *turnTicketBook) turnsInPage(offset, next int) []turnTicketAnswer {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	var finals []turnTicketAnswer
+	var turns []turnTicketAnswer
 	for n := b.oldest + 1; n <= b.next; n++ {
 		t := b.byNum[n]
 		if t == nil {
 			continue
 		}
 		if t.state == turnTicketRunning && t.from <= next {
-			finals = append(finals, turnTicketAnswer{Ticket: formatTurnTicket(n), Epoch: agentEpoch, Seq: t.seq, State: t.state})
+			turns = append(turns, turnTicketAnswer{Ticket: formatTurnTicket(n), Epoch: agentEpoch, Seq: t.seq, State: t.state})
 			continue
 		}
 		if t.state != turnTicketDone || t.status != "ok" || t.finalAnswer == "" || t.pageEnd <= offset || t.pageEnd > next {
 			continue
 		}
-		finals = append(finals, turnTicketAnswer{Ticket: formatTurnTicket(n), Epoch: agentEpoch, Seq: t.seq, State: t.state, Status: t.status, EndedAt: t.endedAt, FinalAnswer: t.finalAnswer})
+		turns = append(turns, turnTicketAnswer{Ticket: formatTurnTicket(n), Epoch: agentEpoch, Seq: t.seq, State: t.state, Status: t.status, EndedAt: t.endedAt, FinalAnswer: t.finalAnswer})
 	}
-	return finals
+	return turns
 }
 
 // lookup resolves a receipt within this run. The bool reports whether there is

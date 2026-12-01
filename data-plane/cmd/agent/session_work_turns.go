@@ -322,13 +322,23 @@ func patchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 	if err != nil {
 		return nil, err
 	}
-	if proof, ok := ctx.Value(directEvidenceKey{}).(turnTicketAnswer); ok && input.EndedAt != nil && turn.SessionSeq == nil && turn.Response == nil {
-		if err := observeDirectWorkAnswer(ctx, tx, a.TaskID, turn.ID, proof); err != nil {
+	if input.EndedAt != nil && current.Request != nil {
+		var assigned bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sp_work_turn_admin WHERE turn_id=?)", turn.ID).Scan(&assigned); err != nil {
 			return nil, err
 		}
+		if !assigned {
+			proof, ok := ctx.Value(directEvidenceKey{}).(turnTicketAnswer)
+			if !ok || turn.Request == nil || *turn.Request != *current.Request || turn.Explanation == nil || proof.FinalAnswer != *turn.Explanation || proof.EndedAt != *turn.EndedAt {
+				return nil, workFail("conflict", "collect the current parent reply and its matching end before closing this request")
+			}
+			if err := observeDirectWorkAnswer(ctx, tx, a.TaskID, turn.ID, proof); err != nil {
+				return nil, err
+			}
+		}
 	}
-	if input.EndedAt != nil && (turn.Request != nil || turn.Response != nil || turn.Explanation != nil || turn.SessionSeq != nil || turn.Instruction != nil) {
-		if err := requireObservedEnd(ctx, tx, a.TaskID, turn.ID); err != nil {
+	if current.EndedAt != nil && input.cleared("ended_at") && current.Request != nil {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM sp_work_observed_turn WHERE task_id=? AND turn_id=? AND operation_target IS NULL", turn.TaskID, turn.ID); err != nil {
 			return nil, err
 		}
 	}

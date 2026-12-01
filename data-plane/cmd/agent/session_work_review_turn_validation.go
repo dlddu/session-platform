@@ -56,7 +56,7 @@ func validateQuestionOffers(choices []workChoice) error {
 
 func workTurnDispatchTarget(ctx context.Context, tx *sql.Tx, id int64) (string, error) {
 	var target string
-	err := tx.QueryRowContext(ctx, `SELECT operation_target FROM sp_work_turn_admin WHERE turn_id=? AND dispatch_state=?`, id, dispatchDispatched).Scan(&target)
+	err := tx.QueryRowContext(ctx, `SELECT operation_target FROM sp_work_turn_admin WHERE turn_id=?`, id).Scan(&target)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
