@@ -45,49 +45,7 @@
 // the cancellation backfill follows, for the same reason: this runs over work a
 // person already has.
 //
-// The three moves. They carry the evidence a status on its own cannot, and they
-// are not a fence around a bare status write: the agreed contract is that a task
-// record is a full replacement under version CAS with no transition *table* on
-// the status value, because the correction it names (a task written `completed`
-// when nobody had decided anything, put back to `review`) depends on that
-// (session_work_tasks.go). So task_put still writes any status in the domain,
-// with one exception that is not a transition table either: a task **shown** as
-// `review` is not left by task_put at all, because the one thing that leaves
-// review is the person it is waiting on submitting their request.
-//
-// Which is the thing to be clear about, since these three are easy to read as
-// the whole path: **none of them is the exit from `review`.**
-//
-//	the person's own submitted request
-//	                      review -> planned, in the transaction that stores
-//	                      their words (session_work_views.go). A sentence they
-//	                      picked from the ones offered, or their own words.
-//	                      This — and only this — is the exit. Everything a
-//	                      parent might mistake for it (a draft a pick filled,
-//	                      a deferral, an approval granted somewhere else, a
-//	                      result somebody accepted) is recorded *beside* the
-//	                      open question while the task stays in review.
-//
-//	task_review_open      -> review, from whatever the task is at. Records, in
-//	                      one transaction, the exact target, the scope, the
-//	                      official approval route, the question a person can
-//	                      answer and the basis for asking — and asks it on the
-//	                      turn the parent is already in. Asking the same thing
-//	                      twice is not a second review.
-//	task_review_resume    -> running, on a task that **already left** review on
-//	                      their stored request and still carries the open
-//	                      record. Called while the task is still shown at
-//	                      `review` it is a conflict. Only with the confirmation
-//	                      named, and only when there is work left — an approval
-//	                      that is not applied is not a confirmation, so the
-//	                      task stays where the request left it.
-//	task_review_complete  -> completed, on a task in that same state. Also a
-//	                      conflict while the task is shown at `review`. Only
-//	                      when the result was accepted, the task's own
-//	                      completion criteria are echoed back verbatim, no
-//	                      request is still open and nothing is left — so a
-//	                      completion cannot follow a submission directly: the
-//	                      request turn it arrived on has to be closed first.
+// Review submission, claim and completion have distinct evidence requirements (docs/session-ledger.md, AC-N15).
 //
 // None of the three touches a turn's `request`, `instruction`, `response` or
 // `explanation`, and none closes a turn: the exchanges are what happened, and a
@@ -515,13 +473,6 @@ func openTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 	if err != nil {
 		return nil, err
 	}
-	// Any status may be the one before this. There is no source this refuses,
-	// deliberately: the correction the owner's target-state document names is a
-	// task sitting at `completed` with no decision ever recorded, and the whole
-	// point of that correction is that it carries the person's own statement and
-	// the monitor's check — which is this call's arguments. Refusing `completed`
-	// here would send that correction through a bare status write, losing the
-	// evidence on the one move that exists to preserve it.
 	details, err := readReviewDetails(ctx, tx, a.TaskID)
 	if err != nil {
 		return nil, err
@@ -666,24 +617,6 @@ func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time,
 		return nil, err
 	}
 	open, hasOpen := openReviewOf(details)
-	// A review is settled here when the task still **carries** an open record —
-	// and not when it is merely **at** review, which is the clause right below
-	// and a refusal. The two are different sentences, and only the second one
-	// opens these calls.
-	//
-	// A stored request moves a task that was waiting on a person out of review
-	// and into `planned` in the transaction that stores it (receipt: the words
-	// arrived, nobody has picked them up yet; session_work_views.go). The
-	// decision it was waiting on is not settled by somebody sending a sentence,
-	// so the recorded review stays open — and the status byte no longer says
-	// `review`. Asking only the byte left the monitor with no way to close its
-	// own review once the person had answered: the two calls that carry the
-	// evidence both refused, measured on the combined tree.
-	//
-	// So the question is the record, not the word. That also means this is not
-	// a rule about `planned`: a task at any status that still carries an open
-	// review can be settled, and a task that carries none cannot — which is the
-	// old sentence, kept for every task that never had one.
 	// The one exit from review is the person's own submitted request (AC-N7
 	// 7번): a sentence they picked from the ones offered, or their own words,
 	// stored through the request route, which receives the task as `planned` in
