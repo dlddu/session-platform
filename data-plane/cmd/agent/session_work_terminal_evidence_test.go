@@ -93,8 +93,13 @@ func collectAssignedTurn(t *testing.T, s *sessionDB, id string, turnID int64) ma
 	tag := fmt.Sprintf("%s-%d", id, turnID)
 	const instruction = "이 작업을 세션에 맡긴다"
 	runner := newFakeClaudeRunner()
-	runner.output = func(_ int, opts runnerOptions) { fmt.Fprintln(opts.Stdout, "actual result: "+tag) }
-	worker, server := newClaudeTestServer(t, runner, platformDefaultModel, false, nil)
+	runner.output = func(_ int, opts runnerOptions) {
+		fmt.Fprintln(opts.Stdout, `{"type":"item.completed","item":{"type":"agent_message","phase":"commentary","text":"collecting evidence"}}`)
+		fmt.Fprintf(opts.Stdout, `{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":%q}}`+"\n", "actual result: "+tag)
+	}
+	cli := newCodexTestCLI(t, codexSidecar{}, nil)
+	cli.task = true
+	worker, server := newCodexTestServer(t, runner, platformDefaultModel, false, t.TempDir(), cli)
 	s.monitorLane = newMonitorLaneClient(server.URL + "/write")
 	turnVersion, _ := taskGuardsOf(t, s, id)
 	taken := mustWork(t, s, "turn_patch", map[string]any{
@@ -132,7 +137,7 @@ func closeCollected(t *testing.T, s *sessionDB, id string, turnID int64, answer 
 	book := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id})
 	mustWork(t, s, taskBookPutTool, map[string]any{"task_id": id, "request_id": tag + "-book", "record": map[string]any{
 		"details": book["details"], "owner": book["owner"], "stage": book["stage"], "sessions": []any{map[string]any{"id": s.monitorLane.writeURL, "seq": answer["seq"], "end_seq": answer["seq"]}}}})
-	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turnID, "request_id": tag, "turn": map[string]any{"response": answer["response"], "ended_at": answer["ended_at"]}})
+	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turnID, "request_id": tag, "turn": map[string]any{"response": answer["final_answer"], "ended_at": answer["ended_at"]}})
 }
 
 func completeArgs(t *testing.T, s *sessionDB, id string, turnID int64, request string) map[string]any {

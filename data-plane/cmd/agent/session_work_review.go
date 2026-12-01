@@ -255,7 +255,7 @@ func reviewToolDefinitions() []map[string]any {
 			"basis":    map[string]any{"type": "string", "description": "What was observed that made this decision necessary. It is what a reader checks the question against."},
 			"choices":  map[string]any{"type": "array", "maxItems": workChoiceMax, "items": choice},
 		},
-		"required": []string{"target", "scope", "route", "question", "basis"}, "additionalProperties": false,
+		"required": []string{"target", "scope", "route", "question", "basis", "choices"}, "additionalProperties": false,
 	}
 	outcome := func(properties map[string]any, required []string) map[string]any {
 		return map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false}
@@ -265,7 +265,7 @@ func reviewToolDefinitions() []map[string]any {
 			"name": taskReviewOpenTool,
 			"description": "Moves a task to review because something has come up that only the person can settle, and records it on the turn you are in: the exact target, how far the decision reaches, the official approval route, the question they can answer and what you saw that made it necessary. " +
 				"One call, one transaction — the question and the status cannot land apart. " +
-				"It takes a task at any status, including completed: a task recorded as finished when the person had in fact decided nothing belongs back in review, and this is the call that carries their statement and your check rather than a bare status write that would lose both. " +
+				"Ask from running. From planned only the outstanding, unapplied question on its official receipt can be reopened. Correcting completed requires the latest correct choice on that completed result; use task-id/turn/result-turn-id as its target. " +
 				"Asking the same thing again is not a second review: a call naming the same target, scope and route while that review is still open answers already_open and writes nothing, so a retry or a fresh request from the person never stacks approvals. A different decision while one is open is a conflict. " +
 				"This is not for a technical wait. A CI run in flight or a retry the policy already allows is not a question for anybody — it stays running, with its owner, due and retry recorded in " +
 				taskBookPutTool + " under details." + workTechnicalWaitKey + ".",
@@ -285,7 +285,7 @@ func reviewToolDefinitions() []map[string]any {
 			"description": "Moves a task to running once the person you were waiting on has submitted their request and you have read what came back: the decision is actually in force and there is more for the work to do. " +
 				"It does not take a task out of review, and calling it on a task still shown at review is a conflict — the one thing that leaves review is that person's own submitted request, which receives the task as " + workStatusPlanned + " in the transaction that stores their words. This call is what you do next, on a task that already left review that way and still carries the open record. " +
 				"So: pressing a choice fills a draft, submitting it becomes the next turn and moves the task to " + workStatusPlanned + ", and this is the separate third step where you say you have read it. A draft, a deferral, an approval granted somewhere else and a result somebody accepted are none of them that submission — record those beside the open question with " + taskBookPutTool + " or turn_patch and wait for it. " +
-				"outcome.evidence names what confirmed the decision is in force — the status that appeared, the permission that now answers, the run that went green — and a resume that names nothing is refused: this platform cannot see out there, so the confirmation has to come from whoever did. " +
+				"The submitted request turn must be claimed, dispatched and carry the worker\u0027s observed intake sequence. outcome.evidence names what confirmed the decision is in force. " +
 				"outcome.remaining says what is left; a task with nothing left is finished rather than resumed, so that is " + taskReviewCompleteTool + ". " +
 				"The turns are left exactly as they are: the question stays asked and the exchanges stay as they happened. What this review was about goes onto details." + workReviewHistoryKey + " with the confirmation beside it.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
@@ -302,7 +302,7 @@ func reviewToolDefinitions() []map[string]any {
 		{
 			"name": taskReviewCompleteTool,
 			"description": "Completes a task once the person you were waiting on has submitted their request and what came back is the accepted final result with nothing left. " +
-				"It is not a way out of review: calling it on a task still shown at review is a conflict, because the one thing that leaves review is that person's own submitted request, which receives the task as " + workStatusPlanned + " in the transaction that stores their words. Like " + taskReviewResumeTool + ", this runs on a task that already left review that way and still carries the open record — and it cannot follow the submission directly, since the request turn their words arrived on has to be closed first (turn_patch). " +
+				"Only running work may complete. Submission of an accept choice moves review to planned, never completed. Take the receipt via " + taskReviewResumeTool + " after its actual dispatch and intake, collect its final and end, then complete against the accepted result turn. Free text and receipts without a bound result are not terminal decisions. " +
 				"Every one of these has to hold: outcome.accepted is true (the final result was accepted), outcome.completion_criteria repeats the task's own criteria verbatim (so \"the criteria were met\" is about these criteria and not about what you remember — a mismatch is refused), outcome.remaining is empty, no request is still open on any turn, and no decision is left unapplied. " +
 				"It closes the open review rather than requiring one to have been closed already — the person accepting the result is what settles the decision they were asked about, and outcome.evidence has to say how that acceptance was observed. " +
 				"A task that records no completion criteria cannot be completed this way: write them with task_put first, because there is otherwise nothing to have met. " +
@@ -752,6 +752,9 @@ func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time,
 			return nil, err
 		}
 		if err = requireObservedEnd(ctx, tx, task.ID, *a.Outcome.AcceptedTurnID); err != nil {
+			return nil, err
+		}
+		if err = requireNoOutstandingAssignment(ctx, tx, task.ID); err != nil {
 			return nil, err
 		}
 		if err = rememberCompletedResult(ctx, tx, task.ID, result, task.Version+1); err != nil {

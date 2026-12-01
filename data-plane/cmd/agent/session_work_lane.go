@@ -305,7 +305,7 @@ func (s *sessionDB) callLaneHandover(ctx context.Context, caller workCaller, nam
 			return sessionDBToolResult(map[string]string{"error": err.Error()}, true), nil
 		}
 		if assignment := s.monitorLane.assignmentFor(args.Ticket); assignment != nil && (answer["state"] == turnTicketRunning || answer["state"] == turnTicketDone) {
-			var observation turnTicketAnswer
+			var observation collectedWorkTicket
 			body, err := json.Marshal(answer)
 			if err == nil {
 				err = json.Unmarshal(body, &observation)
