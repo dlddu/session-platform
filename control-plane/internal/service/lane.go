@@ -38,29 +38,25 @@ func (s *Service) ReadLane(ctx context.Context, id string, lane session.Lane, of
 }
 
 func (s *Service) ReadLaneTicket(ctx context.Context, id string, lane session.Lane, offset int64, ticket string) (*session.ReadResult, error) {
-	if lane.IsDefault() && ticket == "" {
+	client, hasPage := s.agent.(interface {
+		ReadPage(context.Context, string, session.Lane, int64, string) (session.OutputPage, error)
+	})
+	if !hasPage && lane.IsDefault() {
 		return s.Read(ctx, id, offset)
 	}
 	reader, err := s.laneIO()
 	if err != nil {
-		if lane.IsDefault() {
-			return s.Read(ctx, id, offset)
-		}
 		return nil, err
 	}
 	sess, branch, err := s.activate(ctx, id, session.RestoreOptions{})
 	if err != nil {
 		return nil, err
 	}
-	var payload string
-	var next int64
-	var turn *session.TicketTurn
-	if client, ok := s.agent.(interface {
-		ReadTicket(context.Context, string, session.Lane, int64, string) (string, int64, *session.TicketTurn, error)
-	}); ok && ticket != "" {
-		payload, next, turn, err = client.ReadTicket(ctx, sess.Pod, lane, offset, ticket)
+	var page session.OutputPage
+	if hasPage {
+		page, err = client.ReadPage(ctx, sess.Pod, lane, offset, ticket)
 	} else {
-		payload, next, err = reader.ReadLane(ctx, sess.Pod, lane, offset)
+		page.Payload, page.NextOffset, err = reader.ReadLane(ctx, sess.Pod, lane, offset)
 	}
 	if err != nil {
 		if adopted, lostErr := s.podLost(ctx, id, sess, err); !adopted {
@@ -72,9 +68,10 @@ func (s *Service) ReadLaneTicket(ctx context.Context, id string, lane session.La
 	return &session.ReadResult{
 		Session:    sess,
 		Path:       dispatchPath(branch, "read"),
-		Payload:    payload,
-		NextOffset: next,
-		Turn:       turn,
+		Payload:    page.Payload,
+		NextOffset: page.NextOffset,
+		Turn:       page.Turn,
+		Turns:      page.Turns,
 	}, nil
 }
 

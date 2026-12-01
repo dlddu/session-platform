@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"database/sql"
-
 	"errors"
 	"strings"
 )
@@ -65,23 +64,27 @@ func workTurnDispatchTarget(ctx context.Context, tx *sql.Tx, id int64) (string, 
 }
 
 func validateDispatchedTurnPatch(ctx context.Context, tx *sql.Tx, current workTurn, input *workTurnInput) error {
-	seq := current.SessionSeq
-	changed := false
-	if input.named("session_seq") {
-		seq = input.SessionSeq
-		changed = current.SessionSeq != nil && (seq == nil || *seq != *current.SessionSeq)
-	}
-	if !changed && input.EndedAt == nil {
+	if !input.named("session_seq") {
 		return nil
 	}
 	target, err := workTurnDispatchTarget(ctx, tx, current.ID)
 	if err != nil || target == "" {
 		return err
 	}
-	if changed {
+	if input.SessionSeq == nil || (current.SessionSeq != nil && *input.SessionSeq != *current.SessionSeq) {
 		return workFail("conflict", "the accepted session_seq belongs to this dispatch")
 	}
-	return nil
+	if proof, ok := ctx.Value(remoteEvidenceKey{}).(collectedRemote); ok && proof.receipt.AcceptedSeq == int(*input.SessionSeq) {
+		return nil
+	}
+	var needsRemote, observed bool
+	err = tx.QueryRowContext(ctx, `SELECT (session_id=? OR 'session/'||session_id=?) IS TRUE,
+        EXISTS(SELECT 1 FROM sp_work_observed_turn o WHERE o.turn_id=? AND o.operation_target=? AND o.session_seq=?)
+        FROM sp_work_tasks WHERE id=?`, target, target, current.ID, target, *input.SessionSeq, current.TaskID).Scan(&needsRemote, &observed)
+	if err == nil && needsRemote && !observed {
+		return workFail("conflict", "the worker write receipt has not been collected")
+	}
+	return err
 }
 
 // Filled by the collector from the worker's final/end or the parent's own

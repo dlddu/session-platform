@@ -499,21 +499,21 @@ func (c *HTTPClient) Read(ctx context.Context, pod string, offset int64) (string
 // own conversation — the person's chat on a manager — and the lane's path
 // prefix for a second one (AC-N11, lane.go).
 func (c *HTTPClient) readLane(ctx context.Context, pod, prefix string, offset int64) (string, int64, error) {
-	payload, next, _, err := c.readTurnPage(ctx, pod, prefix, offset, "")
-	return payload, next, err
+	page, err := c.readTurnPage(ctx, pod, prefix, offset, "")
+	return page.Payload, page.NextOffset, err
 }
-func (c *HTTPClient) ReadTicket(ctx context.Context, pod string, lane session.Lane, offset int64, ticket string) (string, int64, *session.TicketTurn, error) {
+func (c *HTTPClient) ReadPage(ctx context.Context, pod string, lane session.Lane, offset int64, ticket string) (session.OutputPage, error) {
 	prefix, err := lanePathPrefix(lane)
 	if err != nil {
-		return "", 0, nil, err
+		return session.OutputPage{}, err
 	}
 	return c.readTurnPage(ctx, pod, prefix, offset, ticket)
 }
 
-func (c *HTTPClient) readTurnPage(ctx context.Context, pod, prefix string, offset int64, ticket string) (string, int64, *session.TicketTurn, error) {
+func (c *HTTPClient) readTurnPage(ctx context.Context, pod, prefix string, offset int64, ticket string) (session.OutputPage, error) {
 	ip, err := c.resolve(ctx, pod)
 	if err != nil {
-		return "", 0, nil, err
+		return session.OutputPage{}, err
 	}
 	address := fmt.Sprintf("%s%s/read?offset=%d", c.baseURL(ip), prefix, offset)
 	if ticket != "" {
@@ -521,26 +521,22 @@ func (c *HTTPClient) readTurnPage(ctx context.Context, pod, prefix string, offse
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
-		return "", 0, nil, err
+		return session.OutputPage{}, err
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return "", 0, nil, fmt.Errorf("read from session pod %s: %w", pod, err)
+		return session.OutputPage{}, fmt.Errorf("read from session pod %s: %w", pod, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return "", 0, nil, fmt.Errorf("read from session pod %s: agent returned %d: %s", pod, resp.StatusCode, strings.TrimSpace(string(body)))
+		return session.OutputPage{}, fmt.Errorf("read from session pod %s: agent returned %d: %s", pod, resp.StatusCode, strings.TrimSpace(string(body)))
 	}
-	var out struct {
-		Turn       *session.TicketTurn `json:"turn"`
-		Payload    string              `json:"payload"`
-		NextOffset int64               `json:"nextOffset"`
-	}
+	var out session.OutputPage
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return "", 0, nil, fmt.Errorf("decode read response from session pod %s: %w", pod, err)
+		return session.OutputPage{}, fmt.Errorf("decode read response from session pod %s: %w", pod, err)
 	}
-	return out.Payload, out.NextOffset, out.Turn, nil
+	return out, nil
 }
 
 // AwaitingApproval reports whether the pod is blocked on a human decision right

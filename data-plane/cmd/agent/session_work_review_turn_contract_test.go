@@ -107,9 +107,7 @@ func TestReviewTurnPlannedAndRunningAsk(t *testing.T) {
 		newWorkTask(t, s, id, "seed", nil)
 		if running {
 			claimAndDispatch(t, s, id)
-			turn := mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)
-			mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turn["id"], "request_id": "worker-seq", "turn": map[string]any{"session_seq": 2}})
-			mustWork(t, s, "task_put", map[string]any{"id": id, "expected_version": 1, "request_id": "run", "task": map[string]any{"title": "Question", "description": "compare result", "completion_criteria": "report", "status": "running"}})
+			mustWork(t, s, "task_put", map[string]any{"id": id, "expected_version": taskVersionOf(t, s, id), "request_id": "run", "task": map[string]any{"session_id": "worker-1", "title": "Question", "description": "compare result", "completion_criteria": "report", "status": "running"}})
 		}
 		turn := mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": "inspect", "turn": map[string]any{"instruction": "Compare the result"}})["turn"].(map[string]any)
 		review := repoApproval()
@@ -261,10 +259,8 @@ func TestReviewTurnCompletionWaitsForDispatchedResult(t *testing.T) {
 	const id = "open-worker"
 	newWorkTask(t, s, id, "seed", nil)
 	claimAndDispatch(t, s, id)
-	latest := mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)
-	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": latest["id"], "request_id": "accepted", "turn": map[string]any{"session_seq": 7}})
 	put := func(status string) (map[string]any, string) {
-		return workCall(t, s, "task_put", map[string]any{"id": id, "request_id": "mark-" + status, "expected_version": taskVersionOf(t, s, id), "task": map[string]any{"title": "Worker report", "description": "Collect output", "completion_criteria": "Worker report received", "status": status}})
+		return workCall(t, s, "task_put", map[string]any{"id": id, "request_id": "mark-" + status, "expected_version": taskVersionOf(t, s, id), "task": map[string]any{"session_id": "worker-1", "title": "Worker report", "description": "Collect output", "completion_criteria": "Worker report received", "status": status}})
 	}
 	if answer, code := put("running"); code != "" {
 		t.Fatalf("worker accepted: %v", answer)

@@ -250,8 +250,9 @@ type claudeWorkload struct {
 	out      scrollback
 	// tickets is the receipt book for prompts queued on this lane
 	// (turn_ticket.go). It is per-run, like the scrollback the answers live in.
-	tickets  *turnTicketBook
-	authSlot *authSlot
+	workerReceipts workerReceiptIndex
+	tickets        *turnTicketBook
+	authSlot       *authSlot
 
 	// approvals is what AC-F3's idle exception is decided from.
 	approvals approvalWaits
@@ -595,6 +596,9 @@ func (c *claudeWorkload) runWorker() {
 		)
 		stdoutUTF8 := newUTF8NormalizingWriter(output)
 		stdout := c.cli.newProjector(stdoutUTF8)
+		if projector, ok := stdout.(*codexStreamProjector); ok {
+			projector.workerReceipts = &c.workerReceipts
+		}
 		stderr := newUTF8NormalizingWriter(output)
 		// A workload whose turns take mid-turn messages (AC-J9) gets a pipe
 		// on the runner's stdin for as long as the turn runs. The desk holds
@@ -652,7 +656,13 @@ func (c *claudeWorkload) runWorker() {
 		// Closed before the end marker goes in, so the recorded span is the
 		// turn's own output and not the platform's bookkeeping around it.
 		turnStatus := claudeTurnStatus(err, timedOut)
-		if projector, ok := stdout.(*codexStreamProjector); ok && turnStatus == "ok" && projector.finalAnswer != "" {
+		outputEnd := c.out.size()
+		ended := c.timestamp()
+		marker := claudeTurnMarker("end", seq, "status="+turnStatus, "at="+ended)
+		c.appendTurnBlock(marker)
+		pageEnd := c.out.size()
+		marked := bytes.HasSuffix(c.out.slice(outputEnd, pageEnd), []byte(marker))
+		if projector, ok := stdout.(*codexStreamProjector); ok && marked && turnStatus == "ok" && projector.finalAnswer != "" {
 			final := c.redactString(projector.finalAnswer)
 			if len(final) <= workTurnTextMax {
 				binding := projector.reply
@@ -662,8 +672,7 @@ func (c *claudeWorkload) runWorker() {
 				c.tickets.recordFinal(job.ticket, final, binding)
 			}
 		}
-		c.tickets.end(job.ticket, c.out.size(), turnStatus, c.timestamp())
-		c.endTurn(seq, turnStatus)
+		c.tickets.end(job.ticket, outputEnd, pageEnd, turnStatus, ended)
 		c.dropTurnQuestions(seq)
 		c.dropTurnToolApprovals(seq)
 		c.mu.Lock()
@@ -1740,6 +1749,8 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 				return
 			}
 			page["turn"] = turn
+		} else if turns := c.tickets.turnsInPage(offset, next); len(turns) > 0 {
+			page["turns"] = turns
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(page)

@@ -178,11 +178,12 @@ type readReq struct {
 }
 
 type readResp struct {
-	Turn       *session.TicketTurn `json:"turn,omitempty"`
-	Session    *session.Session    `json:"session"`
-	Path       string              `json:"path"`
-	Payload    string              `json:"payload"`
-	NextOffset int64               `json:"nextOffset"`
+	Turns      []session.TicketTurn `json:"turns,omitempty"`
+	Turn       *session.TicketTurn  `json:"turn,omitempty"`
+	Session    *session.Session     `json:"session"`
+	Path       string               `json:"path"`
+	Payload    string               `json:"payload"`
+	NextOffset int64                `json:"nextOffset"`
 }
 
 type writeResp struct {
@@ -529,7 +530,7 @@ func (a *API) readSession(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, readResp{Session: res.Session, Path: res.Path, Payload: res.Payload, NextOffset: res.NextOffset, Turn: res.Turn})
+	writeJSON(w, http.StatusOK, readResp{Session: res.Session, Path: res.Path, Payload: res.Payload, NextOffset: res.NextOffset, Turn: res.Turn, Turns: res.Turns})
 }
 
 func (a *API) writeSession(w http.ResponseWriter, r *http.Request) {

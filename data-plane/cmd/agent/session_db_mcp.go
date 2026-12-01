@@ -354,6 +354,7 @@ func (s *sessionDB) callTool(ctx context.Context, caller workCaller, params json
 	}
 	if call.Name == "turn_patch" {
 		ctx = s.parentEvidence(ctx, call.Arguments)
+		ctx = s.remoteEvidence(ctx, caller, call.Arguments)
 	}
 	if isWorkTool(call.Name) {
 		return s.callWork(ctx, caller, call.Name, call.Arguments)

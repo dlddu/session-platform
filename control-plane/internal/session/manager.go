@@ -54,6 +54,7 @@ type ReadResult struct {
 	// only new output; offset 0 replays the full history (AC-D3/AC-E3).
 	NextOffset int64
 	Turn       *TicketTurn
+	Turns      []TicketTurn
 }
 
 // WriteResult is the state-branched result of a Write (AC-C3).
@@ -61,6 +62,13 @@ type WriteResult struct {
 	Session *Session
 	Path    string
 	TurnAcceptance
+}
+
+type OutputPage struct {
+	Payload    string       `json:"payload"`
+	NextOffset int64        `json:"nextOffset"`
+	Turn       *TicketTurn  `json:"turn,omitempty"`
+	Turns      []TicketTurn `json:"turns,omitempty"`
 }
 
 type TurnAcceptance struct {
