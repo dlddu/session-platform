@@ -22,10 +22,10 @@ type workerReceiptIndex struct {
 }
 
 type remoteReceipt struct {
-	Target      string               `json:"target"`
-	Ticket      string               `json:"ticket"`
-	AcceptedSeq int                  `json:"accepted_seq"`
-	Turn        *collectedWorkTicket `json:"turn,omitempty"`
+	Target      string            `json:"target"`
+	Ticket      string            `json:"ticket"`
+	AcceptedSeq int               `json:"accepted_seq"`
+	Turn        *turnTicketAnswer `json:"turn,omitempty"`
 }
 
 func assignmentKey(a workAssignment) string {
@@ -52,11 +52,11 @@ func (b *workerReceiptIndex) accept(key string, receipt remoteReceipt) {
 	b.rows[key] = receipt
 }
 
-func (b *workerReceiptIndex) collect(target string, turn collectedWorkTicket) {
+func (b *workerReceiptIndex) collect(target string, turn turnTicketAnswer) {
 	if turn.Ticket == "" || turn.Seq < 1 {
 		return
 	}
-	if turn.State != turnTicketRunning && (turn.State != turnTicketDone || turn.Status != "ok" || turn.EndedAt == "" || strings.TrimSpace(turn.FinalText) == "" || len(turn.FinalText) > workTurnTextMax) {
+	if turn.State != turnTicketRunning && (turn.State != turnTicketDone || turn.Status != "ok" || turn.EndedAt == "" || strings.TrimSpace(turn.FinalAnswer) == "" || len(turn.FinalAnswer) > workTurnTextMax) {
 		return
 	}
 	b.mu.Lock()
@@ -80,10 +80,10 @@ type workerToolPage struct {
 	Session struct {
 		ID string `json:"id"`
 	} `json:"session"`
-	Ticket      string                `json:"ticket"`
-	AcceptedSeq int                   `json:"accepted_seq"`
-	Turn        *collectedWorkTicket  `json:"turn"`
-	Turns       []collectedWorkTicket `json:"turns"`
+	Ticket      string             `json:"ticket"`
+	AcceptedSeq int                `json:"accepted_seq"`
+	Turn        *turnTicketAnswer  `json:"turn"`
+	Turns       []turnTicketAnswer `json:"turns"`
 }
 
 func decodeToolResult(item codexStreamItem, out any) bool {
@@ -247,5 +247,7 @@ func (proof collectedRemote) record(ctx context.Context, tx *sql.Tx, input *work
 	if f.Ticket != proof.receipt.Ticket || f.Seq != proof.receipt.AcceptedSeq {
 		return workFail("conflict", "worker read does not match its receipt")
 	}
-	return observeWorkIntake(ctx, tx, proof.assignment, *f)
+	outcome := *f
+	outcome.Response = outcome.FinalAnswer
+	return observeWorkIntake(ctx, tx, proof.assignment, outcome)
 }

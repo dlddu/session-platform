@@ -316,6 +316,7 @@ func (s *sessionDB) callLaneHandover(ctx context.Context, caller workCaller, nam
 			if err != nil || observation.Ticket != args.Ticket || acceptedSeq < 1 || observation.Seq != acceptedSeq {
 				return sessionDBToolResult(map[string]string{"error": "invalid worker receipt"}, true), nil
 			}
+			observation.Response, _ = answer["final_answer"].(string)
 			db, err := s.handle(ctx)
 			if err == nil {
 				err = s.workTx(ctx, db, func(tx *sql.Tx) error { return observeWorkIntake(ctx, tx, *assignment, observation) })

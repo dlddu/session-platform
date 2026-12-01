@@ -106,7 +106,7 @@ func requireNoOutstandingAssignment(ctx context.Context, tx *sql.Tx, taskID stri
 }
 
 func observeDirectWorkAnswer(ctx context.Context, tx *sql.Tx, taskID string, turnID int64, answer turnTicketAnswer) error {
-	if answer.Ticket == "" || answer.State != turnTicketDone || answer.Status != "ok" || answer.EndedAt == "" || strings.TrimSpace(answer.FinalAnswer) == "" {
+	if answer.Ticket == "" || answer.State != turnTicketDone || answer.Status != "ok" || answer.EndedAt == "" || strings.TrimSpace(answer.Response) == "" {
 		return workFail("conflict", "no final answer on the parent's observed ticket")
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO sp_work_observed_turn(turn_id,task_id,session_id,ticket,final_text,ended_at)
@@ -115,7 +115,7 @@ func observeDirectWorkAnswer(ctx context.Context, tx *sql.Tx, taskID string, tur
 	AND NOT EXISTS(SELECT 1 FROM sp_work_turn_admin a WHERE a.turn_id=t.id)
 	ON CONFLICT(turn_id) DO UPDATE SET ticket=excluded.ticket WHERE sp_work_observed_turn.operation_target IS NULL
 	AND sp_work_observed_turn.ticket=excluded.ticket AND sp_work_observed_turn.final_text=excluded.final_text AND sp_work_observed_turn.ended_at=excluded.ended_at`,
-		answer.Ticket, answer.FinalAnswer, answer.EndedAt, taskID, turnID)
+		answer.Ticket, answer.Response, answer.EndedAt, taskID, turnID)
 	if err != nil {
 		return err
 	}
@@ -131,8 +131,8 @@ func observeWorkIntake(ctx context.Context, tx *sql.Tx, assignment workAssignmen
 		return workFail("conflict", "the worker has not taken this ticket")
 	}
 	var final, end any
-	if answer.State == turnTicketDone && answer.Status == "ok" && strings.TrimSpace(answer.FinalAnswer) != "" && answer.EndedAt != "" {
-		final, end = answer.FinalAnswer, answer.EndedAt
+	if answer.State == turnTicketDone && answer.Status == "ok" && strings.TrimSpace(answer.Response) != "" && answer.EndedAt != "" {
+		final, end = answer.Response, answer.EndedAt
 		var replay bool
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sp_work_observed_turn
         WHERE task_id=? AND turn_id=? AND coalesce(session_id,'')=? AND claim_token=? AND operation_key=?
