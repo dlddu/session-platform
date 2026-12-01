@@ -227,18 +227,24 @@ func openResultReview(t *testing.T, s *sessionDB, id, tag string) int64 {
 	answer.recordEnd()
 	target := fmt.Sprintf("%s/turn/%d", id, turn)
 	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turn, "request_id": tag + "-final",
-		"turn": map[string]any{"response": answer.Response}})
+		"turn": map[string]any{"response": answer.FinalAnswer}})
 	tv, bv := taskGuardsOf(t, s, id)
 	mustWork(t, s, taskReviewOpenTool, map[string]any{"task_id": id, "turn_id": turn, "request_id": tag + "-ask",
 		"expected_version": taskVersionOf(t, s, id), "expected_turn_version": tv, "expected_book_version": bv,
 		"review": map[string]any{"target": target, "scope": "이번 검증 결과", "route": "사용자 결과 확인",
-			"basis": answer.Response, "question": "이 검증 결과로 완료할까요?",
+			"basis": answer.FinalAnswer, "question": "이 검증 결과로 완료할까요?",
 			"choices": []map[string]any{{"label": "검증 결과 수락", "request_text": acceptResultText, "action": workDecisionAccept},
 				{"label": "수정 요청", "request_text": "결과를 수정해 주세요", "action": workDecisionCorrect},
 				{"label": "작업 취소", "request_text": cancelResultText, "action": workDecisionCancel}}}})
 	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turn, "request_id": tag + "-end",
 		"turn": map[string]any{"ended_at": answer.EndedAt}})
 	return turn
+}
+
+func verifySubmittedResult(t *testing.T, s *sessionDB, id, tag string, receipt workTurnView) {
+	t.Helper()
+	_, answer := resumeOneReview(t, s, id, tag, "공식 요청을 접수해 검증을 배정했다", "선택한 결과와 완료 기준을 확인한다")
+	answerWorkTurn(t, s, id, tag, receipt.ID, answer)
 }
 
 const acceptResultText = "이 검증 결과를 수락합니다"
@@ -525,7 +531,7 @@ func TestWorkCompletedIsCorrectedBackIntoReviewInOneCall(t *testing.T) {
 		t.Fatalf("correction on %s: decision=%v version=%v/%v turn_version=%v/%v", target, decision, priorVersion, version, priorTurnVersion, turnVersion)
 	}
 	before := mustWork(t, s, "turn_list", map[string]any{"task_id": "task-a"})["turns"].([]any)
-	if int64(before[len(before)-2].(map[string]any)["id"].(float64)) != delivered || before[len(before)-2].(map[string]any)["response"] != answer.Response || int64(before[len(before)-1].(map[string]any)["id"].(float64)) != receipt.ID {
+	if int64(before[len(before)-2].(map[string]any)["id"].(float64)) != delivered || before[len(before)-2].(map[string]any)["response"] != answer.FinalAnswer || int64(before[len(before)-1].(map[string]any)["id"].(float64)) != receipt.ID {
 		t.Fatal("missing delivered result or correction receipt")
 	}
 	corrected := openOneReview(t, s, "task-a", "correction", map[string]any{
@@ -1011,7 +1017,7 @@ func TestWorkReviewCompletionChecksTheCriteriaAndTheOpenWork(t *testing.T) {
 		"task_id": "task-a", "turn_id": firstRequest["id"], "request_id": "close-first",
 		"expected_version": taskVersionOf(t, s, "task-a"), "expected_turn_version": firstTurnVersion,
 		"turn": map[string]any{
-			"response": received.Response, "explanation": "이어서 구현을 올린다",
+			"response": received.FinalAnswer, "explanation": "이어서 구현을 올린다",
 			"ended_at": received.EndedAt,
 		},
 	})
@@ -1026,8 +1032,6 @@ func TestWorkReviewCompletionChecksTheCriteriaAndTheOpenWork(t *testing.T) {
 		t.Fatalf("completion before the person submitted = %q", code)
 	}
 	reference = submitResultChoice(t, s, "task-a", "req-b", offered)
-	turns := mustWork(t, s, "turn_list", map[string]any{"task_id": "task-a"})["turns"].([]any)
-	turn := turns[len(turns)-1].(map[string]any)
 	decoded, code = attempt("done-open-request", map[string]any{
 		"accepted": true, "completion_criteria": criteria, "evidence": accepted,
 	})
@@ -1053,15 +1057,7 @@ func TestWorkReviewCompletionChecksTheCriteriaAndTheOpenWork(t *testing.T) {
 		t.Fatalf("completion with work left = %q", code)
 	}
 	// Close the request, and the completion lands.
-	turnVersion, _ := taskGuardsOf(t, s, "task-a")
-	mustWork(t, s, "turn_patch", map[string]any{
-		"task_id": "task-a", "turn_id": turn["id"], "request_id": "close-request",
-		"expected_version": taskVersionOf(t, s, "task-a"), "expected_turn_version": turnVersion,
-		"turn": map[string]any{
-			"explanation": "사람에게 쓰는 설명",
-			"ended_at":    "2026-11-28T09:00:00Z",
-		},
-	})
+	verifySubmittedResult(t, s, "task-a", "verify-result", reference)
 	done, code := attempt("done-1", map[string]any{
 		"accepted": true, "completion_criteria": criteria, "evidence": accepted,
 	})
@@ -1075,10 +1071,8 @@ func TestWorkReviewCompletionChecksTheCriteriaAndTheOpenWork(t *testing.T) {
 	if entry["to_status"] != workStatusCompleted || entry["accepted"] != true {
 		t.Fatalf("closed = %v", entry)
 	}
-	// What held the task is kept: two entries, the recorded decision and the
-	// legacy reading that followed it.
 	history := taskBookDetails(t, s, "task-a")[workReviewHistoryKey].([]any)
-	if len(history) != 2 {
+	if len(history) != 3 || history[0].(map[string]any)["to_status"] != workStatusRunning || history[1].(map[string]any)["to_status"] != workStatusRunning || history[2].(map[string]any)["to_status"] != workStatusCompleted {
 		t.Fatalf("history = %v", history)
 	}
 }
@@ -1459,9 +1453,20 @@ func TestWorkReviewMovesOverTheSidecarWire(t *testing.T) {
 		t.Fatalf("turn_append over the wire = %v", appended)
 	}
 	turnID := appended["turn"].(map[string]any)["id"]
+	wire := func(name string, args map[string]any) map[string]any {
+		p, bad := call(name, args)
+		if bad {
+			t.Fatalf("%s: %v", name, p)
+		}
+		return p
+	}
+	dispatchFixtureTurn(t, s, wire, "task-wire", "start-wire", int64(turnID.(float64)), "레포 읽기 권한을 확인한다")
+	before := wire("task_get", map[string]any{"id": "task-wire"})
+	wire("task_put", map[string]any{"id": "task-wire", "request_id": "start-work", "expected_version": before["task"].(map[string]any)["version"], "task": map[string]any{"session_id": "worker-1", "title": "와이어로 도는 작업", "description": "d", "completion_criteria": criteria, "status": workStatusRunning}})
+	before = wire("task_get", map[string]any{"id": "task-wire"})
 	opened, isErr := call(taskReviewOpenTool, map[string]any{
 		"task_id": "task-wire", "request_id": "open-1", "turn_id": turnID,
-		"expected_version": 1, "expected_turn_version": 2, "expected_book_version": 1,
+		"expected_version": before["task"].(map[string]any)["version"], "expected_turn_version": before["turn_version"], "expected_book_version": before["book_version"],
 		"review": repoApproval(),
 	})
 	if isErr || opened["task"].(map[string]any)["status"] != workStatusReview {
@@ -1488,13 +1493,7 @@ func TestWorkReviewMovesOverTheSidecarWire(t *testing.T) {
 		t.Fatalf("a submitted request counted as execution: %v", read["task"])
 	}
 	version := read["task"].(map[string]any)["version"]
-	dispatchFixtureTurn(t, func(name string, args map[string]any) map[string]any {
-		p, bad := call(name, args)
-		if bad {
-			t.Fatalf("%s: %v", name, p)
-		}
-		return p
-	}, "task-wire", "assign-wire", int64(read["latest_turn"].(map[string]any)["id"].(float64)), "대조를 끝낸다")
+	dispatchFixtureTurn(t, s, wire, "task-wire", "assign-wire", int64(read["latest_turn"].(map[string]any)["id"].(float64)), "대조를 끝낸다")
 	resumed, isErr := call(taskReviewResumeTool, map[string]any{
 		"task_id": "task-wire", "request_id": "resume-1",
 		"expected_version": version, "expected_book_version": read["book_version"],
@@ -1601,17 +1600,7 @@ func TestWorkReviewCompletesFromTheReceiptStatus(t *testing.T) {
 	acceptedB := submitResultChoice(t, s, "task-b", "pick-b", openResultReview(t, s, "task-b", "terminal-b"))
 	// The words the person sent are answered and closed — a completion over an
 	// unanswered request is refused, which is its own check below.
-	receiptTurns := mustWork(t, s, "turn_list", map[string]any{"task_id": "task-b"})["turns"].([]any)
-	turn := receiptTurns[len(receiptTurns)-1].(map[string]any)
-	turnVersion, _ := taskGuardsOf(t, s, "task-b")
-	mustWork(t, s, "turn_patch", map[string]any{
-		"task_id": "task-b", "turn_id": turn["id"], "request_id": "close-1",
-		"expected_version": taskVersionOf(t, s, "task-b"), "expected_turn_version": turnVersion,
-		"turn": map[string]any{
-			"explanation": "수락한 결과와 완료 기준을 대조했다",
-			"ended_at":    "2026-11-28T12:00:00Z",
-		},
-	})
+	verifySubmittedResult(t, s, "task-b", "verify-result", acceptedB)
 	criteria := "PR 이 머지되면 끝"
 	accepted := "사용자가 「이대로 끝내 주세요」라고 보낸 턴을 읽었다"
 	_, bookVersion := taskGuardsOf(t, s, "task-b")
@@ -1629,10 +1618,14 @@ func TestWorkReviewCompletesFromTheReceiptStatus(t *testing.T) {
 	if _, open := details[workReviewKey]; open {
 		t.Fatalf("completion left the review open: %v", details)
 	}
-	entry := details[workReviewHistoryKey].([]any)[0].(map[string]any)
-	if entry["to_status"] != workStatusCompleted || entry["accepted"] != true ||
-		entry["from_status"] != workStatusPlanned {
-		t.Fatalf("history entry = %v", entry)
+	history := details[workReviewHistoryKey].([]any)
+	if len(history) != 2 {
+		t.Fatalf("receipt and completion history: %v", history)
+	}
+	resumed := history[0].(map[string]any)
+	entry := history[1].(map[string]any)
+	if resumed["from_status"] != workStatusPlanned || resumed["to_status"] != workStatusRunning || entry["from_status"] != workStatusRunning || entry["to_status"] != workStatusCompleted || entry["accepted"] != true {
+		t.Fatalf("receipt and completion history: %v", history)
 	}
 	// Atomic: the status and the history are one write. A completion refused
 	// for an unanswered request leaves neither.
@@ -1868,6 +1861,7 @@ func TestWorkNoWriterLeavesReviewWithoutTheRequest(t *testing.T) {
 
 		// The alias is not an exit at all: it writes the same review it is
 		// already at, and it writes no new `blocked` byte.
+		priorStored := storedStatusOf(t, s, id)
 		aliased := mustWork(t, s, "task_put", map[string]any{
 			"id": id, "request_id": "neg-alias-" + id, "expected_version": taskVersionOf(t, s, id),
 			"task": map[string]any{
@@ -1881,8 +1875,8 @@ func TestWorkNoWriterLeavesReviewWithoutTheRequest(t *testing.T) {
 		if aliased["alias_applied"] != workStatusBlockedLegacy {
 			t.Fatalf("%s: the alias was not reported: %v", id, aliased)
 		}
-		if on := storedStatusOf(t, s, id); on != workStatusReview {
-			t.Fatalf("%s: a new %q byte was written", id, on)
+		if on := storedStatusOf(t, s, id); on != priorStored {
+			t.Fatalf("%s: amendment rewrote %q to %q", id, priorStored, on)
 		}
 		if got := taskStatusOf(t, s, id); got != workStatusReview {
 			t.Fatalf("%s: the alias moved it to %q", id, got)

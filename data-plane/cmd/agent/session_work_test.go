@@ -3,8 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"net/http"
+
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -172,12 +172,28 @@ type fixtureWorkerAnswer struct {
 // dispatchFixtureTurn records the assignment on this exact turn. Only the model
 // runner is a stub: /write issues the ticket and the real worker resolves it
 // to the sequence and output of the accepted prompt.
-func dispatchFixtureTurn(t *testing.T, call func(string, map[string]any) map[string]any, id, tag string, turnID int64, instruction string) fixtureWorkerAnswer {
+func dispatchFixtureTurn(t *testing.T, slot *sessionDB, call func(string, map[string]any) map[string]any, id, tag string, turnID int64, instruction string) fixtureWorkerAnswer {
 	t.Helper()
 	runner := newFakeClaudeRunner()
-	runner.output = func(_ int, opts runnerOptions) { fmt.Fprintln(opts.Stdout, "검증 결과: "+instruction) }
-	worker, server := newClaudeTestServer(t, runner, platformDefaultModel, false, nil)
+	final := "검증 결과: " + instruction
+	runner.output = func(_ int, opts runnerOptions) {
+		if err := json.NewEncoder(opts.Stdout).Encode(map[string]any{"type": "item.completed", "item": map[string]string{"type": "agent_message", "phase": "final_answer", "text": final}}); err != nil {
+			t.Error(err)
+		}
+	}
+	cli := newCodexTestCLI(t, codexSidecar{}, nil)
+	cli.task = true
+	worker, server := newCodexTestServer(t, runner, platformDefaultModel, false, t.TempDir(), cli)
 	target := server.URL + "/write"
+	// A separate loopback sidecar serves the worker handover on the same
+	// fixture slot. The relay under test keeps its own configured monitor.
+	handover, err := newSessionDB(filepath.Dir(slot.path), false, slot.logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handover.Close()
+	handover.monitorLane = newMonitorLaneClient(target)
+	parent := laneCaller(laneParent, "fixture-parent")
 	write := func(name, step string, fields map[string]any) map[string]any {
 		t.Helper()
 		state := call("task_get", map[string]any{"id": id})
@@ -199,19 +215,20 @@ func dispatchFixtureTurn(t *testing.T, call func(string, map[string]any) map[str
 			"operation_target": target, "dispatch_state": state})
 	}
 	dispatch(dispatchIntended)
-	response, err := http.Post(target, "application/octet-stream", strings.NewReader(instruction))
+	issued, refusal := laneTool(t, handover, parent, laneAskTool, map[string]any{"task_id": id, "turn_id": turnID, "request_id": tag, "request": instruction})
+	ticket, _ := issued["ticket"].(string)
+	if refusal != "" || ticket == "" || issued["state"] != turnTicketQueued {
+		t.Fatalf("handover %s/%d: %v %s", id, turnID, issued, refusal)
+	}
+	waitForIdleLane(t, worker)
+	result, refusal := laneTool(t, handover, parent, laneAnswerTool, map[string]any{"ticket": ticket})
+	var answer turnTicketAnswer
+	raw, err := json.Marshal(result)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer response.Body.Close()
-	var receipt struct{ Status, Ticket string }
-	if err = json.NewDecoder(response.Body).Decode(&receipt); err != nil || response.StatusCode != http.StatusOK || receipt.Status != "queued" || receipt.Ticket == "" {
-		t.Fatalf("worker write: http=%d receipt=%+v err=%v", response.StatusCode, receipt, err)
-	}
-	waitForIdleLane(t, worker)
-	answer, err := worker.answerTurnTicket(receipt.Ticket)
-	if err != nil || answer.State != turnTicketDone || answer.Status != "ok" || answer.Seq < 1 || !strings.Contains(answer.Response, "검증 결과: "+instruction) {
-		t.Fatalf("worker ticket %s = %+v, err=%v", receipt.Ticket, answer, err)
+	if err = json.Unmarshal(raw, &answer); err != nil || refusal != "" || answer.Ticket != ticket || answer.State != turnTicketDone || answer.Status != "ok" || answer.Seq < 1 || answer.FinalAnswer != final || answer.EndedAt == "" {
+		t.Fatalf("worker collection %s/%d: %+v %s %v", id, turnID, answer, refusal, err)
 	}
 	write("turn_patch", "seq", map[string]any{"turn": map[string]any{"session_seq": answer.Seq}})
 	dispatch(dispatchDispatched)
@@ -226,7 +243,7 @@ func dispatchFixtureTurn(t *testing.T, call func(string, map[string]any) map[str
 
 func takeTaskTurn(t *testing.T, s *sessionDB, id, tag string, turnID int64, instruction string) fixtureWorkerAnswer {
 	t.Helper()
-	return dispatchFixtureTurn(t, func(name string, args map[string]any) map[string]any {
+	return dispatchFixtureTurn(t, s, func(name string, args map[string]any) map[string]any {
 		t.Helper()
 		return mustWork(t, s, name, args)
 	}, id, tag, turnID, instruction)
@@ -245,7 +262,7 @@ func answerWorkTurn(t *testing.T, s *sessionDB, id, tag string, turnID int64, an
 	t.Helper()
 	answer.recordEnd()
 	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turnID, "request_id": tag + "-answer",
-		"turn": map[string]any{"response": answer.Response, "ended_at": answer.EndedAt}})
+		"turn": map[string]any{"response": answer.FinalAnswer, "ended_at": answer.EndedAt}})
 }
 
 // putWorkTaskStatus moves one task with the ordinary writer, holding the version
@@ -301,13 +318,9 @@ func walkWorkTaskTo(
 		openOneReview(t, s, id, "fixture-"+id, repoApproval())
 		return mustWork(t, s, "task_get", map[string]any{"id": id})["task"].(map[string]any)
 	case workStatusCancelled:
-		// Cancelling needs no outcome — the work was called off rather than
-		// finished — so this path stops at the statement.
-		// Calling work off is a statement in the parent's own bookkeeping, read
-		// through the same path the backfill reads.
 		claim()
 		put(workStatusRunning, "run")
-		bookWithDetails(t, s, id, requestID+"-cancelled", map[string]any{"cancelled": true})
+		prepareRunningCancellation(t, s, id, requestID)
 		return put(workStatusCancelled, "off")
 	}
 	t.Fatalf("newWorkTask cannot reach %q through any event the table allows", want)

@@ -149,7 +149,7 @@ func wakeTestTask(t *testing.T, db *sessionDB, id, status string) {
 		})["turn"].(map[string]any)
 		turnID := int64(turn["id"].(float64))
 
-		answer := dispatchFixtureTurn(t, func(name string, args map[string]any) map[string]any {
+		answer := dispatchFixtureTurn(t, db, func(name string, args map[string]any) map[string]any {
 			t.Helper()
 			return call("dispatch", name, args)
 		}, id, "dispatch-"+id, turnID, "이 작업을 세션에 맡긴다")
@@ -199,7 +199,7 @@ func wakeTestTask(t *testing.T, db *sessionDB, id, status string) {
 			"task_id": id, "turn_id": turnID, "request_id": "answer-" + id,
 			"expected_version": version, "expected_turn_version": turnVersion,
 			"turn": map[string]any{
-				"response": answer.Response, "ended_at": answer.EndedAt,
+				"response": answer.FinalAnswer, "ended_at": answer.EndedAt,
 			},
 		})
 		put("done", workStatusCompleted)

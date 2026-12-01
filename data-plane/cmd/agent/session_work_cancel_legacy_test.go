@@ -395,6 +395,8 @@ func TestCancellingATaskAPersonIsWaitingOnGoesThroughTheirRequest(t *testing.T) 
 	details := taskBookDetails(t, s, "asked")
 	details["cancelled"] = true
 	bookWithDetails(t, s, "asked", "record-cancellation", details)
+	wantWorkCode(t, s, "task_put", terminalTaskPut(t, s, "asked", "free-text-only", workStatusCancelled), "conflict")
+	prepareRunningCancellation(t, s, "asked", "explicit-stop")
 	done := mustWork(t, s, "task_put", map[string]any{
 		"id": "asked", "request_id": "cancel-asked",
 		"expected_version": taskVersionOf(t, s, "asked"),
@@ -428,7 +430,7 @@ func TestCancellingATaskAPersonIsWaitingOnGoesThroughTheirRequest(t *testing.T) 
 	// With nobody waiting on anything, the same write is ordinary. There is no
 	// gate on cancelling as such — only on leaving a question unanswered.
 	newWorkTask(t, s, "quiet", "seed-quiet", map[string]any{"status": "running"})
-	bookWithDetails(t, s, "quiet", "cancel-statement", map[string]any{"cancelled": true})
+	prepareRunningCancellation(t, s, "quiet", "quiet-stop")
 	straight := mustWork(t, s, "task_put", map[string]any{
 		"id": "quiet", "request_id": "cancel-quiet",
 		"expected_version": taskVersionOf(t, s, "quiet"),

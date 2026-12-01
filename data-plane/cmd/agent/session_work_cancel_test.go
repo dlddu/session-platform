@@ -17,6 +17,28 @@ func bookWithDetails(t *testing.T, s *sessionDB, taskID, requestID string, detai
 	})
 }
 
+// A running task can offer cancellation on the actual result without an
+// open review. That choice records the decision but does not change running.
+func prepareRunningCancellation(t *testing.T, s *sessionDB, id, tag string) {
+	t.Helper()
+	turn, answer := takeWorkTurn(t, s, id, tag+"-stop")
+	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turn, "request_id": tag + "-offer-stop", "turn": map[string]any{
+		"question": "검증 결과를 보고 작업을 취소하시겠습니까?", "choices": []map[string]string{{"label": "취소", "request_text": cancelResultText, "action": workDecisionCancel}, {"label": "계속", "request_text": "계속 진행합니다"}}}})
+	answerWorkTurn(t, s, id, tag+"-stop", turn, answer)
+	before := taskTurnCount(t, s, id)
+	receipt, replay, err := storeWorkRequest(t, s, tag+"-confirm", id, cancelResultText, &turn)
+	if err != nil || replay || receipt.Request == nil || *receipt.Request != cancelResultText || taskTurnCount(t, s, id) != before+1 || taskStatusOf(t, s, id) != workStatusRunning {
+		t.Fatalf("cancel receipt on result %d: %+v replay=%v err=%v", turn, receipt, replay, err)
+	}
+	decision := workRow(t, s, "SELECT result_turn_id FROM sp_work_decided_result WHERE task_id=? AND receipt_id=?", id, receipt.ID)
+	if decision["result_turn_id"] != turn {
+		t.Fatalf("cancel receipt %d: %v", receipt.ID, decision)
+	}
+	details := taskBookDetails(t, s, id)
+	details["cancelled"] = true
+	bookWithDetails(t, s, id, tag+"-cancelled", details)
+}
+
 // backfilled indexes one run's answer by task id, so a test asserts about the
 // task it means rather than about a position in a list.
 func backfilled(t *testing.T, answer map[string]any, key string) map[string]map[string]any {
@@ -477,7 +499,7 @@ func TestCancelledIsReachedFromLiveWorkByTheOrdinaryWriteOnly(t *testing.T) {
 
 	newWorkTask(t, s, "planned-row", "new-planned", nil)
 	bookWithDetails(t, s, "planned-row", "cancel-from-planned", map[string]any{"cancelled": true})
-	putWorkTaskStatus(t, s, "planned-row", "cancel-planned", workStatusCancelled)
+	wantWorkCode(t, s, "task_put", terminalTaskPut(t, s, "planned-row", "cancel-planned", workStatusCancelled), "conflict")
 
 	// The parent's own write does, with the version it read.
 	_, received := resumeOneReview(t, s, "task-live", "cancel-choice", "취소 선택을 확인했다", "작업을 취소하고 기록한다")

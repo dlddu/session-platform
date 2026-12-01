@@ -319,7 +319,7 @@ func TestTheParentKeepsTalkingWhileTheMonitorAnswers(t *testing.T) {
 				"expected_version": 1, "expected_turn_version": 1,
 				"turn": map[string]any{"instruction": "stage 1"},
 			})["turn"].(map[string]any)
-			dispatchFixtureTurn(t, func(name string, args map[string]any) map[string]any {
+			dispatchFixtureTurn(t, db, func(name string, args map[string]any) map[string]any {
 				return mcpCall(t, monitorMCP, name, args)
 			}, "rollout", "monitor-stage-1", int64(turn["id"].(float64)), "stage 1")
 			running := map[string]any{}
