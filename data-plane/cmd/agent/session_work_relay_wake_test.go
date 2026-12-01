@@ -139,7 +139,7 @@ func wakeTestTask(t *testing.T, db *sessionDB, id, status string) {
 	// anything leaves, the other side's own position for the exchange, and only
 	// then the hand-over as a fact. Each step is something a writer could not
 	// have asserted by itself (AC-N15).
-	claim := func() (int64, turnTicketAnswer) {
+	claim := func() (int64, fixtureWorkerAnswer) {
 		t.Helper()
 		version, turnVersion, _ := cursors()
 		turn := call("turn", "turn_append", map[string]any{
@@ -191,6 +191,7 @@ func wakeTestTask(t *testing.T, db *sessionDB, id, status string) {
 		return
 	case workStatusCompleted:
 		turnID, answer := claim()
+		answer.recordEnd()
 		// A completion stands on what the work produced and on that turn being
 		// closed, so the fixture writes both the way the monitor would.
 		version, turnVersion, _ := cursors()
@@ -524,12 +525,12 @@ func TestAStoreThatFailedHandsNothingOver(t *testing.T) {
 	}
 	choiceTurn, _ := first["turn"].(map[string]any)["id"].(float64)
 	version, turnVersion, _ = wakeCursors(t, db, "permission")
-	if _, r := laneTool(t, db, laneCaller(laneMonitor, "m1"), "turn_append", map[string]any{
+	if second, r := laneTool(t, db, laneCaller(laneMonitor, "m1"), "turn_append", map[string]any{
 		"task_id": "permission", "request_id": "ask-2",
 		"expected_version": version, "expected_turn_version": turnVersion,
-		"turn": map[string]any{"question": "생각이 바뀌었습니다, 다시 묻습니다"},
-	}); r != "" {
-		t.Fatal(r)
+		"turn": map[string]any{"question": "생각이 바뀌었습니다, 다시 묻습니다", "choices": []map[string]string{{"label": "검토 계속", "request_text": "권한 검토를 계속해 주세요"}}},
+	}); r != "" || second["turn"] == nil {
+		t.Fatalf("replacement question = %v, refusal = %s", second, r)
 	}
 
 	for _, c := range []struct {

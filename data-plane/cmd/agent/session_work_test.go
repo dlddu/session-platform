@@ -164,10 +164,15 @@ func newWorkTask(t *testing.T, s *sessionDB, id, requestID string, fields map[st
 	return walkWorkTaskTo(t, s, id, requestID, task, want)
 }
 
+type fixtureWorkerAnswer struct {
+	turnTicketAnswer
+	recordEnd func()
+}
+
 // dispatchFixtureTurn records the assignment on this exact turn. Only the model
 // runner is a stub: /write issues the ticket and the real worker resolves it
 // to the sequence and output of the accepted prompt.
-func dispatchFixtureTurn(t *testing.T, call func(string, map[string]any) map[string]any, id, tag string, turnID int64, instruction string) turnTicketAnswer {
+func dispatchFixtureTurn(t *testing.T, call func(string, map[string]any) map[string]any, id, tag string, turnID int64, instruction string) fixtureWorkerAnswer {
 	t.Helper()
 	runner := newFakeClaudeRunner()
 	runner.output = func(_ int, opts runnerOptions) { fmt.Fprintln(opts.Stdout, "검증 결과: "+instruction) }
@@ -210,10 +215,16 @@ func dispatchFixtureTurn(t *testing.T, call func(string, map[string]any) map[str
 	}
 	write("turn_patch", "seq", map[string]any{"turn": map[string]any{"session_seq": answer.Seq}})
 	dispatch(dispatchDispatched)
-	return answer
+	return fixtureWorkerAnswer{answer, func() {
+		book := call(taskBookGetTool, map[string]any{"task_id": id})
+		sessions := book["sessions"].([]any)
+		sessions = append(sessions, map[string]any{"id": target, "seq": answer.Seq, "end_seq": answer.Seq})
+		call(taskBookPutTool, map[string]any{"task_id": id, "expected_book_version": book["book_version"], "request_id": tag + "-end-cursor",
+			"record": map[string]any{"stage": book["stage"], "owner": book["owner"], "details": book["details"], "sessions": sessions}})
+	}}
 }
 
-func takeTaskTurn(t *testing.T, s *sessionDB, id, tag string, turnID int64, instruction string) turnTicketAnswer {
+func takeTaskTurn(t *testing.T, s *sessionDB, id, tag string, turnID int64, instruction string) fixtureWorkerAnswer {
 	t.Helper()
 	return dispatchFixtureTurn(t, func(name string, args map[string]any) map[string]any {
 		t.Helper()
@@ -221,7 +232,7 @@ func takeTaskTurn(t *testing.T, s *sessionDB, id, tag string, turnID int64, inst
 	}, id, tag, turnID, instruction)
 }
 
-func takeWorkTurn(t *testing.T, s *sessionDB, id, tag string) (int64, turnTicketAnswer) {
+func takeWorkTurn(t *testing.T, s *sessionDB, id, tag string) (int64, fixtureWorkerAnswer) {
 	t.Helper()
 	const instruction = "이 작업을 세션에 맡긴다"
 	turn := mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": tag + "-turn",
@@ -230,8 +241,9 @@ func takeWorkTurn(t *testing.T, s *sessionDB, id, tag string) (int64, turnTicket
 	return turnID, takeTaskTurn(t, s, id, tag, turnID, instruction)
 }
 
-func answerWorkTurn(t *testing.T, s *sessionDB, id, tag string, turnID int64, answer turnTicketAnswer) {
+func answerWorkTurn(t *testing.T, s *sessionDB, id, tag string, turnID int64, answer fixtureWorkerAnswer) {
 	t.Helper()
+	answer.recordEnd()
 	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turnID, "request_id": tag + "-answer",
 		"turn": map[string]any{"response": answer.Response, "ended_at": answer.EndedAt}})
 }

@@ -206,7 +206,7 @@ func openOneReview(t *testing.T, s *sessionDB, id, tag string, review map[string
 // read what came back. The task has to have **left** review already, on the
 // person's own stored request — called while it is still shown at review this
 // is a conflict, so every fixture that uses this helper submits first.
-func resumeOneReview(t *testing.T, s *sessionDB, id, tag, evidence, remaining string) (map[string]any, turnTicketAnswer) {
+func resumeOneReview(t *testing.T, s *sessionDB, id, tag, evidence, remaining string) (map[string]any, fixtureWorkerAnswer) {
 	t.Helper()
 	request := mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)
 	answer := takeTaskTurn(t, s, id, tag+"-assign", int64(request["id"].(float64)), remaining)
@@ -224,6 +224,7 @@ func resumeOneReview(t *testing.T, s *sessionDB, id, tag, evidence, remaining st
 func openResultReview(t *testing.T, s *sessionDB, id, tag string) int64 {
 	t.Helper()
 	turn, answer := takeWorkTurn(t, s, id, tag+"-produce")
+	answer.recordEnd()
 	target := fmt.Sprintf("%s/turn/%d", id, turn)
 	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turn, "request_id": tag + "-final",
 		"turn": map[string]any{"response": answer.Response}})
@@ -1004,6 +1005,7 @@ func TestWorkReviewCompletionChecksTheCriteriaAndTheOpenWork(t *testing.T) {
 	// about would block every completion below for the wrong reason.
 	firstTurns := mustWork(t, s, "turn_list", map[string]any{"task_id": "task-a"})["turns"].([]any)
 	firstRequest := firstTurns[len(firstTurns)-1].(map[string]any)
+	received.recordEnd()
 	firstTurnVersion, _ := taskGuardsOf(t, s, "task-a")
 	mustWork(t, s, "turn_patch", map[string]any{
 		"task_id": "task-a", "turn_id": firstRequest["id"], "request_id": "close-first",
