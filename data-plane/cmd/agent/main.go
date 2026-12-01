@@ -129,6 +129,11 @@ func main() {
 			logger.Error("invalid claude-code run timeout", "err", err)
 			os.Exit(1)
 		}
+		otel, err := claudeOTelFromEnv(logger)
+		if err != nil {
+			logger.Error("invalid claude-code telemetry configuration", "err", err)
+			os.Exit(1)
+		}
 		claude, err := newClaudeWorkload(claudeConfig{
 			StateDir:    env("CLAUDE_CODE_STATE_DIR", defaultClaudeStateDir),
 			Model:       env("CLAUDE_CODE_MODEL", platformDefaultModel),
@@ -136,10 +141,11 @@ func main() {
 			RestoreMode: restoreMode,
 			Runner:      execCommandRunner{},
 			Logger:      logger,
-			Redact:      credentialLiteralsFromEnv(),
+			Redact:      normaliseRedactionLiterals(append(credentialLiteralsFromEnv(), claudeOTelRedactionLiterals(otel)...)),
 			RunTimeout:  runTimeout,
 			Tools:       auth.tools,
 			CLI:         claudeCLI{effort: auth.effort, platform: platform, agentURL: loopbackAgentURL(addr)},
+			RunEnv:      otel.claudeRunEnv(os.Getenv(sessionIDEnv)),
 		})
 		if err != nil {
 			logger.Error("failed to initialise agent workload", "workload", workload, "err", err)

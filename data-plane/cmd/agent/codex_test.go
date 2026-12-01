@@ -413,7 +413,7 @@ func TestCodexOTelFromEnv(t *testing.T) {
 	}
 	for _, c := range [][3]string{{"https://collector", "123", ""}, {"https://collector", "", "tok"}} {
 		set(c[0], c[1], c[2])
-		if got, err := codexOTelFromEnv(); !errors.Is(err, errCodexOTelIncomplete) || got != (codexOTel{}) {
+		if got, err := codexOTelFromEnv(); !errors.Is(err, errOTelIncomplete) || got != (codexOTel{}) {
 			t.Errorf("%q = %+v, %v; want telemetry off, not a failed pod", c, got, err)
 		}
 	}
@@ -427,6 +427,7 @@ func TestCodexOTelRunEnv(t *testing.T) {
 	want := []string{
 		"OTEL_RESOURCE_ATTRIBUTES=service.namespace=session-platform,service.instance.id=31d0/monitor," +
 			"session.id=31d0,session.workload=codex-manager/monitor",
+		"OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative",
 		"OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic%20MTIzOnRvaw==",
 	}
 	if !reflect.DeepEqual(env, want) {
@@ -435,11 +436,11 @@ func TestCodexOTelRunEnv(t *testing.T) {
 	if env := (codexOTel{}).runEnv("31d0", workloadCodexManager, laneParent); env != nil {
 		t.Errorf("no telemetry = %q, want nothing", env)
 	}
-	if env := (codexOTel{endpoint: "http://c"}).runEnv("a,b=c", workloadCodexTask, ""); len(env) != 1 ||
+	if env := (codexOTel{endpoint: "http://c"}).runEnv("a,b=c", workloadCodexTask, ""); len(env) != 2 ||
 		!strings.Contains(env[0], "session.id=a_b_c,") {
 		t.Errorf("separators must not split the list: %q", env)
 	}
-	if env := (codexOTel{endpoint: "http://c"}).runEnv("", workloadCodexTask, ""); len(env) != 1 ||
+	if env := (codexOTel{endpoint: "http://c"}).runEnv("", workloadCodexTask, ""); len(env) != 2 ||
 		!strings.Contains(env[0], "service.instance.id=unknown,") {
 		t.Errorf("unauthenticated task = %q", env)
 	}
