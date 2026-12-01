@@ -50,9 +50,8 @@ func (s *sessionDB) directReplyContext(ctx context.Context, caller workCaller, r
 // Only the runner's completed call to the platform DB can associate the
 // upcoming final with a request. Two different contexts in one utterance are ambiguous.
 func (p *codexStreamProjector) readParentContext(item codexStreamItem) {
-	var result struct{ Content []struct{ Type, Text string } }
 	var binding parentReplyContext
-	if jsonString(item.Status) != "completed" || errorMessage(item.Error) != "" || json.Unmarshal(item.Result, &result) != nil || len(result.Content) != 1 || result.Content[0].Type != "text" || json.Unmarshal([]byte(result.Content[0].Text), &binding) != nil || !workID.MatchString(binding.TaskID) || binding.TurnID < 1 || binding.Version < 1 {
+	if !decodeToolResult(item, &binding) || !workID.MatchString(binding.TaskID) || binding.TurnID < 1 || binding.Version < 1 {
 		p.ambiguousReply = true
 		return
 	}

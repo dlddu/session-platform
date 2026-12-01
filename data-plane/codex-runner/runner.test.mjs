@@ -107,6 +107,10 @@ test("execItem translates app-server items into the events codex exec printed", 
     execItem({ id: "m", type: "mcpToolCall", server: "k3s", tool: "ping", status: "failed", arguments: {}, result: null, error: { message: "no" } }),
     { id: "m", type: "mcp_tool_call", server: "k3s", tool: "ping", status: "failed", arguments: {}, result: null, error: { message: "no" } },
   );
+  const resource = { type: "resource", resource: { uri: "urn:session:worker", text: "{}" } };
+  const tool = { type: "mcpToolCall", status: "completed", server: "k3s", tool: "session_read" };
+  assert.deepEqual(execItem({ ...tool, result: { content: [resource], isError: true } }).result,
+    { content: [resource], structured_content: null, isError: true });
   assert.equal(execItem({ id: "c", type: "commandExecution", command: "ls", status: "inProgress" }).status, "in_progress");
   assert.equal(execItem({ id: "f", type: "fileChange", changes: [{ path: "a", kind: { type: "update" } }], status: "declined" }).status, "failed");
   assert.equal(execItem({ id: "w", type: "webSearch", query: "q" }).type, "web_search");

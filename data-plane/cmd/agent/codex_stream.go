@@ -29,8 +29,7 @@ type codexStreamProjector struct {
 	reply          parentReplyContext
 	ambiguousReply bool
 	workerReceipts *workerReceiptIndex
-	intended       *workAssignment
-	writing        *writeInFlight
+	writing        map[string]writeInFlight
 }
 
 const (
