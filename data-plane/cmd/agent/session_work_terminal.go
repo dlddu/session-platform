@@ -26,6 +26,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS sp_work_direct_receipt ON sp_work_observed_tur
  WHERE operation_target IS NULL;
 CREATE TABLE IF NOT EXISTS sp_work_decided_basis (
  receipt_id INTEGER PRIMARY KEY, request_text TEXT NOT NULL, criteria TEXT
+);
+CREATE TABLE IF NOT EXISTS sp_work_result_offer (
+ result_turn_id INTEGER PRIMARY KEY, task_id TEXT NOT NULL, result_ticket TEXT NOT NULL,
+ choices TEXT NOT NULL, criteria TEXT
 );`
 
 type workAssignment struct {
@@ -39,6 +43,10 @@ func workResultTarget(taskID string, turnID int64) string {
 
 func checkObservedPatch(ctx context.Context, tx *sql.Tx, a workArgs) error {
 	if a.Turn.cleared("ended_at") || a.Turn.cleared("started_at") {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM sp_work_decided_basis WHERE receipt_id IN
+ (SELECT receipt_id FROM sp_work_decided_result WHERE task_id=? AND (receipt_id=? OR result_turn_id=?))`, a.TaskID, *a.TurnID, *a.TurnID); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM sp_work_decided_result WHERE task_id=? AND (receipt_id=? OR result_turn_id=?)`, a.TaskID, *a.TurnID, *a.TurnID); err != nil {
 			return err
 		}
@@ -71,7 +79,18 @@ func checkObservedPatch(ctx context.Context, tx *sql.Tx, a workArgs) error {
 		return workFail("conflict", "response is not the worker's final_answer")
 	}
 	if a.Turn.EndedAt != nil {
-		return requireObservedEnd(ctx, tx, a.TaskID, *a.TurnID)
+		if err := requireObservedEnd(ctx, tx, a.TaskID, *a.TurnID); err != nil {
+			return err
+		}
+		turn, err := loadWorkTurn(ctx, tx, a.TaskID, *a.TurnID)
+		if err != nil {
+			return err
+		}
+		for _, choice := range turn.Choices {
+			if choice.Action == workDecisionAccept || choice.Action == workDecisionCancel || choice.Action == workDecisionCorrect {
+				return rememberResultOffer(ctx, tx, a.TaskID, *a.TurnID)
+			}
+		}
 	}
 	return nil
 }
@@ -114,6 +133,15 @@ func observeWorkIntake(ctx context.Context, tx *sql.Tx, assignment workAssignmen
 	var final, end any
 	if answer.State == turnTicketDone && answer.Status == "ok" && strings.TrimSpace(answer.FinalAnswer) != "" && answer.EndedAt != "" {
 		final, end = answer.FinalAnswer, answer.EndedAt
+		var replay bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sp_work_observed_turn
+        WHERE task_id=? AND turn_id=? AND coalesce(session_id,'')=? AND claim_token=? AND operation_key=?
+        AND operation_target=? AND instruction=? AND ticket=? AND session_seq=? AND final_text=? AND ended_at=?)`,
+			assignment.TaskID, assignment.TurnID, assignment.SessionID, assignment.ClaimToken, assignment.OperationKey, assignment.OperationTarget,
+			assignment.Instruction, answer.Ticket, answer.Seq, final, end).Scan(&replay)
+		if err != nil || replay {
+			return err
+		}
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO sp_work_observed_turn
 		(turn_id,task_id,session_id,instruction,claim_token,operation_key,operation_target,ticket,session_seq,final_text,ended_at)
@@ -209,6 +237,8 @@ func bindSubmittedResult(ctx context.Context, tx *sql.Tx, taskID string, receipt
 		AND t.ended_at=o.ended_at AND length(trim(o.final_text))>0
 		AND ((o.operation_target IS NOT NULL AND t.response=o.final_text) OR
 		(o.operation_target IS NULL AND t.response IS NULL AND t.explanation=o.final_text))
+		AND EXISTS(SELECT 1 FROM sp_work_result_offer f WHERE f.result_turn_id=t.id AND f.task_id=t.task_id
+		AND f.result_ticket=o.ticket AND f.choices=t.choices AND f.criteria IS k.completion_criteria)
 		AND EXISTS(SELECT 1 FROM sp_work_request_decision d WHERE d.turn_id=? AND d.choice_turn_id=t.id)`,
 		receipt, taskID, offered, receipt)
 	if err != nil {
@@ -216,6 +246,25 @@ func bindSubmittedResult(ctx context.Context, tx *sql.Tx, taskID string, receipt
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO sp_work_decided_basis(receipt_id,request_text,criteria)
 	SELECT d.receipt_id,?,k.completion_criteria FROM sp_work_decided_result d JOIN sp_work_tasks k ON k.id=d.task_id WHERE d.receipt_id=?`, words, receipt)
+	return err
+}
+
+func rememberResultOffer(ctx context.Context, tx *sql.Tx, taskID string, result int64) error {
+	written, err := tx.ExecContext(ctx, `INSERT INTO sp_work_result_offer(result_turn_id,task_id,result_ticket,choices,criteria)
+	SELECT t.id,t.task_id,o.ticket,t.choices,k.completion_criteria`+currentWorkObservation+`
+	AND o.ended_at IS NOT NULL AND length(trim(o.final_text))>0 AND
+	((o.operation_target IS NOT NULL AND o.final_text=t.response) OR
+	(o.operation_target IS NULL AND t.response IS NULL AND o.final_text=t.explanation))
+	ON CONFLICT(result_turn_id) DO UPDATE SET result_ticket=excluded.result_ticket
+	WHERE sp_work_result_offer.result_ticket=excluded.result_ticket AND sp_work_result_offer.choices=excluded.choices
+	AND sp_work_result_offer.criteria IS excluded.criteria`, taskID, result)
+	if err != nil {
+		return err
+	}
+	count, err := written.RowsAffected()
+	if err == nil && count != 1 {
+		return workFail("conflict", "offer the verified final on its own result turn before asking for a terminal decision")
+	}
 	return err
 }
 

@@ -588,6 +588,9 @@ func requireGenericWriteEvidence(ctx context.Context, tx *sql.Tx, task workTask,
 					return workFail("conflict", "a submitted decision is not the result of a new assignment")
 				}
 			}
+			if err := rememberResultOffer(ctx, tx, task.ID, result); err != nil {
+				return err
+			}
 			return rememberCompletedResult(ctx, tx, task.ID, result, task.Version+1)
 		}
 		return nil

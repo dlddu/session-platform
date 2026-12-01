@@ -599,6 +599,17 @@ func openTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 		a.Review.Question, encodeWorkChoices(a.Review.Choices), a.TaskID, *a.TurnID); err != nil {
 		return nil, err
 	}
+	for _, choice := range a.Review.Choices {
+		if choice.Action == workDecisionAccept || choice.Action == workDecisionCancel || choice.Action == workDecisionCorrect {
+			if a.Review.Target != workResultTarget(task.ID, *a.TurnID) {
+				return nil, workFail("conflict", "terminal choices must name this result turn as their target")
+			}
+			if err := rememberResultOffer(ctx, tx, task.ID, *a.TurnID); err != nil {
+				return nil, err
+			}
+			break
+		}
+	}
 	record := map[string]any{
 		"target": a.Review.Target, "scope": a.Review.Scope, "route": a.Review.Route,
 		"question": a.Review.Question, "basis": a.Review.Basis,

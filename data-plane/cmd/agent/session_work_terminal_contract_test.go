@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"reflect"
 	"testing"
 )
 
@@ -60,5 +61,28 @@ func TestTerminalCorrectNamesCompletedResult(t *testing.T) {
 	mustWork(t, s, taskReviewOpenTool, open)
 	if taskStatusOf(t, s, id) != workStatusReview {
 		t.Fatal("correction did not reopen review")
+	}
+}
+
+func TestAmbiguousTerminalChoiceRollsBackSubmission(t *testing.T) {
+	s, _ := newTestSessionDB(t)
+	const id = "ambiguous"
+	newWorkTask(t, s, id, "seed", nil)
+	mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": "offer", "turn": map[string]any{
+		"question": "Proceed?", "choices": []any{
+			map[string]any{"label": "Accept", "request_text": "Proceed", "action": workDecisionAccept},
+			map[string]any{"label": "Reject", "request_text": "Proceed", "action": workDecisionReject}}}})
+	get := func() map[string]any { return mustWork(t, s, "task_get", map[string]any{"id": id}) }
+	before := get()
+	turn := int64(before["latest_turn"].(map[string]any)["id"].(float64))
+	h := workViewHandler(t, s)
+	if got := submitRequest(t, h, "pick", id, "Proceed", &turn); got != http.StatusConflict {
+		t.Fatalf("ambiguous pick returned %d", got)
+	}
+	if !reflect.DeepEqual(before, get()) {
+		t.Fatal("ambiguous submission changed the task or turns")
+	}
+	if got := submitRequest(t, h, "pick", id, "Proceed", nil); got != http.StatusCreated {
+		t.Fatalf("free text with rolled-back request ID returned %d", got)
 	}
 }
