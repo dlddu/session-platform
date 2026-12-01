@@ -311,6 +311,11 @@ func checkRequestChoiceTurn(
 	// different things.
 	for index, offered := range turn.Choices {
 		if offered.RequestText == text {
+			if task.Status == workStatusCompleted && offered.Action == workDecisionCorrect {
+				if err := checkCompletedChoiceVersion(ctx, tx, task, choiceTurn); err != nil {
+					return 0, workChoice{}, err
+				}
+			}
 			return index, offered, nil
 		}
 	}
