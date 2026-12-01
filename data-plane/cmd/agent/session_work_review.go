@@ -566,6 +566,9 @@ func openTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 		if err != nil {
 			return nil, err
 		}
+		if err := checkCompletedChoiceVersion(ctx, tx, task, resultID); err != nil {
+			return nil, err
+		}
 		if a.Review.Target != workResultTarget(task.ID, resultID) {
 			return nil, workFail("conflict", "correction names a different result")
 		}

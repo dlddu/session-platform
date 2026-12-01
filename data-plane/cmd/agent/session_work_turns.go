@@ -188,7 +188,7 @@ func insertWorkTurn(ctx context.Context, tx *sql.Tx, taskID string, input *workT
 // clears one; an absent field is left alone, so filling in a response does not
 // erase the question that was asked on the same turn.
 func patchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (any, error) {
-	_, turnVersion, err := requireWorkTaskVersion(ctx, tx, a.TaskID, *a.ExpectedVersion, a.ExpectedTurnVersion)
+	task, turnVersion, err := requireWorkTaskVersion(ctx, tx, a.TaskID, *a.ExpectedVersion, a.ExpectedTurnVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -321,6 +321,11 @@ func patchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 	turn, err := loadWorkTurn(ctx, tx, a.TaskID, *a.TurnID)
 	if err != nil {
 		return nil, err
+	}
+	if task.Status == workStatusCompleted && input.named("choices") {
+		if err := publishCompletedCorrection(ctx, tx, task, current, turn); err != nil {
+			return nil, err
+		}
 	}
 	if input.EndedAt != nil && current.Request != nil {
 		var assigned bool
