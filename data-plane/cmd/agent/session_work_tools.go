@@ -24,6 +24,7 @@ func workToolDefinitions(lane string) []map[string]any {
 	choices := map[string]any{"type": "array", "maxItems": workChoiceMax, "items": map[string]any{
 		"type": "object",
 		"properties": map[string]any{
+			"action":       map[string]any{"type": "string", "enum": workDecisions, "description": "Decision recorded when this choice is submitted."},
 			"label":        map[string]any{"type": "string", "description": fmt.Sprintf("The button's words (1..%d characters).", workChoiceLabelMax)},
 			"request_text": map[string]any{"type": "string", "description": fmt.Sprintf("The sentence this choice sends as the next turn's request (1..%d characters).", workChoiceTextMax)},
 		},

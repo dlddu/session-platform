@@ -210,6 +210,7 @@ func TestACompletionFollowsTheAcceptanceTheyPicked(t *testing.T) {
 	s, _ := newTestSessionDB(t)
 	h := workViewHandler(t, s)
 	question := terminalFixture(t, s, h, "accepted")
+	mustWork(t, s, taskBookPutTool, resultCheckArgs(t, s, "accepted", question, "check-before-acceptance"))
 
 	const acceptance = "이대로 마무리해 주세요"
 	if code := submitRequest(t, h, "req-accept", "accepted", acceptance, &question); code != http.StatusCreated {
