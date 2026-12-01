@@ -205,7 +205,7 @@ patches:
         value: DATA_PLANE_CODEX_IMAGE
       - op: replace
         path: /spec/template/spec/containers/0/env/17/value
-        value: session-platform/data-plane:dev
+        value: session-platform/e2e-manager:dev
       # codex-task 도 같은 이미지다(AC-M1). env/22 가 DATA_PLANE_CODEX_TASK_IMAGE. 풀 크기는 base 의
       # 2 그대로 — 슬롯 PVC 는 kind 기본 StorageClass(local-path)로 묶인다(AC-N1).
       - op: test
