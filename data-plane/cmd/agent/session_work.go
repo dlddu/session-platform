@@ -822,6 +822,9 @@ func (s *sessionDB) work(ctx context.Context, caller workCaller, name string, a 
 		result, err = appendWorkTurn(ctx, tx, a, now)
 	case "turn_patch":
 		result, err = patchWorkTurn(ctx, tx, a, now)
+		if err == nil {
+			err = checkObservedPatch(ctx, tx, a)
+		}
 	case "turn_list":
 		result, err = listWorkTurns(ctx, tx, a)
 	case "turn_dispatch":

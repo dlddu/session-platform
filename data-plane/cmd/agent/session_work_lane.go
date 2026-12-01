@@ -308,7 +308,7 @@ func (s *sessionDB) callLaneHandover(ctx context.Context, caller workCaller, nam
 			return sessionDBToolResult(map[string]string{"error": err.Error()}, true), nil
 		}
 		if assignment, acceptedSeq := s.monitorLane.assignmentFor(args.Ticket); assignment != nil && (answer["state"] == turnTicketRunning || answer["state"] == turnTicketDone) {
-			var observation turnTicketAnswer
+			var observation collectedWorkTicket
 			body, err := json.Marshal(answer)
 			if err == nil {
 				err = json.Unmarshal(body, &observation)
@@ -316,7 +316,6 @@ func (s *sessionDB) callLaneHandover(ctx context.Context, caller workCaller, nam
 			if err != nil || observation.Ticket != args.Ticket || acceptedSeq < 1 || observation.Seq != acceptedSeq {
 				return sessionDBToolResult(map[string]string{"error": "invalid worker receipt"}, true), nil
 			}
-			observation.Response = observation.FinalAnswer
 			db, err := s.handle(ctx)
 			if err == nil {
 				err = s.workTx(ctx, db, func(tx *sql.Tx) error { return observeWorkIntake(ctx, tx, *assignment, observation) })
