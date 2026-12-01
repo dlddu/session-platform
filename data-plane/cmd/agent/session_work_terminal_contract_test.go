@@ -116,3 +116,28 @@ func TestUnappliedReviewReopensOnlyItsSubmittedSubject(t *testing.T) {
 		t.Fatal("submitted pending permission did not reopen")
 	}
 }
+
+func TestSubmittedAcceptanceCannotCloseALaterResult(t *testing.T) {
+	s, _ := newTestSessionDB(t)
+	const id = "later-result"
+	const words = "이대로 마무리해 주세요"
+	h := workViewHandler(t, s)
+	offered := terminalFixture(t, s, h, id)
+	if got := submitRequest(t, h, "accept-first", id, words, &offered); got != http.StatusCreated {
+		t.Fatal(got)
+	}
+	receipt := latestRequestTurn(t, s, id)
+	answer := collectAssignedTurn(t, s, id, receipt)
+	_, book := taskGuardsOf(t, s, id)
+	mustWork(t, s, taskReviewResumeTool, map[string]any{"task_id": id, "expected_version": taskVersionOf(t, s, id), "expected_book_version": book, "request_id": "resume", "outcome": map[string]any{"evidence": "worker took acceptance", "remaining": "compare the reports"}})
+	closeCollected(t, s, id, receipt, answer)
+	next := mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": "new-assignment", "turn": map[string]any{"instruction": "compare the updated report"}})["turn"].(map[string]any)
+	newer := int64(next["id"].(float64))
+	closeCollected(t, s, id, newer, collectAssignedTurn(t, s, id, newer))
+	get := func() map[string]any { return mustWork(t, s, "task_get", map[string]any{"id": id}) }
+	before := get()
+	wantWorkCode(t, s, taskReviewCompleteTool, completeArgs(t, s, id, receipt, words), "conflict")
+	if !reflect.DeepEqual(before, get()) {
+		t.Fatal("completion aimed at a different result changed the task")
+	}
+}
