@@ -427,17 +427,20 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	// ---- the parent hands the request over and is not kept waiting --------
 	// Scripted: this is the call the parent's model would make. Everything it
 	// travels through is the product.
-	h := resultLanes{t: t, session: s.ID, target: write.Value,
-		monitor: func(name string, args map[string]any) map[string]any {
-			return laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, name, args)
-		},
-		parent: func(name string, args map[string]any) map[string]any {
-			return laneCall(t, ctx, cs, cfg, p.pod.Name, parentMCP, name, args)
-		},
-		refuse: func(name string, args map[string]any, reason string) {
-			requireTransitionConflict(t, ctx, cs, cfg, p.pod.Name, monitorMCP, name, args, reason)
-		},
+	lanesFor := func(t *testing.T) resultLanes {
+		return resultLanes{t: t, session: s.ID, target: write.Value,
+			monitor: func(name string, args map[string]any) map[string]any {
+				return laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, name, args)
+			},
+			parent: func(name string, args map[string]any) map[string]any {
+				return laneCall(t, ctx, cs, cfg, p.pod.Name, parentMCP, name, args)
+			},
+			refuse: func(name string, args map[string]any, reason string) {
+				requireTransitionConflict(t, ctx, cs, cfg, p.pod.Name, monitorMCP, name, args, reason)
+			},
+		}
 	}
+	h := lanesFor(t)
 	gate := lanePairMonitorHome + "/.e2e-result-monitor"
 	execOut(t, ctx, cs, cfg, p.pod.Name, "mkdir", gate)
 	h.monitor("task_put", h.putArgs(lanePairTaskID, "create", "planned", 0))
@@ -552,8 +555,7 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	}
 	// ---- two conversations, two cursors ----------------------------------
 	t.Run("result review decisions", func(t *testing.T) {
-		h.t = t
-		checkResultDecisions(t, ctx, h)
+		checkResultDecisions(t, ctx, lanesFor(t))
 	})
 	parentRead := readLane(t, s.ID, "parent", 0)
 	monitorRead := readLane(t, s.ID, "monitor", 0)
