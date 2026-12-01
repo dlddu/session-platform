@@ -237,3 +237,22 @@ printf '%%s\n' '{"type":"item.completed","item":{"type":"agent_message","phase":
 	patch("altered", closeFields(end, "Tuesday."), false)
 	patch("worker-final", closeFields(end, final), true)
 }
+
+func TestRemoteCollectionUsesTheOriginalTicket(t *testing.T) {
+	const key = "assignment"
+	var book workerReceiptIndex
+	book.accept(key, remoteReceipt{Target: "worker", Ticket: "first-1", AcceptedSeq: 1})
+	book.accept(key, remoteReceipt{Target: "worker", Ticket: "second-1", AcceptedSeq: 1})
+	outcome := turnTicketAnswer{Ticket: "second-1", Seq: 1, FinalAnswer: "same final", State: turnTicketDone, Status: "ok", EndedAt: "2026-11-30T01:00:00Z"}
+	book.collect("worker", outcome)
+	receipt, ok := book.lookup(key)
+	if !ok || receipt.Ticket != "first-1" || receipt.Turn != nil {
+		t.Fatal("another run replaced the assigned ticket")
+	}
+	outcome.Ticket = "first-1"
+	book.collect("worker", outcome)
+	receipt, _ = book.lookup(key)
+	if receipt.Turn == nil || receipt.Turn.FinalAnswer != outcome.FinalAnswer {
+		t.Fatal("matching final was lost")
+	}
+}

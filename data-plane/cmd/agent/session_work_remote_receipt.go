@@ -16,9 +16,10 @@ import (
 // Only the manager runner writes this bounded index, from its own main-thread
 // tool events. It has no MCP or HTTP insertion route.
 type workerReceiptIndex struct {
-	mu    sync.Mutex
-	order []string
-	rows  map[string]remoteReceipt
+	mu       sync.Mutex
+	order    []string
+	rows     map[string]remoteReceipt
+	intended map[string]string
 }
 
 type remoteReceipt struct {
@@ -29,10 +30,41 @@ type remoteReceipt struct {
 }
 
 func assignmentKey(a workAssignment) string {
-	fields := []any{a.TaskID, a.TurnID, a.ClaimToken, a.OperationKey, a.OperationTarget, a.Instruction}
+	return receiptDigest(assignmentIntent(a), a.Instruction)
+}
+
+func assignmentIntent(a workAssignment) string {
+	return receiptDigest(a.TaskID, a.TurnID, a.ClaimToken, a.OperationKey, a.OperationTarget)
+}
+
+func receiptDigest(fields ...any) string {
 	encoded, _ := json.Marshal(fields)
 	sum := sha256.Sum256(encoded)
 	return hex.EncodeToString(sum[:])
+}
+
+func (b *workerReceiptIndex) intend(target, key string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.intended == nil {
+		b.intended = make(map[string]string)
+	}
+	if prior, ok := b.intended[target]; ok && prior != key {
+		// The write wire names a target, so competing intents for it cannot be distinguished.
+		b.intended[target] = ""
+		return
+	}
+	if len(b.intended) < turnTicketsKept {
+		b.intended[target] = key
+	}
+}
+
+func (b *workerReceiptIndex) takeIntent(target string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	key := b.intended[target]
+	delete(b.intended, target)
+	return key
 }
 
 func (b *workerReceiptIndex) accept(key string, receipt remoteReceipt) {
@@ -117,7 +149,7 @@ func decodeToolResult(item codexStreamItem, out any) bool {
 }
 
 type writeInFlight struct {
-	id     string
+	intent string
 	target string
 	key    string
 }
@@ -128,7 +160,6 @@ func (p *codexStreamProjector) workerToolEvent(event string, item codexStreamIte
 	}
 	server, tool := jsonString(item.Server), jsonString(item.Tool)
 	if server == codexSessionDBServerName && tool == "turn_dispatch" && event == "item.completed" {
-		p.intended = nil
 		var args workArgs
 		var result struct {
 			TurnID int64  `json:"turn_id"`
@@ -139,7 +170,8 @@ func (p *codexStreamProjector) workerToolEvent(event string, item codexStreamIte
 		if !decodeToolResult(item, &result) || json.Unmarshal(item.Arguments, &args) != nil || args.TurnID == nil || *args.TurnID != result.TurnID || args.DispatchState != dispatchIntended || result.State != dispatchIntended || args.OperationKey != result.Key || args.OperationTarget != result.Target || args.ClaimToken == "" {
 			return
 		}
-		p.intended = &workAssignment{TaskID: args.TaskID, TurnID: result.TurnID, ClaimToken: args.ClaimToken, OperationKey: result.Key, OperationTarget: result.Target}
+		a := workAssignment{TaskID: args.TaskID, TurnID: result.TurnID, ClaimToken: args.ClaimToken, OperationKey: result.Key, OperationTarget: result.Target}
+		p.workerReceipts.intend(strings.TrimPrefix(result.Target, "session/"), assignmentIntent(a))
 		return
 	}
 	if server != codexK3SServerName {
@@ -150,30 +182,35 @@ func (p *codexStreamProjector) workerToolEvent(event string, item codexStreamIte
 		return
 	}
 	if tool == "session_write" && event == "item.started" {
-		a := p.intended
-		p.intended = nil
-		if p.writing != nil {
-			p.writing = nil
+		intent := p.workerReceipts.takeIntent(args.ID)
+		if intent == "" || item.ID == "" {
 			return
 		}
-		if a == nil || strings.TrimPrefix(a.OperationTarget, "session/") != args.ID || item.ID == "" {
+		if p.writing == nil {
+			p.writing = make(map[string]writeInFlight)
+		}
+		for _, sent := range p.writing {
+			if sent.intent == intent {
+				return
+			}
+		}
+		if len(p.writing) >= turnTicketsKept {
 			return
 		}
-		a.Instruction = args.Payload
-		p.writing = &writeInFlight{item.ID, args.ID, assignmentKey(*a)}
+		p.writing[item.ID] = writeInFlight{target: args.ID, intent: intent, key: receiptDigest(intent, args.Payload)}
 		return
 	}
 	if event != "item.completed" {
 		return
 	}
 	if tool == "session_write" {
-		sent := p.writing
-		if sent == nil || item.ID != sent.id {
+		sent, ok := p.writing[item.ID]
+		if !ok {
 			return
 		}
-		p.writing = nil
+		delete(p.writing, item.ID)
 		var page workerToolPage
-		if args.ID == sent.target && decodeToolResult(item, &page) && page.Session.ID == args.ID && page.Ticket != "" && page.AcceptedSeq > 0 {
+		if args.ID == sent.target && receiptDigest(sent.intent, args.Payload) == sent.key && decodeToolResult(item, &page) && page.Session.ID == args.ID && page.Ticket != "" && page.AcceptedSeq > 0 {
 			p.workerReceipts.accept(sent.key, remoteReceipt{Target: args.ID, Ticket: page.Ticket, AcceptedSeq: page.AcceptedSeq})
 		}
 	} else if tool == "session_read" {

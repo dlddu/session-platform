@@ -655,6 +655,9 @@ func (c *claudeWorkload) runWorker() {
 		err = errors.Join(err, output.Close())
 		turnStatus := claudeTurnStatus(err, timedOut)
 		projector, _ := stdout.(*codexStreamProjector)
+		if output.truncated || output.sessionFull {
+			projector = nil
+		}
 		c.finishTicket(job.ticket, seq, turnStatus, projector)
 		c.dropTurnQuestions(seq)
 		c.dropTurnToolApprovals(seq)
