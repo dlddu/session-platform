@@ -180,7 +180,7 @@ func dispatchFixtureTurn(t *testing.T, slot *sessionDB, call func(string, map[st
 func dispatchFixtureTurnWithRetry(t *testing.T, slot *sessionDB, call func(string, map[string]any) map[string]any, id, tag string, turnID int64, instruction string, beforeDispatch func(string)) fixtureWorkerAnswer {
 	t.Helper()
 	runner := newFakeClaudeRunner()
-	final := "검증 결과: " + instruction
+	final := "검증 결과: " + instruction + "\n" + mergedPRObservation(t)
 	runner.output = func(_ int, opts runnerOptions) {
 		if err := json.NewEncoder(opts.Stdout).Encode(map[string]any{"type": "item.completed", "item": map[string]string{"type": "agent_message", "phase": "final_answer", "text": final}}); err != nil {
 			t.Error(err)
@@ -317,6 +317,7 @@ func walkWorkTaskTo(
 		// closed, so the fixture writes both the way the monitor would: the
 		// session's own answer, then the turn ended.
 		answerWorkTurn(t, s, id, requestID, turnID, answer)
+		verifyWorkResult(t, s, id, requestID+"-verify", turnID, answer.turnTicketAnswer)
 		return put(workStatusCompleted, "done")
 	case workStatusReview, workStatusBlockedLegacy:
 		// `review` is reached by asking somebody something, which is

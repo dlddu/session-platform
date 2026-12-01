@@ -20,6 +20,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"testing"
 )
 
@@ -215,6 +216,14 @@ func TestLegacyTechnicalWaitIsNotFencedAsReview(t *testing.T) {
 		t.Fatalf("a stated technical wait is shown as %q, want running", got)
 	}
 	const id = "task-wait"
+	snapshot := func() []any {
+		return []any{storedStatusOf(t, s, id), mustWork(t, s, "task_get", map[string]any{"id": id}), mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id}), taskTurnCount(t, s, id)}
+	}
+	before := snapshot()
+	wantWorkCode(t, s, "task_put", terminalTaskPut(t, s, id, "no-legacy-result", workStatusCompleted), "conflict")
+	if after := snapshot(); !reflect.DeepEqual(before, after) {
+		t.Fatalf("rejected legacy completion changed %v to %v", before, after)
+	}
 	const prompt = "CI 결과와 완료 조건을 대조해 주세요"
 	if code := submitRequest(t, workViewHandler(t, s), "check-ci", id, prompt, nil); code != http.StatusCreated {
 		t.Fatalf("submit: %d", code)
@@ -222,7 +231,7 @@ func TestLegacyTechnicalWaitIsNotFencedAsReview(t *testing.T) {
 	args := map[string]any{"task_id": id, "turn_id": latestRequestTurn(t, s, id), "request_id": "direct-result", "turn": map[string]any{}}
 	fillWorkCASArgs(t, s, "turn_patch", args)
 	runner := newFakeClaudeRunner()
-	reply := "모니터가 CI 결과와 완료 조건을 대조했다"
+	reply := mergedPRObservation(t)
 	runner.output = func(_ int, opts runnerOptions) {
 		binding, err := laneTool(t, s, parent, parentReplyTool, map[string]any{"task_id": id, "turn_id": args["turn_id"]})
 		if err != "" || binding["task_id"] != id {
@@ -256,6 +265,7 @@ func TestLegacyTechnicalWaitIsNotFencedAsReview(t *testing.T) {
 	if denied != "" || recorded["code"] != nil {
 		t.Fatalf("record parent reply: %v %s", recorded, denied)
 	}
+	verifyWorkResult(t, s, id, "verify-direct", args["turn_id"].(int64), final)
 	moved, code := workCall(t, s, "task_put", map[string]any{
 		"id": "task-wait", "request_id": "wait-done", "expected_version": taskVersionOf(t, s, "task-wait"),
 		"task": map[string]any{

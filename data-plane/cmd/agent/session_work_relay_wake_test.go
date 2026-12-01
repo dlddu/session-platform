@@ -202,6 +202,7 @@ func wakeTestTask(t *testing.T, db *sessionDB, id, status string) {
 				"response": answer.FinalAnswer, "ended_at": answer.EndedAt,
 			},
 		})
+		recordFixtureCompletion(t, func(name string, args map[string]any) map[string]any { return call("verify", name, args) }, id, "verify-"+id, turnID, answer.turnTicketAnswer)
 		put("done", workStatusCompleted)
 		return
 	case workStatusCancelled:

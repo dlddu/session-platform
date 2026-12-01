@@ -202,6 +202,14 @@ func openOneReview(t *testing.T, s *sessionDB, id, tag string, review map[string
 	return out
 }
 
+func closeFixtureQuestion(t *testing.T, s *sessionDB, id, tag string) {
+	t.Helper()
+	turn := mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)
+	turnID := int64(turn["id"].(float64))
+	answer := takeTaskTurn(t, s, id, tag, turnID, turn["instruction"].(string))
+	answerWorkTurn(t, s, id, tag, turnID, answer)
+}
+
 // resumeOneReview takes a task to running the way the monitor does once it has
 // read what came back. The task has to have **left** review already, on the
 // person's own stored request — called while it is still shown at review this
@@ -223,6 +231,12 @@ func resumeOneReview(t *testing.T, s *sessionDB, id, tag, evidence, remaining st
 // stand for accepting a result.
 func openResultReview(t *testing.T, s *sessionDB, id, tag string) int64 {
 	t.Helper()
+	turn, _ := openCollectedResultReview(t, s, id, tag)
+	return turn
+}
+
+func openCollectedResultReview(t *testing.T, s *sessionDB, id, tag string) (int64, fixtureWorkerAnswer) {
+	t.Helper()
 	turn, answer := takeWorkTurn(t, s, id, tag+"-produce")
 	answer.recordEnd()
 	target := fmt.Sprintf("%s/turn/%d", id, turn)
@@ -238,7 +252,7 @@ func openResultReview(t *testing.T, s *sessionDB, id, tag string) int64 {
 				{"label": "작업 취소", "request_text": cancelResultText, "action": workDecisionCancel}}}})
 	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turn, "request_id": tag + "-end",
 		"turn": map[string]any{"ended_at": answer.EndedAt}})
-	return turn
+	return turn, answer
 }
 
 func startAndCollectFixtureWork(t *testing.T, s *sessionDB, id, key string) {
@@ -249,10 +263,11 @@ func startAndCollectFixtureWork(t *testing.T, s *sessionDB, id, key string) {
 	answerWorkTurn(t, s, id, key+"-initial", turn, result)
 }
 
-func verifySubmittedResult(t *testing.T, s *sessionDB, id, tag string, receipt workTurnView) {
+func verifySubmittedResult(t *testing.T, s *sessionDB, id, tag string, receipt workTurnView, offered int64, original fixtureWorkerAnswer) {
 	t.Helper()
 	_, answer := resumeOneReview(t, s, id, tag, "공식 요청을 접수해 검증을 배정했다", "선택한 결과와 완료 기준을 확인한다")
 	answerWorkTurn(t, s, id, tag, receipt.ID, answer)
+	verifyWorkResult(t, s, id, tag+"-check", offered, original.turnTicketAnswer)
 }
 
 const acceptResultText = "이 검증 결과를 수락합니다"
@@ -484,6 +499,7 @@ func TestWorkRegistrationSynthesizesNoExecutionGate(t *testing.T) {
 		t.Fatalf("planned → running = %v", moved)
 	}
 	answerWorkTurn(t, s, "task-feature", "feature-final", turnID, result)
+	verifyWorkResult(t, s, "task-feature", "feature-final-verified", turnID, result.turnTicketAnswer)
 	done := mustWork(t, s, "task_put", map[string]any{
 		"id": "task-feature", "request_id": "reg-3", "expected_version": 2,
 		"task": map[string]any{
@@ -532,6 +548,7 @@ func TestWorkCompletedIsCorrectedBackIntoReviewInOneCall(t *testing.T) {
 		"choices":  []map[string]any{{"label": "완료 정정", "request_text": statement, "action": workDecisionCorrect}, {"label": "결과 수락", "request_text": acceptResultText, "action": workDecisionAccept}},
 	}})
 	answerWorkTurn(t, s, "task-a", "investigation", delivered, answer)
+	verifyWorkResult(t, s, "task-a", "investigation-verified", delivered, answer.turnTicketAnswer)
 	mustWork(t, s, "task_put", map[string]any{
 		"id": "task-a", "request_id": "done-early", "expected_version": taskVersionOf(t, s, "task-a"),
 		"task": map[string]any{
@@ -995,6 +1012,7 @@ func TestWorkReviewCompletionChecksTheCriteriaAndTheOpenWork(t *testing.T) {
 	h := workViewHandler(t, s)
 	startAndCollectFixtureWork(t, s, "task-a", "c1")
 	openOneReview(t, s, "task-a", "a", repoApproval())
+	closeFixtureQuestion(t, s, "task-a", "answered-permission")
 	criteria := "PR 이 머지되면 끝"
 	accepted := "사용자가 「이대로 좋습니다」라고 답한 턴"
 	reference := otherResultReceipt(t, s, "criteria")
@@ -1048,7 +1066,7 @@ func TestWorkReviewCompletionChecksTheCriteriaAndTheOpenWork(t *testing.T) {
 	// Back into review with a formal review, then the person answers. Their
 	// submission receives the task and leaves their words as an unanswered
 	// turn, which is the next thing a completion has to get past.
-	offered := openResultReview(t, s, "task-a", "terminal-b")
+	offered, original := openCollectedResultReview(t, s, "task-a", "terminal-b")
 	if _, code = attempt("done-before-submit", map[string]any{
 		"accepted": true, "completion_criteria": criteria, "evidence": accepted,
 	}); code != "conflict" {
@@ -1080,7 +1098,7 @@ func TestWorkReviewCompletionChecksTheCriteriaAndTheOpenWork(t *testing.T) {
 		t.Fatalf("completion with work left = %q", code)
 	}
 	// Close the request, and the completion lands.
-	verifySubmittedResult(t, s, "task-a", "verify-result", reference)
+	verifySubmittedResult(t, s, "task-a", "verify-result", reference, offered, original)
 	done, code := attempt("done-1", map[string]any{
 		"accepted": true, "completion_criteria": criteria, "evidence": accepted,
 	})
@@ -1250,6 +1268,7 @@ func TestWorkPreApprovedPathNeedsNoJudgement(t *testing.T) {
 	turnID, answer := takeWorkTurn(t, s, "task-a", "c1")
 	putWorkTaskStatus(t, s, "task-a", "move-running", workStatusRunning)
 	answerWorkTurn(t, s, "task-a", "c1", turnID, answer)
+	verifyWorkResult(t, s, "task-a", "c1-verified", turnID, answer.turnTicketAnswer)
 	putWorkTaskStatus(t, s, "task-a", "move-completed", workStatusCompleted)
 
 	got := mustWork(t, s, "task_get", map[string]any{"id": "task-a"})["task"].(map[string]any)
@@ -1533,6 +1552,10 @@ func TestWorkReviewMovesOverTheSidecarWire(t *testing.T) {
 func receiveRequestState(t *testing.T, s *sessionDB, h http.Handler, id, tag string, review map[string]any) {
 	t.Helper()
 	openOneReview(t, s, id, tag, review)
+	submitPermissionRequest(t, s, h, id, tag)
+}
+func submitPermissionRequest(t *testing.T, s *sessionDB, h http.Handler, id, tag string) {
+	t.Helper()
 	if code := submitRequest(t, h, "req-"+tag, id, "설치 범위에 레포를 더해 뒀습니다", nil); code != http.StatusCreated {
 		t.Fatalf("submitting the request = %d", code)
 	}
@@ -1620,10 +1643,11 @@ func TestWorkReviewCompletesFromTheReceiptStatus(t *testing.T) {
 	s, _ := newTestSessionDB(t)
 
 	startAndCollectFixtureWork(t, s, "task-b", "c1")
-	acceptedB := submitResultChoice(t, s, "task-b", "pick-b", openResultReview(t, s, "task-b", "terminal-b"))
+	offered, original := openCollectedResultReview(t, s, "task-b", "terminal-b")
+	acceptedB := submitResultChoice(t, s, "task-b", "pick-b", offered)
 	// The words the person sent are answered and closed — a completion over an
 	// unanswered request is refused, which is its own check below.
-	verifySubmittedResult(t, s, "task-b", "verify-result", acceptedB)
+	verifySubmittedResult(t, s, "task-b", "verify-result", acceptedB, offered, original)
 	criteria := "PR 이 머지되면 끝"
 	accepted := "사용자가 「이대로 끝내 주세요」라고 보낸 턴을 읽었다"
 	_, bookVersion := taskGuardsOf(t, s, "task-b")
@@ -1687,7 +1711,9 @@ func TestWorkStatusWriteWillNotOrphanAnOpenReview(t *testing.T) {
 	s, _ := newTestSessionDB(t)
 	h := workViewHandler(t, s)
 	startAndCollectFixtureWork(t, s, "task-a", "c1")
-	receiveRequestState(t, s, h, "task-a", "a", repoApproval())
+	openOneReview(t, s, "task-a", "a", repoApproval())
+	closeFixtureQuestion(t, s, "task-a", "answered-permission")
+	submitPermissionRequest(t, s, h, "task-a", "a")
 	put := func(status, requestID string) (map[string]any, string) {
 		return workCall(t, s, "task_put", map[string]any{
 			"id": "task-a", "request_id": requestID, "expected_version": taskVersionOf(t, s, "task-a"),
@@ -1728,6 +1754,7 @@ func TestWorkStatusWriteWillNotOrphanAnOpenReview(t *testing.T) {
 	_, settled := resumeOneReview(t, s, "task-a", "settle", "권한이 붙었다", "구현을 올린다")
 	latest := mustWork(t, s, "task_get", map[string]any{"id": "task-a"})["latest_turn"].(map[string]any)
 	answerWorkTurn(t, s, "task-a", "end-settled", int64(latest["id"].(float64)), settled)
+	verifyWorkResult(t, s, "task-a", "end-settled-verified", int64(latest["id"].(float64)), settled.turnTicketAnswer)
 	if _, code := put(workStatusCompleted, "after-settled"); code != "" {
 		t.Fatalf("completion after settlement: %s", code)
 	}
@@ -1764,6 +1791,7 @@ func TestWorkStatusWriteWillNotOrphanAnOpenReview(t *testing.T) {
 	for _, status := range []string{workStatusRunning, workStatusCompleted} {
 		if status == workStatusCompleted {
 			answerWorkTurn(t, s, "task-c", "ordinary", turnC, resultC)
+			verifyWorkResult(t, s, "task-c", "ordinary-verified", turnC, resultC.turnTicketAnswer)
 		}
 		if _, code := workCall(t, s, "task_put", map[string]any{
 			"id": "task-c", "request_id": "plain-" + status, "expected_version": taskVersionOf(t, s, "task-c"),
