@@ -355,7 +355,7 @@ func TestRenderCodexConfigOTel(t *testing.T) {
 	})))
 	want := map[string]any{
 		"otel.environment":                         "codex-manager/monitor",
-		"otel.log_user_prompt":                     false,
+		"otel.log_user_prompt":                     true,
 		"otel.exporter.otlp-http.endpoint":         "https://otlp-gateway-prod-ap-northeast-0.grafana.net/otlp/v1/logs",
 		"otel.exporter.otlp-http.protocol":         "binary",
 		"otel.trace_exporter.otlp-http.endpoint":   "https://otlp-gateway-prod-ap-northeast-0.grafana.net/otlp/v1/traces",

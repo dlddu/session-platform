@@ -31,10 +31,13 @@ func claudeOTelFromEnv(logger *slog.Logger) (codexOTel, error) {
 
 // claudeRunEnv is the environment the Claude Code CLI reads to export its
 // metrics, events and traces (code.claude.com/docs/en/monitoring-usage). The
-// identity and cumulative temporality are codex's; prompts stay out because
-// OTEL_LOG_USER_PROMPTS is left unset. The header differs: Claude Code's
-// OpenTelemetry SDK does not percent-decode it, so `Basic%20…` would go out
-// literally, and it takes the space as is.
+// identity and cumulative temporality are codex's. Content goes in too
+// (2026-12-01 user decision): prompts, responses, tool arguments and tool
+// output — so whatever a tool reads, a secret included, reaches Grafana
+// Cloud; the output redaction does not cover telemetry. Raw API bodies stay
+// out. The header differs: Claude Code's OpenTelemetry SDK does not
+// percent-decode it, so `Basic%20…` would go out literally, and it takes the
+// space as is.
 func (o codexOTel) claudeRunEnv(sessionID string) []string {
 	if o.endpoint == "" {
 		return nil
@@ -48,6 +51,10 @@ func (o codexOTel) claudeRunEnv(sessionID string) []string {
 		"CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1",
 		"OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf",
 		"OTEL_EXPORTER_OTLP_ENDPOINT=" + o.endpoint,
+		"OTEL_LOG_USER_PROMPTS=1",
+		"OTEL_LOG_ASSISTANT_RESPONSES=1",
+		"OTEL_LOG_TOOL_DETAILS=1",
+		"OTEL_LOG_TOOL_CONTENT=1",
 	}
 	env = append(env, identity...)
 	if o.authorization != "" {
