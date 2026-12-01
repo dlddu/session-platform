@@ -653,26 +653,9 @@ func (c *claudeWorkload) runWorker() {
 		err = errors.Join(err, stdoutUTF8.Close())
 		err = errors.Join(err, stderr.Close())
 		err = errors.Join(err, output.Close())
-		// Closed before the end marker goes in, so the recorded span is the
-		// turn's own output and not the platform's bookkeeping around it.
 		turnStatus := claudeTurnStatus(err, timedOut)
-		outputEnd := c.out.size()
-		ended := c.timestamp()
-		marker := claudeTurnMarker("end", seq, "status="+turnStatus, "at="+ended)
-		c.appendTurnBlock(marker)
-		pageEnd := c.out.size()
-		marked := bytes.HasSuffix(c.out.slice(outputEnd, pageEnd), []byte(marker))
-		if projector, ok := stdout.(*codexStreamProjector); ok && marked && turnStatus == "ok" && projector.finalAnswer != "" {
-			final := c.redactString(projector.finalAnswer)
-			if len(final) <= workTurnTextMax {
-				binding := projector.reply
-				if projector.ambiguousReply {
-					binding = parentReplyContext{}
-				}
-				c.tickets.recordFinal(job.ticket, final, binding)
-			}
-		}
-		c.tickets.end(job.ticket, outputEnd, pageEnd, turnStatus, ended)
+		projector, _ := stdout.(*codexStreamProjector)
+		c.finishTicket(job.ticket, seq, turnStatus, projector)
 		c.dropTurnQuestions(seq)
 		c.dropTurnToolApprovals(seq)
 		c.mu.Lock()

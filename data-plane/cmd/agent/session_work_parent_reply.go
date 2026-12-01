@@ -88,11 +88,11 @@ func (s *sessionDB) parentEvidence(ctx context.Context, raw json.RawMessage) con
 		TurnID          int64  `json:"turn_id"`
 		ExpectedVersion int64  `json:"expected_version"`
 		Turn            struct {
-			EndedAt     *string `json:"ended_at"`
-			Explanation *string `json:"explanation"`
+			EndedAt  *string `json:"ended_at"`
+			Response *string `json:"response"`
 		}
 	}
-	if json.Unmarshal(raw, &patch) != nil || patch.Turn.EndedAt == nil || patch.Turn.Explanation == nil {
+	if json.Unmarshal(raw, &patch) != nil || patch.Turn.EndedAt == nil || patch.Turn.Response != nil {
 		return ctx
 	}
 	q := url.Values{"task_id": {patch.TaskID}, "turn_id": {strconv.FormatInt(patch.TurnID, 10)}, "task_version": {strconv.FormatInt(patch.ExpectedVersion, 10)}}
