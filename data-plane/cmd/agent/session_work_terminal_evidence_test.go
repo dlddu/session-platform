@@ -228,6 +228,8 @@ func TestACompletionFollowsTheAcceptanceTheyPicked(t *testing.T) {
 	mustWork(t, s, taskReviewResumeTool, map[string]any{"task_id": "accepted", "request_id": "handle-accept", "expected_version": before, "expected_book_version": bookVersion,
 		"outcome": map[string]any{"evidence": "the submitted decision was received by the worker", "remaining": "verify the returned result"}})
 	closeCollected(t, s, "accepted", latest, answer)
+	wantWorkCode(t, s, taskReviewCompleteTool, completeArgs(t, s, "accepted", latest, acceptance), "conflict")
+	mustWork(t, s, taskBookPutTool, resultCheckArgs(t, s, "accepted", question, "verify-accepted"))
 	args := completeArgs(t, s, "accepted", latest, acceptance)
 	mustWork(t, s, taskReviewCompleteTool, args)
 	version := taskVersionOf(t, s, "accepted")

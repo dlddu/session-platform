@@ -41,22 +41,24 @@ import (
 // gives it. Every field is replaced, as a ledger put replaced the whole task:
 // a partial update of a cursor set is how two parents lose each other's work.
 type workLegacyInput struct {
-	Stage    string            `json:"stage"`
-	Owner    string            `json:"owner"`
-	Sessions []workBookSession `json:"sessions"`
-	Details  map[string]any    `json:"details"`
+	CompletionCheck *workCompletionCheck `json:"completion_check,omitempty"`
+	Stage           string               `json:"stage"`
+	Owner           string               `json:"owner"`
+	Sessions        []workBookSession    `json:"sessions"`
+	Details         map[string]any       `json:"details"`
 }
 
 // workLegacyRecord is what a reader gets back: the input plus the facts that
 // say what it belongs to and whether it is still a task.
 type workLegacyRecord struct {
-	TaskID       string            `json:"task_id"`
-	Kind         string            `json:"kind"`
-	LegacyStatus string            `json:"legacy_status"`
-	Stage        string            `json:"stage"`
-	Owner        string            `json:"owner"`
-	Sessions     []workBookSession `json:"sessions"`
-	Details      map[string]any    `json:"details"`
+	CompletionCheck *workCompletionCheck `json:"completion_check,omitempty"`
+	TaskID          string               `json:"task_id"`
+	Kind            string               `json:"kind"`
+	LegacyStatus    string               `json:"legacy_status"`
+	Stage           string               `json:"stage"`
+	Owner           string               `json:"owner"`
+	Sessions        []workBookSession    `json:"sessions"`
+	Details         map[string]any       `json:"details"`
 	// TaskVersion is the work task's version this bookkeeping hangs off. It is
 	// shown so a parent can see the state its notes are about; it is *not* the
 	// value a writer holds. Zero means no work task owns this row — a preserved
@@ -92,8 +94,9 @@ func taskBookToolDefinitions() []map[string]any {
 		"type": "object",
 		"properties": map[string]any{
 			"stage": str(), "owner": str(),
-			"sessions": map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
-			"details":  map[string]any{"type": "object"},
+			"completion_check": map[string]any{"type": "object", "description": "After verifying the collected final, record your finding for its result turn. Set details.criteria_met=true and details.remaining=[] in this book write. For an accepted result use the offered result turn.", "properties": map[string]any{"result_turn_id": map[string]any{"type": "integer", "minimum": 1}, "completion_criteria": str(), "evidence": str()}, "required": []string{"result_turn_id", "completion_criteria", "evidence"}, "additionalProperties": false},
+			"sessions":         map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+			"details":          map[string]any{"type": "object"},
 		},
 		"required": []string{"stage", "owner", "sessions", "details"}, "additionalProperties": false,
 	}
@@ -131,6 +134,13 @@ func readWorkLegacy(ctx context.Context, tx *sql.Tx, taskID string) (any, error)
 			return nil, guardErr
 		}
 		record.BookVersion = book
+		var check workCompletionCheck
+		err = tx.QueryRowContext(ctx, "SELECT turn_id,criteria,evidence FROM sp_work_result_check WHERE task_id=? AND evidence IS NOT NULL ORDER BY turn_id DESC LIMIT 1", taskID).Scan(&check.ResultTurnID, &check.Criteria, &check.Evidence)
+		if err == nil {
+			record.CompletionCheck = &check
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
 	}
 	book, found, err := readTaskBook(ctx, tx, taskID)
 	if err != nil {
@@ -184,6 +194,9 @@ func putWorkLegacy(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 		return nil, workFail("invalid_argument", "expected_book_version is required")
 	}
 	if _, err = swapWorkGuard(ctx, tx, a.TaskID, workGuardBook, *a.ExpectedBookVersion); err != nil {
+		return nil, err
+	}
+	if err := recordCompletionCheck(ctx, tx, a); err != nil {
 		return nil, err
 	}
 	sessions, err := json.Marshal(a.Legacy.Sessions)

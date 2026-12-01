@@ -43,6 +43,9 @@ func workResultTarget(taskID string, turnID int64) string {
 
 func checkObservedPatch(ctx context.Context, tx *sql.Tx, a workArgs) error {
 	if a.Turn.cleared("ended_at") || a.Turn.cleared("started_at") {
+		if _, err := tx.ExecContext(ctx, "UPDATE sp_work_result_check SET evidence=NULL WHERE task_id=? AND turn_id=?", a.TaskID, *a.TurnID); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM sp_work_decided_basis WHERE receipt_id IN
  (SELECT receipt_id FROM sp_work_decided_result WHERE task_id=? AND (receipt_id=? OR result_turn_id=?))`, a.TaskID, *a.TurnID, *a.TurnID); err != nil {
 			return err
@@ -331,6 +334,9 @@ func terminalDecisionResult(ctx context.Context, tx *sql.Tx, taskID, action stri
 }
 
 func rememberCompletedResult(ctx context.Context, tx *sql.Tx, taskID string, result, version int64) error {
+	if err := requireCompletionCheck(ctx, tx, taskID, result); err != nil {
+		return err
+	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO sp_work_completed_result(task_id,result_turn_id,task_version) VALUES(?,?,?)
 	ON CONFLICT(task_id) DO UPDATE SET result_turn_id=excluded.result_turn_id,task_version=excluded.task_version`, taskID, result, version)
 	return err

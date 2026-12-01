@@ -139,7 +139,7 @@ CREATE TABLE IF NOT EXISTS sp_work_request_wake (
 	recorded_at TEXT NOT NULL,
 	claimed_at TEXT NOT NULL
 );
-` + workTransitionIntentDDL + workObservationDDL
+` + workTransitionIntentDDL + workObservationDDL + workCompletionDDL
 
 // The records that existed only to manage the move onto the work records, and
 // that this image removes once a slot is past it: the step logs of the

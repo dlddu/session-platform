@@ -46,6 +46,7 @@ func TestTerminalCorrectNamesCompletedResult(t *testing.T) {
 	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": result, "request_id": "offer-correction", "turn": map[string]any{
 		"question": "Does this report need correction?", "choices": []any{map[string]any{"label": "Correct report", "request_text": "Correct the report", "action": workDecisionCorrect}}}})
 	closeCollected(t, s, id, result, answer)
+	mustWork(t, s, taskBookPutTool, resultCheckArgs(t, s, id, result, "verify-report"))
 	mustWork(t, s, "task_put", terminalTaskPut(t, s, id, "done", workStatusCompleted))
 	if status := submitRequest(t, workViewHandler(t, s), "correct-receipt", id, "Correct the report", &result); status != http.StatusCreated {
 		t.Fatal(status)
@@ -155,5 +156,6 @@ func TestAnotherTurnsExplanationCannotFinishCollectedWork(t *testing.T) {
 		t.Fatal("unrelated note finished the assignment")
 	}
 	closeCollected(t, s, id, int64(worker["id"].(float64)), answer)
+	mustWork(t, s, taskBookPutTool, resultCheckArgs(t, s, id, int64(worker["id"].(float64)), "verify-result"))
 	mustWork(t, s, "task_put", terminalTaskPut(t, s, id, "collected", workStatusCompleted))
 }
