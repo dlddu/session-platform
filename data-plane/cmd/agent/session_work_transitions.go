@@ -104,9 +104,6 @@ const (
 	// needs the person's stored request and the evidence the decision is in
 	// force.
 	workEventResume workEvent = "resume"
-	// workEventComplete is → `completed`: the criteria were met and nothing is
-	// left. Reachable from `running` (the ordinary pre-approved path) and from
-	// the receipt state, where it closes the open review.
 	workEventComplete workEvent = "complete"
 	// workEventCorrect is `completed` → `review`: the person says the completion
 	// was wrong and the monitor checked. The repair the product documents.
@@ -118,12 +115,6 @@ const (
 	// (AC-N12). Separate from `cancel` because its entitlement is different: it
 	// runs over records that already exist and may touch nothing live.
 	workEventCancelBackfill workEvent = "cancel_backfill"
-	// workEventAcceptAndComplete is task_review_complete's own event: a task
-	// that was waiting on somebody, whose request they submitted and whose
-	// result they accepted, finished with the acceptance named. Distinct from
-	// workEventComplete because the generic completion may not run from the
-	// receipt state at all — "the person accepted" and "the work is done" are
-	// two claims, and only this event has a field for the first.
 	workEventAcceptAndComplete workEvent = "accept_and_complete"
 )
 
@@ -154,17 +145,6 @@ var workTransitions = []workTransition{
 	{workEventReceiveRequest, []string{workStatusReview}, workStatusPlanned, "the person the task is waiting on, submitting a request"},
 	{workEventResume, []string{workStatusPlanned}, workStatusRunning, "the monitor, having read what came back"},
 	{workEventComplete, []string{workStatusRunning}, workStatusCompleted, "the monitor, having checked the criteria"},
-	// The dedicated completion the review path owns, and the only event that
-	// finishes a task from the receipt state. It is a separate row because its
-	// entitlement is different and strictly larger than the generic one: the
-	// person accepted the result, that acceptance was observed, and the task's
-	// own criteria are echoed back verbatim (task_review_complete).
-	//
-	// Product basis: the state table says 「사용자의 수락이 완료를 보장하지
-	// 않는다」 and routes the ordinary path planned → running → completed. So a
-	// bare `planned` is not completed by anybody — but a task whose open review
-	// the person answered and accepted is settled by the call that carries that
-	// acceptance, which is what #284 established and what this row keeps.
 	{workEventAcceptAndComplete, []string{workStatusPlanned, workStatusRunning}, workStatusCompleted, "the monitor, on the person's accepted result"},
 	{workEventCorrect, []string{workStatusCompleted}, workStatusReview, "the monitor, on the person's stated correction"},
 	{workEventCancel, []string{workStatusPlanned, workStatusRunning, workStatusCompleted}, workStatusCancelled, "the monitor, calling the work off"},
