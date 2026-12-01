@@ -67,7 +67,7 @@ func workToolDefinitions(lane string) []map[string]any {
 					"title":               str(),
 					"description":         map[string]any{"type": "string", "description": "What the task is for and what it requires."},
 					"completion_criteria": map[string]any{"type": "string", "description": "How this task will be known to be done."},
-					"status":              map[string]any{"type": "string", "description": "Create at planned. Metadata amendments preserve the stored status. Running requires the dispatched assignment and its observed intake; a request the person submits from review is received as planned. Use task_review_open to ask and task_review_resume to take the actual receipt. Complete pre-approved work only on its collected result; task_review_complete settles the accepted result. Cancelled does not resume."},
+					"status":              map[string]any{"type": "string", "description": "Create at planned. Metadata amendments preserve the stored status. Running requires the dispatched assignment and its observed intake; a request the person submits from review is received as planned. Use task_review_open to ask and task_review_resume to take the actual receipt. Verify the result against its original criterion in a preceding task_book_put completion_check before completing pre-approved work; task_review_complete settles the accepted result. Cancelled does not resume."},
 				}, "required": []string{"session_id", "title", "description", "completion_criteria", "status"}, "additionalProperties": false},
 			}, "required": []string{"id", "request_id", "expected_version", "task"}, "additionalProperties": false},
 		},
@@ -162,6 +162,9 @@ func validateWork(name string, a workArgs) error {
 		if !workID.MatchString(a.TaskID) {
 			return bad("task_id must be 1..128 letters, digits, _ or -")
 		}
+	}
+	if (name == "task_put" || name == taskReviewCompleteTool) && a.Legacy != nil {
+		return bad("bookkeeping must be committed by task_book_put before completing")
 	}
 	if isReviewTool(name) {
 		return validateReviewTool(name, a)
