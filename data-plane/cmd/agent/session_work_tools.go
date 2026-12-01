@@ -21,15 +21,6 @@ func workToolDefinitions(lane string) []map[string]any {
 	str := func() map[string]any { return map[string]any{"type": "string"} }
 	integer := func(min int64) map[string]any { return map[string]any{"type": "integer", "minimum": min} }
 	limit := map[string]any{"type": "integer", "minimum": 1, "maximum": workListLimitMax, "default": workListLimitDefault}
-	choices := map[string]any{"type": "array", "maxItems": workChoiceMax, "items": map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"label":        map[string]any{"type": "string", "description": fmt.Sprintf("The button's words (1..%d characters).", workChoiceLabelMax)},
-			"request_text": map[string]any{"type": "string", "description": fmt.Sprintf("The sentence this choice sends as the next turn's request (1..%d characters).", workChoiceTextMax)},
-		},
-		"required":             []string{"label", "request_text"},
-		"additionalProperties": false,
-	}}
 	turnProperties := map[string]any{
 		"session_seq":  map[string]any{"type": "integer", "minimum": 0, "description": "The assignee session's own request number for this turn. Omit when it is not known; null clears it."},
 		"request":      map[string]any{"type": "string", "description": "The person's words, verbatim."},
@@ -37,7 +28,7 @@ func workToolDefinitions(lane string) []map[string]any {
 		"response":     map[string]any{"type": "string", "description": "The assignee session's final answer, verbatim. Never a summary written by the parent — that is explanation."},
 		"explanation":  map[string]any{"type": "string", "description": "The parent's own account of the result for the person."},
 		"question":     map[string]any{"type": "string", "description": "What the parent is asking the person on this turn. null clears it."},
-		"choices":      choices,
+		"choices":      workChoicesSchema(),
 		"artifacts":    map[string]any{"type": "array", "maxItems": workArtifactMax, "items": str()},
 		"requested_at": str(),
 		"started_at":   str(),
