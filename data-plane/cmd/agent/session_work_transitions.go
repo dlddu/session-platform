@@ -103,7 +103,7 @@ const (
 	// has to be sure of is different: a claim needs an assignment, a resume
 	// needs the person's stored request and the evidence the decision is in
 	// force.
-	workEventResume workEvent = "resume"
+	workEventResume   workEvent = "resume"
 	workEventComplete workEvent = "complete"
 	// workEventCorrect is `completed` → `review`: the person says the completion
 	// was wrong and the monitor checked. The repair the product documents.
@@ -114,7 +114,7 @@ const (
 	// that stopped at `completed` carrying a structured cancellation statement
 	// (AC-N12). Separate from `cancel` because its entitlement is different: it
 	// runs over records that already exist and may touch nothing live.
-	workEventCancelBackfill workEvent = "cancel_backfill"
+	workEventCancelBackfill    workEvent = "cancel_backfill"
 	workEventAcceptAndComplete workEvent = "accept_and_complete"
 )
 
