@@ -205,7 +205,12 @@ func wakeTestTask(t *testing.T, db *sessionDB, id, status string) {
 		put("done", workStatusCompleted)
 		return
 	case workStatusCancelled:
-		claim()
+		turnID, answer := claim()
+		call("offer-stop", "turn_patch", map[string]any{"task_id": id, "turn_id": turnID, "request_id": "offer-" + id, "expected_turn_version": func() int64 { _, v, _ := cursors(); return v }(), "turn": map[string]any{"question": "결과를 확인한 뒤 작업을 취소하시겠습니까?", "choices": []map[string]string{{"label": "취소", "request_text": cancelResultText, "action": workDecisionCancel}}}})
+		answer.recordEnd()
+		version, turnVersion, _ := cursors()
+		call("close", "turn_patch", map[string]any{"task_id": id, "turn_id": turnID, "request_id": "end-" + id, "expected_version": version, "expected_turn_version": turnVersion, "turn": map[string]any{"ended_at": answer.EndedAt, "response": answer.FinalAnswer}})
+		submittedChoiceReceipt(t, db, "cancel-"+id, id, cancelResultText, turnID)
 		_, _, bookVersion := cursors()
 		call("called-off", taskBookPutTool, map[string]any{
 			"task_id": id, "request_id": "off-" + id,

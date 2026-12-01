@@ -241,6 +241,14 @@ func openResultReview(t *testing.T, s *sessionDB, id, tag string) int64 {
 	return turn
 }
 
+func startAndCollectFixtureWork(t *testing.T, s *sessionDB, id, key string) {
+	t.Helper()
+	newWorkTask(t, s, id, key, nil)
+	turn, result := takeWorkTurn(t, s, id, key+"-initial")
+	putWorkTaskStatus(t, s, id, key+"-start", workStatusRunning)
+	answerWorkTurn(t, s, id, key+"-initial", turn, result)
+}
+
 func verifySubmittedResult(t *testing.T, s *sessionDB, id, tag string, receipt workTurnView) {
 	t.Helper()
 	_, answer := resumeOneReview(t, s, id, tag, "공식 요청을 접수해 검증을 배정했다", "선택한 결과와 완료 기준을 확인한다")
@@ -256,14 +264,24 @@ func submitResultChoice(t *testing.T, s *sessionDB, id, tag string, offered int6
 	return submitTerminalChoice(t, s, id, tag, offered, acceptResultText, workDecisionAccept, 0)
 }
 
+func submittedChoiceReceipt(t *testing.T, s *sessionDB, key, id, text string, offered int64) workTurnView {
+	t.Helper()
+	res := postSubmittedRequest(t, workViewHandler(t, s), key, id, text, &offered)
+	var receipt struct {
+		Turn     workTurnView
+		Replayed bool
+	}
+	if err := json.Unmarshal(res.Body.Bytes(), &receipt); err != nil || res.Code != http.StatusCreated || receipt.Replayed || receipt.Turn.Request == nil || *receipt.Turn.Request != text || receipt.Turn.Origin != workTurnOriginAppRequest {
+		t.Fatalf("submitted choice %s/%d: HTTP %d %s", id, offered, res.Code, res.Body.String())
+	}
+	return receipt.Turn
+}
+
 func submitTerminalChoice(t *testing.T, s *sessionDB, id, tag string, offered int64, text, action string, index int64) workTurnView {
 	t.Helper()
 	before := taskTurnCount(t, s, id)
 	version, guard := turnCursor(t, s, id)
-	turn, replayed, err := storeWorkRequest(t, s, tag, id, text, &offered)
-	if err != nil || replayed || turn.Request == nil || *turn.Request != text || turn.Origin != workTurnOriginAppRequest {
-		t.Fatalf("submitting choice on result turn %d: %+v replay=%v err=%v", offered, turn, replayed, err)
-	}
+	turn := submittedChoiceReceipt(t, s, tag, id, text, offered)
 	current, newGuard := turnCursor(t, s, id)
 	if taskStatusOf(t, s, id) != workStatusPlanned || current != version+1 || newGuard != guard+1 || taskTurnCount(t, s, id) != before+1 {
 		t.Fatal("choice did not receive exactly one request")
@@ -307,6 +325,11 @@ func repoApproval() map[string]any {
 // fixture that needs a task *out* of review goes through here.
 func submitRequest(t *testing.T, h http.Handler, id, taskID, text string, choiceTurn *int64) int {
 	t.Helper()
+	return postSubmittedRequest(t, h, id, taskID, text, choiceTurn).Code
+}
+
+func postSubmittedRequest(t *testing.T, h http.Handler, id, taskID, text string, choiceTurn *int64) *httptest.ResponseRecorder {
+	t.Helper()
 	body, err := json.Marshal(workRequestBody{
 		ID: id, TaskID: taskID, Text: text, Author: "silas", ChoiceTurnID: choiceTurn,
 	})
@@ -317,7 +340,7 @@ func submitRequest(t *testing.T, h http.Handler, id, taskID, text string, choice
 	req.RemoteAddr = "127.0.0.1:54321"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	return rec.Code
+	return rec
 }
 
 // The domain carries one status for "a person has to settle this", and the
@@ -498,7 +521,7 @@ func TestWorkRegistrationSynthesizesNoExecutionGate(t *testing.T) {
 // that the evidence is not lost on the way.
 func TestWorkCompletedIsCorrectedBackIntoReviewInOneCall(t *testing.T) {
 	s, _ := newTestSessionDB(t)
-	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": workStatusRunning})
+	startAndCollectFixtureWork(t, s, "task-a", "c1")
 	// The monitor delivered an investigation result and wrote completed without
 	// the person having decided anything.
 	const statement = "결과를 받았지만 완료를 결정하지 않았습니다"
@@ -521,9 +544,9 @@ func TestWorkCompletedIsCorrectedBackIntoReviewInOneCall(t *testing.T) {
 	// status write.
 	priorVersion, priorTurnVersion := turnCursor(t, s, "task-a")
 	priorRequests := taskOpenRequests(t, s, "task-a")
-	receipt, replayed, err := storeWorkRequest(t, s, "correction-statement", "task-a", statement, &delivered)
-	if err != nil || replayed || receipt.Request == nil || *receipt.Request != statement || taskStatusOf(t, s, "task-a") != workStatusCompleted {
-		t.Fatalf("correction receipt: %+v replay=%v err=%v", receipt, replayed, err)
+	receipt := submittedChoiceReceipt(t, s, "correction-statement", "task-a", statement, delivered)
+	if taskStatusOf(t, s, "task-a") != workStatusCompleted {
+		t.Fatalf("correction receipt changed status: %+v", receipt)
 	}
 	version, turnVersion := turnCursor(t, s, "task-a")
 	decision := workRow(t, s, "SELECT t.task_id,d.choice_turn_id,d.choice_index,d.action FROM sp_work_request_decision d JOIN sp_work_turns t ON t.id=d.choice_turn_id WHERE d.turn_id=?", receipt.ID)
@@ -970,7 +993,7 @@ func TestWorkReviewIsOneApprovalFromPermissionToCompletion(t *testing.T) {
 func TestWorkReviewCompletionChecksTheCriteriaAndTheOpenWork(t *testing.T) {
 	s, _ := newTestSessionDB(t)
 	h := workViewHandler(t, s)
-	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": workStatusRunning})
+	startAndCollectFixtureWork(t, s, "task-a", "c1")
 	openOneReview(t, s, "task-a", "a", repoApproval())
 	criteria := "PR 이 머지되면 끝"
 	accepted := "사용자가 「이대로 좋습니다」라고 답한 턴"
@@ -1596,7 +1619,7 @@ func TestWorkReviewIsSettledFromTheReceiptStatus(t *testing.T) {
 func TestWorkReviewCompletesFromTheReceiptStatus(t *testing.T) {
 	s, _ := newTestSessionDB(t)
 
-	newWorkTask(t, s, "task-b", "c1", map[string]any{"status": workStatusRunning})
+	startAndCollectFixtureWork(t, s, "task-b", "c1")
 	acceptedB := submitResultChoice(t, s, "task-b", "pick-b", openResultReview(t, s, "task-b", "terminal-b"))
 	// The words the person sent are answered and closed — a completion over an
 	// unanswered request is refused, which is its own check below.
@@ -1663,7 +1686,7 @@ func TestWorkReviewCompletesFromTheReceiptStatus(t *testing.T) {
 func TestWorkStatusWriteWillNotOrphanAnOpenReview(t *testing.T) {
 	s, _ := newTestSessionDB(t)
 	h := workViewHandler(t, s)
-	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": workStatusRunning})
+	startAndCollectFixtureWork(t, s, "task-a", "c1")
 	receiveRequestState(t, s, h, "task-a", "a", repoApproval())
 	put := func(status, requestID string) (map[string]any, string) {
 		return workCall(t, s, "task_put", map[string]any{

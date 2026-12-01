@@ -26,9 +26,9 @@ func prepareRunningCancellation(t *testing.T, s *sessionDB, id, tag string) {
 		"question": "검증 결과를 보고 작업을 취소하시겠습니까?", "choices": []map[string]string{{"label": "취소", "request_text": cancelResultText, "action": workDecisionCancel}, {"label": "계속", "request_text": "계속 진행합니다"}}}})
 	answerWorkTurn(t, s, id, tag+"-stop", turn, answer)
 	before := taskTurnCount(t, s, id)
-	receipt, replay, err := storeWorkRequest(t, s, tag+"-confirm", id, cancelResultText, &turn)
-	if err != nil || replay || receipt.Request == nil || *receipt.Request != cancelResultText || taskTurnCount(t, s, id) != before+1 || taskStatusOf(t, s, id) != workStatusRunning {
-		t.Fatalf("cancel receipt on result %d: %+v replay=%v err=%v", turn, receipt, replay, err)
+	receipt := submittedChoiceReceipt(t, s, tag+"-confirm", id, cancelResultText, turn)
+	if taskTurnCount(t, s, id) != before+1 || taskStatusOf(t, s, id) != workStatusRunning {
+		t.Fatalf("cancel request changed running or added a duplicate turn: %+v", receipt)
 	}
 	decision := workRow(t, s, "SELECT result_turn_id FROM sp_work_decided_result WHERE task_id=? AND receipt_id=?", id, receipt.ID)
 	if decision["result_turn_id"] != turn {
