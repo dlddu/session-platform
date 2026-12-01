@@ -321,7 +321,7 @@ export function execItem(item) {
         tool: item.tool,
         status: snakeStatus(item.status),
         arguments: item.arguments ?? null,
-        result: item.result ? { content: item.result.content, structured_content: item.result.structuredContent ?? null } : null,
+        result: item.result ? { content: item.result.content, structured_content: item.result.structuredContent ?? null, ...(item.result.isError ? { isError: true } : {}) } : null,
         error: item.error ? { message: item.error.message } : null,
       };
     case "webSearch":

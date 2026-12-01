@@ -88,13 +88,14 @@ type workerToolPage struct {
 
 func decodeToolResult(item codexStreamItem, out any) bool {
 	var result struct {
+		IsError    bool            `json:"isError"`
 		Structured json.RawMessage `json:"structured_content"`
 		Content    []struct {
 			Type, Text string
 			Resource   struct{ Text string }
 		}
 	}
-	if jsonString(item.Status) != "completed" || errorMessage(item.Error) != "" || json.Unmarshal(item.Result, &result) != nil {
+	if jsonString(item.Status) != "completed" || errorMessage(item.Error) != "" || json.Unmarshal(item.Result, &result) != nil || result.IsError {
 		return false
 	}
 	if len(result.Structured) > 0 && string(result.Structured) != "null" {
