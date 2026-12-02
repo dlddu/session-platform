@@ -293,7 +293,7 @@ export function execItem(item) {
   const id = item.id;
   switch (item.type) {
     case "agentMessage":
-      return { id, type: "agent_message", text: item.text ?? "" };
+      return { id, type: "agent_message", text: item.text ?? "", ...(item.phase ? { phase: item.phase } : {}) };
     case "reasoning": {
       const text = Array.isArray(item.summary) ? item.summary.join("\n") : "";
       return text.trim() ? { id, type: "reasoning", text } : null;
@@ -322,7 +322,7 @@ export function execItem(item) {
         tool: item.tool,
         status: snakeStatus(item.status),
         arguments: item.arguments ?? null,
-        result: item.result ? { content: item.result.content, structured_content: item.result.structuredContent ?? null } : null,
+        result: item.result ? { content: item.result.content, structured_content: item.result.structuredContent ?? null, ...(item.result.isError ? { isError: true } : {}) } : null,
         error: item.error ? { message: item.error.message } : null,
       };
     case "webSearch":

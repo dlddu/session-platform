@@ -106,6 +106,14 @@ CREATE TABLE IF NOT EXISTS sp_work_task_title_original (
 	title TEXT NOT NULL,
 	recorded_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sp_work_request_decision (
+	turn_id INTEGER PRIMARY KEY,
+	choice_turn_id INTEGER NOT NULL,
+	choice_index INTEGER NOT NULL,
+	action TEXT NOT NULL,
+	target TEXT,
+	recorded_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS sp_work_turn_origin (
 	turn_id INTEGER PRIMARY KEY,
 	origin TEXT NOT NULL,
@@ -131,7 +139,7 @@ CREATE TABLE IF NOT EXISTS sp_work_request_wake (
 	recorded_at TEXT NOT NULL,
 	claimed_at TEXT NOT NULL
 );
-`
+` + workTransitionIntentDDL + workObservationDDL + workCompletionDDL
 
 // The records that existed only to manage the move onto the work records, and
 // that this image removes once a slot is past it: the step logs of the
@@ -187,6 +195,20 @@ const (
 	// with the rest of the transition's bookkeeping and the version is the whole
 	// answer.
 	workSchemaVersionFinal = 3
+	// workSchemaVersionEnforced is the version this image writes and reads: the
+	// work records with the transition fence beside them (AC-N15,
+	// session_work_transitions.go). The step up from workSchemaVersionFinal adds
+	// the intent table and the two triggers, and is taken once, on open.
+	//
+	// The bump is the compatibility story, not an afterthought. The triggers
+	// refuse a status change with no recorded event — which is every status
+	// change an image without this file makes. Left at version 3 such an image
+	// would keep writing and start failing on a constraint it has never heard
+	// of, reporting a SQLite abort to a person who asked to move a task. With
+	// the bump it fails on the schema gate instead, on the first call, with the
+	// sentence the gate already has: serve this slot with the image that knows
+	// this shape. Fail closed, early, and for a reason a reader can act on.
+	workSchemaVersionEnforced = 4
 )
 
 const (
@@ -297,7 +319,49 @@ type workTask struct {
 type workChoice struct {
 	Label       string `json:"label"`
 	RequestText string `json:"request_text"`
+	// Action is what taking this choice *decides*, declared when it is offered.
+	//
+	// It exists because the words could not carry it. A completion used to be
+	// allowed on the person's latest request if the writer quoted that request
+	// verbatim — which a rejection satisfies as readily as an acceptance, since
+	// the rejection is the latest turn and its text is right there to copy. The
+	// server cannot read "이대로는 안 됩니다" and know it is a refusal without
+	// guessing at natural language, and guessing is what put a terminal status
+	// on a decision nobody made.
+	//
+	// So the monitor says it when it offers the choice, the platform records
+	// which choice the person took, and a terminal call reads the recorded
+	// decision rather than the sentence. Optional: a question that only needs
+	// the person's words back offers choices with no action, and those settle
+	// nothing on their own — which is the safe default for everything written
+	// before this field existed.
+	Action string `json:"action,omitempty"`
 }
+
+// The decisions a choice can stand for. Short, closed, and named for what the
+// person is doing rather than for the status that follows — the same decision
+// reaches different statuses depending on what is left to do.
+const (
+	// workDecisionAccept: this result is what I wanted. The only decision a
+	// completion may stand on.
+	workDecisionAccept = "accept"
+	// workDecisionReject: this result is not what I wanted. Received like any
+	// request, and settles nothing terminal.
+	workDecisionReject = "reject"
+	// workDecisionCancel: stop this work. What a cancellation stands on.
+	workDecisionCancel = "cancel"
+	// workDecisionCorrect: this was recorded wrong. What a correction stands on.
+	workDecisionCorrect = "correct"
+)
+
+var workDecisions = []string{
+	workDecisionAccept, workDecisionReject, workDecisionCancel, workDecisionCorrect,
+}
+
+// workDispatchStateDispatched is the dispatch_state that means the work went
+// out. A row in sp_work_turn_admin on its own only means somebody recorded an
+// intention — the state is what says it happened.
+const workDispatchStateDispatched = "dispatched"
 
 // workTurn is one exchange on a task: the person's own words, the instruction
 // the parent passed to the session that does the work, that session's final
@@ -569,7 +633,7 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionFinal)
+		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionEnforced)
 		return err
 	}
 	var version int
@@ -582,8 +646,25 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	// are never in this statement, so the step below cannot be undone by the
 	// next open recreating them as empty ones.
 	switch version {
-	case workSchemaVersionFinal:
+	case workSchemaVersionEnforced:
 		_, err := tx.ExecContext(ctx, workSchemaLive)
+		return err
+	case workSchemaVersionFinal:
+		// A slot this image's predecessor wrote: the records are already the
+		// right shape and the only thing missing is the fence. Creating it and
+		// writing the version is one transaction with the caller's own work, so
+		// a crash leaves either the old shape or the new one and never a
+		// half-fenced database.
+		//
+		// Nothing is backfilled. The intent table starts empty on purpose: it
+		// records events from here on, and inventing rows for moves this image
+		// never saw would be writing a history nobody observed. A task whose
+		// status predates the fence is read exactly as before — the triggers
+		// only ask about a status that is *changing*.
+		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionEnforced)
 		return err
 	case workSchemaVersionRetired:
 		// A slot an older image retired: its records are already the work
@@ -741,6 +822,9 @@ func (s *sessionDB) work(ctx context.Context, caller workCaller, name string, a 
 		result, err = appendWorkTurn(ctx, tx, a, now)
 	case "turn_patch":
 		result, err = patchWorkTurn(ctx, tx, a, now)
+		if err == nil {
+			err = checkObservedPatch(ctx, tx, a)
+		}
 	case "turn_list":
 		result, err = listWorkTurns(ctx, tx, a)
 	case "turn_dispatch":
@@ -787,6 +871,12 @@ func (s *sessionDB) callWork(ctx context.Context, caller workCaller, name string
 	}
 	if err == nil {
 		err = checkWorkFields(caller.lane, name, fields)
+	}
+	if err == nil && fields["review"] != nil {
+		err = validateChoiceActions(fields["review"])
+	}
+	if err == nil && fields["turn"] != nil {
+		err = validateChoiceActions(fields["turn"])
 	}
 	if err == nil && fields["turn"] != nil {
 		err = readWorkTurnFields(&a, fields["turn"])

@@ -76,6 +76,7 @@ type sessionDB struct {
 	// nil is not a degraded mode — it is a sidecar with no second lane to hand
 	// anything to, which is what every unpaired manager is.
 	monitorLane *monitorLaneClient
+	parentAgent *httpSchedulerAgent
 
 	mu sync.Mutex
 	db *sql.DB
@@ -314,7 +315,11 @@ func laneToolDefinitions(lane string) []map[string]any {
 // to call instead (session_work.go), because a list is a hint and a guard is a
 // guarantee.
 func (s *sessionDB) toolDefinitions(_ context.Context, caller workCaller) []map[string]any {
-	return sessionDBToolDefinitions(s.rawSQL, caller)
+	defs := sessionDBToolDefinitions(s.rawSQL, caller)
+	if s.parentAgent != nil && caller.lane != laneMonitor {
+		defs = append(defs, parentReplyDefinition())
+	}
+	return defs
 }
 
 // callTool runs one tool. A statement that fails is a tool result with
@@ -343,6 +348,13 @@ func (s *sessionDB) callTool(ctx context.Context, caller workCaller, params json
 	// that its arguments were wrong (session_work_lane.go).
 	if isLaneHandoverTool(call.Name) {
 		return s.callLaneHandover(ctx, caller, call.Name, call.Arguments)
+	}
+	if call.Name == parentReplyTool && s.parentAgent != nil {
+		return s.directReplyContext(ctx, caller, call.Arguments)
+	}
+	if call.Name == "turn_patch" {
+		ctx = s.parentEvidence(ctx, call.Arguments)
+		ctx = s.remoteEvidence(ctx, caller, call.Arguments)
 	}
 	if isWorkTool(call.Name) {
 		return s.callWork(ctx, caller, call.Name, call.Arguments)

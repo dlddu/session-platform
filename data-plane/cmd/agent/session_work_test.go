@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -130,6 +132,18 @@ func wantWorkCode(t *testing.T, s *sessionDB, name string, args map[string]any, 
 	}
 }
 
+// newWorkTask puts a task into the state a fixture asks for by **walking the
+// real path to it**, because a task can only be created at `planned` now
+// (AC-N15, session_work_transitions.go) and every move after that needs the
+// evidence its event needs.
+//
+// This is deliberately not a seeding back door. A fixture that wants a
+// `running` task gets one that was claimed, with the instruction on a turn; one
+// that wants `completed` gets one that was claimed and then finished against
+// its own criteria. So the fixtures exercise the contract on the way in instead
+// of asserting against states nothing could have produced — and a fixture that
+// asks for a state the contract cannot reach fails here, loudly, rather than
+// silently testing a shape the server would never answer with.
 func newWorkTask(t *testing.T, s *sessionDB, id, requestID string, fields map[string]any) map[string]any {
 	t.Helper()
 	task := map[string]any{
@@ -139,9 +153,187 @@ func newWorkTask(t *testing.T, s *sessionDB, id, requestID string, fields map[st
 	for key, value := range fields {
 		task[key] = value
 	}
-	return mustWork(t, s, "task_put", map[string]any{
+	want, _ := task["status"].(string)
+	task["status"] = workStatusPlanned
+	created := mustWork(t, s, "task_put", map[string]any{
 		"id": id, "request_id": requestID, "expected_version": 0, "task": task,
 	})["task"].(map[string]any)
+	if want == "" || want == workStatusPlanned {
+		return created
+	}
+	return walkWorkTaskTo(t, s, id, requestID, task, want)
+}
+
+type fixtureWorkerAnswer struct {
+	turnTicketAnswer
+	recordEnd func()
+}
+
+// dispatchFixtureTurn records the assignment on this exact turn. Only the model
+// runner is a stub: /write issues the ticket and the real worker resolves it
+// to the sequence and output of the accepted prompt.
+func dispatchFixtureTurn(t *testing.T, slot *sessionDB, call func(string, map[string]any) map[string]any, id, tag string, turnID int64, instruction string) fixtureWorkerAnswer {
+	t.Helper()
+	return dispatchFixtureTurnWithRetry(t, slot, call, id, tag, turnID, instruction, nil)
+}
+
+func dispatchFixtureTurnWithRetry(t *testing.T, slot *sessionDB, call func(string, map[string]any) map[string]any, id, tag string, turnID int64, instruction string, beforeDispatch func(string)) fixtureWorkerAnswer {
+	t.Helper()
+	runner := newFakeClaudeRunner()
+	final := "검증 결과: " + instruction + "\n" + mergedPRObservation(t)
+	runner.output = func(_ int, opts runnerOptions) {
+		if err := json.NewEncoder(opts.Stdout).Encode(map[string]any{"type": "item.completed", "item": map[string]string{"type": "agent_message", "phase": "final_answer", "text": final}}); err != nil {
+			t.Error(err)
+		}
+	}
+	cli := newCodexTestCLI(t, codexSidecar{}, nil)
+	cli.task = true
+	worker, server := newCodexTestServer(t, runner, platformDefaultModel, false, t.TempDir(), cli)
+	target := server.URL + "/write"
+	// A separate loopback sidecar serves the worker handover on the same
+	// fixture slot. The relay under test keeps its own configured monitor.
+	handover, err := newSessionDB(filepath.Dir(slot.path), false, slot.logger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer handover.Close()
+	handover.monitorLane = newMonitorLaneClient(target)
+	parent := laneCaller(laneParent, "fixture-parent")
+	write := func(name, step string, fields map[string]any) map[string]any {
+		t.Helper()
+		state := call("task_get", map[string]any{"id": id})
+		fields["task_id"], fields["turn_id"], fields["request_id"] = id, turnID, tag+"-"+step
+		fields["expected_version"] = state["task"].(map[string]any)["version"]
+		fields["expected_turn_version"] = state["turn_version"]
+		return call(name, fields)
+	}
+	taken := write("turn_patch", "take", map[string]any{"turn": map[string]any{
+		"instruction": instruction, "started_at": "2026-11-30T00:00:00Z",
+	}})
+	token, ok := taken["claim_token"].(string)
+	if !ok || token == "" {
+		t.Fatal("turn claim returned no ownership token")
+	}
+	dispatch := func(state string) {
+		t.Helper()
+		write("turn_dispatch", state, map[string]any{"claim_token": token, "operation_key": tag,
+			"operation_target": target, "dispatch_state": state})
+	}
+	if beforeDispatch != nil {
+		beforeDispatch(target)
+	}
+	dispatch(dispatchIntended)
+	issued, refusal := laneTool(t, handover, parent, laneAskTool, map[string]any{"task_id": id, "turn_id": turnID, "request_id": tag, "request": instruction})
+	ticket, _ := issued["ticket"].(string)
+	if refusal != "" || ticket == "" || issued["state"] != turnTicketQueued {
+		t.Fatalf("handover %s/%d: %v %s", id, turnID, issued, refusal)
+	}
+	waitForIdleLane(t, worker)
+	result, refusal := laneTool(t, handover, parent, laneAnswerTool, map[string]any{"ticket": ticket})
+	var answer turnTicketAnswer
+	raw, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(raw, &answer); err != nil || refusal != "" || answer.Ticket != ticket || answer.State != turnTicketDone || answer.Status != "ok" || answer.Seq < 1 || issued["accepted_seq"] != float64(answer.Seq) || answer.FinalAnswer != final || answer.EndedAt == "" {
+		t.Fatalf("worker collection %s/%d: %+v %s %v", id, turnID, answer, refusal, err)
+	}
+	write("turn_patch", "seq", map[string]any{"turn": map[string]any{"session_seq": answer.Seq}})
+	dispatch(dispatchDispatched)
+	return fixtureWorkerAnswer{answer, func() {
+		book := call(taskBookGetTool, map[string]any{"task_id": id})
+		sessions := book["sessions"].([]any)
+		sessions = append(sessions, map[string]any{"id": target, "seq": answer.Seq, "end_seq": answer.Seq})
+		call(taskBookPutTool, map[string]any{"task_id": id, "expected_book_version": book["book_version"], "request_id": tag + "-end-cursor",
+			"record": map[string]any{"stage": book["stage"], "owner": book["owner"], "details": book["details"], "sessions": sessions}})
+	}}
+}
+
+func takeTaskTurn(t *testing.T, s *sessionDB, id, tag string, turnID int64, instruction string) fixtureWorkerAnswer {
+	t.Helper()
+	return dispatchFixtureTurn(t, s, func(name string, args map[string]any) map[string]any {
+		t.Helper()
+		return mustWork(t, s, name, args)
+	}, id, tag, turnID, instruction)
+}
+
+func takeWorkTurn(t *testing.T, s *sessionDB, id, tag string) (int64, fixtureWorkerAnswer) {
+	t.Helper()
+	const instruction = "이 작업을 세션에 맡긴다"
+	turn := mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": tag + "-turn",
+		"turn": map[string]any{"instruction": instruction}})["turn"].(map[string]any)
+	turnID := int64(turn["id"].(float64))
+	return turnID, takeTaskTurn(t, s, id, tag, turnID, instruction)
+}
+
+func answerWorkTurn(t *testing.T, s *sessionDB, id, tag string, turnID int64, answer fixtureWorkerAnswer) {
+	t.Helper()
+	answer.recordEnd()
+	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turnID, "request_id": tag + "-answer",
+		"turn": map[string]any{"response": answer.FinalAnswer, "ended_at": answer.EndedAt}})
+}
+
+// putWorkTaskStatus moves one task with the ordinary writer, holding the version
+// the slot actually has rather than a number the test counted.
+func putWorkTaskStatus(t *testing.T, s *sessionDB, id, requestID, status string) map[string]any {
+	t.Helper()
+	return mustWork(t, s, "task_put", map[string]any{
+		"id": id, "request_id": requestID, "expected_version": taskVersionOf(t, s, id),
+		"task": map[string]any{
+			"session_id": "worker-1", "title": "작업 '하나'", "description": "목적과 요구",
+			"completion_criteria": "PR 이 머지되면 끝", "status": status,
+		},
+	})["task"].(map[string]any)
+}
+
+// walkWorkTaskTo drives a freshly created task to `want` through the events the
+// table allows, supplying each event's evidence the way the monitor would.
+func walkWorkTaskTo(
+	t *testing.T, s *sessionDB, id, requestID string, task map[string]any, want string,
+) map[string]any {
+	t.Helper()
+	put := func(status string, tag string) map[string]any {
+		body := map[string]any{}
+		for k, v := range task {
+			body[k] = v
+		}
+		body["status"] = status
+		return mustWork(t, s, "task_put", map[string]any{
+			"id": id, "request_id": requestID + "-" + tag,
+			"expected_version": taskVersionOf(t, s, id), "task": body,
+		})["task"].(map[string]any)
+	}
+	// Every path out of `planned` that is not the receipt starts with somebody
+	// taking the work on, which is takeWorkTurn's job.
+	claim := func() { takeWorkTurn(t, s, id, requestID) }
+	switch want {
+	case workStatusRunning:
+		claim()
+		return put(workStatusRunning, "run")
+	case workStatusCompleted:
+		turnID, answer := takeWorkTurn(t, s, id, requestID)
+		put(workStatusRunning, "run")
+		// A completion needs what the work produced and the turn it ran on
+		// closed, so the fixture writes both the way the monitor would: the
+		// session's own answer, then the turn ended.
+		answerWorkTurn(t, s, id, requestID, turnID, answer)
+		verifyWorkResult(t, s, id, requestID+"-verify", turnID, answer.turnTicketAnswer)
+		return put(workStatusCompleted, "done")
+	case workStatusReview, workStatusBlockedLegacy:
+		// `review` is reached by asking somebody something, which is
+		// task_review_open's job — the status alone is not the event.
+		claim()
+		put(workStatusRunning, "run")
+		openOneReview(t, s, id, "fixture-"+id, repoApproval())
+		return mustWork(t, s, "task_get", map[string]any{"id": id})["task"].(map[string]any)
+	case workStatusCancelled:
+		claim()
+		put(workStatusRunning, "run")
+		prepareRunningCancellation(t, s, id, requestID)
+		return put(workStatusCancelled, "off")
+	}
+	t.Fatalf("newWorkTask cannot reach %q through any event the table allows", want)
+	return nil
 }
 
 func TestWorkTaskCRUDVersionAndRetire(t *testing.T) {
@@ -171,12 +363,14 @@ func TestWorkTaskCRUDVersionAndRetire(t *testing.T) {
 		},
 	}, "conflict")
 	// An unassigned task is null, not an empty string.
+	takeWorkTurn(t, s, "task-a", "assign")
+	running := mustWork(t, s, "task_put", map[string]any{"id": "task-a", "request_id": "start", "expected_version": created["version"], "task": map[string]any{"session_id": "worker-1", "title": "작업 '하나'", "description": "", "completion_criteria": "", "status": "running"}})["task"].(map[string]any)
 	unassigned := mustWork(t, s, "task_put", map[string]any{
-		"id": "task-a", "request_id": "u1", "expected_version": 1, "task": map[string]any{
+		"id": "task-a", "request_id": "u1", "expected_version": running["version"], "task": map[string]any{
 			"session_id": nil, "title": "작업 '하나'", "description": "", "completion_criteria": "", "status": "running",
 		},
 	})["task"].(map[string]any)
-	if unassigned["session_id"] != nil || unassigned["version"].(float64) != 2 || unassigned["status"] != "running" {
+	if unassigned["session_id"] != nil || unassigned["version"].(float64) != running["version"].(float64)+1 || unassigned["status"] != "running" {
 		t.Fatalf("unassigned = %v", unassigned)
 	}
 	if unassigned["created_at"] != created["created_at"] {
@@ -188,7 +382,7 @@ func TestWorkTaskCRUDVersionAndRetire(t *testing.T) {
 			"session_id": nil, "title": "x", "description": "", "completion_criteria": "", "status": "running",
 		},
 	}, "conflict")
-	mustWork(t, s, "task_delete", map[string]any{"id": "task-a", "request_id": "d1", "expected_version": 2})
+	mustWork(t, s, "task_delete", map[string]any{"id": "task-a", "request_id": "d1", "expected_version": unassigned["version"]})
 	wantWorkCode(t, s, "task_get", map[string]any{"id": "task-a"}, "not_found")
 	// A retired id is not revivable: a person removed that task.
 	wantWorkCode(t, s, "task_put", map[string]any{
@@ -247,26 +441,24 @@ func TestWorkTurnLifecycleAndOpenQueue(t *testing.T) {
 	if len(open["turns"].([]any)) != 1 {
 		t.Fatalf("open queue = %v", open)
 	}
-	// The parent takes the turn first: only whoever holds it may act for it.
-	mustWork(t, s, "turn_patch", map[string]any{
-		"task_id": "task-a", "turn_id": turnID, "request_id": "take-1", "expected_version": 1,
-		"turn": map[string]any{"started_at": "2026-11-19T00:00:00Z"},
+	answer := dispatchFixtureTurnWithRetry(t, s, func(name string, args map[string]any) map[string]any { return mustWork(t, s, name, args) }, "task-a", "op-2", int64(turnID), "담당 세션에게 전달한 지시", func(target string) {
+		// Dispatch is recorded beside the turn, before the outside action.
+		mustWork(t, s, "turn_dispatch", map[string]any{
+			"task_id": "task-a", "turn_id": turnID, "request_id": "d1", "expected_version": 1,
+			"operation_key": "op-1", "operation_target": target, "dispatch_state": "intended",
+		})
+		// A different key on a turn that already recorded one is refused: the first
+		// may have landed outside this database.
+		wantWorkCode(t, s, "turn_dispatch", map[string]any{
+			"task_id": "task-a", "turn_id": turnID, "request_id": "d2", "expected_version": 1,
+			"operation_key": "op-2", "dispatch_state": "dispatched",
+		}, "conflict")
+		mustWork(t, s, "turn_dispatch", map[string]any{
+			"task_id": "task-a", "turn_id": turnID, "request_id": "d3", "expected_version": 1,
+			"operation_key": "op-2", "operation_target": target, "observed": "not_accepted", "dispatch_state": "intended",
+		})
 	})
-	// Dispatch is recorded beside the turn, before the outside action.
-	mustWork(t, s, "turn_dispatch", map[string]any{
-		"task_id": "task-a", "turn_id": turnID, "request_id": "d1", "expected_version": 1,
-		"operation_key": "op-1", "operation_target": "session/worker-1", "dispatch_state": "intended",
-	})
-	// A different key on a turn that already recorded one is refused: the first
-	// may have landed outside this database.
-	wantWorkCode(t, s, "turn_dispatch", map[string]any{
-		"task_id": "task-a", "turn_id": turnID, "request_id": "d2", "expected_version": 1,
-		"operation_key": "op-2", "dispatch_state": "dispatched",
-	}, "conflict")
-	mustWork(t, s, "turn_dispatch", map[string]any{
-		"task_id": "task-a", "turn_id": turnID, "request_id": "d3", "expected_version": 1,
-		"operation_key": "op-2", "observed": "not_accepted", "dispatch_state": "intended",
-	})
+	answer.recordEnd()
 	patched := mustWork(t, s, "turn_patch", map[string]any{
 		"task_id": "task-a", "turn_id": turnID, "request_id": "p1", "expected_version": 1,
 		"turn": map[string]any{
@@ -289,18 +481,18 @@ func TestWorkTurnLifecycleAndOpenQueue(t *testing.T) {
 	answered := mustWork(t, s, "turn_patch", map[string]any{
 		"task_id": "task-a", "turn_id": turnID, "request_id": "p2", "expected_version": 1,
 		"turn": map[string]any{
-			"response": "담당 세션의 최종 응답 원문", "explanation": "부모의 사용자 설명",
-			"session_seq": 7, "artifacts": []any{"https://github.com/dlddu/x/pull/1"},
-			"ended_at": "2026-11-19T12:30:00Z",
+			"response": answer.FinalAnswer, "explanation": "부모의 사용자 설명",
+			"session_seq": answer.Seq, "artifacts": []any{"https://github.com/dlddu/x/pull/1"},
+			"ended_at": answer.EndedAt,
 		},
 	})["turn"].(map[string]any)
 	if answered["question"] != "둘 중 어느 쪽?" || len(answered["choices"].([]any)) != 2 {
 		t.Fatalf("answering cleared the question or its choices: %v", answered)
 	}
-	if answered["response"] != "담당 세션의 최종 응답 원문" || answered["explanation"] != "부모의 사용자 설명" {
+	if answered["response"] != answer.FinalAnswer || answered["explanation"] != "부모의 사용자 설명" {
 		t.Fatalf("answered = %v", answered)
 	}
-	if answered["session_seq"].(float64) != 7 || len(answered["artifacts"].([]any)) != 1 {
+	if answered["session_seq"].(float64) != float64(answer.Seq) || len(answered["artifacts"].([]any)) != 1 {
 		t.Fatalf("answered = %v", answered)
 	}
 	// An ended turn has left the queue.

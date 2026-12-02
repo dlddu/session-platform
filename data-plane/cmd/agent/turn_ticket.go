@@ -38,6 +38,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -79,12 +80,14 @@ type turnTicket struct {
 	// conversation and a holder of a receipt are talking about the same turn.
 	seq int
 	// status is the turn's end status: ok, error, timeout or canceled.
-	status string
+	status      string
+	finalAnswer string
+	reply       parentReplyContext
 	// from and to bound this turn's answer in the scrollback. from is set when
 	// the turn begins — just after its input marker, so the request is not in
 	// its own answer — and to when it ends, before the end marker.
-	from, to int
-	queuedAt string
+	from, to, pageEnd int
+	queuedAt          string
 	startedAt,
 	endedAt string
 }
@@ -129,12 +132,55 @@ func (b *turnTicketBook) begin(n uint64, seq, from int, now string) {
 	}
 }
 
-func (b *turnTicketBook) end(n uint64, to int, status, now string) {
+// Publish the end marker and its outcome together. Otherwise a reader could
+// advance its cursor past the marker just before the ticket becomes visible.
+func (c *claudeWorkload) finishTicket(n uint64, seq int, status string, p *codexStreamProjector) {
+	b := c.tickets
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if t := b.byNum[n]; t != nil {
-		t.state, t.to, t.status, t.endedAt = turnTicketDone, to, status, now
+	outputEnd := c.out.size()
+	ended := c.timestamp()
+	marker := claudeTurnMarker("end", seq, "status="+status, "at="+ended)
+	c.appendTurnBlock(marker)
+	pageEnd := c.out.size()
+	t := b.byNum[n]
+	if t == nil {
+		return
 	}
+	t.state, t.to, t.pageEnd, t.status, t.endedAt = turnTicketDone, outputEnd, pageEnd, status, ended
+	if status != "ok" || p == nil || p.finalAnswer == "" || !bytes.HasSuffix(c.out.slice(outputEnd, pageEnd), []byte(marker)) {
+		return
+	}
+	final := c.redactString(p.finalAnswer)
+	if len(final) > workTurnTextMax {
+		return
+	}
+	t.finalAnswer = final
+	if !p.ambiguousReply {
+		t.reply = p.reply
+	}
+}
+
+// A cursor-only MCP client can collect concurrent tickets in one read.
+func (b *turnTicketBook) turnsInPage(offset, next int) []turnTicketAnswer {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var turns []turnTicketAnswer
+	for n := b.oldest + 1; n <= b.next; n++ {
+		t := b.byNum[n]
+		if t == nil {
+			continue
+		}
+		if t.state == turnTicketRunning && t.from <= next {
+			turns = append(turns, turnTicketAnswer{Ticket: formatTurnTicket(n), Epoch: agentEpoch, Seq: t.seq, State: t.state})
+			continue
+		}
+		if t.state != turnTicketDone || t.status != "ok" || t.finalAnswer == "" || t.pageEnd <= offset || t.pageEnd > next {
+			continue
+		}
+		turns = append(turns, turnTicketAnswer{Ticket: formatTurnTicket(n), Epoch: agentEpoch, Seq: t.seq, State: t.state, Status: t.status, EndedAt: t.endedAt, FinalAnswer: t.finalAnswer})
+	}
+	return turns
 }
 
 // lookup resolves a receipt within this run. The bool reports whether there is
@@ -184,14 +230,19 @@ type turnTicketAnswer struct {
 	Status string `json:"status,omitempty"`
 	// Response is that turn's own output, and only that turn's: the bytes the
 	// scrollback holds between this turn's output marker and its end marker.
-	Response  string `json:"response,omitempty"`
-	QueuedAt  string `json:"queued_at,omitempty"`
-	StartedAt string `json:"started_at,omitempty"`
-	EndedAt   string `json:"ended_at,omitempty"`
+	Response    string `json:"response,omitempty"`
+	FinalAnswer string `json:"final_answer,omitempty"`
+	QueuedAt    string `json:"queued_at,omitempty"`
+	StartedAt   string `json:"started_at,omitempty"`
+	EndedAt     string `json:"ended_at,omitempty"`
 }
 
 // answerTurnTicket resolves a receipt against this lane.
 func (c *claudeWorkload) answerTurnTicket(raw string) (turnTicketAnswer, error) {
+	return c.ticketOutcome(raw, true)
+}
+
+func (c *claudeWorkload) ticketOutcome(raw string, includeOutput bool) (turnTicketAnswer, error) {
 	n, thisRun, err := parseTurnTicket(raw)
 	if err != nil {
 		return turnTicketAnswer{}, err
@@ -206,7 +257,13 @@ func (c *claudeWorkload) answerTurnTicket(raw string) (turnTicketAnswer, error) 
 	}
 	ticket, state := c.tickets.lookup(n)
 	answer.State, answer.Seq, answer.Status = state, ticket.seq, ticket.status
+	if state == turnTicketDone && ticket.status == "ok" {
+		answer.FinalAnswer = ticket.finalAnswer
+	}
 	answer.QueuedAt, answer.StartedAt, answer.EndedAt = ticket.queuedAt, ticket.startedAt, ticket.endedAt
+	if !includeOutput {
+		return answer, nil
+	}
 	switch state {
 	case turnTicketRunning, turnTicketDone:
 		to := ticket.to
@@ -225,7 +282,33 @@ func serveAgentTurn(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
 		http.Error(w, "a lane's receipts are only for the sidecar beside it", http.StatusForbidden)
 		return
 	}
-	answer, err := c.answerTurnTicket(r.URL.Query().Get("ticket"))
+	if key := r.URL.Query().Get("assignment"); key != "" {
+		receipt, ok := c.workerReceipts.lookup(key)
+		if !ok {
+			http.Error(w, "no receipt for this assignment", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(receipt)
+		return
+	}
+	raw := r.URL.Query().Get("ticket")
+	if r.URL.Query().Has("task_id") {
+		ticket, err := directTicketQuery(r.URL.Query(), c.tickets)
+		if err != nil || ticket == "" {
+			http.Error(w, "parent reply unavailable", http.StatusNotFound)
+			return
+		}
+		answer, err := c.ticketOutcome(ticket, false)
+		if err != nil {
+			http.Error(w, "invalid parent receipt", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(answer)
+		return
+	}
+	answer, err := c.answerTurnTicket(raw)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

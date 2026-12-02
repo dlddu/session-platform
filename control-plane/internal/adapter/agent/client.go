@@ -194,9 +194,26 @@ func (c *HTTPClient) Write(ctx context.Context, pod, payload string) error {
 // write is one /write call. The body is the raw payload either way; query
 // carries what the caller chose for the turn it queues.
 func (c *HTTPClient) write(ctx context.Context, pod, prefix, payload string, query url.Values) error {
+	_, err := c.writeQueued(ctx, pod, prefix, payload, query)
+	return err
+}
+
+func (c *HTTPClient) WriteQueued(ctx context.Context, pod, payload string, opts session.WriteOptions) (session.TurnAcceptance, error) {
+	prefix, err := lanePathPrefix(opts.Lane)
+	if err != nil {
+		return session.TurnAcceptance{}, err
+	}
+	var query url.Values
+	if opts.ToolApprovals {
+		query = url.Values{ToolApprovalsParam: {"true"}}
+	}
+	return c.writeQueued(ctx, pod, prefix, payload, query)
+}
+
+func (c *HTTPClient) writeQueued(ctx context.Context, pod, prefix, payload string, query url.Values) (session.TurnAcceptance, error) {
 	ip, err := c.resolve(ctx, pod)
 	if err != nil {
-		return err
+		return session.TurnAcceptance{}, err
 	}
 	target := c.baseURL(ip) + prefix + "/write"
 	if len(query) > 0 {
@@ -204,12 +221,12 @@ func (c *HTTPClient) write(ctx context.Context, pod, prefix, payload string, que
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(payload))
 	if err != nil {
-		return err
+		return session.TurnAcceptance{}, err
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("write to session pod %s: %w", pod, err)
+		return session.TurnAcceptance{}, fmt.Errorf("write to session pod %s: %w", pod, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -217,16 +234,21 @@ func (c *HTTPClient) write(ctx context.Context, pod, prefix, payload string, que
 		message := strings.TrimSpace(string(body))
 		switch resp.StatusCode {
 		case http.StatusTooManyRequests:
-			return fmt.Errorf("write to session pod %s: %w: %s", pod, session.ErrWorkloadQueueFull, message)
+			return session.TurnAcceptance{}, fmt.Errorf("write to session pod %s: %w: %s", pod, session.ErrWorkloadQueueFull, message)
 		case http.StatusRequestEntityTooLarge:
-			return fmt.Errorf("write to session pod %s: %w: %s", pod, session.ErrWorkloadPromptTooLarge, message)
+			return session.TurnAcceptance{}, fmt.Errorf("write to session pod %s: %w: %s", pod, session.ErrWorkloadPromptTooLarge, message)
 		case http.StatusInsufficientStorage:
-			return fmt.Errorf("write to session pod %s: %w: %s", pod, session.ErrWorkloadOutputFull, message)
+			return session.TurnAcceptance{}, fmt.Errorf("write to session pod %s: %w: %s", pod, session.ErrWorkloadOutputFull, message)
 		default:
-			return fmt.Errorf("write to session pod %s: agent returned %d: %s", pod, resp.StatusCode, message)
+			return session.TurnAcceptance{}, fmt.Errorf("write to session pod %s: agent returned %d: %s", pod, resp.StatusCode, message)
 		}
 	}
-	return nil
+	var receipt session.TurnAcceptance
+	// Acceptance already succeeded. Older agents return no receipt.
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 65536)).Decode(&receipt); err != nil || receipt.Ticket == "" {
+		return session.TurnAcceptance{}, nil
+	}
+	return receipt, nil
 }
 
 // RefreshPlugins asks the agent to fetch its platform plugins again (AC-J7).
@@ -477,32 +499,44 @@ func (c *HTTPClient) Read(ctx context.Context, pod string, offset int64) (string
 // own conversation — the person's chat on a manager — and the lane's path
 // prefix for a second one (AC-N11, lane.go).
 func (c *HTTPClient) readLane(ctx context.Context, pod, prefix string, offset int64) (string, int64, error) {
+	page, err := c.readTurnPage(ctx, pod, prefix, offset, "")
+	return page.Payload, page.NextOffset, err
+}
+func (c *HTTPClient) ReadPage(ctx context.Context, pod string, lane session.Lane, offset int64, ticket string) (session.OutputPage, error) {
+	prefix, err := lanePathPrefix(lane)
+	if err != nil {
+		return session.OutputPage{}, err
+	}
+	return c.readTurnPage(ctx, pod, prefix, offset, ticket)
+}
+
+func (c *HTTPClient) readTurnPage(ctx context.Context, pod, prefix string, offset int64, ticket string) (session.OutputPage, error) {
 	ip, err := c.resolve(ctx, pod)
 	if err != nil {
-		return "", 0, err
+		return session.OutputPage{}, err
 	}
-	url := fmt.Sprintf("%s%s/read?offset=%d", c.baseURL(ip), prefix, offset)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	address := fmt.Sprintf("%s%s/read?offset=%d", c.baseURL(ip), prefix, offset)
+	if ticket != "" {
+		address += "&ticket=" + url.QueryEscape(ticket)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
-		return "", 0, err
+		return session.OutputPage{}, err
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return "", 0, fmt.Errorf("read from session pod %s: %w", pod, err)
+		return session.OutputPage{}, fmt.Errorf("read from session pod %s: %w", pod, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return "", 0, fmt.Errorf("read from session pod %s: agent returned %d: %s", pod, resp.StatusCode, strings.TrimSpace(string(body)))
+		return session.OutputPage{}, fmt.Errorf("read from session pod %s: agent returned %d: %s", pod, resp.StatusCode, strings.TrimSpace(string(body)))
 	}
-	var out struct {
-		Payload    string `json:"payload"`
-		NextOffset int64  `json:"nextOffset"`
-	}
+	var out session.OutputPage
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-		return "", 0, fmt.Errorf("decode read response from session pod %s: %w", pod, err)
+		return session.OutputPage{}, fmt.Errorf("decode read response from session pod %s: %w", pod, err)
 	}
-	return out.Payload, out.NextOffset, nil
+	return out, nil
 }
 
 // AwaitingApproval reports whether the pod is blocked on a human decision right

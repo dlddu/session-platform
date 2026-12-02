@@ -195,6 +195,8 @@ const (
 // of itself and the resolution narrows it.
 func workStatusCandidates(want string) (string, []any) {
 	switch want {
+	case "unknown":
+		return unknownWorkCandidates()
 	case "":
 		return "1=1", nil
 	case workStatusReview, workStatusRunning:
@@ -275,25 +277,76 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 		if retired != 0 {
 			return nil, workFail("conflict", "deleted task ID cannot be reused")
 		}
+		// A new task is `planned`. The app's request route leaves turns on tasks
+		// that already exist, so whoever writes a task down has not started it:
+		// a creation that landed on `running` would say somebody claimed work in
+		// the same breath as inventing it, and one that landed on `completed`
+		// would record a result for work that never ran (product state diagram,
+		// 「→ planned」; audit 358).
+		if status != workStatusPlanned {
+			return nil, workFail("conflict",
+				"a new task is written at "+workStatusPlanned+", and this asked for "+status+
+					" — a task is claimed, asked about, finished or called off by an event on a task "+
+					"that already exists, and each of those checks something a creation cannot")
+		}
 		task := workTask{
 			ID: a.ID, SessionID: a.Task.SessionID, Title: *a.Task.Title,
 			Description: a.Task.Description, CompletionCriteria: a.Task.CompletionCriteria,
 			Status: status, Version: 1, CreatedAt: &stamp, UpdatedAt: &stamp,
+		}
+		if err := recordWorkTransition(ctx, tx, task, "", workEventCreate, status,
+			task.Version, workTransitionEvidence{note: "task written down"}, now); err != nil {
+			return nil, err
 		}
 		_, err := tx.ExecContext(ctx,
 			"INSERT INTO sp_work_tasks ("+workTaskColumns+") VALUES (?,?,?,?,?,?,?,?,?)",
 			task.ID, task.SessionID, task.Title, task.Description, task.CompletionCriteria,
 			task.Status, task.Version, task.CreatedAt, task.UpdatedAt)
 		if err != nil {
-			return nil, err
+			return nil, translateWorkTransitionAbort(err)
 		}
 		return workTaskPutAnswer(task, aliased), nil
 	}
 	if *a.ExpectedVersion == 0 || *a.ExpectedVersion != current.Version {
 		return nil, workFail("conflict", "expected_version does not match")
 	}
-	if err := refuseToLeaveReviewWithoutTheRequest(ctx, tx, current, status); err != nil {
+	// Which event this write is depends on where the task is and where it is
+	// going, and the table decides whether that event may run at all. The
+	// generic writer is deliberately limited to the events that need no evidence
+	// beyond the version it already holds: the same-status amend, the claim, the
+	// hold, the completion of pre-approved work, and calling work off. Asking a
+	// person something and settling what they said are the three review calls,
+	// because those carry evidence this call has no field for.
+	shown, err := workStatusAsShown(ctx, tx, current)
+	if err != nil {
 		return nil, err
+	}
+	event, eventKnown := workEventForGenericWrite(shown, status)
+	if event != workEventAmend {
+		if (current.SessionID == nil) != (a.Task.SessionID == nil) || (current.SessionID != nil && *current.SessionID != *a.Task.SessionID) {
+			return nil, workFail("conflict", "do not replace the assigned session in a status transition")
+		}
+		if err := refuseToLeaveReviewWithoutTheRequest(ctx, tx, current, status); err != nil {
+			return nil, err
+		}
+	}
+	if !eventKnown {
+		return nil, workFail("conflict",
+			"no event takes a task from "+shown+" to "+status+" through task_put"+
+				workTransitionAdvice(shown, status))
+	}
+	if err := recordWorkTransition(ctx, tx, current, shown, event, status,
+		current.Version+1, workTransitionEvidence{note: "task_put"}, now); err != nil {
+		return nil, err
+	}
+	if err := requireGenericWriteEvidence(ctx, tx, current, event); err != nil {
+		return nil, err
+	}
+	if event == workEventAmend {
+		status = current.Status
+	}
+	if event == workEventComplete && (current.CompletionCriteria == nil || *current.CompletionCriteria != *a.Task.CompletionCriteria) {
+		return nil, workFail("conflict", "complete against the criteria already recorded on the task")
 	}
 	task := workTask{
 		ID: a.ID, SessionID: a.Task.SessionID, Title: *a.Task.Title,
@@ -310,7 +363,7 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 		task.SessionID, task.Title, task.Description, task.CompletionCriteria, task.Status,
 		task.Version, task.UpdatedAt, a.ID, *a.ExpectedVersion)
 	if err != nil {
-		return nil, err
+		return nil, translateWorkTransitionAbort(err)
 	}
 	changed, err := result.RowsAffected()
 	if err != nil {
@@ -319,7 +372,15 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 	if changed != 1 {
 		return nil, workFail("conflict", "expected_version does not match")
 	}
-	return workTaskPutAnswer(task, aliased), nil
+	answer := workTaskPutAnswer(task, aliased)
+	if event == workEventAmend && status != shown {
+		view, err := resolveWorkTaskAnswer(ctx, tx, task)
+		if err != nil {
+			return nil, err
+		}
+		answer["task"] = view
+	}
+	return answer, nil
 }
 
 // workTaskPutAnswer is what a put answers with. alias_applied names the word
@@ -492,6 +553,17 @@ func deleteWorkTask(ctx context.Context, tx *sql.Tx, a workArgs) (any, error) {
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM sp_work_turns WHERE task_id=?", a.ID); err != nil {
 		return nil, err
+	}
+	for _, statement := range []string{
+		"DELETE FROM sp_work_decided_basis WHERE receipt_id IN (SELECT receipt_id FROM sp_work_decided_result WHERE task_id=?)",
+		"DELETE FROM sp_work_decided_result WHERE task_id=?", "DELETE FROM sp_work_completed_result WHERE task_id=?", "DELETE FROM sp_work_observed_turn WHERE task_id=?",
+		"DELETE FROM sp_work_result_offer WHERE task_id=?",
+		"DELETE FROM sp_work_check_source WHERE result_turn_id IN (SELECT turn_id FROM sp_work_result_check WHERE task_id=?)",
+		"DELETE FROM sp_work_result_check WHERE task_id=?",
+	} {
+		if _, err := tx.ExecContext(ctx, statement, a.ID); err != nil {
+			return nil, err
+		}
 	}
 	deleted, err := tx.ExecContext(ctx, "DELETE FROM sp_work_tasks WHERE id=? AND version=?", a.ID, current.Version)
 	if err != nil {

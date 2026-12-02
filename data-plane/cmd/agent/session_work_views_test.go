@@ -94,12 +94,14 @@ func TestWorkViewsCarryTheAgreedModelOutOfTheSession(t *testing.T) {
 		"task_id": "task-fresh", "request_id": "t1", "expected_version": 1,
 		"turn": map[string]any{"request": "이거 해 줘"},
 	})["turn"].(map[string]any)
+	answer := takeTaskTurn(t, s, "task-fresh", "collect", int64(first["id"].(float64)), "저장소를 읽고 패치를 만들어라")
+	answer.recordEnd()
 	mustWork(t, s, "turn_patch", map[string]any{
 		"task_id": "task-fresh", "turn_id": int64(first["id"].(float64)), "request_id": "t1p",
 		"turn": map[string]any{
-			"instruction": "저장소를 읽고 패치를 만들어라", "response": "패치를 만들었습니다",
+			"instruction": "저장소를 읽고 패치를 만들어라", "response": answer.FinalAnswer,
 			"explanation": "요청한 변경을 PR 로 올렸어요", "artifacts": []any{"pull/42"},
-			"started_at": "2026-11-19T00:00:00Z", "ended_at": "2026-11-19T00:10:00Z",
+			"ended_at": answer.EndedAt,
 		},
 	})
 	second := mustWork(t, s, "turn_append", map[string]any{
@@ -159,7 +161,7 @@ func TestWorkViewsCarryTheAgreedModelOutOfTheSession(t *testing.T) {
 			t.Fatalf("turn 1 lost %s: %+v", field, one)
 		}
 	}
-	if one.StartedAt == nil || one.EndedAt == nil || len(one.Artifacts) != 1 || one.Artifacts[0] != "pull/42" {
+	if *one.Response != answer.FinalAnswer || one.StartedAt == nil || one.EndedAt == nil || *one.EndedAt != answer.EndedAt || len(one.Artifacts) != 1 || one.Artifacts[0] != "pull/42" {
 		t.Fatalf("turn 1 lost its times or artifacts: %+v", one)
 	}
 	if two.Question == nil || len(two.Choices) != 2 || two.Choices[0].RequestText != "코멘트 전부 반영해 줘" {

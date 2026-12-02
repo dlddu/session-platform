@@ -24,28 +24,9 @@
 // sidecar's loopback hop crosses a real container boundary onto a real lane's
 // queue. Those are the clauses the unit test is structurally unable to buy.
 //
-// What stands in for the model. There is no ChatGPT login on this SUT (AC-J3: a
-// codex session signs itself in, and that is outside e2e), so neither lane can
-// run a model turn that decides anything — and with no login the CLI hangs
-// rather than answering, until the agent's 30-minute run timeout. So:
-//
-//   - The parent's *decisions* are scripted: this test makes the calls a parent
-//     model would make, at the parent lane's own MCP address.
-//   - The monitor's ledger writes are scripted the same way, at the monitor's
-//     address, because its model cannot run them.
-//   - Everything between those calls is the product — the addresses, the
-//     sidecar, the handover hop, the receipt, the role split.
-//
-// What this file deliberately does NOT assert, and why:
-//
-//   - a receipt reaching `done` with the model's real answer. That needs a turn
-//     that finishes, which needs a login. The receipt is checked here up to
-//     `running` on the turn the handover started; that a finished receipt
-//     carries its own turn's words and no other turn's is owned by
-//     data-plane/cmd/agent/turn_ticket_test.go, where turns complete.
-//   - that a misspelt opt-in fails the pod's start. That needs a second SUT
-//     whose ConfigMap says something else — a deployment variant this overlay
-//     does not have. Still owned by managerPairOptIn's unit test.
+// The parent uses the ordinary no-login runner. The monitor's kind-only model
+// fixture holds its first reply until both lanes are busy and returns the prompt
+// it saw. The agent issues the ticket and records its final and end.
 package e2e_test
 
 import (
@@ -269,10 +250,8 @@ func writeLane(t *testing.T, id, lane, payload string) int {
 // lane's queue and $2 the parent's; it prints `BOTH yes|no` and each lane's
 // idle flag so a red run says which one was not running.
 //
-// It samples for a few seconds rather than once, because the monitor's turn
-// starts a moment after the handover commits. It does not need to be fast: with
-// no login a turn here runs until the agent's 30-minute timeout, so once both
-// are up they stay up.
+// The monitor starts after the handover commits and waits for the test to release
+// its model reply. The parent's no-login runner keeps its separate worker busy.
 const lanePairBothBusyProbe = `set -u
 mq=$1; pq=$2
 both=no; mi=unknown; pi=unknown
@@ -446,10 +425,28 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	// ---- the parent hands the request over and is not kept waiting --------
 	// Scripted: this is the call the parent's model would make. Everything it
 	// travels through is the product.
+	lanesFor := func(t *testing.T) resultLanes {
+		return resultLanes{t: t, session: s.ID, target: write.Value,
+			monitor: func(name string, args map[string]any) map[string]any {
+				return laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, name, args)
+			},
+			parent: func(name string, args map[string]any) map[string]any {
+				return laneCall(t, ctx, cs, cfg, p.pod.Name, parentMCP, name, args)
+			},
+			refuse: func(name string, args map[string]any, reason string) {
+				requireTransitionConflict(t, ctx, cs, cfg, p.pod.Name, monitorMCP, name, args, reason)
+			},
+		}
+	}
+	h := lanesFor(t)
+	gate := lanePairMonitorHome + "/.e2e-result-monitor"
+	execOut(t, ctx, cs, cfg, p.pod.Name, "mkdir", gate)
+	h.monitor("task_put", h.putArgs(lanePairTaskID, "create", "planned", 0))
+	assignment := h.intend(lanePairTaskID, nil, lanePairRequest)
+	runArgs := h.putArgs(lanePairTaskID, "run", "running", h.task(lanePairTaskID)["task"].(map[string]any)["version"])
+	h.refuse("task_put", runArgs, "intended")
 	asked := time.Now()
-	ask := laneCall(t, ctx, cs, cfg, p.pod.Name, parentMCP, "lane_ask", map[string]any{
-		"request": lanePairRequest, "request_id": "e2e-parent-ask-1",
-	})
+	ask := h.ask(assignment)
 	handed := time.Since(asked)
 	ticket, _ := ask["ticket"].(string)
 	if ticket == "" {
@@ -458,19 +455,16 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	if ask["lane"] != "monitor" || ask["replayed"] != false {
 		t.Errorf("lane_ask = %v, want a first handover to the monitor lane", ask)
 	}
-	// It returned without waiting for the turn — which on this SUT would have
-	// been a 30-minute wait, so any ordinary duration proves the point.
-	t.Logf("lane_ask returned a receipt in %s (the turn it started runs for far longer)", handed.Round(time.Millisecond))
+	// The monitor cannot finish until the test releases its reply.
+	t.Logf("lane_ask returned a receipt in %s while the monitor reply was held", handed.Round(time.Millisecond))
 	if handed > time.Minute {
 		t.Errorf("lane_ask took %s; it is supposed to return as soon as the prompt is queued", handed)
 	}
 
 	// A retry is not a second turn: the same id with the same words replays the
 	// receipt already issued.
-	retry := laneCall(t, ctx, cs, cfg, p.pod.Name, parentMCP, "lane_ask", map[string]any{
-		"request": lanePairRequest, "request_id": "e2e-parent-ask-1",
-	})
-	if retry["ticket"] != ticket || retry["replayed"] != true {
+	retry := h.ask(assignment)
+	if retry["ticket"] != ticket || retry["replayed"] != true || retry["accepted_seq"] != ask["accepted_seq"] {
 		t.Errorf("the retry = %v, want the first receipt (%s) replayed", retry, ticket)
 	}
 
@@ -536,33 +530,32 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 		}
 	}
 
-	// ---- what lasts is in the records: the monitor writes, the parent reads -
-	// Scripted at the monitor's own address, because its model cannot run here.
-	// The addresses, the role split and the database are the product's.
-	laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "task_put", map[string]any{
-		"id": lanePairTaskID, "request_id": "e2e-monitor-task-1", "expected_version": 0,
-		"task": map[string]any{
-			"session_id": nil, "title": "staged rollout",
-			"description": "roll the release out in stages", "completion_criteria": "every stage is live",
-			"status": "running",
-		},
-	})
-	laneCall(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "turn_append", map[string]any{
-		"task_id": lanePairTaskID, "request_id": "e2e-monitor-turn-1",
-		"expected_version": 1, "expected_turn_version": 1,
-		"turn": map[string]any{"instruction": "stage 1"},
-	})
-	record := laneCall(t, ctx, cs, cfg, p.pod.Name, parentMCP, "task_get", map[string]any{"id": lanePairTaskID})
+	execOut(t, ctx, cs, cfg, p.pod.Name, "touch", gate+"/release")
+	final := h.collect(ctx, assignment, ask)
+	h.monitor("task_put", runArgs)
+	record := h.parent("task_get", map[string]any{"id": lanePairTaskID})
 	task := record["task"].(map[string]any)
-	if task["title"] != "staged rollout" || task["status"] != "running" {
-		t.Fatalf("the parent does not see the record the monitor wrote: %v", record)
+	if task["title"] != "handover report" || task["status"] != "running" {
+		t.Fatalf("parent read: %v", record)
 	}
-	turns := laneCall(t, ctx, cs, cfg, p.pod.Name, parentMCP, "turn_list", map[string]any{"task_id": lanePairTaskID})
+	turns := h.parent("turn_list", map[string]any{"task_id": lanePairTaskID})
 	if len(turns["turns"].([]any)) != 1 {
-		t.Fatalf("the monitor's turn is not on the task: %v", turns)
+		t.Fatalf("parent turns: %v", turns)
 	}
-
+	finish := h.putArgs(lanePairTaskID, "no-result", "completed", task["version"])
+	h.refuse("task_put", finish, "what the work produced")
+	h.close(assignment, final)
+	h.refuse("task_put", finish, "criteria_met")
+	h.verify(assignment, final)
+	finish["request_id"] = "complete"
+	h.monitor("task_put", finish)
+	if h.parent("task_get", map[string]any{"id": lanePairTaskID})["task"].(map[string]any)["status"] != "completed" {
+		t.Fatal("verified delivery did not complete")
+	}
 	// ---- two conversations, two cursors ----------------------------------
+	t.Run("result review decisions", func(t *testing.T) {
+		checkResultDecisions(t, ctx, lanesFor(t))
+	})
 	parentRead := readLane(t, s.ID, "parent", 0)
 	monitorRead := readLane(t, s.ID, "monitor", 0)
 	if !strings.Contains(parentRead.Payload, lanePairParentPrompt) {

@@ -71,6 +71,8 @@ fi
 
 echo "e2e: loading data plane image into kind cluster '$CLUSTER'"
 kind load docker-image "$DP_IMAGE" --name "$CLUSTER"
+docker build --build-arg BASE="$DP_IMAGE" -t session-platform/e2e-manager:dev scripts/e2e/lane-runner
+kind load docker-image session-platform/e2e-manager:dev --name "$CLUSTER"
 
 # The approval gateway is the real PocketAide (deploy/overlays/e2e/e2e-pocket-aide.yaml).
 # Its published image carries the server only, not the IdP the harness logs in

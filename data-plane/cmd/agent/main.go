@@ -306,6 +306,13 @@ func main() {
 				os.Exit(1)
 			}
 			defer db.Close()
+			if raw := os.Getenv(schedulerAgentURLEnv); raw != "" {
+				db.parentAgent, err = newHTTPSchedulerAgent(raw, false)
+				if err != nil {
+					logger.Error("invalid parent agent address", "err", err)
+					os.Exit(1)
+				}
+			}
 			// How the parent lane gets work done: it hands the request to
 			// this sidecar, which puts it on the monitor lane's own queue and
 			// returns the receipt that lane issued (AC-N11,

@@ -24,7 +24,12 @@ type codexStreamProjector struct {
 	// discarding is set while the rest of an oversized line is skipped.
 	discarding bool
 	// steer, when set, receives the runner's turn/steer replies (AC-J9).
-	steer *steerDesk
+	steer          *steerDesk
+	finalAnswer    string
+	reply          parentReplyContext
+	ambiguousReply bool
+	workerReceipts *workerReceiptIndex
+	writing        map[string]writeInFlight
 }
 
 const (
@@ -114,12 +119,16 @@ type codexStreamRecord struct {
 }
 
 type codexStreamItem struct {
-	Type   string          `json:"type"`
-	Text   json.RawMessage `json:"text"`
-	Server json.RawMessage `json:"server"`
-	Tool   json.RawMessage `json:"tool"`
-	Status json.RawMessage `json:"status"`
-	Error  json.RawMessage `json:"error"`
+	ID        string          `json:"id"`
+	Arguments json.RawMessage `json:"arguments"`
+	Result    json.RawMessage `json:"result"`
+	Phase     string          `json:"phase"`
+	Type      string          `json:"type"`
+	Text      json.RawMessage `json:"text"`
+	Server    json.RawMessage `json:"server"`
+	Tool      json.RawMessage `json:"tool"`
+	Status    json.RawMessage `json:"status"`
+	Error     json.RawMessage `json:"error"`
 }
 
 func (p *codexStreamProjector) projectLine(line []byte) error {
@@ -169,10 +178,24 @@ func (p *codexStreamProjector) projectItem(event string, item codexStreamItem) e
 		if event != "item.completed" {
 			return nil
 		}
-		if text := jsonString(item.Text); text != "" {
+		text := jsonString(item.Text)
+		if item.Phase == "final_answer" {
+			p.finalAnswer = ""
+			if len(text) <= workTurnTextMax {
+				p.finalAnswer = text
+			}
+		}
+		if text != "" {
 			return p.writeLine(text)
 		}
 	case "mcp_tool_call":
+		p.workerToolEvent(event, item)
+		if event == "item.completed" && jsonString(item.Server) == codexSessionDBServerName && jsonString(item.Tool) == parentReplyTool {
+			if p.finalAnswer != "" {
+				p.ambiguousReply = true
+			}
+			p.readParentContext(item)
+		}
 		name := oneLine(jsonString(item.Server)) + "." + oneLine(jsonString(item.Tool))
 		if event == "item.started" {
 			return p.writeLine("· " + name)

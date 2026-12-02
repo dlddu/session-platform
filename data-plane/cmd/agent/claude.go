@@ -250,8 +250,9 @@ type claudeWorkload struct {
 	out      scrollback
 	// tickets is the receipt book for prompts queued on this lane
 	// (turn_ticket.go). It is per-run, like the scrollback the answers live in.
-	tickets  *turnTicketBook
-	authSlot *authSlot
+	workerReceipts workerReceiptIndex
+	tickets        *turnTicketBook
+	authSlot       *authSlot
 
 	// approvals is what AC-F3's idle exception is decided from.
 	approvals approvalWaits
@@ -434,22 +435,33 @@ func (c *claudeWorkload) Close() {
 // and a number handed out for a prompt that was never queued is exactly the
 // dangling receipt the ticket book must not have.
 func (c *claudeWorkload) enqueue(prompt string, toolApprovals bool) (string, error) {
+	receipt, err := c.enqueueWithReceipt(prompt, toolApprovals)
+	return receipt.Ticket, err
+}
+
+type queuedTurnReceipt struct {
+	Status      string `json:"status"`
+	Ticket      string `json:"ticket"`
+	AcceptedSeq int    `json:"accepted_seq"`
+}
+
+func (c *claudeWorkload) enqueueWithReceipt(prompt string, toolApprovals bool) (queuedTurnReceipt, error) {
 	if toolApprovals && !c.relaysToolApprovals() {
-		return "", errToolApprovalsUnsupported
+		return queuedTurnReceipt{}, errToolApprovalsUnsupported
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
 	case c.stopping:
-		return "", errClaudeStopping
+		return queuedTurnReceipt{}, errClaudeStopping
 	case !c.ready:
-		return "", errClaudeAwaitingRestore
+		return queuedTurnReceipt{}, errClaudeAwaitingRestore
 	case !c.accepting:
-		return "", errClaudeAdmissionClosed
+		return queuedTurnReceipt{}, errClaudeAdmissionClosed
 	case c.out.claudeFullAt(c.scrollbackLimit, claudeOutputLimitMarker):
-		return "", errClaudeOutputFull
+		return queuedTurnReceipt{}, errClaudeOutputFull
 	case c.queue.Len() >= maxClaudeQueuedPrompts || c.queuedBytes+len(prompt) > maxClaudeQueuedBytes:
-		return "", errClaudeQueueFull
+		return queuedTurnReceipt{}, errClaudeQueueFull
 	}
 	// Taken under the same lock as the queue append, so two writes at once get
 	// two receipts and two entries however alike their prompts are.
@@ -457,7 +469,7 @@ func (c *claudeWorkload) enqueue(prompt string, toolApprovals bool) (string, err
 	c.queue.PushBack(promptJob{prompt: prompt, toolApprovals: toolApprovals, ticket: ticket})
 	c.queuedBytes += len(prompt)
 	c.cond.Signal()
-	return formatTurnTicket(ticket), nil
+	return queuedTurnReceipt{Status: "queued", Ticket: formatTurnTicket(ticket), AcceptedSeq: c.turns + c.queue.Len()}, nil
 }
 
 // appendPlatformNotice writes one platform-generated in-band marker into the
@@ -584,6 +596,9 @@ func (c *claudeWorkload) runWorker() {
 		)
 		stdoutUTF8 := newUTF8NormalizingWriter(output)
 		stdout := c.cli.newProjector(stdoutUTF8)
+		if projector, ok := stdout.(*codexStreamProjector); ok {
+			projector.workerReceipts = &c.workerReceipts
+		}
 		stderr := newUTF8NormalizingWriter(output)
 		// A workload whose turns take mid-turn messages (AC-J9) gets a pipe
 		// on the runner's stdin for as long as the turn runs. The desk holds
@@ -638,11 +653,12 @@ func (c *claudeWorkload) runWorker() {
 		err = errors.Join(err, stdoutUTF8.Close())
 		err = errors.Join(err, stderr.Close())
 		err = errors.Join(err, output.Close())
-		// Closed before the end marker goes in, so the recorded span is the
-		// turn's own output and not the platform's bookkeeping around it.
 		turnStatus := claudeTurnStatus(err, timedOut)
-		c.tickets.end(job.ticket, c.out.size(), turnStatus, c.timestamp())
-		c.endTurn(seq, turnStatus)
+		projector, _ := stdout.(*codexStreamProjector)
+		if output.truncated || output.sessionFull {
+			projector = nil
+		}
+		c.finishTicket(job.ticket, seq, turnStatus, projector)
 		c.dropTurnQuestions(seq)
 		c.dropTurnToolApprovals(seq)
 		c.mu.Lock()
@@ -1637,7 +1653,7 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		ticket, err := c.enqueue(string(prompt), toolApprovals)
+		receipt, err := c.enqueueWithReceipt(string(prompt), toolApprovals)
 		if err != nil {
 			switch {
 			case errors.Is(err, errToolApprovalsUnsupported):
@@ -1657,7 +1673,7 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 		// caller stop waiting and still be able to ask later (turn_ticket.go).
 		// Every client that predates receipts reads `status` and ignores this.
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "queued", "ticket": ticket})
+		_ = json.NewEncoder(w).Encode(receipt)
 	})
 
 	// AC-J9: a message for the turn that is running, not for the queue
@@ -1711,11 +1727,19 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 			offset = n
 		}
 		payload, next := c.out.Since(offset)
+		page := map[string]any{"payload": string(payload), "nextOffset": next}
+		if raw := r.URL.Query().Get("ticket"); raw != "" {
+			turn, err := c.ticketOutcome(raw, false)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			page["turn"] = turn
+		} else if turns := c.tickets.turnsInPage(offset, next); len(turns) > 0 {
+			page["turns"] = turns
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"payload":    string(payload),
-			"nextOffset": next,
-		})
+		_ = json.NewEncoder(w).Encode(page)
 	})
 
 	mux.HandleFunc("GET /stream", func(w http.ResponseWriter, r *http.Request) {

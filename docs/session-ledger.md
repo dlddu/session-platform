@@ -522,74 +522,34 @@ and the work actually left, which is where `task_review_resume` and
 status off `review` does not open them. The question itself offers at least one
 real sentence to send; free text is always available beside it.
 
-**Which of the two closing calls applies is decided by the record, not by the word.** A stored request
-moves a task that was waiting on a person out of `review` and into `planned` in
-the transaction that stores it — received, nobody has picked it up yet — and
-somebody sending a sentence settles no decision, so the recorded review stays
-open while the status byte no longer says `review`. That — carrying an open
-record while *not* being shown at `review` — is the state the two closing calls
-run in. Being **at** review is not: both of them refuse it, because the exit
-belongs to the person. A task that carries no open record cannot be settled
-either, which is the same sentence as before for every task that never had one. The history entry records `from_status`, so a decision closed out
-of the queue is distinguishable from one closed out of review.
+After submission the recorded review stays open at `planned`. The writer takes the
+submitted turn and uses `task_review_resume` to move it to `running`. The
+review history retains the subject and confirmation. A generic status write
+cannot orphan an open review. The review calls use the following evidence.
 
-**And a bare status write may not walk away from an open review.** `task_put`
-writing `running` or `completed` over a task that carries one is refused: those
-two say the work moved on, and a task that reads as moved-on while holding an
-unsettled question hides it from every reader — the status filter files it with
-the work in flight and the only record that somebody is waiting sits in
-bookkeeping nothing on the read path shows. This is **not** a transition
-constraint: it asks whether this write would orphan a record, not which status
-it moves between. `planned` (where a stored request legitimately puts such a
-task), `review` and `unknown` are not refused, a task with no recorded review
-moves anywhere as before, and there are two honest ways past it — settle the
-review with the call that carries the evidence, or replace the bookkeeping with
-`task_book_put` if there is genuinely nothing to settle.
-
-**Entering and leaving review are their own calls**, because the status is the
-easy half:
-
-| Call | Moves | Will not do it without |
+| Call | Transition | Evidence |
 | --- | --- | --- |
-| `task_review_open` | → review, from **any** status | the exact target, how far the decision reaches, the official approval route, a question the person can answer and what was observed — recorded on the turn the parent is in, in the same transaction. The question is stored verbatim. |
-| `task_review_resume` | → running, on a task that **already left** review on the person's stored request | `outcome.evidence` naming what confirmed the decision is in force, and `outcome.remaining` saying what is left. Either one missing is a refusal, and the task stays where the request left it. Called while the task is still shown as `review` it is a conflict: it is not the exit. |
-| `task_review_complete` | → completed, closing the open review, on a task in that same state — a conflict while the task is still shown as `review`, and not reachable directly after the submission because the request turn has to be closed first | `outcome.accepted` true, `outcome.evidence` naming how that acceptance was observed, `outcome.completion_criteria` repeating the task's own criteria verbatim, nothing remaining, and no turn with an unanswered request. It **closes** the open review rather than requiring one to have been closed already — the person accepting the result is what settles the decision they were asked about. |
+| `task_review_open` | `running → review` | On the current open turn record the target, scope, route, basis, full decision question and at least one sendable choice. A technical wait stays running. From `planned` only the same outstanding, unapplied subject on its official request receipt may re-enter review. For correction from `completed`, see AC-N15 below. |
+| `task_review_resume` | `planned → running` | The submitted turn has a claimed, dispatched assignment and its observed intake sequence. Record the applicable decision in `outcome.evidence` and the work left in `outcome.remaining`. |
+| `task_review_complete` | `running → completed` | Name the latest submitted acceptance in `outcome.accepted_turn_id` and quote its request in `outcome.accepted_request`. The verifier records the check on the **offered result** after collecting the handling turn's final and end. Supply `accepted=true`, acceptance evidence, the original completion criteria and empty remaining work. |
 
-Asking the same thing twice is not a second review: a call naming the same
-target, scope and route while that review is open answers `already_open` and
-writes nothing — no counter moves — so a retry, or a fresh request from the
-person about the same decision, never stacks approvals. That is settled *before*
-any counter is taken, so a parent holding stale counters cannot stack one by
-racing. A different decision while one is open is a conflict: a person holds one
-open decision per task. running → review is a single write; it passes through no
-other status on the way.
+Reopening the same active target, scope and route returns `already_open`.
+A competing question conflicts. A refused transition rolls back its task,
+turn and bookkeeping changes and creates no receipt.
 
-These three are the **complete** path into and out of `review` — the one that
-carries the evidence — and **not a fence around a bare status write**. A task
-record is a full replacement under version CAS and **the status value has no
-transition constraint**, because the correction below depends on that: a task
-recorded `completed` when the person had in fact decided nothing is put back to
-`review` once they say so and the monitor checks the turns. No arrow is drawn
-for it because it is not a normal transition, and a gate on `task_put` would
-make it reachable only by first writing a state that never happened. So
-`task_put` writes the status it is given, and `task_review_open` accepts **any**
-source status including `completed` — a correction is precisely the move that
-has to carry the person's statement and the monitor's check, so refusing the
-call that records them would leave only the write that loses them. What the
-three add is the record that makes the status mean something; a `review` written
-bare is a task whose decision nobody recorded, which is exactly what a reader is
-then shown.
-
-**The ordinary pre-approved path is untouched** — a task that never needed
-anybody's judgement still goes planned → running → completed with `task_put`
-alone. And registration synthesizes nothing beside the task: one `task_put`
-writes the task row and its receipt, and every other record in the namespace
-stays empty, so there is no flag anywhere that could read as "this task may not
+**The ordinary pre-approved path is untouched in shape and narrowed in
+evidence** — a task that never needed anybody's judgement still goes planned →
+running → completed through `task_put` with no extra go-ahead. Taking the
+turn and recording its dispatch still require ownership; what must have actually
+happened is in the AC-N15 section. And registration synthesizes nothing beside
+the task: one `task_put` writes the task row, its receipt and the one intent row
+that says a task was created, and every other record in the namespace stays
+empty, so there is no flag anywhere that could read as "this task may not
 start".
 
 Three things stay separate: pressing an offered choice fills a draft (it is a
-sentence, not a permission), submitting it becomes the next turn and changes no
-task field, and the monitor reading what came back and confirming the
+sentence, not a permission), submitting it becomes the next turn and receives a task shown in review as
+`planned`, and the monitor reading what came back and confirming the
 prerequisites is the call above. A pre-approved technical wait — a CI run in
 flight, a retry the policy already allows — stays `running`, because it is
 nobody's question; its owner, due and retry condition live in
@@ -611,6 +571,119 @@ The same honesty applies across versions: the control plane does **not** resolve
 the alias, and the caller's own word is what travels to the slot — a slot running
 an older image still has `blocked` as a status of its own, and sending it
 `review` instead would miss exactly the rows the caller asked for.
+
+### Transitions are events, and the server decides (AC-N15)
+
+Until AC-N15 the status cell was whatever the caller put in it. That held while
+the monitor was the only writer; it stopped holding once the same rows were
+reachable from the app's request route, the cancellation one-off, the three
+review calls, the generic writer and raw SQL — five writers with five ideas of
+what a status means, and a reader that cannot tell which of them wrote. So the
+question a write answers changed. It is no longer *"may a task go from X to
+Y"* but *"did this event happen, was it raised by whoever the contract entitles
+to it, and is the evidence on **this** task, **this** turn and **this**
+version"*. A status is the answer to that, not the input.
+
+**The table is one row per event, not a graph of statuses.** Two events can land
+on the same status and mean different things — a claim starts assigned work while a resume settles an open review,
+and both reach `running` — so the
+rows are named for the act:
+
+| event | from (shown) | to | who the contract entitles | what it has to carry |
+|---|---|---|---|---|
+| `create` | — (no task yet) | `planned` | the monitor, writing a task down | nothing beyond the record; **a new task is `planned` and nothing else** |
+| `amend` | any existing shown status | unchanged | writer holding the task version | metadata edit preserving the stored status, including legacy and cancelled rows |
+| `claim` | `planned` | `running` | assigned writer | latest open instruction, live claim, dispatched operation key and target, plus a matching worker ticket and observed intake `session_seq` |
+| `hold` | `running` | `running` | the monitor, recording a technical wait | a recorded technical wait; nobody is being asked anything, so it does not reach `review` |
+| `ask` | `running`, or the eligible `planned` receipt above | `review` | monitor | decision and sendable choices on the current open turn |
+| `receive_request` | `review` | `planned` | **the person the task waits on, submitting** | their stored request; raised by the request route and by no tool (AC-N7 6번) |
+| `resume` | `planned` | `running` | monitor | claimed submitted turn with verified dispatch and intake, confirmation and remaining work |
+| `complete` | `running` | `completed` | verifier | current collected result and the recorded completion check below |
+| `accept_and_complete` | `running` | `completed` | verifier | latest bound accept receipt, its handled turn and the completion check on the accepted result |
+| `correct` | `completed` | `review` | monitor | latest submitted correct decision on the completed result at its recorded task version |
+| `cancel` | `planned`·`running`·`completed` | `cancelled` | monitor | latest submitted cancel decision on the bound result and structured cancellation bookkeeping (AC-N12) |
+| `cancel_backfill` | `completed` | `cancelled` | the cancellation one-off | the same structured statement, over records that already exist and nothing live |
+
+A status pair no row covers is refused, and the refusal names the call that does
+carry the move rather than pretending the move does not exist. Two consequences
+worth stating because a reader will look for them: **`unknown` is never
+written** — it is what a read answers about a value this image cannot place, and
+no event produces it; and **nothing moves off `cancelled`**, which is where a
+task stopped.
+
+**Two layers, and they check different things.** The Go layer asks whether the
+event is in the table and whether its payload really happened on this task. The
+database asks whether *any* status move has an event behind it at all. That
+second question is the one that holds against a writer which never loads this
+code: `sp_work_transition_intent` (`task_id`, `from_status`, `to_status`,
+`to_version`, `event`, `evidence`, `recorded_at`; primary key `(task_id,
+to_version)`) is written in the same transaction as the status, and two triggers
+on `sp_work_tasks` abort anything else — an insert that is not `planned` or has
+no matching intent, and an `UPDATE OF status` whose new value has no intent for
+that `(task, version, from → to)`. Raw SQL, a hand-written `UPDATE` in a debug
+session and a future writer that forgets to ask all **fail closed**. The primary
+key is also what makes a duplicate write report its cause: a second intent at
+the same version is a race, named as one instead of surfacing as zero rows
+affected.
+
+**Server-decided, and SQLite-enforced, are not the same claim.** The server
+decides *which* move is open and whether the evidence is this task's; SQLite
+only guarantees that no status landed without a recorded event. Neither of them
+can tell whether an approval was really applied out in the world — that limit
+from the review contract above is unchanged, and the intent row is a record of
+what was asserted, never proof it was true.
+
+**Collect the result before verifying it.** For an assigned worker, bind the
+latest open instruction, claim and intended operation to the external worker's
+write receipt. The single manager or paired monitor observes the target
+session, ticket and accepted sequence returned by the provider. The matching
+read must supply that ticket's sequence, successful end and phase-qualified
+`final_answer`. Record that answer verbatim in `turn.response` and its actual
+`ended_at`. A parent answering a request directly uses
+`task_direct_reply_context` on the parent utterance. Record that utterance's
+collected final in `turn.explanation` with its end and leave the worker
+sequence and response empty. A progress message or a different turn's answer
+cannot close the assignment.
+
+**Record the verifier's finding.** After checking the collected result, call
+`task_book_put` with the current `expected_book_version`, preserving the rest of
+the book. Set `record.completion_check.result_turn_id` to the result being
+judged, `completion_criteria` inside that check to its original criterion
+verbatim, and `evidence` to the finding. In `record.details` set
+`criteria_met=true` and `remaining=[]`. For a pre-approved task the checked
+turn is the current result. For a submitted acceptance it is the original
+offered result, and the latest collected ticket is the handling turn's witness.
+Both completion calls compare these bindings and the current criterion, and
+check for pending requests, questions, assignments and structured remaining
+work. Replacing the criterion or supplying bookkeeping in the completion call
+is refused. Clearing remaining work after an outstanding item invalidated a
+check requires a fresh verification. Replaying the committed request returns
+its original response.
+
+**Provider handoff.** The control-plane write/read routes and the manager's
+MCP provider must preserve the same structured receipt across their boundary.
+On default `session_write`, the collector reads `session.id`, `ticket` and
+`accepted_seq`. On `session_read` it reads `session.id` and `turn` or
+`turns[]`, matching `ticket` and `seq` before using a successful
+`final_answer` and `ended_at`. The older provider serializer omits receipt
+fields from default replies. A successful HTTP relay alone therefore cannot
+establish that a manager received the proof.
+Verify the installed provider's default calls for both manager roles before
+claiming deployment compatibility. A slot test or a provider stand-in can
+exercise the server contract while that installation check is still pending.
+
+**The submission still lands on `planned`, and that is the one event a person
+raises.** Nothing about AC-N15 changes it: a task shown as `review` becomes
+`planned` in the transaction that stores the request, `planned` means *received,
+nobody has picked it up yet*, and the monitor still has to read what came back
+before anything becomes `running`. What AC-N15 adds is that the two ways out of
+that `planned` are now distinguishable — `claim` for work that was assigned, and
+`resume` for work continuing on the person's answer — so a replayed receipt
+cannot pass for either. A replay leaves the request turn open and a claim needs
+an instruction on it, so the replay moves nothing.
+
+New tasks start at `planned`. Verification completes running work. Cancellation
+requires its own decision and bookkeeping, and leaves the task at `cancelled`.
 
 ### API
 
@@ -750,6 +823,24 @@ A pick carries the turn it was offered on, and a pick from a turn the task has
 moved past is refused as `stale_choice` so the words the person typed are theirs
 to keep.
 
+A pick identifies the offered turn and one distinct `request_text`. The slot
+records the selected index, declared action and target on the submitted
+request. A terminal decision must bind the task, original result turn, its
+ticket and criterion. The writer compares the latest actual request and
+action at use. The review target for a result is `<task_id>/turn/<result_turn_id>`.
+Free text, including the exact text of a button, and legacy choices without
+an action remain ordinary requests. Only a task shown as `review` is received
+as `planned` by submission.
+
+For a completed task the writer may append a distinct `correct` choice using
+`turn_patch` on the latest, unconsumed completed result at the recorded task
+version. Preserve existing choices and indices and provide a full question.
+The person submits the choice, then the writer opens review on the submitted
+turn for the original result target. A later turn, a changed completion
+version or a consumed offer prevents reuse. A cancellation uses the bound
+`cancel` decision and cancellation bookkeeping. A historical completed row
+with no verified result provides no basis for either operation.
+
 Storing starts no turn, mints no claim, wakes nothing and restores no snapshot.
 It changes **one** thing beside the turn, and only for a task that was waiting
 on the person: a task **shown as** `review` is moved to `planned` in the same
@@ -854,6 +945,28 @@ being given an invented state.
 The version is what keeps the removal honest in both directions: an image that
 still has the retirement tools refuses a database at version 3 rather than
 reporting a step log that is gone, and this image refuses anything above it.
+
+**Version 4 is the transition fence (AC-N15).** A database created by this image
+is written at 4 directly; a slot its predecessor left at 3 takes a one-time step
+on open that creates `sp_work_request_decision`, `sp_work_transition_intent` and the two triggers and writes
+the new version — one transaction with the caller's own work, so a crash leaves
+either the old shape or the new one and never a half-fenced database. **Nothing
+is backfilled.** The intent table starts empty on purpose: it records events
+from here on, and inventing rows for moves this image never saw would be writing
+a history nobody observed. A task whose status predates the fence is read exactly
+as before, because the triggers only ask about a status that is *changing*.
+
+The bump is the compatibility story rather than an afterthought. The triggers
+refuse a status change with no recorded event — which is every status change an
+image without this file makes. Left at version 3 such an image would keep
+writing and then fail on a constraint it has never heard of, reporting a SQLite
+abort to a person who asked to move a task. With the bump it fails on the schema
+gate instead, on its first call, with the sentence the gate already has: serve
+this slot with the image that knows this shape. The first status move on a
+stepped-up slot is also the moment the fence is first exercised, so a slot that
+stepped up but was never written is indistinguishable from one that was —
+`sp_work_meta.version` is the only thing that says which shape the file is in,
+and an image observation is not that fact.
 
 ## External operation reconciliation
 

@@ -141,6 +141,9 @@ func appendWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 	if err != nil {
 		return nil, err
 	}
+	if err := validateTurnQuestion(nil, a.Turn); err != nil {
+		return nil, err
+	}
 	turn, err := insertWorkTurn(ctx, tx, a.TaskID, a.Turn, now)
 	if err != nil {
 		return nil, err
@@ -185,12 +188,23 @@ func insertWorkTurn(ctx context.Context, tx *sql.Tx, taskID string, input *workT
 // clears one; an absent field is left alone, so filling in a response does not
 // erase the question that was asked on the same turn.
 func patchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (any, error) {
-	_, turnVersion, err := requireWorkTaskVersion(ctx, tx, a.TaskID, *a.ExpectedVersion, a.ExpectedTurnVersion)
+	task, turnVersion, err := requireWorkTaskVersion(ctx, tx, a.TaskID, *a.ExpectedVersion, a.ExpectedTurnVersion)
 	if err != nil {
 		return nil, err
 	}
 	current, err := loadWorkTurn(ctx, tx, a.TaskID, *a.TurnID)
 	if err != nil {
+		return nil, err
+	}
+	if err := validateTurnQuestion(&current, a.Turn); err != nil {
+		return nil, err
+	}
+	if proof, ok := ctx.Value(remoteEvidenceKey{}).(collectedRemote); ok {
+		if err := proof.record(ctx, tx, a.Turn); err != nil {
+			return nil, err
+		}
+	}
+	if err := validateDispatchedTurnPatch(ctx, tx, current, a.Turn); err != nil {
 		return nil, err
 	}
 	// Taking a turn is writing its started_at, so writing one over a turn that
@@ -307,6 +321,31 @@ func patchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 	turn, err := loadWorkTurn(ctx, tx, a.TaskID, *a.TurnID)
 	if err != nil {
 		return nil, err
+	}
+	if task.Status == workStatusCompleted && input.named("choices") {
+		if err := publishCompletedCorrection(ctx, tx, task, current, turn); err != nil {
+			return nil, err
+		}
+	}
+	if input.EndedAt != nil && current.Request != nil {
+		var assigned bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sp_work_turn_admin WHERE turn_id=?)", turn.ID).Scan(&assigned); err != nil {
+			return nil, err
+		}
+		if !assigned {
+			proof, ok := ctx.Value(directEvidenceKey{}).(turnTicketAnswer)
+			if !ok || turn.Request == nil || *turn.Request != *current.Request || turn.Explanation == nil || proof.FinalAnswer != *turn.Explanation || proof.EndedAt != *turn.EndedAt {
+				return nil, workFail("conflict", "collect the current parent reply and its matching end before closing this request")
+			}
+			if err := observeDirectWorkAnswer(ctx, tx, a.TaskID, turn.ID, proof); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if current.EndedAt != nil && input.cleared("ended_at") && current.Request != nil {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM sp_work_observed_turn WHERE task_id=? AND turn_id=? AND operation_target IS NULL", turn.TaskID, turn.ID); err != nil {
+			return nil, err
+		}
 	}
 	result := map[string]any{"turn": turn, "turn_version": turnVersion}
 	if issued != "" {

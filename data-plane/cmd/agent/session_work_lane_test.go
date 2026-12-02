@@ -302,16 +302,34 @@ func TestTheParentKeepsTalkingWhileTheMonitorAnswers(t *testing.T) {
 			if !strings.Contains(prompt, theRequest) {
 				t.Errorf("the monitor's turn was given %q, want the request verbatim", prompt)
 			}
+			// Written down first, then taken on — which is the order the
+			// contract requires and the order the monitor really works in: a
+			// task is `planned` when it is recorded, and `running` once the
+			// turn carrying the instruction has actually been picked up
+			// (AC-N15, session_work_transitions.go).
+			task := map[string]any{"session_id": nil, "title": "staged rollout",
+				"description":         "roll the release out in stages",
+				"completion_criteria": "every stage is live", "status": "planned"}
 			mcpCall(t, monitorMCP, "task_put", map[string]any{
 				"id": "rollout", "request_id": "monitor-task-1", "expected_version": 0,
-				"task": map[string]any{"session_id": nil, "title": "staged rollout",
-					"description":         "roll the release out in stages",
-					"completion_criteria": "every stage is live", "status": "running"},
+				"task": task,
 			})
-			mcpCall(t, monitorMCP, "turn_append", map[string]any{
+			turn := mcpCall(t, monitorMCP, "turn_append", map[string]any{
 				"task_id": "rollout", "request_id": "monitor-turn-1",
 				"expected_version": 1, "expected_turn_version": 1,
 				"turn": map[string]any{"instruction": "stage 1"},
+			})["turn"].(map[string]any)
+			dispatchFixtureTurn(t, db, func(name string, args map[string]any) map[string]any {
+				return mcpCall(t, monitorMCP, name, args)
+			}, "rollout", "monitor-stage-1", int64(turn["id"].(float64)), "stage 1")
+			running := map[string]any{}
+			for k, v := range task {
+				running[k] = v
+			}
+			running["status"] = "running"
+			mcpCall(t, monitorMCP, "task_put", map[string]any{
+				"id": "rollout", "request_id": "monitor-task-2", "expected_version": 1,
+				"task": running,
 			})
 			_, _ = io.WriteString(opts.Stdout, "recorded the choice on task rollout and started stage 1\n")
 		},

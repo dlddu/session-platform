@@ -91,20 +91,153 @@ func newWakeTestSlot(t *testing.T) (*sessionDB, *httptest.Server, *stubLane) {
 	return db, sidecar, lane
 }
 
-// wakeTestTask puts one task in one status, as the monitor lane would.
+// wakeTestTask puts one task in one status **by walking the real path to it**
+// as the monitor lane would, because a task is created at `planned` and every
+// move after that needs its event's evidence (AC-N15,
+// session_work_transitions.go).
+//
+// It walks in the monitor lane rather than through the plain caller on purpose:
+// this slot is the paired-lane manager, the records are the monitor's to write,
+// and a fixture that reached around that would be setting up a state the lane
+// it tests could not have produced.
 func wakeTestTask(t *testing.T, db *sessionDB, id, status string) {
 	t.Helper()
-	payload, refusal := laneTool(t, db, laneCaller(laneMonitor, "monitor-run-1"), "task_put", map[string]any{
+	monitor := laneCaller(laneMonitor, "monitor-run-1")
+	fields := func(want string) map[string]any {
+		return map[string]any{"session_id": nil, "title": "decide " + id,
+			"description": "a task " + id, "completion_criteria": "decided", "status": want}
+	}
+	call := func(tag, name string, args map[string]any) map[string]any {
+		t.Helper()
+		payload, refusal := laneTool(t, db, monitor, name, args)
+		if refusal != "" {
+			t.Fatalf("%s %s (%s): %s", name, id, tag, refusal)
+		}
+		if failure, _ := payload["error"].(string); failure != "" {
+			t.Fatalf("%s %s (%s): %s", name, id, tag, failure)
+		}
+		return payload
+	}
+	// The cursors a writer has to hold, read the way the lane reads them.
+	cursors := func() (int64, int64, int64) {
+		t.Helper()
+		got := call("read", "task_get", map[string]any{"id": id})
+		return int64(got["task"].(map[string]any)["version"].(float64)),
+			int64(got["turn_version"].(float64)), int64(got["book_version"].(float64))
+	}
+	put := func(tag, want string) {
+		t.Helper()
+		version, _, _ := cursors()
+		call(tag, "task_put", map[string]any{
+			"id": id, "request_id": "put-" + id + "-" + tag,
+			"expected_version": version, "task": fields(want),
+		})
+	}
+	// Somebody actually taking the work, the whole hand-over in the order it
+	// happens: the instruction that went out, the ownership the platform mints
+	// when that turn is picked up, the operation key recorded **before**
+	// anything leaves, the other side's own position for the exchange, and only
+	// then the hand-over as a fact. Each step is something a writer could not
+	// have asserted by itself (AC-N15).
+	claim := func() (int64, fixtureWorkerAnswer) {
+		t.Helper()
+		version, turnVersion, _ := cursors()
+		turn := call("turn", "turn_append", map[string]any{
+			"task_id": id, "request_id": "turn-" + id,
+			"expected_version": version, "expected_turn_version": turnVersion,
+			"turn": map[string]any{"instruction": "이 작업을 세션에 맡긴다"},
+		})["turn"].(map[string]any)
+		turnID := int64(turn["id"].(float64))
+
+		answer := dispatchFixtureTurn(t, db, func(name string, args map[string]any) map[string]any {
+			t.Helper()
+			return call("dispatch", name, args)
+		}, id, "dispatch-"+id, turnID, "이 작업을 세션에 맡긴다")
+
+		put("run", workStatusRunning)
+		return turnID, answer
+	}
+
+	call("create", "task_put", map[string]any{
 		"id": id, "request_id": "put-" + id, "expected_version": 0,
-		"task": map[string]any{"session_id": nil, "title": "decide " + id,
-			"description": "a task " + id, "completion_criteria": "decided", "status": status},
+		"task": fields(workStatusPlanned),
 	})
+	switch status {
+	case workStatusPlanned:
+		return
+	case workStatusRunning:
+		claim()
+		return
+	case workStatusReview:
+		turnID, _ := claim()
+		version, turnVersion, bookVersion := cursors()
+		call("ask", taskReviewOpenTool, map[string]any{
+			"task_id": id, "request_id": "ask-" + id, "turn_id": turnID,
+			"expected_version": version, "expected_turn_version": turnVersion,
+			"expected_book_version": bookVersion,
+			// A real sentence to send, because the one way out of review is the
+			// person's own submitted request and a question with nothing to
+			// answer is not a question (AC-N15).
+			"review": map[string]any{
+				"target": "dlddu/session-platform", "scope": "이 작업 하나",
+				"route": "review/manual-approval", "question": "decide " + id + "?",
+				"basis": "필수 체크가 사람 승인입니다",
+				"choices": []any{
+					map[string]any{"label": "그렇게 해 주세요", "request_text": "그렇게 해 주세요"},
+					map[string]any{"label": "지금은 보류", "request_text": "지금은 보류하겠습니다"},
+				},
+			},
+		})
+		return
+	case workStatusCompleted:
+		turnID, answer := claim()
+		answer.recordEnd()
+		// A completion stands on what the work produced and on that turn being
+		// closed, so the fixture writes both the way the monitor would.
+		version, turnVersion, _ := cursors()
+		call("answer", "turn_patch", map[string]any{
+			"task_id": id, "turn_id": turnID, "request_id": "answer-" + id,
+			"expected_version": version, "expected_turn_version": turnVersion,
+			"turn": map[string]any{
+				"response": answer.FinalAnswer, "ended_at": answer.EndedAt,
+			},
+		})
+		recordFixtureCompletion(t, func(name string, args map[string]any) map[string]any { return call("verify", name, args) }, id, "verify-"+id, turnID, answer.turnTicketAnswer)
+		put("done", workStatusCompleted)
+		return
+	case workStatusCancelled:
+		turnID, answer := claim()
+		offerVersion, offerTurnVersion, _ := cursors()
+		call("offer-stop", "turn_patch", map[string]any{"task_id": id, "turn_id": turnID, "request_id": "offer-" + id, "expected_version": offerVersion, "expected_turn_version": offerTurnVersion, "turn": map[string]any{"question": "결과를 확인한 뒤 작업을 취소하시겠습니까?", "choices": []map[string]string{{"label": "취소", "request_text": cancelResultText, "action": workDecisionCancel}, {"label": "계속", "request_text": "계속 진행합니다"}}}})
+		answer.recordEnd()
+		version, turnVersion, _ := cursors()
+		call("close", "turn_patch", map[string]any{"task_id": id, "turn_id": turnID, "request_id": "end-" + id, "expected_version": version, "expected_turn_version": turnVersion, "turn": map[string]any{"ended_at": answer.EndedAt, "response": answer.FinalAnswer}})
+		submittedChoiceReceipt(t, db, "cancel-"+id, id, cancelResultText, turnID)
+		_, _, bookVersion := cursors()
+		call("called-off", taskBookPutTool, map[string]any{
+			"task_id": id, "request_id": "off-" + id,
+			"expected_book_version": bookVersion,
+			"record":                map[string]any{"details": map[string]any{"cancelled": true}},
+		})
+		put("off", workStatusCancelled)
+		return
+
+	}
+	t.Fatalf("wakeTestTask cannot reach %q through any event the table allows", status)
+}
+
+// wakeCursors reads the cursors a lane writer has to hold. Fixtures read them
+// rather than naming numbers: the task got where it is by walking real events,
+// so its version and turn counter are whatever that walk produced.
+func wakeCursors(t *testing.T, db *sessionDB, id string) (int64, int64, int64) {
+	t.Helper()
+	got, refusal := laneTool(t, db, laneCaller(laneMonitor, "monitor-run-1"), "task_get",
+		map[string]any{"id": id})
 	if refusal != "" {
-		t.Fatalf("task_put %s: %s", id, refusal)
+		t.Fatalf("task_get %s: %s", id, refusal)
 	}
-	if failure, _ := payload["error"].(string); failure != "" {
-		t.Fatalf("task_put %s: %s", id, failure)
-	}
+	return int64(got["task"].(map[string]any)["version"].(float64)),
+		int64(got["turn_version"].(float64)), int64(got["book_version"].(float64))
 }
 
 // storeRequestOverHTTP is one app request as the control plane sends it.
@@ -329,8 +462,11 @@ func TestARequestOnATaskWaitingForAPersonReachesTheMonitorLaneAtOnce(t *testing.
 // unblock.
 func TestNothingIsHandedOverForARequestNobodyWasWaitingOn(t *testing.T) {
 	db, sidecar, lane := newWakeTestSlot(t)
+	seedStoredStatus(t, db, "task-unknown", "unknown")
 	for _, status := range []string{"planned", "running", "completed", "unknown"} {
-		wakeTestTask(t, db, "task-"+status, status)
+		if status != "unknown" {
+			wakeTestTask(t, db, "task-"+status, status)
+		}
 		code, answer := storeRequestOverHTTP(t, sidecar, map[string]any{
 			"id": "req-" + status, "task_id": "task-" + status, "text": "한 마디 더", "author": "user-1",
 		})
@@ -383,8 +519,10 @@ func TestAStoreThatFailedHandsNothingOver(t *testing.T) {
 	wakeTestTask(t, db, "permission", "review")
 
 	// A turn with choices, so a pick can be made stale by a later turn.
+	version, turnVersion, _ := wakeCursors(t, db, "permission")
 	first, refusal := laneTool(t, db, laneCaller(laneMonitor, "m1"), "turn_append", map[string]any{
-		"task_id": "permission", "request_id": "ask-1", "expected_version": 1, "expected_turn_version": 1,
+		"task_id": "permission", "request_id": "ask-1",
+		"expected_version": version, "expected_turn_version": turnVersion,
 		"turn": map[string]any{"question": "어느 쪽으로 할까요?", "choices": []any{
 			map[string]any{"label": "읽기만", "request_text": "읽기 권한만 주세요"},
 		}},
@@ -393,11 +531,13 @@ func TestAStoreThatFailedHandsNothingOver(t *testing.T) {
 		t.Fatal(refusal)
 	}
 	choiceTurn, _ := first["turn"].(map[string]any)["id"].(float64)
-	if _, r := laneTool(t, db, laneCaller(laneMonitor, "m1"), "turn_append", map[string]any{
-		"task_id": "permission", "request_id": "ask-2", "expected_version": 1, "expected_turn_version": 2,
-		"turn": map[string]any{"question": "생각이 바뀌었습니다, 다시 묻습니다"},
-	}); r != "" {
-		t.Fatal(r)
+	version, turnVersion, _ = wakeCursors(t, db, "permission")
+	if second, r := laneTool(t, db, laneCaller(laneMonitor, "m1"), "turn_append", map[string]any{
+		"task_id": "permission", "request_id": "ask-2",
+		"expected_version": version, "expected_turn_version": turnVersion,
+		"turn": map[string]any{"question": "생각이 바뀌었습니다, 다시 묻습니다", "choices": []map[string]string{{"label": "검토 계속", "request_text": "권한 검토를 계속해 주세요"}}},
+	}); r != "" || second["turn"] == nil {
+		t.Fatalf("replacement question = %v, refusal = %s", second, r)
 	}
 
 	for _, c := range []struct {
@@ -861,31 +1001,6 @@ func TestConcurrentRequestsOnOneTaskAreNeverLostAndNeverHandedOverTwice(t *testi
 // combination lost every request. The real sequencing — the receipt moving the
 // task inside the same transaction, before the handover is noted — belongs to
 // the other change and is verified by integrating the two trees, not here.
-func wakeAfterReceiptTaskRow(t *testing.T, db *sessionDB, taskID, status string) {
-	t.Helper()
-	handle, err := db.handle(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := db.workTx(context.Background(), handle, func(tx *sql.Tx) error {
-		result, execErr := tx.ExecContext(context.Background(),
-			"UPDATE sp_work_tasks SET status=? WHERE id=?", status, taskID)
-		if execErr != nil {
-			return execErr
-		}
-		moved, rowsErr := result.RowsAffected()
-		if rowsErr != nil {
-			return rowsErr
-		}
-		if moved != 1 {
-			t.Fatalf("moving %s to %q touched %d rows, want 1", taskID, status, moved)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // TestTheHandoverIsDecidedOnTheStatusTheRequestWasSentFrom pins the one thing
 // that made the real combination lose every request: the decision is an
 // argument, settled before the store, and noteRequestWake must not re-derive it
@@ -911,7 +1026,9 @@ func TestTheHandoverIsDecidedOnTheStatusTheRequestWasSentFrom(t *testing.T) {
 
 	// The row now looks as a receipt leaves it. A second request on the same
 	// task is still owed its own handover, decided from what the person saw.
-	wakeAfterReceiptTaskRow(t, db, "permission", workRequestReceiptStatusForTest)
+	if status := taskStatusOf(t, db, "permission"); status != workStatusPlanned {
+		t.Fatalf("receipt status = %s", status)
+	}
 	handle, err := db.handle(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -997,9 +1114,11 @@ func TestTheAwaitedJudgementIsReadFromTheReadPathNotTheStoredByte(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	seedStoredStatus(t, db, "t-unknown", "unknown")
 	for _, status := range workStatuses {
-		wakeTestTask(t, db, "t-"+status, "review")
-		wakeAfterReceiptTaskRow(t, db, "t-"+status, status)
+		if status != "unknown" {
+			wakeTestTask(t, db, "t-"+status, status)
+		}
 		var got bool
 		if err := db.workTx(context.Background(), handle, func(tx *sql.Tx) error {
 			var judgeErr error

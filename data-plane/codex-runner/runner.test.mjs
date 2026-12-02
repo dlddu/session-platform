@@ -102,6 +102,9 @@ test("appServerArgs keeps web search off and opens the network only for codex-ta
 });
 
 test("execItem translates app-server items into the events codex exec printed", () => {
+  for (const phase of ["commentary", "final_answer"]) {
+    assert.deepEqual(execItem({ id: "a", type: "agentMessage", text: "hi", phase }), { id: "a", type: "agent_message", text: "hi", phase });
+  }
   assert.deepEqual(execItem({ id: "a", type: "agentMessage", text: "hi", phase: null }), { id: "a", type: "agent_message", text: "hi" });
   assert.equal(execItem({ id: "r", type: "reasoning", summary: [" "], content: [] }), null);
   assert.deepEqual(execItem({ id: "r", type: "reasoning", summary: ["x", "y"], content: [] }), { id: "r", type: "reasoning", text: "x\ny" });
@@ -109,6 +112,10 @@ test("execItem translates app-server items into the events codex exec printed", 
     execItem({ id: "m", type: "mcpToolCall", server: "k3s", tool: "ping", status: "failed", arguments: {}, result: null, error: { message: "no" } }),
     { id: "m", type: "mcp_tool_call", server: "k3s", tool: "ping", status: "failed", arguments: {}, result: null, error: { message: "no" } },
   );
+  const resource = { type: "resource", resource: { uri: "urn:session:worker", text: "{}" } };
+  const tool = { type: "mcpToolCall", status: "completed", server: "k3s", tool: "session_read" };
+  assert.deepEqual(execItem({ ...tool, result: { content: [resource], isError: true } }).result,
+    { content: [resource], structured_content: null, isError: true });
   assert.equal(execItem({ id: "c", type: "commandExecution", command: "ls", status: "inProgress" }).status, "in_progress");
   assert.equal(execItem({ id: "f", type: "fileChange", changes: [{ path: "a", kind: { type: "update" } }], status: "declined" }).status, "failed");
   assert.equal(execItem({ id: "w", type: "webSearch", query: "q" }).type, "web_search");
