@@ -234,12 +234,13 @@ func TestSQLiteReviewDecisionFence(t *testing.T) {
 }
 
 func TestLegacyLifecycleDecision(t *testing.T) {
-	for _, mode := range []string{"match", "different", "absent", "consumed"} {
+	for _, mode := range []string{"match", "match-free", "different", "absent", "consumed"} {
 		t.Run(mode, func(t *testing.T) {
 			s, _ := newTestSessionDB(t)
 			const id = "decision"
 			newWorkTask(t, s, id, "create", map[string]any{"status": workStatusRunning})
 			offer := repoApproval()
+			offer["choices"].([]any)[0].(map[string]any)["action"] = workDecisionReject
 			k := int64(openOneReview(t, s, id, "ask", offer)["review"].(map[string]any)["turn_id"].(float64))
 			condition := offer["question"]
 			if mode == "different" {
@@ -258,11 +259,26 @@ func TestLegacyLifecycleDecision(t *testing.T) {
 			before := apiTurnsFor(t, h, id)
 			turn := mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)
 			text := before.Turns[len(before.Turns)-1].Choices[0].RequestText
-			if mode == "match" {
+			if mode == "match" || mode == "match-free" {
 				if len(turn["choices"].([]any)) == 0 {
 					t.Fatal("lost current lifecycle decision")
 				}
-				if submitRequest(t, h, "answer", id, text, &k) != 201 || submitRequest(t, h, "answer", id, text, &k) != 200 {
+				db, err := s.handle(t.Context())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.Exec("UPDATE sp_work_turns SET choices='[]' WHERE id=?", k); err == nil {
+					t.Fatal("legacy offer changed")
+				}
+				record := map[string]any{"owner": "monitor", "stage": "review", "sessions": []any{}, "details": map[string]any{"note": "existing worker ended"}}
+				mustWork(t, s, taskBookPutTool, map[string]any{"task_id": id, "request_id": "note", "record": record})
+				var pick *int64
+				if mode == "match" {
+					pick = &k
+				} else {
+					text = "Please clarify the result"
+				}
+				if submitRequest(t, h, "answer", id, text, pick) != 201 || submitRequest(t, h, "answer", id, text, pick) != 200 {
 					t.Fatal("bound submission or replay failed")
 				}
 			} else {
@@ -272,6 +288,10 @@ func TestLegacyLifecycleDecision(t *testing.T) {
 				if submitRequest(t, h, "answer", id, "Please clarify", nil) != 201 || submitRequest(t, h, "answer", id, "Please clarify", nil) != 200 {
 					t.Fatal("free input or replay failed")
 				}
+			}
+			actions := workRow(t, s, "SELECT count(*) AS n FROM sp_work_request_decision WHERE choice_turn_id=? AND action=?", k, workDecisionReject)["n"].(int64)
+			if (mode == "match" && actions != 1) || (mode != "match" && actions != 0) {
+				t.Fatalf("typed decisions %d", actions)
 			}
 			after := apiTurnsFor(t, h, id)
 			if len(after.Turns) != len(before.Turns)+1 || !reflect.DeepEqual(before.Turns, after.Turns[:len(before.Turns)]) {

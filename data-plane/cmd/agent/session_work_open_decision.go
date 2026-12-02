@@ -74,34 +74,33 @@ func workDecisionTail(ctx context.Context, tx *sql.Tx, task workTaskAnswer) (int
 	withoutOffer := *last
 	withoutOffer.Question = nil
 	withoutOffer.Choices = []workChoice{}
-	open, live := openReviewOf(details)
-	if !live {
+	candidate := last
+	if open, live := openReviewOf(details); live {
+		id, ok := open["turn_id"].(float64)
+		if !ok || id < 1 || float64(int64(id)) != id {
+			return total, &withoutOffer, nil
+		}
+		if int64(id) != last.ID {
+			turn, err := loadWorkTurn(ctx, tx, task.ID, int64(id))
+			if err != nil {
+				var failure workError
+				if errors.As(err, &failure) && failure.Code == "not_found" {
+					return total, &withoutOffer, nil
+				}
+				return 0, nil, err
+			}
+			candidate = &turn
+		}
+		if candidate.Question == nil || open["question"] != *candidate.Question {
+			return total, &withoutOffer, nil
+		}
+	} else {
 		var bound bool
 		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sp_work_turns t JOIN sp_work_task_book b ON b.task_id=t.task_id
  WHERE t.id=? AND json_valid(b.details) AND `+legacyDecisionPredicate+`)`, last.ID).Scan(&bound)
 		if err != nil || !bound || last.Question == nil {
 			return total, &withoutOffer, err
 		}
-		open = map[string]any{"turn_id": float64(last.ID), "question": *last.Question}
-	}
-	id, ok := open["turn_id"].(float64)
-	if !ok || id < 1 || float64(int64(id)) != id {
-		return total, &withoutOffer, nil
-	}
-	candidate := last
-	if int64(id) != last.ID {
-		turn, err := loadWorkTurn(ctx, tx, task.ID, int64(id))
-		if err != nil {
-			var failure workError
-			if errors.As(err, &failure) && failure.Code == "not_found" {
-				return total, &withoutOffer, nil
-			}
-			return 0, nil, err
-		}
-		candidate = &turn
-	}
-	if candidate.Question == nil || open["question"] != *candidate.Question {
-		return total, &withoutOffer, nil
 	}
 	if strings.TrimSpace(*candidate.Question) == "" || isFreeInputPlaceholder(*candidate.Question) || validateQuestionOffers(candidate.Choices) != nil {
 		return total, &withoutOffer, nil
@@ -138,6 +137,28 @@ func preserveOpenDecision(ctx context.Context, tx *sql.Tx, id string, next *map[
 	previous, err := readReviewDetails(ctx, tx, id)
 	if err != nil {
 		return err
+	}
+	if _, explicit := previous[workReviewKey]; !explicit && previous["lifecycle"] != nil {
+		_, offer, err := workDecisionTail(ctx, tx, shown)
+		if err != nil {
+			return err
+		}
+		if offer != nil && offer.Question != nil {
+			incoming, supplied := (*next)["lifecycle"]
+			if !supplied {
+				if *next == nil {
+					*next = make(map[string]any)
+				}
+				(*next)["lifecycle"] = previous["lifecycle"]
+			} else {
+				lifecycle, _ := incoming.(map[string]any)
+				resume, _ := lifecycle["resume_condition"].(map[string]any)
+				action, _ := lifecycle["next_action"].(map[string]any)
+				if resume["kind"] != "user_response" || resume["turn_id"] != float64(offer.ID) || action["condition"] != *offer.Question {
+					return workFail("conflict", "preserve the outstanding lifecycle question until submission")
+				}
+			}
+		}
 	}
 	for _, key := range []string{workReviewKey, workReviewHistoryKey} {
 		original, existing := previous[key]
