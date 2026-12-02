@@ -297,11 +297,16 @@ func workStatusAsShown(ctx context.Context, tx *sql.Tx, task workTask) (string, 
 func checkRequestChoiceTurn(
 	ctx context.Context, tx *sql.Tx, task workTask, choiceTurn int64, text string,
 ) (int, workChoice, error) {
-	if err := checkWorkAnsweredTurn(ctx, tx, task.ID, choiceTurn); err != nil {
+	shown, err := resolveWorkTaskAnswer(ctx, tx, task)
+	if err != nil {
 		return 0, workChoice{}, err
 	}
-	turn, err := loadWorkTurn(ctx, tx, task.ID, choiceTurn)
-	if err != nil || len(turn.Choices) == 0 {
+	_, current, err := workDecisionTail(ctx, tx, shown)
+	if err != nil {
+		return 0, workChoice{}, err
+	}
+	turn := current
+	if turn == nil || turn.ID != choiceTurn || len(turn.Choices) == 0 {
 		return 0, workChoice{}, workFail("stale_choice", staleChoiceMessage)
 	}
 	// Which of the offered sentences this is. A pick says "I took one of the
@@ -402,7 +407,7 @@ func (s *sessionDB) workTasksView(ctx context.Context, a workArgs) (any, error) 
 }
 
 func workTaskViewOf(ctx context.Context, tx *sql.Tx, task workTaskAnswer) (workTaskView, error) {
-	total, latest, err := workTurnTail(ctx, tx, task.ID)
+	total, latest, err := workDecisionTail(ctx, tx, task)
 	if err != nil {
 		return workTaskView{}, err
 	}

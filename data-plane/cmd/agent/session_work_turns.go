@@ -18,8 +18,8 @@ import (
 // no ended_at, so a turn cannot claim to be open while carrying a final answer.
 //
 // Choices live on the turn that offered them, which is what keeps an earlier
-// turn's choices readable as history while making only the latest turn's
-// choices current (checkWorkAnsweredTurn).
+// turn's choices readable as history while the task view exposes the decision
+// a current submission may address.
 
 const workTurnColumns = `id,task_id,session_seq,request,instruction,response,explanation,question,choices,artifacts,requested_at,started_at,ended_at`
 
@@ -137,9 +137,16 @@ func requireWorkTaskVersion(
 }
 
 func appendWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (any, error) {
-	_, turnVersion, err := requireWorkTaskVersion(ctx, tx, a.TaskID, *a.ExpectedVersion, a.ExpectedTurnVersion)
+	task, turnVersion, err := requireWorkTaskVersion(ctx, tx, a.TaskID, *a.ExpectedVersion, a.ExpectedTurnVersion)
 	if err != nil {
 		return nil, err
+	}
+	shown, err := resolveWorkTaskAnswer(ctx, tx, task)
+	if err != nil {
+		return nil, err
+	}
+	if shown.Status == workStatusReview {
+		return nil, workFail("conflict", "submit the open review through work/requests; record results on their existing turn")
 	}
 	if err := validateTurnQuestion(nil, a.Turn); err != nil {
 		return nil, err
@@ -195,6 +202,15 @@ func patchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 	current, err := loadWorkTurn(ctx, tx, a.TaskID, *a.TurnID)
 	if err != nil {
 		return nil, err
+	}
+	if a.Turn.named("question") || a.Turn.named("choices") {
+		shown, err := resolveWorkTaskAnswer(ctx, tx, task)
+		if err != nil {
+			return nil, err
+		}
+		if shown.Status == workStatusReview {
+			return nil, workFail("conflict", "keep the offered decision intact until a request is submitted")
+		}
 	}
 	if err := validateTurnQuestion(&current, a.Turn); err != nil {
 		return nil, err
@@ -539,21 +555,4 @@ func dispatchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time
 		"turn_id": *a.TurnID, "operation_key": a.OperationKey, "operation_target": a.OperationTarget,
 		"dispatch_state": a.DispatchState, "dispatched_at": stamp, "turn_version": turnVersion,
 	}, nil
-}
-
-// checkWorkAnsweredTurn refuses an answer aimed at a turn the task has moved
-// past. A screen opened before the parent asked something else still holds the
-// older question and its choices; hiding them on the read side is not enough,
-// because that screen can still submit one. The rule is the same one the
-// ledger's stale choice used, expressed with the turn instead of a version: the
-// turn being answered has to be this task's latest.
-func checkWorkAnsweredTurn(ctx context.Context, tx *sql.Tx, taskID string, answered int64) error {
-	var latest sql.NullInt64
-	if err := tx.QueryRowContext(ctx, "SELECT max(id) FROM sp_work_turns WHERE task_id=?", taskID).Scan(&latest); err != nil {
-		return err
-	}
-	if !latest.Valid || latest.Int64 != answered {
-		return workFail("stale_choice", staleChoiceMessage)
-	}
-	return nil
 }

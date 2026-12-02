@@ -56,15 +56,15 @@ func readWorkTask(ctx context.Context, tx *sql.Tx, id string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	total, latest, err := workTurnTail(ctx, tx, id)
+	answer, err := resolveWorkTaskAnswer(ctx, tx, task)
+	if err != nil {
+		return nil, err
+	}
+	total, latest, err := workDecisionTail(ctx, tx, answer)
 	if err != nil {
 		return nil, err
 	}
 	turnVersion, bookVersion, err := workGuards(ctx, tx, id)
-	if err != nil {
-		return nil, err
-	}
-	answer, err := resolveWorkTaskAnswer(ctx, tx, task)
 	if err != nil {
 		return nil, err
 	}

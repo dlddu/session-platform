@@ -775,6 +775,22 @@ through the request route after the cutover. **No claim token, operation key or
 dispatch state is on this path** — what the parent handed to another system is
 its own bookkeeping and has never been part of what a person reads.
 
+While a task is shown as `review`, the card and `task_get.latest_turn`
+identify the turn named by the open review. An older slot can contain a later
+result or observation. Its chronological position and original content remain
+available through the turns endpoint. A selected request names the open
+decision's turn ID. A free-text request omits the ID. Both use the normal
+request transaction and retain its replay semantics.
+
+During review, record worker output, end evidence and monitor explanations
+on their existing turns with `turn_patch`. Keep the question and choices
+intact. Store other observations in the task book. The current review and
+its history survive book updates that omit them. Append a new exchange after
+the person's official submission. If the recorded decision is absent, invalid
+or already answered, the card offers free input. The person can request a
+scope check there. A monitor can then act on the stored request and open a
+fresh review when the normal review-opening conditions hold.
+
 The pages are keyset like the ledger's, a page size out of range is refused
 rather than clamped, and a status outside the domain *and* the one accepted alias
 is refused rather than answered with an empty page. A task record whose status
