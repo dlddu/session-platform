@@ -196,6 +196,9 @@ func putWorkLegacy(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 	if _, err = swapWorkGuard(ctx, tx, a.TaskID, workGuardBook, *a.ExpectedBookVersion); err != nil {
 		return nil, err
 	}
+	if err := preserveOpenDecision(ctx, tx, a.TaskID, &a.Legacy.Details); err != nil {
+		return nil, err
+	}
 	if err := recordCompletionCheck(ctx, tx, a); err != nil {
 		return nil, err
 	}

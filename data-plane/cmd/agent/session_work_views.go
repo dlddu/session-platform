@@ -125,6 +125,14 @@ func storeRequestAsTurn(
 	if err != nil {
 		return workTurnView{}, false, err
 	}
+	// Move under the receipt CAS before inserting. The SQLite turn fence has
+	// no request-text exception. A failed insert, origin or decision rolls
+	// back this move in the same transaction.
+	if receives {
+		if err = receiveRequestOnReviewTask(ctx, tx, task, now); err != nil {
+			return workTurnView{}, false, err
+		}
+	}
 	request := text
 	turn, err := insertWorkTurn(ctx, tx, taskID, &workTurnInput{Request: &request}, now)
 	if err != nil {
@@ -167,15 +175,6 @@ func storeRequestAsTurn(
 	if _, err = tx.ExecContext(ctx,
 		"UPDATE sp_work_task_guard SET turn_version=turn_version+1 WHERE task_id=?", taskID); err != nil {
 		return workTurnView{}, false, err
-	}
-	// Written last, so the status moves only once the request is really stored:
-	// every check and every insert above has already succeeded, and a failure in
-	// any of them rolls back the move with the turn. What is written was decided
-	// before the insert; only the write waits.
-	if receives {
-		if err = receiveRequestOnReviewTask(ctx, tx, task, now); err != nil {
-			return workTurnView{}, false, err
-		}
 	}
 	view, err := workTurnViewOf(ctx, tx, turn)
 	return view, false, err
@@ -297,11 +296,16 @@ func workStatusAsShown(ctx context.Context, tx *sql.Tx, task workTask) (string, 
 func checkRequestChoiceTurn(
 	ctx context.Context, tx *sql.Tx, task workTask, choiceTurn int64, text string,
 ) (int, workChoice, error) {
-	if err := checkWorkAnsweredTurn(ctx, tx, task.ID, choiceTurn); err != nil {
+	shown, err := resolveWorkTaskAnswer(ctx, tx, task)
+	if err != nil {
 		return 0, workChoice{}, err
 	}
-	turn, err := loadWorkTurn(ctx, tx, task.ID, choiceTurn)
-	if err != nil || len(turn.Choices) == 0 {
+	_, current, err := workDecisionTail(ctx, tx, shown)
+	if err != nil {
+		return 0, workChoice{}, err
+	}
+	turn := current
+	if turn == nil || turn.ID != choiceTurn || len(turn.Choices) == 0 {
 		return 0, workChoice{}, workFail("stale_choice", staleChoiceMessage)
 	}
 	// Which of the offered sentences this is. A pick says "I took one of the
@@ -402,7 +406,7 @@ func (s *sessionDB) workTasksView(ctx context.Context, a workArgs) (any, error) 
 }
 
 func workTaskViewOf(ctx context.Context, tx *sql.Tx, task workTaskAnswer) (workTaskView, error) {
-	total, latest, err := workTurnTail(ctx, tx, task.ID)
+	total, latest, err := workDecisionTail(ctx, tx, task)
 	if err != nil {
 		return workTaskView{}, err
 	}

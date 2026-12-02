@@ -258,19 +258,9 @@ func TestWorkRequestOnAnOldImagesRowFollowsWhatTheApiAnswers(t *testing.T) {
 			"question": "승인할까요?", "basis": "필수 체크가 사람 승인입니다", "applied": false,
 		},
 	})
-	version, turnVersion := turnCursor(t, s, "old-review")
-	mustWork(t, s, "turn_append", map[string]any{
-		"task_id": "old-review", "request_id": "seed-1",
-		"expected_version": version, "expected_turn_version": turnVersion,
-		"turn": map[string]any{
-			"question":    "승인할까요?",
-			"explanation": "권한이 없어 더 나아가지 못했습니다",
-			"choices": []map[string]any{
-				{"label": "승인", "request_text": "승인했어요"},
-				{"label": "보류", "request_text": "조금 더 보고 결정할게요"},
-			},
-		},
-	})
+	seedV4ReviewSchema(t, s)
+	workExec(t, s, `INSERT INTO sp_work_turns(task_id,question,explanation,choices,requested_at) VALUES(?,?,?,?,?)`,
+		"old-review", "승인할까요?", "권한이 없어 더 나아가지 못했습니다", `[{"label":"승인","request_text":"승인했어요"},{"label":"보류","request_text":"조금 더 보고 결정할게요"}]`, "2026-11-28")
 	// A pre-approved technical wait, stated with the three facts such a wait has.
 	seedOldImageBook(t, s, "old-wait", map[string]any{
 		"technical_wait": map[string]any{
@@ -414,7 +404,7 @@ func TestWorkSecondRequestOnAReceivedTaskMovesNothing(t *testing.T) {
 // but the request was not.
 func TestWorkRefusedRequestLeavesAReviewTaskInReview(t *testing.T) {
 	s, _ := newTestSessionDB(t)
-	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "review"})
+	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "running"})
 	version, turnVersion := turnCursor(t, s, "task-review")
 	// A turn with choices, and then a newer turn — so the first turn's choices
 	// are the ones a screen left open would still be holding.
@@ -429,12 +419,7 @@ func TestWorkRefusedRequestLeavesAReviewTaskInReview(t *testing.T) {
 		},
 	})
 	staleTurn := int64(offered["turn"].(map[string]any)["id"].(float64))
-	version, turnVersion = turnCursor(t, s, "task-review")
-	mustWork(t, s, "turn_append", map[string]any{
-		"task_id": "task-review", "request_id": "t2", "expected_version": version,
-		"expected_turn_version": turnVersion,
-		"turn":                  map[string]any{"explanation": "그 사이에 하나 더"},
-	})
+	openOneReview(t, s, "task-review", "current", repoApproval())
 	before := taskTurnCount(t, s, "task-review")
 
 	// A pick from the screen the task has moved past.
@@ -541,22 +526,13 @@ func TestWorkRequestReceiptIsScopedToItsOwnTask(t *testing.T) {
 func TestWorkRequestReceiptKeepsWhatWasAsked(t *testing.T) {
 	s, _ := newTestSessionDB(t)
 	h := workViewHandler(t, s)
-	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "review"})
-	version, turnVersion := turnCursor(t, s, "task-review")
-	asked := mustWork(t, s, "turn_append", map[string]any{
-		"task_id": "task-review", "request_id": "t1", "expected_version": version,
-		"expected_turn_version": turnVersion,
-		"turn": map[string]any{
-			"question":    "둘 중 어느 쪽으로 할까요?",
-			"explanation": "권한이 없어 더 나아가지 못했습니다",
-			"choices": []map[string]any{
-				{"label": "A 안", "request_text": "A 안으로 해 주세요"},
-				{"label": "B 안", "request_text": "B 안으로 해 주세요"},
-			},
-		},
-	})
-	askedID := int64(asked["turn"].(map[string]any)["id"].(float64))
-
+	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "running"})
+	review := repoApproval()
+	review["question"] = "둘 중 어느 쪽으로 할까요?"
+	review["choices"] = []map[string]string{{"label": "A 안", "request_text": "A 안으로 해 주세요"}, {"label": "B 안", "request_text": "B 안으로 해 주세요"}}
+	opened := openOneReview(t, s, "task-review", "decision", review)
+	askedID := int64(opened["review"].(map[string]any)["turn_id"].(float64))
+	mustWork(t, s, "turn_patch", map[string]any{"task_id": "task-review", "request_id": "basis", "turn_id": askedID, "turn": map[string]any{"explanation": "권한이 없어 더 나아가지 못했습니다"}})
 	before := apiTurnsFor(t, h, "task-review").Turns
 	// The person presses a choice on the latest turn and sends it.
 	if _, _, err := storeWorkRequest(t, s, "req-1", "task-review", "A 안으로 해 주세요", &askedID); err != nil {

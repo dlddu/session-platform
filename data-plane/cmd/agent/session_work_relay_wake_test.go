@@ -516,7 +516,7 @@ func TestNothingIsHandedOverByASingleLaneManager(t *testing.T) {
 // ledger is left exactly as it was.
 func TestAStoreThatFailedHandsNothingOver(t *testing.T) {
 	db, sidecar, lane := newWakeTestSlot(t)
-	wakeTestTask(t, db, "permission", "review")
+	wakeTestTask(t, db, "permission", "running")
 
 	// A turn with choices, so a pick can be made stale by a later turn.
 	version, turnVersion, _ := wakeCursors(t, db, "permission")
@@ -532,12 +532,20 @@ func TestAStoreThatFailedHandsNothingOver(t *testing.T) {
 	}
 	choiceTurn, _ := first["turn"].(map[string]any)["id"].(float64)
 	version, turnVersion, _ = wakeCursors(t, db, "permission")
-	if second, r := laneTool(t, db, laneCaller(laneMonitor, "m1"), "turn_append", map[string]any{
-		"task_id": "permission", "request_id": "ask-2",
-		"expected_version": version, "expected_turn_version": turnVersion,
-		"turn": map[string]any{"question": "생각이 바뀌었습니다, 다시 묻습니다", "choices": []map[string]string{{"label": "검토 계속", "request_text": "권한 검토를 계속해 주세요"}}},
-	}); r != "" || second["turn"] == nil {
-		t.Fatalf("replacement question = %v, refusal = %s", second, r)
+	second, r := laneTool(t, db, laneCaller(laneMonitor, "m1"), "turn_append", map[string]any{
+		"task_id": "permission", "request_id": "next-exchange", "expected_version": version, "expected_turn_version": turnVersion,
+		"turn": map[string]any{"instruction": "Check repository access"},
+	})
+	if r != "" || second["turn"] == nil {
+		t.Fatalf("new exchange: %v %s", second, r)
+	}
+	version, turnVersion, bookVersion := wakeCursors(t, db, "permission")
+	opened, r := laneTool(t, db, laneCaller(laneMonitor, "m1"), taskReviewOpenTool, map[string]any{
+		"task_id": "permission", "request_id": "ask-2", "expected_version": version, "expected_turn_version": turnVersion, "expected_book_version": bookVersion,
+		"turn_id": second["turn"].(map[string]any)["id"], "review": repoApproval(),
+	})
+	if r != "" || opened["task"] == nil {
+		t.Fatalf("open review: %v %s", opened, r)
 	}
 
 	for _, c := range []struct {
