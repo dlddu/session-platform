@@ -31,14 +31,7 @@ func TestOpenDecisionSurvivesOrdinaryWriters(t *testing.T) {
 					t.Fatalf("%s expected atomic conflict; got %q %v", tool, code, got)
 				}
 			default:
-				db, err := s.handle(t.Context())
-				if err != nil {
-					t.Fatal(err)
-				}
-				_, err = db.Exec("INSERT INTO sp_work_turns(task_id,explanation,requested_at) VALUES(?,?,?)", id, "historical result", "2026-01-01")
-				if err != nil {
-					t.Fatal(err)
-				}
+				seedV4ReviewTurn(t, s, id, "explanation", "historical result")
 				app := workViewHandler(t, s)
 				if current := get()["latest_turn"]; !reflect.DeepEqual(current, turn) {
 					t.Errorf("expected decision %d, got %v", key, current)
@@ -137,7 +130,7 @@ func TestOpenDecisionLegacyAuthority(t *testing.T) {
 			case "missing-turn":
 				review["turn_id"] = k + 200
 			case "consumed":
-				workExec(t, s, "INSERT INTO sp_work_turns(task_id,request,requested_at) VALUES(?,?,?)", id, "historic free input", "2026-01-01")
+				seedV4ReviewTurn(t, s, id, "request", "historic free input")
 				workExec(t, s, "INSERT INTO sp_work_turn_origin(turn_id,origin,source_id,author) SELECT max(id),'app_request','prior','user' FROM sp_work_turns WHERE task_id=?", id)
 			}
 			seedTaskBook(t, s, id, map[string]any{workReviewKey: review})
@@ -162,7 +155,7 @@ func TestLegacyResultChoiceKeepsIdentity(t *testing.T) {
 	app := workViewHandler(t, s)
 	const id = "finished-report"
 	k := terminalFixture(t, s, app, id)
-	workExec(t, s, "INSERT INTO sp_work_turns(task_id,explanation,requested_at) VALUES(?,?,?)", id, "Later inspection", "2026-01-01")
+	seedV4ReviewTurn(t, s, id, "explanation", "Later inspection")
 	before := apiTurnsFor(t, app, id).Turns
 	original := before[len(before)-2]
 	if original.ID != k || original.Response == nil || original.EndedAt == nil {
@@ -189,4 +182,108 @@ func TestLegacyResultChoiceKeepsIdentity(t *testing.T) {
 	if d["choice_turn_id"] != k || d["choice_index"] != int64(1) || d["action"] != workDecisionReject || d["target"] != workResultTarget(id, k) {
 		t.Fatalf("wrong decision %v", d)
 	}
+}
+
+// Recreate the pre-upgrade schema for a historical write. The next real
+// operation must upgrade the slot before it can serve the decision.
+func seedV4ReviewTurn(t *testing.T, s *sessionDB, id, field, value string) {
+	t.Helper()
+	seedV4ReviewSchema(t, s)
+	if field == "request" {
+		workExec(t, s, "INSERT INTO sp_work_turns(task_id,request,requested_at) VALUES(?,?,?)", id, value, "2026-01-01")
+	} else {
+		workExec(t, s, "INSERT INTO sp_work_turns(task_id,explanation,requested_at) VALUES(?,?,?)", id, value, "2026-01-01")
+	}
+}
+
+func TestSQLiteReviewDecisionFence(t *testing.T) {
+	s, _ := newTestSessionDB(t)
+	const id = "decision"
+	newWorkTask(t, s, id, "create", map[string]any{"status": workStatusRunning})
+	k := int64(openOneReview(t, s, id, "ask", repoApproval())["review"].(map[string]any)["turn_id"].(float64))
+	db, err := s.handle(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := func() []any {
+		return []any{mustWork(t, s, "task_get", map[string]any{"id": id}), apiTurnsFor(t, workViewHandler(t, s), id), workRow(t, s, "SELECT count(*) AS n FROM sp_work_receipts")}
+	}
+	before := snapshot()
+	for _, q := range []string{
+		"INSERT INTO sp_work_turns(task_id,requested_at) VALUES('decision','now')",
+		"INSERT INTO sp_work_turns(task_id,requested_at,request) VALUES('decision','now','request text')",
+		"UPDATE sp_work_turns SET question=NULL,choices='[]' WHERE question IS NOT NULL",
+		"UPDATE sp_work_turns SET question='different question' WHERE question IS NOT NULL",
+		"UPDATE sp_work_turns SET choices='[]' WHERE question IS NOT NULL",
+	} {
+		if _, e := db.Exec(q); e == nil || !reflect.DeepEqual(before, snapshot()) {
+			t.Fatalf("expected atomic refusal: %s: %v", q, e)
+		}
+	}
+	workExec(t, s, "UPDATE sp_work_turns SET explanation=? WHERE id=?", "recorded result", k)
+	workExec(t, s, "CREATE TRIGGER fail_request BEFORE INSERT ON sp_work_turn_origin BEGIN SELECT RAISE(ABORT,'fixture failed origin'); END")
+	before = snapshot()
+	h := workViewHandler(t, s)
+	if submitRequest(t, h, "atomic", id, "my request", nil) < 400 || !reflect.DeepEqual(before, snapshot()) {
+		t.Fatal("failed request moved review")
+	}
+	workExec(t, s, "DROP TRIGGER fail_request")
+	if submitRequest(t, h, "atomic", id, "my request", nil) != 201 || submitRequest(t, h, "atomic", id, "my request", nil) != 200 {
+		t.Fatal("request or replay failed")
+	}
+}
+
+func TestLegacyLifecycleDecision(t *testing.T) {
+	for _, mode := range []string{"match", "different", "absent", "consumed"} {
+		t.Run(mode, func(t *testing.T) {
+			s, _ := newTestSessionDB(t)
+			const id = "decision"
+			newWorkTask(t, s, id, "create", map[string]any{"status": workStatusRunning})
+			offer := repoApproval()
+			k := int64(openOneReview(t, s, id, "ask", offer)["review"].(map[string]any)["turn_id"].(float64))
+			condition := offer["question"]
+			if mode == "different" {
+				condition = "Some other question?"
+			}
+			details := map[string]any{"lifecycle": map[string]any{"next_action": map[string]any{"condition": condition}, "resume_condition": map[string]any{"kind": "user_response", "turn_id": k}}}
+			if mode == "absent" {
+				details = map[string]any{}
+			}
+			if mode == "consumed" {
+				details[workReviewHistoryKey] = []any{map[string]any{"turn_id": k, "applied": true}}
+			}
+			seedTaskBook(t, s, id, details)
+			workExec(t, s, "UPDATE sp_work_turns SET ended_at='2026-01-01' WHERE id=?", k)
+			h := workViewHandler(t, s)
+			before := apiTurnsFor(t, h, id)
+			turn := mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)
+			text := before.Turns[len(before.Turns)-1].Choices[0].RequestText
+			if mode == "match" {
+				if len(turn["choices"].([]any)) == 0 {
+					t.Fatal("lost current lifecycle decision")
+				}
+				if submitRequest(t, h, "answer", id, text, &k) != 201 || submitRequest(t, h, "answer", id, text, &k) != 200 {
+					t.Fatal("bound submission or replay failed")
+				}
+			} else {
+				if len(turn["choices"].([]any)) != 0 || submitRequest(t, h, "old", id, text, &k) != 409 {
+					t.Fatal("unbound decision revived")
+				}
+				if submitRequest(t, h, "answer", id, "Please clarify", nil) != 201 || submitRequest(t, h, "answer", id, "Please clarify", nil) != 200 {
+					t.Fatal("free input or replay failed")
+				}
+			}
+			after := apiTurnsFor(t, h, id)
+			if len(after.Turns) != len(before.Turns)+1 || !reflect.DeepEqual(before.Turns, after.Turns[:len(before.Turns)]) {
+				t.Fatal("history changed")
+			}
+		})
+	}
+}
+
+func seedV4ReviewSchema(t *testing.T, s *sessionDB) {
+	t.Helper()
+	workExec(t, s, "DROP TRIGGER sp_work_review_refuses_turn")
+	workExec(t, s, "DROP TRIGGER sp_work_review_preserves_offer")
+	workExec(t, s, "UPDATE sp_work_meta SET version=?", workSchemaVersionStatusFence)
 }

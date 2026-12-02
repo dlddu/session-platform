@@ -125,6 +125,14 @@ func storeRequestAsTurn(
 	if err != nil {
 		return workTurnView{}, false, err
 	}
+	// Move under the receipt CAS before inserting. The SQLite turn fence has
+	// no request-text exception. A failed insert, origin or decision rolls
+	// back this move in the same transaction.
+	if receives {
+		if err = receiveRequestOnReviewTask(ctx, tx, task, now); err != nil {
+			return workTurnView{}, false, err
+		}
+	}
 	request := text
 	turn, err := insertWorkTurn(ctx, tx, taskID, &workTurnInput{Request: &request}, now)
 	if err != nil {
@@ -167,15 +175,6 @@ func storeRequestAsTurn(
 	if _, err = tx.ExecContext(ctx,
 		"UPDATE sp_work_task_guard SET turn_version=turn_version+1 WHERE task_id=?", taskID); err != nil {
 		return workTurnView{}, false, err
-	}
-	// Written last, so the status moves only once the request is really stored:
-	// every check and every insert above has already succeeded, and a failure in
-	// any of them rolls back the move with the turn. What is written was decided
-	// before the insert; only the write waits.
-	if receives {
-		if err = receiveRequestOnReviewTask(ctx, tx, task, now); err != nil {
-			return workTurnView{}, false, err
-		}
 	}
 	view, err := workTurnViewOf(ctx, tx, turn)
 	return view, false, err

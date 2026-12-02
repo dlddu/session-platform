@@ -139,7 +139,7 @@ CREATE TABLE IF NOT EXISTS sp_work_request_wake (
 	recorded_at TEXT NOT NULL,
 	claimed_at TEXT NOT NULL
 );
-` + workTransitionIntentDDL + workObservationDDL + workCompletionDDL
+` + workTransitionIntentDDL + workObservationDDL + workCompletionDDL + workReviewDecisionDDL
 
 // The records that existed only to manage the move onto the work records, and
 // that this image removes once a slot is past it: the step logs of the
@@ -208,7 +208,8 @@ const (
 	// the bump it fails on the schema gate instead, on the first call, with the
 	// sentence the gate already has: serve this slot with the image that knows
 	// this shape. Fail closed, early, and for a reason a reader can act on.
-	workSchemaVersionEnforced = 4
+	workSchemaVersionStatusFence = 4
+	workSchemaVersionEnforced    = 5
 )
 
 const (
@@ -649,7 +650,7 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	case workSchemaVersionEnforced:
 		_, err := tx.ExecContext(ctx, workSchemaLive)
 		return err
-	case workSchemaVersionFinal:
+	case workSchemaVersionFinal, workSchemaVersionStatusFence:
 		// A slot this image's predecessor wrote: the records are already the
 		// right shape and the only thing missing is the fence. Creating it and
 		// writing the version is one transaction with the caller's own work, so
