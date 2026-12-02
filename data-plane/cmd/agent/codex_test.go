@@ -345,23 +345,22 @@ func TestRenderCodexConfigRegistersSessionDB(t *testing.T) {
 	}
 }
 
-// A configured collector gets all three of codex's signals, each on its own
-// OTLP/HTTP path, prompts left out; no collector renders no [otel] at all, so
-// codex keeps exporting nothing.
+// A configured collector gets codex's logs and traces, each on its own
+// OTLP/HTTP path, prompts included, and metrics explicitly off; no collector
+// renders no [otel] at all, so codex keeps exporting nothing.
 func TestRenderCodexConfigOTel(t *testing.T) {
 	doc := tomlCheck(t, string(renderCodexConfig(codexConfig{
 		agentBinary: "/agent", skillsDir: "/s",
 		otelEndpoint: "https://otlp-gateway-prod-ap-northeast-0.grafana.net/otlp/", otelEnvironment: "codex-manager/monitor",
 	})))
 	want := map[string]any{
-		"otel.environment":                         "codex-manager/monitor",
-		"otel.log_user_prompt":                     false,
-		"otel.exporter.otlp-http.endpoint":         "https://otlp-gateway-prod-ap-northeast-0.grafana.net/otlp/v1/logs",
-		"otel.exporter.otlp-http.protocol":         "binary",
-		"otel.trace_exporter.otlp-http.endpoint":   "https://otlp-gateway-prod-ap-northeast-0.grafana.net/otlp/v1/traces",
-		"otel.trace_exporter.otlp-http.protocol":   "binary",
-		"otel.metrics_exporter.otlp-http.endpoint": "https://otlp-gateway-prod-ap-northeast-0.grafana.net/otlp/v1/metrics",
-		"otel.metrics_exporter.otlp-http.protocol": "binary",
+		"otel.environment":                       "codex-manager/monitor",
+		"otel.log_user_prompt":                   true,
+		"otel.exporter.otlp-http.endpoint":       "https://otlp-gateway-prod-ap-northeast-0.grafana.net/otlp/v1/logs",
+		"otel.exporter.otlp-http.protocol":       "binary",
+		"otel.trace_exporter.otlp-http.endpoint": "https://otlp-gateway-prod-ap-northeast-0.grafana.net/otlp/v1/traces",
+		"otel.trace_exporter.otlp-http.protocol": "binary",
+		"otel.metrics_exporter":                  "none",
 	}
 	for key, value := range want {
 		if !reflect.DeepEqual(doc[key], value) {

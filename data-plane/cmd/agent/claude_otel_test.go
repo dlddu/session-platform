@@ -18,6 +18,10 @@ func TestClaudeRunEnv(t *testing.T) {
 		"CLAUDE_CODE_ENHANCED_TELEMETRY_BETA=1",
 		"OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf",
 		"OTEL_EXPORTER_OTLP_ENDPOINT=https://g/otlp",
+		"OTEL_LOG_USER_PROMPTS=1",
+		"OTEL_LOG_ASSISTANT_RESPONSES=1",
+		"OTEL_LOG_TOOL_DETAILS=1",
+		"OTEL_LOG_TOOL_CONTENT=1",
 		"OTEL_RESOURCE_ATTRIBUTES=service.namespace=session-platform,service.instance.id=9f2e," +
 			"session.id=9f2e,session.workload=claude-code",
 		"OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative",
@@ -30,8 +34,8 @@ func TestClaudeRunEnv(t *testing.T) {
 		t.Errorf("no telemetry = %q, want nothing", got)
 	}
 	for _, e := range otel.claudeRunEnv("9f2e") {
-		if e == "OTEL_LOG_USER_PROMPTS=1" {
-			t.Error("prompts must stay out of the telemetry")
+		if e == "OTEL_LOG_RAW_API_BODIES=1" {
+			t.Error("raw API bodies are beyond what the person chose to send")
 		}
 	}
 }

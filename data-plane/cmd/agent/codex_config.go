@@ -75,9 +75,8 @@ type codexConfig struct {
 	// refresh_skills (AC-J7).
 	agentURL string
 	// otelEndpoint is the OTLP/HTTP base URL (no /v1/... suffix);
-	// set, codex exports its logs, traces and metrics there instead of
-	// nowhere (logs, traces) and OpenAI's statsig (metrics). The credential
-	// is not here: it reaches codex as OTEL_EXPORTER_OTLP_HEADERS
+	// set, codex exports its logs and traces there instead of nowhere. The
+	// credential is not here: it reaches codex as OTEL_EXPORTER_OTLP_HEADERS
 	// (codexOTel.runEnv), so this file — archived with HOME — never holds it.
 	otelEndpoint string
 	// otelEnvironment is codex's `env` resource attribute: the lane for a
@@ -86,12 +85,12 @@ type codexConfig struct {
 	otelEnvironment string
 }
 
-// codexOTelSignals are codex's three exporters and the OTLP/HTTP path each
-// one posts to. codex does not append the signal path itself.
+// codexOTelSignals are the exporters codex sends to the collector and the
+// OTLP/HTTP path each one posts to. codex does not append the signal path
+// itself.
 var codexOTelSignals = [][2]string{
 	{"exporter", "/v1/logs"},
 	{"trace_exporter", "/v1/traces"},
-	{"metrics_exporter", "/v1/metrics"},
 }
 
 func renderCodexConfig(cfg codexConfig) []byte {
@@ -159,8 +158,13 @@ func renderCodexConfig(cfg codexConfig) []byte {
 		base := strings.TrimRight(cfg.otelEndpoint, "/")
 		doc.table("otel")
 		doc.set("environment", tomlString(cfg.otelEnvironment))
-		// Prompts are the person's words; they stay out of the telemetry.
-		doc.set("log_user_prompt", tomlBool(false))
+		// Prompts go in too (2026-12-01 user decision): the telemetry is the
+		// person's record of what the agents were asked and did.
+		doc.set("log_user_prompt", tomlBool(true))
+		// Metrics are off (2026-12-02 user decision): one session's histograms
+		// passed Grafana Cloud's 10k active-series limit, and token usage is
+		// in the response.completed log events. Unset would mean statsig.
+		doc.set("metrics_exporter", tomlString("none"))
 		for _, signal := range codexOTelSignals {
 			doc.table("otel", signal[0], "otlp-http")
 			doc.set("endpoint", tomlString(base+signal[1]))
