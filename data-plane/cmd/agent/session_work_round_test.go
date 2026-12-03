@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -246,14 +245,13 @@ func TestRoundEffectRecoveryAndAuthority(t *testing.T) {
 	if task := mustWork(t, resumed, "task_get", map[string]any{"id": "a"}); task["turns_total"] != float64(0) {
 		t.Fatal(task)
 	}
-	var view *roundTaskView
-	db, err := resumed.handle(ctx)
+	page, err := resumed.workTasksView(ctx, workArgs{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = resumed.workTx(ctx, db, func(tx *sql.Tx) error { var err error; view, err = latestRoundObservation(ctx, tx, "a"); return err })
-	if err != nil || view == nil || view.Evidence != "acknowledgement unavailable" || view.Requested != nil {
-		t.Fatal(view, err)
+	view := page.(map[string]any)["tasks"].([]workTaskView)[0].Observation
+	if view == nil || view.Owner != "monitor" || view.Evidence != "acknowledgement unavailable" || view.Next != "read worker receipt" || view.Requested != nil {
+		t.Fatal(view)
 	}
 	version := int64(1)
 	dry := false
@@ -379,4 +377,65 @@ func TestRoundRollbackRefusesAnAmbiguousSend(t *testing.T) {
 	}
 	send["request_id"] = "duplicate-proof"
 	wantWorkCode(t, s, "turn_dispatch", send, "conflict")
+}
+
+func TestRoundPartialInventoryAndFairBatches(t *testing.T) {
+	s, _ := newTestSessionDB(t)
+	createRoundMonitor(t, s)
+	for _, id := range []string{"a", "b", "c"} {
+		newWorkTask(t, s, id, "make-"+id, nil)
+	}
+	for i := 0; i < 3; i++ {
+		mustWork(t, s, "turn_append", map[string]any{"task_id": "a", "turn": map[string]any{"request": "fixture"}, "request_id": fmt.Sprintf("turn-%d", i)})
+	}
+	db, err := s.handle(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec("CREATE TEMP TRIGGER fail_inventory BEFORE INSERT ON sp_work_round_item WHEN NEW.task='b' BEGIN SELECT RAISE(ABORT,'fixture'); END")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := callTestRound(t, s, roundPrepare, map[string]any{"dry_run": false}); got["code"] != "storage_error" {
+		t.Fatal(got)
+	}
+	if got := callTestRound(t, s, roundInspect, nil); got["code"] != "not_found" {
+		t.Fatal("partial inventory survived", got)
+	}
+	if _, err = db.Exec("DROP TRIGGER fail_inventory"); err != nil {
+		t.Fatal(err)
+	}
+	if got := callTestRound(t, s, roundPrepare, map[string]any{"dry_run": false}); got["items"] != float64(5) {
+		t.Fatal(got)
+	}
+	mustWork(t, s, "task_delete", map[string]any{"id": "b", "request_id": "retire-b", "expected_version": 1})
+	batch := callTestRound(t, s, roundNext, map[string]any{"limit": 6})["items"].([]any)
+	if len(batch) != 3 {
+		t.Fatal("a task monopolized the batch", batch)
+	}
+	for i, v := range batch {
+		item := v.(map[string]any)
+		if item["task_id"] != []string{"a", "b", "c"}[i] {
+			t.Fatal(item)
+		}
+		outcome := "observing"
+		if item["task_id"] == "b" {
+			if item["error"].(map[string]any)["code"] != "not_found" {
+				t.Fatal(item)
+			}
+			outcome = "unknown"
+		}
+		settled := callTestRound(t, s, roundSettle, map[string]any{"task_id": item["task_id"], "turn_id": item["turn_id"], "settlement": map[string]any{"state": outcome, "owner": "monitor", "evidence": "fixture observation", "next": "reconcile original record"}})
+		if settled["recorded"] != true {
+			t.Fatal(settled)
+		}
+	}
+	pending := callTestRound(t, s, roundNext, nil)["items"].([]any)
+	if len(pending) != 1 || pending[0].(map[string]any)["turn_id"] != float64(2) {
+		t.Fatal(pending)
+	}
+	audit := callTestRound(t, s, roundInspect, nil)
+	if audit["unknown"] != float64(1) || audit["pending"] != float64(2) {
+		t.Fatal(audit)
+	}
 }
