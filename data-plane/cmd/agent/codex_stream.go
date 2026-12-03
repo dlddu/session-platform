@@ -48,6 +48,12 @@ func newCodexStreamProjector(dst io.Writer) *codexStreamProjector {
 	return &codexStreamProjector{dst: dst}
 }
 
+// turnFinal reports the turn's final answer and, unless the turn read more
+// than one parent reply context, the context it answered.
+func (p *codexStreamProjector) turnFinal() (string, parentReplyContext, bool) {
+	return p.finalAnswer, p.reply, !p.ambiguousReply
+}
+
 // withSteerDesk routes the runner's steer replies (AC-J9) to the desk. The
 // replies stay out of the session output either way — this only decides
 // whether anyone hears them.

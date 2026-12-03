@@ -20,6 +20,11 @@ type claudeStreamProjector struct {
 	messageHasText bool
 	messageNewline bool
 	projectedText  bool
+	// finalAnswer is the result text of the turn's last result record when
+	// that record is a success, and empty otherwise. A turn that waits on its
+	// background tasks prints one result per follow-up, so the last one is the
+	// turn's answer; a failed last result leaves the turn without one.
+	finalAnswer string
 }
 
 func newClaudeStreamProjector(dst io.Writer) *claudeStreamProjector {
@@ -60,6 +65,7 @@ const claudeNoticeType = "session_platform.notice"
 
 type claudeStreamEnvelope struct {
 	Type    string `json:"type"`
+	Subtype string `json:"subtype"`
 	Text    string `json:"text"`
 	IsError bool   `json:"is_error"`
 	Result  string `json:"result"`
@@ -118,6 +124,13 @@ func (p *claudeStreamProjector) projectLine(line []byte, hadNewline bool) error 
 		return nil
 	}
 
+	if envelope.Type == "result" {
+		p.finalAnswer = ""
+		if envelope.Subtype == "success" && !envelope.IsError && len(envelope.Result) <= workTurnTextMax {
+			p.finalAnswer = envelope.Result
+		}
+	}
+
 	// A result is only a fallback for a CLI that produced no partial text (for
 	// example an early structured error). Successful result records following
 	// partial events contain the same response and must not be projected again.
@@ -128,6 +141,12 @@ func (p *claudeStreamProjector) projectLine(line []byte, hadNewline bool) error 
 		return p.finishMessage()
 	}
 	return nil
+}
+
+// turnFinal reports the turn's final answer. Claude Code turns have no parent
+// reply context of their own, so none is known.
+func (p *claudeStreamProjector) turnFinal() (string, parentReplyContext, bool) {
+	return p.finalAnswer, parentReplyContext{}, false
 }
 
 func (p *claudeStreamProjector) writeText(text string) error {
