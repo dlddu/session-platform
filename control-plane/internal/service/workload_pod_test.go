@@ -3,16 +3,18 @@ package service_test
 import (
 	"context"
 	"errors"
-	"github.com/dlddu/session-platform/control-plane/internal/adapter/configmap"
-	"github.com/dlddu/session-platform/control-plane/internal/adapter/k8s"
-	"github.com/dlddu/session-platform/control-plane/internal/service"
-	"github.com/dlddu/session-platform/control-plane/internal/session"
+	"reflect"
+	"testing"
+
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 	ktesting "k8s.io/client-go/testing"
-	"reflect"
-	"testing"
+
+	"github.com/dlddu/session-platform/control-plane/internal/adapter/configmap"
+	"github.com/dlddu/session-platform/control-plane/internal/adapter/k8s"
+	"github.com/dlddu/session-platform/control-plane/internal/service"
+	"github.com/dlddu/session-platform/control-plane/internal/session"
 )
 
 func TestReclaimWorkloadPodPreservesSnapshotAndFencesDelete(t *testing.T) {
@@ -23,7 +25,8 @@ func TestReclaimWorkloadPodPreservesSnapshotAndFencesDelete(t *testing.T) {
 	}}, Spec: v1.PodSpec{NodeName: target.Node}}
 	cs := fake.NewSimpleClientset(pod)
 	store := configmap.NewStore(cs, target.Namespace)
-	svc := service.New(k8s.NewClientOrchestrator(cs, target.Namespace), store, nil, nil)
+	manifests := newMemManifests()
+	svc := service.New(k8s.NewClientOrchestrator(cs, target.Namespace), store, nil, nil, service.WithSessionManifests(manifests))
 	snapshot := &session.Session{ID: "abc", Tenant: "a", WorkloadType: session.WorkloadTypeCodexTask, State: session.StateSnapshot, Checkpoint: &session.Checkpoint{Ref: "archive"}}
 	if err := store.Put(ctx, snapshot); err != nil {
 		t.Fatal(err)
@@ -32,9 +35,20 @@ func TestReclaimWorkloadPodPreservesSnapshotAndFencesDelete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	owner := func(tenant string) bool { return tenant == "a" }
-	reclaim := func() (string, error) { return svc.ReclaimWorkloadPod(ctx, "abc", target, owner) }
-	if _, err := svc.ReclaimWorkloadPod(ctx, "abc", target, func(string) bool { return false }); !errors.Is(err, session.ErrNotFound) {
+	manager := &session.Session{ID: "manager", Pod: "current-manager", WorkloadType: session.WorkloadTypeCodexManager, State: session.StateActive}
+	if err := store.Put(ctx, manager); err != nil {
+		t.Fatal(err)
+	}
+	if err := manifests.PutManifest(ctx, session.ManifestFor(snapshot, snapshot.Checkpoint)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ReclaimMonitorWorkloadPod(ctx, manager.ID, "old-manager", "abc", "a", target); !errors.Is(err, session.ErrForbidden) {
+		t.Fatal(err)
+	}
+	reclaim := func() (string, error) {
+		return svc.ReclaimMonitorWorkloadPod(ctx, manager.ID, manager.Pod, "abc", "a", target)
+	}
+	if _, err := svc.ReclaimMonitorWorkloadPod(ctx, manager.ID, manager.Pod, "abc", "foreign", target); !errors.Is(err, session.ErrNotFound) {
 		t.Fatal(err)
 	}
 	if err := store.Lock(ctx, "abc", "restore"); err != nil {

@@ -154,7 +154,7 @@ type Manager interface {
 	WriteTurn(ctx context.Context, id, payload string, opts WriteOptions) (*WriteResult, error)
 	Switch(ctx context.Context, id string, opts RestoreOptions) (*Session, error)
 	Snapshot(ctx context.Context, id string) (*Session, error)
-	ReclaimWorkloadPod(ctx context.Context, id string, target WorkloadPodTarget, seesTenant func(string) bool) (string, error)
+	ReclaimMonitorWorkloadPod(ctx context.Context, owner, ownerPod, worker, tenant string, target WorkloadPodTarget) (string, error)
 	Restore(ctx context.Context, id string) (*Session, error)
 	Terminate(ctx context.Context, id string) error
 	RefreshPlugins(ctx context.Context, id string) (*PluginRefreshResult, error)

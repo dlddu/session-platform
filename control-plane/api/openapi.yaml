@@ -544,17 +544,25 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
-  /sessions/{id}/reclaim-workload-pod:
+  /internal/monitor/sessions/{id}/reclaim-workload-pod:
     post:
       operationId: reclaimWorkloadPod
-      summary: Reclaim one identified leftover workload pod of a committed codex-task snapshot
+      summary: Reclaim a granted snapshot workload pod from the authenticated manager sidecar
+      description: Requires a pod-bound monitor audience token, current owner slot lease, and an immutable grant for this UID.
       parameters:
         - $ref: "#/components/parameters/SessionId"
       requestBody:
         required: true
         content:
           application/json:
-            schema: { $ref: "#/components/schemas/WorkloadPodTarget" }
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, uid, node]
+              properties:
+                name: { type: string, minLength: 1 }
+                uid: { type: string, minLength: 1 }
+                node: { type: string, minLength: 1 }
       responses:
         "200":
           description: Observation or delete acceptance. Verify disappearance separately.
@@ -569,6 +577,8 @@ paths:
                   outcome: { type: string, enum: [accepted, terminating, absent] }
         "400":
           description: Missing or invalid pod coordinates
+        "403":
+          description: Invalid monitor identity, owner, slot or grant
         "404":
           description: Session missing or outside the tenant
         "409":
