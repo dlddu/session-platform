@@ -102,7 +102,7 @@ func workToolDefinitions(lane string) []map[string]any {
 				"task_id": str(), "turn_id": integer(1), "request_id": str(), "expected_version": integer(1),
 				"expected_turn_version": integer(1),
 				"claim_token":           str(),
-				"operation_key":         str(), "operation_target": str(), "dispatch_state": str(), "observed": str(),
+				"operation_key":         str(), "operation_target": str(), "dispatch_state": str(), "observed": str(), "proof_id": str(), "expected_book_version": integer(1),
 			}, "required": []string{"task_id", "turn_id", "request_id", "expected_version", "expected_turn_version", "claim_token", "operation_key", "dispatch_state"}, "additionalProperties": false},
 		},
 	}, workSurfaceTail(lane)...)

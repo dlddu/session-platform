@@ -323,7 +323,7 @@
 | 2026-12-03 | `data-plane/cmd/agent/monitor_reclaim.go` | 5 | `b93413aa666c` | 완료 | 중복 전송을 막기 위한 intent 커밋과 과거 열린 요청의 소유·종료 증거 대조를 설명한다. |
 | 2026-12-03 | `data-plane/cmd/agent/session_work_focus.go` | 191 | `027efdee1c05` | — | 등록 — 2026-12-03 신규 파일(AC-N16 작업 선택: 부모 레인이 직접 쓰는 한 작업). 필요성 기준 판정 대기. |
 | 2026-12-03 | `data-plane/cmd/agent/session_work_focus_test.go` | 91 | `8b976d55c8af` | — | 등록 — 2026-12-03 신규 파일(AC-N16 선택 경계 회귀). 필요성 기준 판정 대기. |
-| 2026-12-03 | `data-plane/cmd/agent/session_work_round.go` | 15 | `8a828d622a9d` | — | 통합 모니터 작업별 회차. 필요성 판정 대기. |
+| 2026-12-03 | `data-plane/cmd/agent/session_work_round.go` | 21 | `087d7ef37f0c` | — | 통합 모니터 작업별 회차. 필요성 판정 대기. |
 | 2026-12-03 | `data-plane/cmd/agent/session_work_round_test.go` | 4 | `9770c31e7956` | — | 통합 모니터 작업별 회차. 필요성 판정 대기. |
 <!-- /판정-원장 -->
 

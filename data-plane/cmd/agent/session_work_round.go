@@ -26,6 +26,10 @@ const (
 const workRoundDDL = `
 CREATE TABLE IF NOT EXISTS sp_work_round_scope(id INTEGER PRIMARY KEY CHECK(id=1), scope TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sp_work_round_effect(task TEXT NOT NULL, turn INTEGER NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, operation_key TEXT NOT NULL, PRIMARY KEY(task,turn,action));
+CREATE TABLE IF NOT EXISTS sp_work_round_permit (
+ operation_key TEXT PRIMARY KEY, monitor TEXT NOT NULL,generation INTEGER NOT NULL,run TEXT NOT NULL,
+ monitor_version INTEGER NOT NULL,task_version INTEGER NOT NULL,book_version INTEGER NOT NULL,linked_turn INTEGER);
+CREATE TABLE IF NOT EXISTS sp_work_round_retry(operation_key TEXT NOT NULL,proof_id TEXT NOT NULL,book_version INTEGER NOT NULL,PRIMARY KEY(operation_key,proof_id));
 CREATE TABLE IF NOT EXISTS sp_work_round (
  monitor TEXT NOT NULL, generation INTEGER NOT NULL, run TEXT NOT NULL, version INTEGER NOT NULL,
  prepared TEXT NOT NULL, PRIMARY KEY(monitor,generation,run));
@@ -81,6 +85,8 @@ func roundDefinitions() []map[string]any {
 			props["turn_id"] = integer
 			props["action"] = str
 			props["operation_target"] = str
+			props["claim_token"] = str
+			props["proof_id"] = str
 			props["task_version"] = integer
 			props["expected_turn_version"] = integer
 			props["expected_book_version"] = integer
@@ -447,9 +453,16 @@ func reserveRoundEffect(ctx context.Context, tx *sql.Tx, caller workCaller, a wo
 		if actual.Request == nil || actual.EndedAt != nil || (a.Action == "assign" && actual.SessionSeq != nil) {
 			return nil, workFail("conflict", "observe the existing request")
 		}
+		var owned bool
+		if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sp_work_turn_claim WHERE turn_id=? AND claim_token=?)", *a.TurnID, a.ClaimToken).Scan(&owned); err != nil {
+			return nil, err
+		}
+		if !owned {
+			return nil, workFail("conflict", "a live turn claim is required")
+		}
 		var recorded string
 		err = tx.QueryRowContext(ctx, "SELECT operation_key FROM sp_work_turn_admin WHERE turn_id=?", *a.TurnID).Scan(&recorded)
-		if err == nil && a.Action == "assign" {
+		if err == nil && a.Action == "assign" && a.ProofID == "" {
 			return map[string]any{"may_attempt": false, "operation_key": recorded}, nil
 		}
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -464,6 +477,14 @@ func reserveRoundEffect(ctx context.Context, tx *sql.Tx, caller workCaller, a wo
 			return nil, workFail("conflict", "a user request arrived; use its turn")
 		}
 	}
+	if a.ProofID != "" {
+		key, n, err := consumeRoundRefusal(ctx, tx, a)
+		if err != nil {
+			return nil, err
+		}
+		return recordRoundPermit(ctx, tx, a, key, n)
+	}
+
 	if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO sp_work_round_scope VALUES(1,hex(randomblob(16)))"); err != nil {
 		return nil, err
 	}
@@ -485,7 +506,7 @@ func reserveRoundEffect(ctx context.Context, tx *sql.Tx, caller workCaller, a wo
 			return nil, err
 		}
 	}
-	return map[string]any{"operation_key": op, "may_attempt": n == 1}, nil
+	return recordRoundPermit(ctx, tx, a, op, n)
 }
 
 type roundTaskView struct {
@@ -605,4 +626,111 @@ func previewRound(ctx context.Context, tx *sql.Tx) (any, error) {
 		fmt.Fprintf(digest, "%s/%d\n", id, turn)
 	}
 	return map[string]any{"tasks": tasks, "items": items, "dry_run": true, "sha256": fmt.Sprintf("%x", digest.Sum(nil))}, rows.Err()
+}
+
+// A refused hop can be retried once per independently recorded receiver
+// refusal. A timeout or a lost acknowledgement has no such receipt.
+func consumeRoundRefusal(ctx context.Context, tx *sql.Tx, a workArgs) (string, int64, error) {
+	if !workID.MatchString(a.ProofID) {
+		return "", 0, workFail("invalid_argument", "invalid nonacceptance proof id")
+	}
+	var key string
+	err := tx.QueryRowContext(ctx, `SELECT e.operation_key FROM sp_work_round_effect e JOIN sp_work_task_book b ON b.task_id=e.task
+ WHERE e.task=? AND e.turn=? AND e.action=? AND e.target=?
+ AND json_extract(b.details,'$.round_nonacceptance.operation_key')=e.operation_key
+ AND json_extract(b.details,'$.round_nonacceptance.proof_id')=?
+ AND json_extract(b.details,'$.round_nonacceptance.target')=e.target
+ AND json_extract(b.details,'$.round_nonacceptance.outcome')='not_accepted'
+ AND length(trim(json_extract(b.details,'$.round_nonacceptance.evidence')))>0
+ AND NOT EXISTS(SELECT 1 FROM sp_work_observed_turn o WHERE o.task_id=e.task AND o.operation_key=e.operation_key AND o.ticket!='')`, a.TaskID, *a.TurnID, a.Action, a.OperationTarget, a.ProofID).Scan(&key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, workFail("conflict", "reconcile the exact receiver refusal and existing worker receipts first")
+	}
+	if err != nil {
+		return "", 0, err
+	}
+	res, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO sp_work_round_retry VALUES(?,?,?)", key, a.ProofID, *a.ExpectedBookVersion)
+	if err != nil {
+		return "", 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return "", 0, err
+	}
+	return key, n, nil
+}
+
+func recordRoundPermit(ctx context.Context, tx *sql.Tx, a workArgs, key string, inserted int64) (any, error) {
+	if inserted == 1 {
+		_, err := tx.ExecContext(ctx, `INSERT INTO sp_work_round_permit(operation_key,monitor,generation,run,monitor_version,task_version,book_version) VALUES(?,?,?,?,?,?,?)
+  ON CONFLICT(operation_key) DO UPDATE SET monitor=excluded.monitor,generation=excluded.generation,run=excluded.run,monitor_version=excluded.monitor_version,task_version=excluded.task_version,book_version=excluded.book_version`, key, a.ID, a.Generation, a.RunID, *a.ExpectedVersion, a.TaskVersion, *a.ExpectedBookVersion)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return map[string]any{"operation_key": key, "may_attempt": inserted == 1}, nil
+}
+
+// Bind registration-only work to its first real assignment turn, then check
+// the slot's last permission snapshot again in the transaction that authorizes
+// dispatch. Receipt collection after the send remains available on revocation.
+func guardRoundDispatch(ctx context.Context, tx *sql.Tx, a workArgs, turn workTurn) error {
+	if a.DispatchState != dispatchIntended {
+		return nil
+	}
+	origin := turn.ID
+	if turn.Request == nil {
+		origin = 0
+	}
+	var key, target string
+	var linked sql.NullInt64
+	var permitted, legacy bool
+	err := tx.QueryRowContext(ctx, `SELECT e.operation_key,e.target,p.linked_turn,coalesce(
+  (m.state='running' AND m.version=p.monitor_version AND t.version=p.task_version AND g.book_version=p.book_version
+   AND json_valid(m.note) AND json_extract(m.note,'$.dispatch_mode')='platform'
+   AND json_extract(m.note,'$.generation')=p.generation AND json_extract(m.note,'$.run.id')=p.run),0),CASE WHEN json_valid(m.note) THEN coalesce(m.state='running' AND json_extract(m.note,'$.dispatch_mode')='legacy',0) ELSE 0 END
+  FROM sp_work_round_effect e JOIN sp_work_round_permit p ON p.operation_key=e.operation_key
+  LEFT JOIN sp_work_monitor m ON m.id=p.monitor JOIN sp_work_tasks t ON t.id=e.task
+  JOIN sp_work_task_guard g ON g.task_id=e.task WHERE e.task=? AND e.turn=? AND e.action='assign'`, a.TaskID, origin).Scan(&key, &target, &linked, &permitted, &legacy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if linked.Valid && linked.Int64 != turn.ID {
+		if a.OperationKey == key {
+			return workFail("conflict", "the registration was already bound to another turn")
+		}
+		// A later instruction-only follow-up is independent after the first one ended.
+		var ended bool
+		if err = tx.QueryRowContext(ctx, "SELECT ended_at IS NOT NULL FROM sp_work_turns WHERE id=?", linked.Int64).Scan(&ended); err != nil {
+			return err
+		}
+		if ended {
+			return nil
+		}
+		return workFail("conflict", "reconcile the registration's outstanding assignment")
+	}
+	if !permitted && legacy && a.Observed == "not_accepted" && a.ProofID != "" && a.ExpectedBookVersion != nil && key == a.OperationKey && target == a.OperationTarget {
+		_, book, err := workGuards(ctx, tx, a.TaskID)
+		if err != nil {
+			return err
+		}
+		if book != *a.ExpectedBookVersion {
+			return workFail("conflict", "legacy approval record changed")
+		}
+		a.Action = "assign"
+		a.TurnID = &origin
+		_, grant, err := consumeRoundRefusal(ctx, tx, a)
+		if err != nil {
+			return err
+		}
+		permitted = grant == 1
+	}
+	if key != a.OperationKey || target != a.OperationTarget || !permitted {
+		return workFail("conflict", "round permission, owner or target changed; reconcile before dispatch")
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE sp_work_round_permit SET linked_turn=? WHERE operation_key=?", turn.ID, key)
+	return err
 }

@@ -32,3 +32,5 @@ Linux arm64, Go 1.25.5, 임시 SQLite, 순차 호출, 같은 작업 집합을 �
 | 같은 2개 요청, 시작에서 각 작업자의 루프백 접수까지 | 57.08 / 156.60ms | 53.12 / 179.97ms |
 
 마지막 작업자의 대기는 이 실행에서 늘었다. 준비시간 단축을 작업자 대기시간 단축으로 환산하지 않는다. 운영 적용 후 같은 정의로 접수 대기와 가장 오래 기다린 작업을 별도로 관측한다. dry_run 응답의 sha256은 작업 ID 오름차순·턴 번호 오름차순으로 각 항목을 `task_id/십진 turn_id`와 LF로 이어 계산한다. 기존 전체 페이지에서 만든 지문과 비교하면 개수만 같은 다른 대상을 검출할 수 있다.
+
+실제 턴의 intent는 현재 claim_token도 확인한다. 등록 근거로 예약한 배정은 instruction만 있는 실제 인계 턴 하나에 같은 operation_key로 연결한다. 발송 직전 turn_dispatch(intended) 트랜잭션이 모니터 세대·version, 작업·권한 기장 버전을 다시 검사한다. 기존 영수증 보존은 권한 회수 후에도 가능하다. 미접수 재시도는 수신 측의 거절 증거를 task_book의 details.round_nonacceptance에 operation_key·target·proof_id·outcome=not_accepted·evidence로 기록한 경우에만 같은 키로 인수한다. 같은 증거는 한 번만 소비된다. 구 경로 복귀 표시는 monitor.note의 dispatch_mode=legacy이다. 기존 예약 키는 turn_dispatch에 observed=not_accepted, proof_id, expected_book_version을 명시하고 동일한 증거 검사를 통과해 회수한다.

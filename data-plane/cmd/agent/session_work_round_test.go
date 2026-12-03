@@ -214,6 +214,20 @@ func TestRoundEffectRecoveryAndAuthority(t *testing.T) {
 	if stale["code"] != "conflict" {
 		t.Fatal(stale)
 	}
+
+	args["expected_version"] = 1
+	args["proof_id"] = "receipt-1"
+	if denied := callTestRound(t, resumed, roundIntent, args); denied["code"] != "conflict" {
+		t.Fatal(denied)
+	}
+	mustWork(t, resumed, taskBookPutTool, map[string]any{"task_id": "a", "request_id": "record-refusal", "expected_book_version": 1, "record": map[string]any{"stage": "planned", "owner": "monitor", "sessions": []any{}, "details": map[string]any{"round_nonacceptance": map[string]any{"proof_id": "receipt-1", "target": "worker-1", "operation_key": got["operation_key"], "outcome": "not_accepted", "evidence": "receiver refused before enqueue"}}}})
+	args["expected_book_version"] = 2
+	for _, expect := range []bool{true, false} {
+		r := callTestRound(t, resumed, roundIntent, args)
+		if r["may_attempt"] != expect || r["operation_key"] != got["operation_key"] {
+			t.Fatal(r)
+		}
+	}
 	evidence := map[string]any{"task_id": "a", "turn_id": 0, "settlement": map[string]any{"state": "unknown", "owner": "monitor", "evidence": "acknowledgement unavailable", "next": "read worker receipt"}}
 	for i := 0; i < 2; i++ {
 		if result := callTestRound(t, resumed, roundSettle, evidence); result["recorded"] != true {
@@ -306,7 +320,7 @@ func TestRoundWorkerWaitAndSettlement(t *testing.T) {
 					if mode == "platform" && name == "turn_dispatch" {
 						if key == "" {
 							book := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id})
-							intent := callTestRound(t, s, roundIntent, map[string]any{"task_id": id, "turn_id": turnID, "action": "assign", "operation_target": fields["operation_target"], "task_version": fields["expected_version"], "expected_turn_version": fields["expected_turn_version"], "expected_book_version": book["book_version"]})
+							intent := callTestRound(t, s, roundIntent, map[string]any{"task_id": id, "turn_id": turnID, "action": "assign", "operation_target": fields["operation_target"], "claim_token": fields["claim_token"], "task_version": fields["expected_version"], "expected_turn_version": fields["expected_turn_version"], "expected_book_version": book["book_version"]})
 							if intent["may_attempt"] != true {
 								t.Fatal(intent)
 							}
@@ -329,4 +343,40 @@ func TestRoundWorkerWaitAndSettlement(t *testing.T) {
 			t.Logf("%s preparation calls=%d, first/last durable intent=%v/%v, loopback worker receipt waits=%v longest=%v", mode, calls, first, last, waits, waits[len(waits)-1])
 		})
 	}
+}
+
+func TestRoundRollbackRefusesAnAmbiguousSend(t *testing.T) {
+	s, _ := newTestSessionDB(t)
+	createRoundMonitor(t, s)
+	newWorkTask(t, s, "a", "create-a", nil)
+	appendResult := mustWork(t, s, "turn_append", map[string]any{"task_id": "a", "turn": map[string]any{"request": "original request"}, "request_id": "submit"})
+	id := appendResult["turn"].(map[string]any)["id"]
+	callTestRound(t, s, roundPrepare, map[string]any{"dry_run": false})
+	claim := mustWork(t, s, "turn_patch", map[string]any{"task_id": "a", "turn_id": id, "request_id": "take", "turn": map[string]any{"started_at": "2026-11-30T00:00:00Z", "instruction": "read fixture"}})
+	task := mustWork(t, s, "task_get", map[string]any{"id": "a"})
+	grant := callTestRound(t, s, roundIntent, map[string]any{"task_id": "a", "turn_id": id, "task_version": 1, "expected_turn_version": task["turn_version"], "expected_book_version": task["book_version"], "claim_token": claim["claim_token"], "action": "assign", "operation_target": "worker-a"})
+	if grant["may_attempt"] != true {
+		t.Fatal(grant)
+	}
+	mustWork(t, s, monitorPutTool, map[string]any{"id": "monitor", "expected_version": 1, "request_id": "rollback", "monitor": map[string]any{"title": "fixture", "state": "running", "note": `{"dispatch_mode":"legacy","generation":2}`}})
+	send := map[string]any{"task_id": "a", "turn_id": id, "request_id": "old-attempt", "claim_token": claim["claim_token"], "operation_key": grant["operation_key"], "operation_target": "worker-a", "dispatch_state": "intended"}
+	wantWorkCode(t, s, "turn_dispatch", send, "conflict")
+	if r := callTestRound(t, s, roundNext, nil); r["code"] != "conflict" {
+		t.Fatal(r)
+	}
+	if r := callTestRound(t, s, roundInspect, nil); r["pending"] != float64(1) {
+		t.Fatal(r)
+	}
+	proof := map[string]any{"operation_key": grant["operation_key"], "target": "worker-a", "proof_id": "refusal", "outcome": "not_accepted", "evidence": "fixture receiver refused before enqueue"}
+	mustWork(t, s, taskBookPutTool, map[string]any{"task_id": "a", "request_id": "audit", "expected_book_version": 1, "record": map[string]any{"stage": "planned", "owner": "monitor", "sessions": []any{}, "details": map[string]any{"round_nonacceptance": proof}}})
+	send["observed"] = "not_accepted"
+	send["proof_id"] = "refusal"
+	send["expected_book_version"] = 2
+	send["request_id"] = "recovered"
+	got := mustWork(t, s, "turn_dispatch", send)
+	if got["operation_key"] != grant["operation_key"] {
+		t.Fatal(got)
+	}
+	send["request_id"] = "duplicate-proof"
+	wantWorkCode(t, s, "turn_dispatch", send, "conflict")
 }
