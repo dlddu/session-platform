@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -40,6 +41,7 @@ func TestRoundDiscoveryParity(t *testing.T) {
 	start := time.Now()
 	var first time.Duration
 	want := map[string]bool{}
+	digest := sha256.New()
 	for _, id := range ids {
 		mustWork(t, s, "task_get", map[string]any{"id": id})
 		mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id})
@@ -52,6 +54,7 @@ func TestRoundDiscoveryParity(t *testing.T) {
 			for _, v := range page["turns"].([]any) {
 				turn := int64(v.(map[string]any)["id"].(float64))
 				want[fmt.Sprintf("%s/%d", id, turn)] = true
+				fmt.Fprintf(digest, "%s/%d\n", id, turn)
 				anyTurn = true
 			}
 			next, ok := page["next_cursor"].(float64)
@@ -62,6 +65,7 @@ func TestRoundDiscoveryParity(t *testing.T) {
 		}
 		if !anyTurn {
 			want[id+"/0"] = true
+			fmt.Fprintf(digest, "%s/0\n", id)
 		}
 		if first == 0 {
 			first = time.Since(start)
@@ -99,7 +103,7 @@ func TestRoundDiscoveryParity(t *testing.T) {
 	t.Logf("read-only SQL shadow %d keys, no missing or duplicate, elapsed %v", len(seen), time.Since(shadowStart))
 	createRoundMonitor(t, s)
 	shadow := callTestRound(t, s, roundPrepare, map[string]any{"dry_run": true})
-	if shadow["items"] != float64(len(want)) {
+	if shadow["items"] != float64(len(want)) || shadow["sha256"] != fmt.Sprintf("%x", digest.Sum(nil)) {
 		t.Fatal(shadow)
 	}
 	if got := callTestRound(t, s, roundInspect, nil); got["code"] != "not_found" {
@@ -175,15 +179,7 @@ func TestRoundEffectRecoveryAndAuthority(t *testing.T) {
 	args := map[string]any{"task_id": "a", "turn_id": 0, "action": "assign", "operation_target": "worker-1", "task_version": 1, "expected_turn_version": 1, "expected_book_version": 1}
 	ctx := context.Background()
 	parent := workCaller{lane: laneParent, incarnation: "direct-parent"}
-	db, err := s.handle(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Mimic a direct claim landing after discovery, including the single-held index.
-	_, err = db.Exec("INSERT INTO sp_work_focus VALUES('a',1,'selection','parent','direct-parent','user request',1,'held','now',NULL,NULL,NULL)")
-	if err != nil {
-		t.Fatal(err)
-	}
+	claim := mustFocusWork(t, s, parent, focusClaimTool, claimArgs("a", "direct-claim", "selection", 1))["focus"].(map[string]any)
 	blocked := callTestRound(t, s, roundIntent, args)
 	if blocked["code"] != "conflict" {
 		t.Fatal(blocked)
@@ -192,10 +188,7 @@ func TestRoundEffectRecoveryAndAuthority(t *testing.T) {
 	if batch["items"].([]any)[0].(map[string]any)["action"] != "direct" {
 		t.Fatal(batch)
 	}
-	_, err = db.Exec("UPDATE sp_work_focus SET state='released' WHERE task_id='a'")
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustFocusWork(t, s, parent, focusReleaseTool, map[string]any{"task_id": "a", "request_id": "release", "expected_focus_version": claim["version"], "reason": "direct returned", "next_action": "monitor observes"})
 	args["expected_book_version"] = 2
 	if got := callTestRound(t, s, roundIntent, args); got["code"] != "conflict" {
 		t.Fatal(got)
@@ -216,8 +209,9 @@ func TestRoundEffectRecoveryAndAuthority(t *testing.T) {
 	if retry["may_attempt"] != false || retry["operation_key"] != got["operation_key"] {
 		t.Fatal(retry)
 	}
-	stale := callTestRound(t, resumed, roundIntent, map[string]any{"expected_version": 2})
-	if stale["code"] == nil {
+	args["expected_version"] = 2
+	stale := callTestRound(t, resumed, roundIntent, args)
+	if stale["code"] != "conflict" {
 		t.Fatal(stale)
 	}
 	evidence := map[string]any{"task_id": "a", "turn_id": 0, "settlement": map[string]any{"state": "unknown", "owner": "monitor", "evidence": "acknowledgement unavailable", "next": "read worker receipt"}}
@@ -239,7 +233,7 @@ func TestRoundEffectRecoveryAndAuthority(t *testing.T) {
 		t.Fatal(task)
 	}
 	var view *roundTaskView
-	db, err = resumed.handle(ctx)
+	db, err := resumed.handle(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,5 +245,88 @@ func TestRoundEffectRecoveryAndAuthority(t *testing.T) {
 	dry := false
 	if _, err = resumed.work(ctx, parent, roundPrepare, workArgs{ID: "monitor", RunID: "one", Generation: 1, ExpectedVersion: &version, DryRun: &dry}); err == nil {
 		t.Fatal("parent prepared monitor work")
+	}
+}
+
+// Both arms use a real slot, loopback worker admission and matching final/end.
+// The runner alone is local and synthetic, so these timings include neither
+// remote queue pressure nor model inference.
+func TestRoundWorkerWaitAndSettlement(t *testing.T) {
+	for _, mode := range []string{"legacy", "platform"} {
+		t.Run(mode, func(t *testing.T) {
+			s, _ := newTestSessionDB(t)
+			createRoundMonitor(t, s)
+			ids := []string{"task-a", "task-b"}
+			for _, id := range ids {
+				newWorkTask(t, s, id, "create-"+id, nil)
+				mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": "request-" + id, "turn": map[string]any{"request": "read fixture"}})
+			}
+			start := time.Now()
+			var first, last time.Duration
+			var calls int
+			if mode == "platform" {
+				got := callTestRound(t, s, roundPrepare, map[string]any{"dry_run": false})
+				if got["items"] != float64(len(ids)) {
+					t.Fatal(got)
+				}
+				first = time.Since(start)
+				last = first
+				calls++
+			} else {
+				page := mustWork(t, s, "task_list", nil)
+				calls++
+				if len(page["tasks"].([]any)) != 2 {
+					t.Fatal(page)
+				}
+				for _, id := range ids {
+					mustWork(t, s, "task_get", map[string]any{"id": id})
+					book := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id})
+					turns := mustWork(t, s, "turn_list", map[string]any{"task_id": id, "open": true})
+					selected := turns["turns"].([]any)[0].(map[string]any)["id"]
+					mustWork(t, s, taskBookPutTool, map[string]any{"task_id": id, "request_id": "prepare-" + id, "expected_book_version": book["book_version"], "record": map[string]any{"stage": "planned", "owner": "monitor", "sessions": []any{}, "details": map[string]any{"pending_turn": selected}}})
+					calls += 4
+					last = time.Since(start)
+					if first == 0 {
+						first = last
+					}
+				}
+			}
+			var waits []time.Duration
+			for i, id := range ids {
+				turnID := int64(i + 1)
+				var key string
+				if mode == "platform" {
+					batch := callTestRound(t, s, roundNext, map[string]any{"limit": 1})
+					entry := batch["items"].([]any)[0].(map[string]any)
+					if entry["task_id"] != id || int64(entry["turn_id"].(float64)) != turnID {
+						t.Fatal(entry)
+					}
+				}
+				call := func(name string, fields map[string]any) map[string]any {
+					if mode == "platform" && name == "turn_dispatch" {
+						if key == "" {
+							book := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id})
+							intent := callTestRound(t, s, roundIntent, map[string]any{"task_id": id, "turn_id": turnID, "action": "assign", "operation_target": fields["operation_target"], "task_version": fields["expected_version"], "expected_turn_version": fields["expected_turn_version"], "expected_book_version": book["book_version"]})
+							if intent["may_attempt"] != true {
+								t.Fatal(intent)
+							}
+							key = intent["operation_key"].(string)
+						}
+						fields["operation_key"] = key
+					}
+					return mustWork(t, s, name, fields)
+				}
+				answer := dispatchFixtureTurn(t, s, call, id, "dispatch-"+id, turnID, "read fixture")
+				waits = append(waits, answer.acceptedAt.Sub(start))
+				answerWorkTurn(t, s, id, "dispatch-"+id, turnID, answer)
+				if mode == "platform" {
+					done := callTestRound(t, s, roundSettle, map[string]any{"task_id": id, "turn_id": turnID, "settlement": map[string]any{"state": "accepted", "owner": "worker", "evidence": answer.FinalAnswer, "next": "review the result"}})
+					if done["recorded"] != true {
+						t.Fatal(done)
+					}
+				}
+			}
+			t.Logf("%s preparation calls=%d, first/last durable intent=%v/%v, loopback worker receipt waits=%v longest=%v", mode, calls, first, last, waits, waits[len(waits)-1])
+		})
 	}
 }

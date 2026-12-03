@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The work tools are exercised through tools/call arguments rather than through
@@ -165,6 +166,7 @@ func newWorkTask(t *testing.T, s *sessionDB, id, requestID string, fields map[st
 }
 
 type fixtureWorkerAnswer struct {
+	acceptedAt time.Time
 	turnTicketAnswer
 	recordEnd func()
 }
@@ -214,16 +216,17 @@ func dispatchFixtureTurnWithRetry(t *testing.T, slot *sessionDB, call func(strin
 	if !ok || token == "" {
 		t.Fatal("turn claim returned no ownership token")
 	}
-	dispatch := func(state string) {
+	dispatch := func(state string) string {
 		t.Helper()
-		write("turn_dispatch", state, map[string]any{"claim_token": token, "operation_key": tag,
-			"operation_target": target, "dispatch_state": state})
+		return write("turn_dispatch", state, map[string]any{"claim_token": token, "operation_key": tag,
+			"operation_target": target, "dispatch_state": state})["operation_key"].(string)
 	}
 	if beforeDispatch != nil {
 		beforeDispatch(target)
 	}
-	dispatch(dispatchIntended)
-	issued, refusal := laneTool(t, handover, parent, laneAskTool, map[string]any{"task_id": id, "turn_id": turnID, "request_id": tag, "request": instruction})
+	operationKey := dispatch(dispatchIntended)
+	issued, refusal := laneTool(t, handover, parent, laneAskTool, map[string]any{"task_id": id, "turn_id": turnID, "request_id": operationKey, "request": instruction})
+	acceptedAt := time.Now()
 	ticket, _ := issued["ticket"].(string)
 	if refusal != "" || ticket == "" || issued["state"] != turnTicketQueued {
 		t.Fatalf("handover %s/%d: %v %s", id, turnID, issued, refusal)
@@ -240,7 +243,7 @@ func dispatchFixtureTurnWithRetry(t *testing.T, slot *sessionDB, call func(strin
 	}
 	write("turn_patch", "seq", map[string]any{"turn": map[string]any{"session_seq": answer.Seq}})
 	dispatch(dispatchDispatched)
-	return fixtureWorkerAnswer{answer, func() {
+	return fixtureWorkerAnswer{acceptedAt, answer, func() {
 		book := call(taskBookGetTool, map[string]any{"task_id": id})
 		sessions := book["sessions"].([]any)
 		sessions = append(sessions, map[string]any{"id": target, "seq": answer.Seq, "end_seq": answer.Seq})

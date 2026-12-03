@@ -6,9 +6,11 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -32,6 +34,7 @@ CREATE TABLE IF NOT EXISTS sp_work_round_item (
  turn INTEGER NOT NULL, position INTEGER NOT NULL, priority INTEGER NOT NULL,
  settlement TEXT, settled TEXT, PRIMARY KEY(monitor,generation,run,task,turn));
 CREATE INDEX IF NOT EXISTS sp_work_round_pending ON sp_work_round_item(monitor,generation,run,position,priority,task) WHERE settled IS NULL;
+CREATE INDEX IF NOT EXISTS sp_work_round_waiting ON sp_work_round_item(monitor,task,turn) WHERE settled IS NULL;
 CREATE INDEX IF NOT EXISTS sp_work_round_history ON sp_work_round_item(task,settled DESC) WHERE settled IS NOT NULL;`
 
 // A left join emits one registration item for a task without open requests.
@@ -42,10 +45,11 @@ const roundSource = ` FROM sp_work_tasks t LEFT JOIN sp_work_turns u
 const roundWhere = "monitor=? AND generation=? AND run=?"
 
 type roundSettlement struct {
-	State    string `json:"state"`
-	Owner    string `json:"owner"`
-	Evidence string `json:"evidence"`
-	Next     string `json:"next"`
+	ReceiptTurnID int64  `json:"receipt_turn_id,omitempty"`
+	State         string `json:"state"`
+	Owner         string `json:"owner"`
+	Evidence      string `json:"evidence"`
+	Next          string `json:"next"`
 }
 
 func isRoundTool(name string) bool {
@@ -90,7 +94,7 @@ func roundDefinitions() []map[string]any {
 		case roundSettle:
 			props["task_id"] = str
 			props["turn_id"] = integer
-			props["settlement"] = map[string]any{"type": "object", "properties": map[string]any{"state": str, "owner": str, "evidence": str, "next": str}, "required": []string{"state", "owner", "evidence", "next"}, "additionalProperties": false}
+			props["settlement"] = map[string]any{"type": "object", "properties": map[string]any{"receipt_turn_id": integer, "state": str, "owner": str, "evidence": str, "next": str}, "required": []string{"state", "owner", "evidence", "next"}, "additionalProperties": false}
 			req = append(req, "task_id", "turn_id", "settlement")
 		}
 		out = append(out, map[string]any{"name": tool.name, "description": tool.description, "inputSchema": map[string]any{"type": "object", "properties": props, "required": req, "additionalProperties": false}})
@@ -172,25 +176,16 @@ func runRound(ctx context.Context, tx *sql.Tx, caller workCaller, name string, a
 	stamp := now.UTC().Format(time.RFC3339Nano)
 	if name == roundPrepare {
 		if *a.DryRun {
-			var tasks, items int64
-			err = tx.QueryRowContext(ctx, "SELECT count(DISTINCT t.id),count(*)"+roundSource).Scan(&tasks, &items)
-			return map[string]any{"tasks": tasks, "items": items, "dry_run": true}, err
+			return previewRound(ctx, tx)
 		}
 		if !exists {
-			var count int
-			err = tx.QueryRowContext(ctx, "SELECT count(*) FROM sp_work_round WHERE monitor=? AND version>=?", a.ID, monitor.Version).Scan(&count)
-			if err != nil {
-				return nil, err
-			}
-			if count != 0 {
-				return nil, workFail("conflict", "another run owns this monitor version")
-			}
 			if _, err = tx.ExecContext(ctx, "INSERT INTO sp_work_round VALUES(?,?,?,?,?)", a.ID, a.Generation, a.RunID, monitor.Version, stamp); err != nil {
 				return nil, err
 			}
 			_, err = tx.ExecContext(ctx, `INSERT INTO sp_work_round_item(monitor,generation,run,task,turn,position,priority)
     SELECT ?,?,?,t.id,coalesce(u.id,0),row_number() OVER(PARTITION BY t.id ORDER BY u.id),
-    CASE WHEN EXISTS(SELECT 1 FROM sp_work_request_wake w WHERE w.turn_id=u.id) THEN 0 ELSE 1 END`+roundSource, key...)
+    CASE WHEN EXISTS(SELECT 1 FROM sp_work_round_item old WHERE old.monitor=? AND old.task=t.id AND old.turn=coalesce(u.id,0) AND old.settled IS NULL) THEN 0
+     WHEN EXISTS(SELECT 1 FROM sp_work_request_wake w WHERE w.turn_id=u.id) THEN 1 ELSE 2 END`+roundSource, append(key, a.ID)...)
 			if err != nil {
 				return nil, err
 			}
@@ -208,6 +203,20 @@ func runRound(ctx context.Context, tx *sql.Tx, caller workCaller, name string, a
 		if err != nil {
 			return nil, err
 		}
+		var prior sql.NullString
+		err = tx.QueryRowContext(ctx, "SELECT settlement FROM sp_work_round_item WHERE "+roundWhere+" AND task=? AND turn=?", append(key, a.TaskID, *a.TurnID)...).Scan(&prior)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, workFail("not_found", "item not inventoried")
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !prior.Valid {
+			if err = checkSettlement(ctx, tx, a); err != nil {
+				return nil, err
+			}
+		}
+
 		params := append([]any{string(data), stamp}, key...)
 		params = append(params, a.TaskID, *a.TurnID, string(data))
 		res, err := tx.ExecContext(ctx, "UPDATE sp_work_round_item SET settlement=?,settled=coalesce(settled,?) WHERE "+roundWhere+" AND task=? AND turn=? AND (settlement IS NULL OR settlement=?)", params...)
@@ -270,8 +279,11 @@ func nextRoundBatch(ctx context.Context, tx *sql.Tx, a workArgs, key []any) (any
 		data, err := roundInstruction(ctx, tx, id)
 		if err != nil {
 			var known workError
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			if !errors.As(err, &known) {
-				return nil, err
+				known = workError{"storage_error", "could not read this item; reconcile at its task and turn"}
 			}
 			data = map[string]any{"action": "reconcile", "error": known}
 		}
@@ -324,6 +336,9 @@ func roundInstruction(ctx context.Context, tx *sql.Tx, item roundItem) (map[stri
 		if err == nil {
 			result["dispatch"] = map[string]string{"operation_key": op, "operation_target": target, "state": state}
 		}
+		if answer.Status == "running" && turn.StartedAt == nil && turn.EndedAt == nil && op == "" {
+			action = "assess_assignment"
+		}
 		if turn.StartedAt != nil || turn.EndedAt != nil || op != "" {
 			action = "observe"
 		}
@@ -335,6 +350,12 @@ func roundInstruction(ctx context.Context, tx *sql.Tx, item roundItem) (map[stri
 	if direct != nil && direct.State == focusStateHeld {
 		action = "direct"
 		result["direct"] = direct
+	}
+	if item.Turn == 0 && action == "assess_assignment" {
+		booking := book.(workLegacyRecord)
+		if booking.Details["review"] != nil || len(booking.ActionIntents) > 0 {
+			action = "reconcile"
+		}
 	}
 	result["action"] = action
 	return result, nil
@@ -415,7 +436,7 @@ func reserveRoundEffect(ctx context.Context, tx *sql.Tx, caller workCaller, a wo
 	if task.Version != a.TaskVersion || turn != *a.ExpectedTurnVersion || book != *a.ExpectedBookVersion {
 		return nil, workFail("conflict", "task, approval or turn changed")
 	}
-	if task.Status != "planned" && !(a.Action == "cancel" && task.Status == "running") {
+	if task.Status != "planned" && !(task.Status == "running" && (a.Action == "cancel" || *a.TurnID != 0)) {
 		return nil, workFail("conflict", "current task does not admit this action")
 	}
 	if *a.TurnID != 0 {
@@ -423,15 +444,15 @@ func reserveRoundEffect(ctx context.Context, tx *sql.Tx, caller workCaller, a wo
 		if err != nil {
 			return nil, err
 		}
-		if actual.Request == nil || actual.EndedAt != nil || actual.SessionSeq != nil {
+		if actual.Request == nil || actual.EndedAt != nil || (a.Action == "assign" && actual.SessionSeq != nil) {
 			return nil, workFail("conflict", "observe the existing request")
 		}
 		var recorded string
 		err = tx.QueryRowContext(ctx, "SELECT operation_key FROM sp_work_turn_admin WHERE turn_id=?", *a.TurnID).Scan(&recorded)
-		if err == nil {
+		if err == nil && a.Action == "assign" {
 			return map[string]any{"may_attempt": false, "operation_key": recorded}, nil
 		}
-		if !errors.Is(err, sql.ErrNoRows) {
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
 	} else {
@@ -515,4 +536,73 @@ func roundEffects(ctx context.Context, tx *sql.Tx, task string) ([]roundEffect, 
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+func checkSettlement(ctx context.Context, tx *sql.Tx, a workArgs) error {
+	switch a.Settlement.State {
+	case "accepted":
+		id := *a.TurnID
+		if id == 0 {
+			id = a.Settlement.ReceiptTurnID
+		}
+		if a.Settlement.ReceiptTurnID != 0 && a.Settlement.ReceiptTurnID != id {
+			return workFail("conflict", "acceptance belongs to a different turn")
+		}
+		var ok bool
+		err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sp_work_observed_turn WHERE task_id=? AND turn_id=? AND ticket!='' AND session_seq IS NOT NULL)", a.TaskID, id).Scan(&ok)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return workFail("conflict", "record the worker receipt on its actual turn first")
+		}
+	case "direct":
+		held, err := focusOf(ctx, tx, a.TaskID)
+		if err != nil {
+			return err
+		}
+		if held == nil || held.State != focusStateHeld {
+			return workFail("conflict", "direct owner changed")
+		}
+	case "review", "terminal":
+		task, err := loadWorkTask(ctx, tx, a.TaskID)
+		if err != nil {
+			return err
+		}
+		answer, err := resolveWorkTaskAnswer(ctx, tx, task)
+		if err != nil {
+			return err
+		}
+		if (a.Settlement.State == "review" && answer.Status != "review") || (a.Settlement.State == "terminal" && !isTerminalWorkStatus(answer.Status)) {
+			return workFail("conflict", "record the canonical task transition before settlement")
+		}
+	}
+	return nil
+}
+
+// The ordered digest lets an operator compare every key with a paged legacy
+// walk without copying an unbounded inventory into a single model response.
+func previewRound(ctx context.Context, tx *sql.Tx) (any, error) {
+	rows, err := tx.QueryContext(ctx, "SELECT t.id,coalesce(u.id,0)"+roundSource+" ORDER BY t.id,u.id")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	digest := sha256.New()
+	var tasks, items int
+	var previous string
+	for rows.Next() {
+		var id string
+		var turn int64
+		if err := rows.Scan(&id, &turn); err != nil {
+			return nil, err
+		}
+		if id != previous {
+			tasks++
+			previous = id
+		}
+		items++
+		fmt.Fprintf(digest, "%s/%d\n", id, turn)
+	}
+	return map[string]any{"tasks": tasks, "items": items, "dry_run": true, "sha256": fmt.Sprintf("%x", digest.Sum(nil))}, rows.Err()
 }
