@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -106,6 +107,71 @@ func TestWorkRelayServesASlotThatKeepsRecords(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("sidecar call %d = %q, want %q", i, got[i], want[i])
 		}
+	}
+}
+
+// AC-N9 newest-first, through the relay the control plane actually calls: the
+// sidecar's view already paged from the newest end, but the relay forwarded
+// only an allowlist that lacked before_turn_id, so every newest-first read came
+// back oldest first with no order and the reader refused it as a slot that
+// "cannot read newest first yet". The parameter is forwarded by presence —
+// before_turn_id= (empty) and before_turn_id=0 both mean "from the newest" —
+// and the default oldest-first page is left as it was.
+func TestWorkRelayForwardsNewestFirstToTheSidecar(t *testing.T) {
+	s, _ := newTestSessionDB(t)
+	sidecar := httptest.NewServer(workViewHandler(t, s))
+	t.Cleanup(sidecar.Close)
+	newWorkTask(t, s, "task-relay", "e1", map[string]any{"title": "중계"})
+	ids := make([]int64, 0, 3)
+	for i := 1; i <= 3; i++ {
+		turn := mustWork(t, s, "turn_append", map[string]any{
+			"task_id": "task-relay", "request_id": "r" + strconv.Itoa(i), "expected_version": 1,
+			"turn": map[string]any{"request": "요청 " + strconv.Itoa(i)},
+		})["turn"].(map[string]any)
+		ids = append(ids, int64(turn["id"].(float64)))
+	}
+	srv := relayTestWorkload(t, sidecar.URL+sessionDBMCPPath)
+
+	read := func(query string) workTurnsPage {
+		t.Helper()
+		resp, err := http.Get(srv.URL + agentWorkTurnsPath + "?" + query)
+		if err != nil {
+			t.Fatalf("work turns %q: %v", query, err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("work turns %q = %d, want the sidecar's page", query, resp.StatusCode)
+		}
+		var page workTurnsPage
+		if err := json.NewDecoder(resp.Body).Decode(&page); err != nil {
+			t.Fatalf("decode %q: %v", query, err)
+		}
+		return page
+	}
+
+	for _, query := range []string{
+		"task_id=task-relay&before_turn_id=",
+		"task_id=task-relay&before_turn_id=0&limit=20",
+	} {
+		page := read(query)
+		if page.Order != "desc" {
+			t.Fatalf("%q came back without its order: %+v", query, page)
+		}
+		if len(page.Turns) != 3 || page.Turns[0].ID != ids[2] {
+			t.Fatalf("%q did not start at the newest turn: %+v", query, page.Turns)
+		}
+	}
+
+	// A bound pages back from it, newest first.
+	bounded := read("task_id=task-relay&before_turn_id=" + strconv.FormatInt(ids[2], 10))
+	if bounded.Order != "desc" || len(bounded.Turns) != 2 || bounded.Turns[0].ID != ids[1] {
+		t.Fatalf("a bounded newest-first page = %+v", bounded)
+	}
+
+	// Without the parameter the original oldest-first page is untouched.
+	asc := read("task_id=task-relay")
+	if asc.Order != "" || len(asc.Turns) != 3 || asc.Turns[0].ID != ids[0] {
+		t.Fatalf("the oldest-first default moved: %+v", asc)
 	}
 }
 
