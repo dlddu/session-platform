@@ -11,12 +11,12 @@ import (
 	"testing"
 )
 
-// focusWork calls one work tool as one named lane, filling the compare-and-swap
+// directWork calls one work tool as one named lane, filling the compare-and-swap
 // counters a write needs when the test is about something else. It goes through
 // callWork rather than the MCP handler, so what comes back is the tool's own
 // answer or its own refusal; the refusals that happen in front of the arguments
 // are reached through laneTool instead (session_work_lane_test.go).
-func focusWork(t *testing.T, s *sessionDB, caller workCaller, name string,
+func directWork(t *testing.T, s *sessionDB, caller workCaller, name string,
 	args map[string]any) (map[string]any, string) {
 	t.Helper()
 	fillWorkCASArgs(t, s, name, args)
@@ -40,20 +40,20 @@ func focusWork(t *testing.T, s *sessionDB, caller workCaller, name string,
 	return decoded, ""
 }
 
-func mustFocusWork(t *testing.T, s *sessionDB, caller workCaller, name string, args map[string]any) map[string]any {
+func mustDirectWork(t *testing.T, s *sessionDB, caller workCaller, name string, args map[string]any) map[string]any {
 	t.Helper()
-	decoded, code := focusWork(t, s, caller, name, args)
+	decoded, code := directWork(t, s, caller, name, args)
 	if code != "" {
 		t.Fatalf("%s as %q: %s %v", name, caller.lane, code, decoded["error"])
 	}
 	return decoded
 }
 
-// seedFocusTask creates one planned task through the monitor lane, which is the
+// seedDirectTask creates one planned task through the monitor lane, which is the
 // lane that owns the records before anybody selects anything.
-func seedFocusTask(t *testing.T, s *sessionDB, monitor workCaller, id string) map[string]any {
+func seedDirectTask(t *testing.T, s *sessionDB, monitor workCaller, id string) map[string]any {
 	t.Helper()
-	return mustFocusWork(t, s, monitor, "task_put", map[string]any{
+	return mustDirectWork(t, s, monitor, "task_put", map[string]any{
 		"id": id, "request_id": "seed-" + id, "expected_version": 0,
 		"task": map[string]any{"session_id": "worker-1", "title": "작업 " + id,
 			"description": "목적", "completion_criteria": "PR 머지", "status": workStatusPlanned},
@@ -89,70 +89,70 @@ func putStatusArgs(task map[string]any, id, requestID, title string) map[string]
 	}
 }
 
-// TestFocusMovesOneTasksWritesAndLeavesEveryOtherAlone is the single-writer
+// TestDirectMovesOneTasksWritesAndLeavesEveryOtherAlone is the single-writer
 // property, which is the whole point: the right to write one task moves to the
 // parent lane, it is never held twice, and no other task changes hands (AC-N16).
-func TestFocusMovesOneTasksWritesAndLeavesEveryOtherAlone(t *testing.T) {
+func TestDirectMovesOneTasksWritesAndLeavesEveryOtherAlone(t *testing.T) {
 	db, parent, monitor := newLaneTestDB(t)
-	selected := seedFocusTask(t, db, monitor, "task-a")
-	other := seedFocusTask(t, db, monitor, "task-b")
+	selected := seedDirectTask(t, db, monitor, "task-a")
+	other := seedDirectTask(t, db, monitor, "task-b")
 
 	// Before any selection the parent writes nothing, and the refusal says which
 	// call takes one.
-	_, code := focusWork(t, db, parent, "task_put", putStatusArgs(selected, "task-a", "p-early", "모르는 사이에"))
+	_, code := directWork(t, db, parent, "task_put", putStatusArgs(selected, "task-a", "p-early", "모르는 사이에"))
 	if code != "conflict" {
 		t.Fatalf("an unselected task_put = %q, want conflict", code)
 	}
 
-	claim := mustFocusWork(t, db, parent, focusClaimTool,
+	claim := mustDirectWork(t, db, parent, directClaimTool,
 		claimArgs("task-a", "claim-1", "sel-1", taskVersion(t, selected)))
-	focus := claim["focus"].(map[string]any)
-	if focus["state"] != focusStateHeld || focus["holder_lane"] != laneParent {
-		t.Fatalf("claim did not put the parent in the writer role: %v", focus)
+	hold := claim["direct"].(map[string]any)
+	if hold["state"] != directStateHeld || hold["holder_lane"] != laneParent {
+		t.Fatalf("claim did not put the parent in the writer role: %v", hold)
 	}
-	if focus["generation"].(float64) != 1 {
-		t.Fatalf("first generation = %v, want 1", focus["generation"])
+	if hold["generation"].(float64) != 1 {
+		t.Fatalf("first generation = %v, want 1", hold["generation"])
 	}
 
 	// The parent now writes the selected task.
-	renamed := mustFocusWork(t, db, parent, "task_put",
+	renamed := mustDirectWork(t, db, parent, "task_put",
 		putStatusArgs(selected, "task-a", "p-1", "부모가 직접 쓴 제목"))["task"].(map[string]any)
 	if renamed["title"] != "부모가 직접 쓴 제목" {
 		t.Fatalf("the parent's write did not land: %v", renamed)
 	}
 
 	// And the monitor does not — on this task, and on this task only.
-	denied, code := focusWork(t, db, monitor, "task_put",
+	denied, code := directWork(t, db, monitor, "task_put",
 		putStatusArgs(renamed, "task-a", "m-1", "모니터가 끼어든 제목"))
 	if code != "conflict" {
 		t.Fatalf("the monitor writing a selected task = %q, want conflict", code)
 	}
-	for _, want := range []string{"sel-1", focusGetTool} {
+	for _, want := range []string{"sel-1", directGetTool} {
 		if !strings.Contains(denied["error"].(string), want) {
 			t.Errorf("the monitor's refusal does not name %q: %v", want, denied["error"])
 		}
 	}
 	// Every other task is exactly as it was: the monitor writes it, the parent
 	// cannot. A selection moves one task, not a lane.
-	mustFocusWork(t, db, monitor, "task_put", putStatusArgs(other, "task-b", "m-2", "모니터의 다른 작업"))
-	if _, code := focusWork(t, db, parent, "task_put",
+	mustDirectWork(t, db, monitor, "task_put", putStatusArgs(other, "task-b", "m-2", "모니터의 다른 작업"))
+	if _, code := directWork(t, db, parent, "task_put",
 		putStatusArgs(other, "task-b", "p-2", "부모가 넘본 다른 작업")); code != "conflict" {
 		t.Fatalf("the parent writing an unselected task = %q, want conflict", code)
 	}
 }
 
-// TestFocusUnlocksFiveWritesAndNoMore pins the set. A selection is not a lane
+// TestDirectUnlocksFiveWritesAndNoMore pins the set. A selection is not a lane
 // promotion: the calls where a person's judgement is recorded, and the ones
 // that are not about one task at all, stay the monitor's whatever is selected.
-func TestFocusUnlocksFiveWritesAndNoMore(t *testing.T) {
+func TestDirectUnlocksFiveWritesAndNoMore(t *testing.T) {
 	db, parent, monitor := newLaneTestDB(t)
-	task := seedFocusTask(t, db, monitor, "task-a")
-	mustFocusWork(t, db, parent, focusClaimTool, claimArgs("task-a", "claim-1", "sel-1", taskVersion(t, task)))
+	task := seedDirectTask(t, db, monitor, "task-a")
+	mustDirectWork(t, db, parent, directClaimTool, claimArgs("task-a", "claim-1", "sel-1", taskVersion(t, task)))
 
-	if len(focusUnlockedWrites) != 5 {
-		t.Fatalf("a selection unlocks %d calls, want the five it is documented to", len(focusUnlockedWrites))
+	if len(directUnlockedWrites) != 5 {
+		t.Fatalf("a selection unlocks %d calls, want the five it is documented to", len(directUnlockedWrites))
 	}
-	for _, name := range focusUnlockedWrites {
+	for _, name := range directUnlockedWrites {
 		if !isWorkLedgerWrite(name) {
 			t.Errorf("%s is unlocked but is not a record write", name)
 		}
@@ -174,56 +174,56 @@ func TestFocusUnlocksFiveWritesAndNoMore(t *testing.T) {
 	}
 }
 
-// TestOnlyOneFocusIsHeldAtATime: the second selection is refused by name, and
+// TestOnlyOneDirectIsHeldAtATime: the second selection is refused by name, and
 // the database itself holds the invariant rather than the Go check alone.
-func TestOnlyOneFocusIsHeldAtATime(t *testing.T) {
+func TestOnlyOneDirectIsHeldAtATime(t *testing.T) {
 	db, parent, monitor := newLaneTestDB(t)
-	first := seedFocusTask(t, db, monitor, "task-a")
-	second := seedFocusTask(t, db, monitor, "task-b")
-	mustFocusWork(t, db, parent, focusClaimTool, claimArgs("task-a", "claim-1", "sel-1", taskVersion(t, first)))
+	first := seedDirectTask(t, db, monitor, "task-a")
+	second := seedDirectTask(t, db, monitor, "task-b")
+	mustDirectWork(t, db, parent, directClaimTool, claimArgs("task-a", "claim-1", "sel-1", taskVersion(t, first)))
 
-	refused, code := focusWork(t, db, parent, focusClaimTool,
+	refused, code := directWork(t, db, parent, directClaimTool,
 		claimArgs("task-b", "claim-2", "sel-2", taskVersion(t, second)))
 	if code != "conflict" {
 		t.Fatalf("a second selection = %q, want conflict", code)
 	}
-	for _, want := range []string{"task-a", "sel-1", focusReleaseTool} {
+	for _, want := range []string{"task-a", "sel-1", directReleaseTool} {
 		if !strings.Contains(refused["error"].(string), want) {
 			t.Errorf("the refusal does not name %q: %v", want, refused["error"])
 		}
 	}
-	if held := workRow(t, db, "SELECT count(*) AS n FROM sp_work_focus WHERE state='held'"); held["n"].(int64) != 1 {
-		t.Fatalf("held focus rows = %v, want exactly 1", held["n"])
+	if held := workRow(t, db, "SELECT count(*) AS n FROM sp_work_direct WHERE state='held'"); held["n"].(int64) != 1 {
+		t.Fatalf("held direct-hold rows = %v, want exactly 1", held["n"])
 	}
 	// Claiming a task that does not exist is a missing task, not a selection.
-	if _, code := focusWork(t, db, parent, focusClaimTool,
+	if _, code := directWork(t, db, parent, directClaimTool,
 		claimArgs("task-nope", "claim-3", "sel-3", 1)); code != "not_found" {
 		t.Fatalf("claiming an unknown task = %q, want not_found", code)
 	}
 	// And a selection is made on the task the person is actually looking at.
-	if _, code := focusWork(t, db, parent, focusClaimTool,
+	if _, code := directWork(t, db, parent, directClaimTool,
 		claimArgs("task-a", "claim-4", "sel-1", 99)); code != "conflict" {
 		t.Fatalf("a stale expected_version = %q, want conflict", code)
 	}
 }
 
-// TestFocusClaimInheritsWorkAlreadyInFlight is the inheritance: an assignment
+// TestDirectClaimInheritsWorkAlreadyInFlight is the inheritance: an assignment
 // that has already left is continued, not sent again. The parent receives the
 // turn with what its dispatch record already says, its claim token is reissued
 // so the monitor's stops working, and started_at is not rewritten into the time
 // it was taken over.
-func TestFocusClaimInheritsWorkAlreadyInFlight(t *testing.T) {
+func TestDirectClaimInheritsWorkAlreadyInFlight(t *testing.T) {
 	db, parent, monitor := newLaneTestDB(t)
-	task := seedFocusTask(t, db, monitor, "task-a")
+	task := seedDirectTask(t, db, monitor, "task-a")
 
-	turn := mustFocusWork(t, db, monitor, "turn_append", map[string]any{
+	turn := mustDirectWork(t, db, monitor, "turn_append", map[string]any{
 		"task_id": "task-a", "request_id": "m-append", "expected_version": taskVersion(t, task),
 		"turn": map[string]any{"request": "이 작업을 진행해줘"},
 	})["turn"].(map[string]any)
 	turnID := int64(turn["id"].(float64))
 
 	// The monitor takes the turn and records that an assignment went out.
-	taken := mustFocusWork(t, db, monitor, "turn_patch", map[string]any{
+	taken := mustDirectWork(t, db, monitor, "turn_patch", map[string]any{
 		"task_id": "task-a", "request_id": "m-take", "turn_id": turnID,
 		"turn": map[string]any{"started_at": "2026-12-03T10:00:00Z", "session_seq": 7},
 	})
@@ -231,14 +231,14 @@ func TestFocusClaimInheritsWorkAlreadyInFlight(t *testing.T) {
 	if monitorToken == "" {
 		t.Fatal("taking a turn did not mint a claim token")
 	}
-	mustFocusWork(t, db, monitor, "turn_dispatch", map[string]any{
+	mustDirectWork(t, db, monitor, "turn_dispatch", map[string]any{
 		"task_id": "task-a", "request_id": "m-dispatch", "turn_id": turnID,
 		"claim_token": monitorToken, "operation_key": "op-1", "operation_target": "worker-1",
 		"dispatch_state": dispatchDispatched,
 	})
 
-	fresh := mustFocusWork(t, db, monitor, "task_get", map[string]any{"id": "task-a"})["task"].(map[string]any)
-	claim := mustFocusWork(t, db, parent, focusClaimTool,
+	fresh := mustDirectWork(t, db, monitor, "task_get", map[string]any{"id": "task-a"})["task"].(map[string]any)
+	claim := mustDirectWork(t, db, parent, directClaimTool,
 		claimArgs("task-a", "claim-1", "sel-1", taskVersion(t, fresh)))
 
 	inflight := claim["inflight"].([]any)
@@ -271,7 +271,7 @@ func TestFocusClaimInheritsWorkAlreadyInFlight(t *testing.T) {
 	if live := liveClaimToken(t, db, turnID); live != parentToken {
 		t.Fatalf("the live token is %q, want the reissued %q", live, parentToken)
 	}
-	stale, code := focusWork(t, db, parent, "turn_dispatch", map[string]any{
+	stale, code := directWork(t, db, parent, "turn_dispatch", map[string]any{
 		"task_id": "task-a", "request_id": "p-stale", "turn_id": turnID,
 		"claim_token": monitorToken, "operation_key": "op-1", "operation_target": "worker-1",
 		"dispatch_state": dispatchDispatched,
@@ -281,7 +281,7 @@ func TestFocusClaimInheritsWorkAlreadyInFlight(t *testing.T) {
 	}
 	// Re-dispatching the same key and target with the inherited token is the
 	// continuation, and it is not a second assignment.
-	mustFocusWork(t, db, parent, "turn_dispatch", map[string]any{
+	mustDirectWork(t, db, parent, "turn_dispatch", map[string]any{
 		"task_id": "task-a", "request_id": "p-continue", "turn_id": turnID,
 		"claim_token": parentToken, "operation_key": "op-1", "operation_target": "worker-1",
 		"dispatch_state": dispatchDispatched,
@@ -291,33 +291,33 @@ func TestFocusClaimInheritsWorkAlreadyInFlight(t *testing.T) {
 	}
 }
 
-// TestFocusClaimReplaysRatherThanSelectingTwice: a lost reply costs a repeated
+// TestDirectClaimReplaysRatherThanSelectingTwice: a lost reply costs a repeated
 // call and never a second generation or a second token.
-func TestFocusClaimReplaysRatherThanSelectingTwice(t *testing.T) {
+func TestDirectClaimReplaysRatherThanSelectingTwice(t *testing.T) {
 	db, parent, monitor := newLaneTestDB(t)
-	task := seedFocusTask(t, db, monitor, "task-a")
-	turn := mustFocusWork(t, db, monitor, "turn_append", map[string]any{
+	task := seedDirectTask(t, db, monitor, "task-a")
+	turn := mustDirectWork(t, db, monitor, "turn_append", map[string]any{
 		"task_id": "task-a", "request_id": "m-append", "expected_version": taskVersion(t, task),
 		"turn": map[string]any{"request": "진행해줘"},
 	})["turn"].(map[string]any)
 	turnID := int64(turn["id"].(float64))
-	mustFocusWork(t, db, monitor, "turn_patch", map[string]any{
+	mustDirectWork(t, db, monitor, "turn_patch", map[string]any{
 		"task_id": "task-a", "request_id": "m-take", "turn_id": turnID,
 		"turn": map[string]any{"started_at": "2026-12-03T10:00:00Z"},
 	})
-	fresh := mustFocusWork(t, db, monitor, "task_get", map[string]any{"id": "task-a"})["task"].(map[string]any)
+	fresh := mustDirectWork(t, db, monitor, "task_get", map[string]any{"id": "task-a"})["task"].(map[string]any)
 
 	args := claimArgs("task-a", "claim-1", "sel-1", taskVersion(t, fresh))
-	first := mustFocusWork(t, db, parent, focusClaimTool, args)
-	second := mustFocusWork(t, db, parent, focusClaimTool, args)
+	first := mustDirectWork(t, db, parent, directClaimTool, args)
+	second := mustDirectWork(t, db, parent, directClaimTool, args)
 
 	firstJSON, _ := json.Marshal(first)
 	secondJSON, _ := json.Marshal(second)
 	if string(firstJSON) != string(secondJSON) {
 		t.Fatalf("the replay differs from the answer it replays:\n%s\n%s", firstJSON, secondJSON)
 	}
-	if rows := workRow(t, db, "SELECT count(*) AS n FROM sp_work_focus"); rows["n"].(int64) != 1 {
-		t.Fatalf("focus rows after a replayed claim = %v, want 1", rows["n"])
+	if rows := workRow(t, db, "SELECT count(*) AS n FROM sp_work_direct"); rows["n"].(int64) != 1 {
+		t.Fatalf("direct-hold rows after a replayed claim = %v, want 1", rows["n"])
 	}
 	token := first["inflight"].([]any)[0].(map[string]any)["claim_token"].(string)
 	if live := liveClaimToken(t, db, turnID); live != token {
@@ -325,38 +325,38 @@ func TestFocusClaimReplaysRatherThanSelectingTwice(t *testing.T) {
 	}
 	// The same request_id with different arguments is a conflict rather than a
 	// second selection.
-	if _, code := focusWork(t, db, parent, focusClaimTool,
+	if _, code := directWork(t, db, parent, directClaimTool,
 		claimArgs("task-a", "claim-1", "sel-other", taskVersion(t, fresh))); code != "conflict" {
 		t.Fatalf("a reused request_id with new arguments = %q, want conflict", code)
 	}
 }
 
-// TestFocusSurvivesTheParentRestarting: the parent lane comes back without the
+// TestDirectSurvivesTheParentRestarting: the parent lane comes back without the
 // tokens it minted. The same selection is picked up where it was left — the row
 // names the holder that is actually there, and the generation does not move,
 // because a restart is not a second choice.
-func TestFocusSurvivesTheParentRestarting(t *testing.T) {
+func TestDirectSurvivesTheParentRestarting(t *testing.T) {
 	db, parent, monitor := newLaneTestDB(t)
-	task := seedFocusTask(t, db, monitor, "task-a")
-	mustFocusWork(t, db, parent, focusClaimTool, claimArgs("task-a", "claim-1", "sel-1", taskVersion(t, task)))
+	task := seedDirectTask(t, db, monitor, "task-a")
+	mustDirectWork(t, db, parent, directClaimTool, claimArgs("task-a", "claim-1", "sel-1", taskVersion(t, task)))
 
 	// A different selection on a task that is still held is refused rather than
 	// quietly renamed: the generation and the release note are what say which
 	// selection did what.
-	if _, code := focusWork(t, db, parent, focusClaimTool,
+	if _, code := directWork(t, db, parent, directClaimTool,
 		claimArgs("task-a", "claim-x", "sel-other", taskVersion(t, task))); code != "conflict" {
 		t.Fatalf("re-selecting a held task under a new selection_id = %q, want conflict", code)
 	}
 
 	// The restarted lane reads what it is holding, then takes it up again.
 	restarted := laneCaller(laneParent, "parent-run-2")
-	read := mustFocusWork(t, db, restarted, focusGetTool, map[string]any{})["focus"].(map[string]any)
+	read := mustDirectWork(t, db, restarted, directGetTool, map[string]any{})["direct"].(map[string]any)
 	if read["selection_id"] != "sel-1" {
 		t.Fatalf("the restarted lane cannot find its selection: %v", read)
 	}
-	again := mustFocusWork(t, db, restarted, focusClaimTool,
+	again := mustDirectWork(t, db, restarted, directClaimTool,
 		claimArgs("task-a", "claim-2", "sel-1", taskVersion(t, task)))
-	resumed := again["focus"].(map[string]any)
+	resumed := again["direct"].(map[string]any)
 	if again["already_held"] != true {
 		t.Fatal("a re-claim of the same selection should say it was already held")
 	}
@@ -369,49 +369,49 @@ func TestFocusSurvivesTheParentRestarting(t *testing.T) {
 	if resumed["version"].(float64) != 2 {
 		t.Fatalf("version after the holder changed = %v, want 2", resumed["version"])
 	}
-	if rows := workRow(t, db, "SELECT count(*) AS n FROM sp_work_focus"); rows["n"].(int64) != 1 {
-		t.Fatalf("a restart created %v focus rows, want 1", rows["n"])
+	if rows := workRow(t, db, "SELECT count(*) AS n FROM sp_work_direct"); rows["n"].(int64) != 1 {
+		t.Fatalf("a restart created %v direct-hold rows, want 1", rows["n"])
 	}
 	// The release the lane read before the restart is refused: it was read from
 	// a holder it is no longer about.
-	if _, code := focusWork(t, db, restarted, focusReleaseTool, map[string]any{
-		"task_id": "task-a", "request_id": "rel-stale", "expected_focus_version": 1,
+	if _, code := directWork(t, db, restarted, directReleaseTool, map[string]any{
+		"task_id": "task-a", "request_id": "rel-stale", "expected_direct_version": 1,
 		"reason": "끝", "next_action": "없음",
 	}); code != "conflict" {
 		t.Fatalf("a release holding the pre-restart version = %q, want conflict", code)
 	}
 }
 
-// TestFocusReleaseIsRecordedAndCompareAndSwapped: handing a task back is a
+// TestDirectReleaseIsRecordedAndCompareAndSwapped: handing a task back is a
 // compare-and-swap, it says what was left open, and it survives the next claim
 // as its own generation instead of being overwritten by it.
-func TestFocusReleaseIsRecordedAndCompareAndSwapped(t *testing.T) {
+func TestDirectReleaseIsRecordedAndCompareAndSwapped(t *testing.T) {
 	db, parent, monitor := newLaneTestDB(t)
-	task := seedFocusTask(t, db, monitor, "task-a")
-	turn := mustFocusWork(t, db, monitor, "turn_append", map[string]any{
+	task := seedDirectTask(t, db, monitor, "task-a")
+	turn := mustDirectWork(t, db, monitor, "turn_append", map[string]any{
 		"task_id": "task-a", "request_id": "m-append", "expected_version": taskVersion(t, task),
 		"turn": map[string]any{"request": "진행해줘"},
 	})["turn"].(map[string]any)
 	turnID := int64(turn["id"].(float64))
-	fresh := mustFocusWork(t, db, monitor, "task_get", map[string]any{"id": "task-a"})["task"].(map[string]any)
-	claimed := mustFocusWork(t, db, parent, focusClaimTool,
-		claimArgs("task-a", "claim-1", "sel-1", taskVersion(t, fresh)))["focus"].(map[string]any)
+	fresh := mustDirectWork(t, db, monitor, "task_get", map[string]any{"id": "task-a"})["task"].(map[string]any)
+	claimed := mustDirectWork(t, db, parent, directClaimTool,
+		claimArgs("task-a", "claim-1", "sel-1", taskVersion(t, fresh)))["direct"].(map[string]any)
 
 	release := func(requestID string, version int64) (map[string]any, string) {
-		return focusWork(t, db, parent, focusReleaseTool, map[string]any{
-			"task_id": "task-a", "request_id": requestID, "expected_focus_version": version,
+		return directWork(t, db, parent, directReleaseTool, map[string]any{
+			"task_id": "task-a", "request_id": requestID, "expected_direct_version": version,
 			"reason": "사용자 요청 범위가 끝났다", "next_action": "모니터가 머지 후속을 맡는다",
 		})
 	}
 	if _, code := release("rel-stale", int64(claimed["version"].(float64))+1); code != "conflict" {
 		t.Fatalf("a release on the wrong version = %q, want conflict", code)
 	}
-	done := mustFocusWork(t, db, parent, focusReleaseTool, map[string]any{
-		"task_id": "task-a", "request_id": "rel-1", "expected_focus_version": int64(claimed["version"].(float64)),
+	done := mustDirectWork(t, db, parent, directReleaseTool, map[string]any{
+		"task_id": "task-a", "request_id": "rel-1", "expected_direct_version": int64(claimed["version"].(float64)),
 		"reason": "사용자 요청 범위가 끝났다", "next_action": "모니터가 머지 후속을 맡는다",
 	})
-	released := done["focus"].(map[string]any)
-	if released["state"] != focusStateReleased || released["released_at"] == nil {
+	released := done["direct"].(map[string]any)
+	if released["state"] != directStateReleased || released["released_at"] == nil {
 		t.Fatalf("the release was not recorded: %v", released)
 	}
 	if released["release_reason"] != "사용자 요청 범위가 끝났다" ||
@@ -433,36 +433,36 @@ func TestFocusReleaseIsRecordedAndCompareAndSwapped(t *testing.T) {
 
 	// The right went back: the monitor writes this task again and the parent
 	// does not.
-	after := mustFocusWork(t, db, monitor, "task_get", map[string]any{"id": "task-a"})["task"].(map[string]any)
-	mustFocusWork(t, db, monitor, "task_put", putStatusArgs(after, "task-a", "m-after", "모니터가 이어서"))
-	reread := mustFocusWork(t, db, monitor, "task_get", map[string]any{"id": "task-a"})["task"].(map[string]any)
-	if _, code := focusWork(t, db, parent, "task_put",
+	after := mustDirectWork(t, db, monitor, "task_get", map[string]any{"id": "task-a"})["task"].(map[string]any)
+	mustDirectWork(t, db, monitor, "task_put", putStatusArgs(after, "task-a", "m-after", "모니터가 이어서"))
+	reread := mustDirectWork(t, db, monitor, "task_get", map[string]any{"id": "task-a"})["task"].(map[string]any)
+	if _, code := directWork(t, db, parent, "task_put",
 		putStatusArgs(reread, "task-a", "p-after", "부모가 아직")); code != "conflict" {
 		t.Fatalf("the parent still writes a released task = %q, want conflict", code)
 	}
 
 	// Selecting it again is the next generation beside the first, not over it.
-	next := mustFocusWork(t, db, parent, focusClaimTool,
-		claimArgs("task-a", "claim-2", "sel-2", taskVersion(t, reread)))["focus"].(map[string]any)
+	next := mustDirectWork(t, db, parent, directClaimTool,
+		claimArgs("task-a", "claim-2", "sel-2", taskVersion(t, reread)))["direct"].(map[string]any)
 	if next["generation"].(float64) != 2 {
 		t.Fatalf("the second selection's generation = %v, want 2", next["generation"])
 	}
-	history := mustFocusWork(t, db, parent, focusGetTool,
+	history := mustDirectWork(t, db, parent, directGetTool,
 		map[string]any{"task_id": "task-a"})["history"].([]any)
 	if len(history) != 2 {
-		t.Fatalf("focus history = %d rows, want both generations", len(history))
+		t.Fatalf("direct-hold history = %d rows, want both generations", len(history))
 	}
 	first := history[0].(map[string]any)
-	if first["selection_id"] != "sel-1" || first["state"] != focusStateReleased ||
+	if first["selection_id"] != "sel-1" || first["state"] != directStateReleased ||
 		first["release_reason"] != "사용자 요청 범위가 끝났다" {
 		t.Fatalf("the first generation's release record did not survive the next claim: %v", first)
 	}
 }
 
-// TestFocusKeepsOneTaskOffTheHandover: the one way to get the work done twice
+// TestDirectKeepsOneTaskOffTheHandover: the one way to get the work done twice
 // is to select a task and hand it over as well, so that is refused — and
 // handing over any other task is untouched.
-func TestFocusKeepsOneTaskOffTheHandover(t *testing.T) {
+func TestDirectKeepsOneTaskOffTheHandover(t *testing.T) {
 	db, parent, monitor := newLaneTestDB(t)
 	// A stub monitor lane, so "the handover was refused" and "the handover had
 	// nowhere to go" cannot be mistaken for each other: a selected task must be
@@ -478,16 +478,16 @@ func TestFocusKeepsOneTaskOffTheHandover(t *testing.T) {
 	db.monitorLane = newMonitorLaneClient("http://127.0.0.1:1/monitor/write")
 	db.monitorLane.writeURL = lane.URL
 
-	selected := seedFocusTask(t, db, monitor, "task-a")
-	seedFocusTask(t, db, monitor, "task-b")
-	turn := mustFocusWork(t, db, monitor, "turn_append", map[string]any{
+	selected := seedDirectTask(t, db, monitor, "task-a")
+	seedDirectTask(t, db, monitor, "task-b")
+	turn := mustDirectWork(t, db, monitor, "turn_append", map[string]any{
 		"task_id": "task-a", "request_id": "m-append", "expected_version": taskVersion(t, selected),
 		"turn": map[string]any{"request": "진행해줘"},
 	})["turn"].(map[string]any)
 	turnID := int64(turn["id"].(float64))
-	fresh := mustFocusWork(t, db, monitor, "task_get", map[string]any{"id": "task-a"})["task"].(map[string]any)
-	held := mustFocusWork(t, db, parent, focusClaimTool,
-		claimArgs("task-a", "claim-1", "sel-1", taskVersion(t, fresh)))["focus"].(map[string]any)
+	fresh := mustDirectWork(t, db, monitor, "task_get", map[string]any{"id": "task-a"})["task"].(map[string]any)
+	held := mustDirectWork(t, db, parent, directClaimTool,
+		claimArgs("task-a", "claim-1", "sel-1", taskVersion(t, fresh)))["direct"].(map[string]any)
 
 	payload, refusal := laneTool(t, db, parent, laneAskTool, map[string]any{
 		"request_id": "ask-1", "request": "이 작업을 맡아줘", "task_id": "task-a", "turn_id": turnID,
@@ -496,7 +496,7 @@ func TestFocusKeepsOneTaskOffTheHandover(t *testing.T) {
 		t.Fatalf("the handover was refused in front of its arguments: %s", refusal)
 	}
 	denial, _ := payload["error"].(string)
-	for _, want := range []string{"sel-1", focusReleaseTool} {
+	for _, want := range []string{"sel-1", directReleaseTool} {
 		if !strings.Contains(denial, want) {
 			t.Errorf("handing over a selected task: the refusal does not name %q: %s", want, denial)
 		}
@@ -519,8 +519,8 @@ func TestFocusKeepsOneTaskOffTheHandover(t *testing.T) {
 	// turn carries neither. So the refusal that remains is that one and not
 	// this one: a released task is no longer *selected*, which is all a release
 	// claims to do. The monitor's own round is how it gets picked up.
-	mustFocusWork(t, db, parent, focusReleaseTool, map[string]any{
-		"task_id": "task-a", "request_id": "rel-1", "expected_focus_version": int64(held["version"].(float64)),
+	mustDirectWork(t, db, parent, directReleaseTool, map[string]any{
+		"task_id": "task-a", "request_id": "rel-1", "expected_direct_version": int64(held["version"].(float64)),
 		"reason": "모니터에 넘긴다", "next_action": "일반 회차가 맡는다",
 	})
 	handed, refusal := laneTool(t, db, parent, laneAskTool, map[string]any{
@@ -530,7 +530,7 @@ func TestFocusKeepsOneTaskOffTheHandover(t *testing.T) {
 		t.Fatalf("the handover after a release was refused in front of its arguments: %s", refusal)
 	}
 	after, _ := handed["error"].(string)
-	if strings.Contains(after, focusReleaseTool) || strings.Contains(after, "sel-1") {
+	if strings.Contains(after, directReleaseTool) || strings.Contains(after, "sel-1") {
 		t.Fatalf("a released task is still held off the handover: %s", after)
 	}
 	if !strings.Contains(after, "no current intended assignment") {
@@ -543,29 +543,29 @@ func TestFocusKeepsOneTaskOffTheHandover(t *testing.T) {
 // to call at all.
 func TestTheMonitorReadsWhichTaskToSkip(t *testing.T) {
 	db, parent, monitor := newLaneTestDB(t)
-	task := seedFocusTask(t, db, monitor, "task-a")
+	task := seedDirectTask(t, db, monitor, "task-a")
 
-	empty := mustFocusWork(t, db, monitor, focusGetTool, map[string]any{})
-	if empty["focus"] != nil {
-		t.Fatalf("with nothing selected the read answers %v, want no focus", empty["focus"])
+	empty := mustDirectWork(t, db, monitor, directGetTool, map[string]any{})
+	if empty["direct"] != nil {
+		t.Fatalf("with nothing selected the read answers %v, want no direct hold", empty["direct"])
 	}
-	mustFocusWork(t, db, parent, focusClaimTool, claimArgs("task-a", "claim-1", "sel-1", taskVersion(t, task)))
-	seen := mustFocusWork(t, db, monitor, focusGetTool, map[string]any{})["focus"].(map[string]any)
+	mustDirectWork(t, db, parent, directClaimTool, claimArgs("task-a", "claim-1", "sel-1", taskVersion(t, task)))
+	seen := mustDirectWork(t, db, monitor, directGetTool, map[string]any{})["direct"].(map[string]any)
 	if seen["task_id"] != "task-a" || seen["selection_id"] != "sel-1" {
 		t.Fatalf("the monitor cannot see which task to skip: %v", seen)
 	}
 
-	for _, name := range []string{focusClaimTool, focusReleaseTool} {
+	for _, name := range []string{directClaimTool, directReleaseTool} {
 		if _, refusal := laneTool(t, db, monitor, name, map[string]any{"task_id": "task-a"}); refusal == "" {
 			t.Errorf("the monitor was allowed to call %s", name)
-		} else if !strings.Contains(refusal, focusGetTool) {
+		} else if !strings.Contains(refusal, directGetTool) {
 			t.Errorf("%s: the monitor's refusal does not point at the read: %s", name, refusal)
 		}
 	}
 	// A manager running a single lane already writes every record, so there is
 	// nothing for a selection to move and it is offered none of the three.
 	single := laneNames(t, db, workCaller{})
-	for _, name := range []string{focusClaimTool, focusReleaseTool, focusGetTool} {
+	for _, name := range []string{directClaimTool, directReleaseTool, directGetTool} {
 		if containsString(single, name) {
 			t.Errorf("an unpaired manager is offered %s", name)
 		}
@@ -580,11 +580,11 @@ func TestTheMonitorReadsWhichTaskToSkip(t *testing.T) {
 		"task-a", "single-1", "단일 레인이 쓴 제목"))
 }
 
-// TestFocusToolsValidateTheirArguments: the selection's own arguments are
+// TestDirectToolsValidateTheirArguments: the selection's own arguments are
 // checked before anything is read, so a malformed call is never half a move.
-func TestFocusToolsValidateTheirArguments(t *testing.T) {
+func TestDirectToolsValidateTheirArguments(t *testing.T) {
 	db, parent, monitor := newLaneTestDB(t)
-	task := seedFocusTask(t, db, monitor, "task-a")
+	task := seedDirectTask(t, db, monitor, "task-a")
 	version := taskVersion(t, task)
 
 	for name, args := range map[string]map[string]any{
@@ -597,9 +597,9 @@ func TestFocusToolsValidateTheirArguments(t *testing.T) {
 		"a claim with no task_id": {"request_id": "c4", "selection_id": "sel-1",
 			"expected_version": version, "basis": "근거"},
 		"a basis past its bound": {"task_id": "task-a", "request_id": "c5", "selection_id": "sel-1",
-			"expected_version": version, "basis": strings.Repeat("가", focusBasisMax+1)},
+			"expected_version": version, "basis": strings.Repeat("가", directBasisMax+1)},
 	} {
-		if _, code := focusWork(t, db, parent, focusClaimTool, args); code != "invalid_argument" {
+		if _, code := directWork(t, db, parent, directClaimTool, args); code != "invalid_argument" {
 			t.Errorf("%s = %q, want invalid_argument", name, code)
 		}
 	}
@@ -607,25 +607,25 @@ func TestFocusToolsValidateTheirArguments(t *testing.T) {
 		"a release with no version": {"task_id": "task-a", "request_id": "r1",
 			"reason": "끝", "next_action": "없음"},
 		"a release with no reason": {"task_id": "task-a", "request_id": "r2",
-			"expected_focus_version": 1, "reason": "", "next_action": "없음"},
+			"expected_direct_version": 1, "reason": "", "next_action": "없음"},
 		"a release with no next_action": {"task_id": "task-a", "request_id": "r3",
-			"expected_focus_version": 1, "reason": "끝", "next_action": ""},
+			"expected_direct_version": 1, "reason": "끝", "next_action": ""},
 		"a note past its bound": {"task_id": "task-a", "request_id": "r4",
-			"expected_focus_version": 1, "reason": strings.Repeat("가", focusNoteMax+1), "next_action": "없음"},
+			"expected_direct_version": 1, "reason": strings.Repeat("가", directNoteMax+1), "next_action": "없음"},
 	} {
-		if _, code := focusWork(t, db, parent, focusReleaseTool, args); code != "invalid_argument" {
+		if _, code := directWork(t, db, parent, directReleaseTool, args); code != "invalid_argument" {
 			t.Errorf("%s = %q, want invalid_argument", name, code)
 		}
 	}
 	// Releasing a task nobody ever selected is a missing record.
-	if _, code := focusWork(t, db, parent, focusReleaseTool, map[string]any{
-		"task_id": "task-a", "request_id": "r5", "expected_focus_version": 1,
+	if _, code := directWork(t, db, parent, directReleaseTool, map[string]any{
+		"task_id": "task-a", "request_id": "r5", "expected_direct_version": 1,
 		"reason": "끝", "next_action": "없음",
 	}); code != "not_found" {
 		t.Fatalf("releasing an unselected task = %q, want not_found", code)
 	}
 	// Nothing was selected by any of it.
-	if rows := workRow(t, db, "SELECT count(*) AS n FROM sp_work_focus"); rows["n"].(int64) != 0 {
-		t.Fatalf("a refused call left %v focus rows behind", rows["n"])
+	if rows := workRow(t, db, "SELECT count(*) AS n FROM sp_work_direct"); rows["n"].(int64) != 0 {
+		t.Fatalf("a refused call left %v direct-hold rows behind", rows["n"])
 	}
 }

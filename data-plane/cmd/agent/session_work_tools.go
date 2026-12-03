@@ -135,8 +135,8 @@ func workSurfaceTail(lane string) []map[string]any {
 	// Then the selection: taking one task into the parent lane's own hands, and
 	// handing it back. It sits next to the handover because the two are the same
 	// question answered either way — this task goes through the monitor's queue,
-	// or it is carried here (session_work_focus.go).
-	tail = append(tail, focusToolDefinitions(lane)...)
+	// or it is carried here (session_work_direct.go).
+	tail = append(tail, directToolDefinitions(lane)...)
 	return append(tail, laneHandoverToolDefinitions(lane)...)
 }
 
@@ -162,8 +162,8 @@ func validateWork(name string, a workArgs) error {
 	if (name == "task_put" || name == taskReviewCompleteTool) && a.Legacy != nil {
 		return bad("bookkeeping must be committed by task_book_put before completing")
 	}
-	if isFocusTool(name) {
-		return validateFocus(name, a)
+	if isDirectTool(name) {
+		return validateDirect(name, a)
 	}
 	if isReviewTool(name) {
 		return validateReviewTool(name, a)

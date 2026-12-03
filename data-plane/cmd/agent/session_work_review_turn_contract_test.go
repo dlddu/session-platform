@@ -414,13 +414,13 @@ func TestReviewTurnDirectReplyWriterRole(t *testing.T) {
 	before := mustWork(t, s, "task_get", map[string]any{"id": id})
 	// A selection could move turn_patch, so this lane is refused on the task
 	// rather than in front of the arguments, and the refusal is the tool's own
-	// (AC-N16, checkFocusWrite). Nothing is selected here, which is the default:
+	// (AC-N16, checkDirectWrite). Nothing is selected here, which is the default:
 	// this parent writes no task's records.
 	refused, denied := laneTool(t, s, parent, "turn_patch", args)
 	if denied != "" {
 		t.Fatalf("turn_patch was refused on the lane; a selection can move it: %s", denied)
 	}
-	if refused["code"] != "conflict" || !strings.Contains(refused["error"].(string), focusClaimTool) {
+	if refused["code"] != "conflict" || !strings.Contains(refused["error"].(string), directClaimTool) {
 		t.Fatalf("paired parent could write on the monitor's lane: %v", refused)
 	}
 	after := mustWork(t, s, "task_get", map[string]any{"id": id})

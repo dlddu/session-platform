@@ -78,8 +78,8 @@ func TestLaneSurfaceSplitsReadsFromWrites(t *testing.T) {
 	// selected is not something a tool list can know — the parent is refused
 	// per task, in the write's own transaction, and is offered the calls it is
 	// supposed to use the moment a person selects one (AC-N16,
-	// laneToolDefinitions, checkFocusWrite).
-	for _, name := range focusUnlockedWrites {
+	// laneToolDefinitions, checkDirectWrite).
+	for _, name := range directUnlockedWrites {
 		if !containsString(parentTools, name) {
 			t.Errorf("the parent lane is not offered %s; a selected task is written with it", name)
 		}
@@ -89,7 +89,7 @@ func TestLaneSurfaceSplitsReadsFromWrites(t *testing.T) {
 	}
 	// Taking and handing back a selection are the parent's. The monitor is
 	// offered the read alone — it has to know which task to skip.
-	for _, name := range []string{focusClaimTool, focusReleaseTool} {
+	for _, name := range []string{directClaimTool, directReleaseTool} {
 		if !containsString(parentTools, name) {
 			t.Errorf("the parent lane has no %s; it could never carry a task itself", name)
 		}
@@ -97,7 +97,7 @@ func TestLaneSurfaceSplitsReadsFromWrites(t *testing.T) {
 			t.Errorf("the monitor lane is offered %s; a selection is not its to take", name)
 		}
 	}
-	if !containsString(monitorTools, focusGetTool) || !containsString(parentTools, focusGetTool) {
+	if !containsString(monitorTools, directGetTool) || !containsString(parentTools, directGetTool) {
 		t.Error("both lanes read the selection: the parent to find it, the monitor to skip it")
 	}
 	reads := []string{"task_get", "task_list", "turn_list", taskBookGetTool, monitorGetTool, monitorListTool}
@@ -153,7 +153,7 @@ func TestParentLaneCannotWriteTheRecords(t *testing.T) {
 		t.Fatalf("task_put was refused on the lane; a selection can move it: %s", refusal)
 	}
 	denial, _ := payload["error"].(string)
-	for _, want := range []string{"monitor", focusClaimTool, laneAskTool} {
+	for _, want := range []string{"monitor", directClaimTool, laneAskTool} {
 		if !strings.Contains(denial, want) {
 			t.Errorf("the refusal does not name %q: %s", want, denial)
 		}

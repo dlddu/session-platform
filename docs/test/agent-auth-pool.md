@@ -21,7 +21,7 @@
 >
 > 📌 **AC-N16 은 아래 시나리오 표에 행이 없다.** 레인 둘의 writer 역할 이동은 **레인 짝을 실제로 세워야** 관측되는데, 시나리오 9 가 그
 > 짝을 들고 있고 그 파일의 저작은 `tbm_session-platform-scenario-e2e` 소관이다. 그때까지 이 AC 의 검증은
-> `data-plane/cmd/agent/session_work_focus_test.go`(레인 둘·격리 임시 DB)와 `session_work_lane_test.go`(레인별 도구 표면)이고,
+> `data-plane/cmd/agent/session_work_direct_test.go`(레인 둘·격리 임시 DB)와 `session_work_lane_test.go`(레인별 도구 표면)이고,
 > PRD 의 「검증 방법」이 무엇을 확인하는지의 정본이다. 시나리오를 신설하지 않은 것은 **1:1 매핑 규칙을 지키기 위해서**다 — 지금
 > 둘 수 없는 e2e 파일을 약속하는 행은 유예 표를 늘릴 뿐이고, 검증은 이미 돌고 있다.
 

@@ -403,7 +403,7 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 			t.Errorf("the monitor lane in this pod is not offered %s", name)
 		}
 	}
-	for _, name := range []string{"focus_claim", "focus_release"} {
+	for _, name := range []string{"task_direct_claim", "task_direct_release"} {
 		if _, offered := parentSurface[name]; !offered {
 			t.Errorf("the parent lane has no %s; it could never carry a task itself", name)
 		}
@@ -411,11 +411,11 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 			t.Errorf("the monitor lane is offered %s; a selection is not its to take", name)
 		}
 	}
-	if _, offered := parentSurface["focus_get"]; !offered {
-		t.Error("the parent lane cannot read focus_get")
+	if _, offered := parentSurface["task_direct_get"]; !offered {
+		t.Error("the parent lane cannot read task_direct_get")
 	}
-	if _, offered := monitorSurface["focus_get"]; !offered {
-		t.Error("the monitor lane cannot read focus_get; it has to know which task to skip")
+	if _, offered := monitorSurface["task_direct_get"]; !offered {
+		t.Error("the monitor lane cannot read task_direct_get; it has to know which task to skip")
 	}
 	for _, name := range []string{"task_get", "task_list", "turn_list"} {
 		if _, offered := parentSurface[name]; !offered {
@@ -555,7 +555,7 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 				"completion_criteria": "c", "status": "planned"},
 		},
 	})
-	for _, want := range []string{"monitor", "focus_claim", "lane_ask"} {
+	for _, want := range []string{"monitor", "task_direct_claim", "lane_ask"} {
 		if !strings.Contains(refusal, want) {
 			t.Errorf("the parent's task_put refusal does not name %q: %s", want, refusal)
 		}
@@ -574,11 +574,11 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	}
 	// The read is how the monitor learns there is nothing to skip this round.
 	held, refused := laneMCP(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "tools/call",
-		map[string]any{"name": "focus_get", "arguments": map[string]any{}})
+		map[string]any{"name": "task_direct_get", "arguments": map[string]any{}})
 	if refused != "" {
-		t.Errorf("the monitor could not read focus_get: %s", refused)
-	} else if held["focus"] != nil {
-		t.Errorf("focus_get with nothing selected = %v, want no focus", held["focus"])
+		t.Errorf("the monitor could not read task_direct_get: %s", refused)
+	} else if held["direct"] != nil {
+		t.Errorf("task_direct_get with nothing selected = %v, want no direct hold", held["direct"])
 	}
 
 	execOut(t, ctx, cs, cfg, p.pod.Name, "touch", gate+"/release")

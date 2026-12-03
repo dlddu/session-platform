@@ -366,7 +366,7 @@ func (s *sessionDB) callLaneHandover(ctx context.Context, caller workCaller, nam
 		// monitor would take the turn the parent is holding, and nothing in
 		// either lane would know the other had started. So the selection is the
 		// answer: write the task yourself, or hand it back first (AC-N16).
-		if refusal, err := s.focusRefusesHandover(ctx, args.TaskID); err != nil {
+		if refusal, err := s.directRefusesHandover(ctx, args.TaskID); err != nil {
 			return sessionDBToolResult(map[string]string{"error": err.Error()}, true), nil
 		} else if refusal != "" {
 			return sessionDBToolResult(map[string]string{"error": refusal}, true), nil

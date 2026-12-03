@@ -1,4 +1,4 @@
-// Focus: the one task a manager's parent lane may write itself (AC-N16).
+// Direct: the one task a manager's parent lane may write itself (AC-N16).
 //
 // AC-N11 put the records in one lane's hands. The parent reads them and hands
 // work over with lane_ask; the monitor writes. That is right for the general
@@ -13,42 +13,43 @@
 // So one task at a time can be moved into the parent's own hands. Not by
 // relaxing the boundary — by *moving* it:
 //
-//	focus_claim    takes the writer role for one named task, and answers with
-//	               everything already in flight on it so the parent continues
-//	               that work rather than starting it again.
-//	focus_release  hands it back, and the monitor's own round picks it up.
-//	focus_get      says who holds what. The monitor reads this to know which
-//	               task is not its to touch this round.
+//	task_direct_claim    takes the writer role for one named task, and answers
+//	                     with everything already in flight on it so the parent
+//	                     continues that work rather than starting it again.
+//	task_direct_release  hands it back, and the monitor's own round picks it up.
+//	task_direct_get      says who holds what. The monitor reads this to know
+//	                     which task is not its to touch this round.
 //
 // Four properties are the whole point, and each is enforced rather than
 // described:
 //
-//   - **One writer.** While a focus is held, the five record writes it unlocks
-//     are refused *for that task* on the monitor lane and allowed on the
-//     parent lane. The right moves; it is never held twice. Every other task
-//     is exactly as it was: the monitor keeps writing them and the parent
+//   - **One writer.** While a direct hold is in place, the five record writes
+//     it unlocks are refused *for that task* on the monitor lane and allowed
+//     on the parent lane. The right moves; it is never held twice. Every other
+//     task is exactly as it was: the monitor keeps writing them and the parent
 //     still cannot.
-//   - **One focus.** A partial unique index makes "at most one held focus on
-//     this slot" a database constraint, not a Go check — the same two-layer
-//     discipline the transition fence uses (session_work_transitions.go).
+//   - **One direct hold.** A partial unique index makes "at most one direct
+//     hold on this slot" a database constraint, not a Go check — the same
+//     two-layer discipline the transition fence uses
+//     (session_work_transitions.go).
 //   - **Inheritance, not restart.** A claim reissues the claim token of every
 //     open turn on the task and answers with what each turn's dispatch record
 //     already says. The parent inherits an assignment that has already left
 //     rather than sending it twice; the dispatch itself is never rewound, so
 //     the record keeps saying what happened.
-//   - **Return is recorded.** Release is a compare-and-swap on the focus's own
-//     version, it bumps the generation, and the released row stays — so "who
-//     held this, from when, until when, and why they let go" survives the next
-//     claim instead of being overwritten by it.
+//   - **Return is recorded.** Release is a compare-and-swap on the direct
+//     hold's own version, it bumps the generation, and the released row stays
+//     — so "who held this, from when, until when, and why they let go"
+//     survives the next claim instead of being overwritten by it.
 //
 // What this deliberately does not do. It unlocks five calls and no more
-// (focusUnlockedWrites): deleting a task retires its id for good, the
+// (directUnlockedWrites): deleting a task retires its id for good, the
 // monitoring rows and the cancellation one-off are not one task's, and the
 // three review calls are where a person's judgement is recorded, which AC-N15
-// entitles to the monitor. A parent that needs one of those releases the focus
-// and hands the task back. And focus grants nothing outside this database: no
-// approval, no tool, no merge, no session command. It decides which lane may
-// write five records about one task.
+// entitles to the monitor. A parent that needs one of those releases the
+// direct hold and hands the task back. And a direct hold grants nothing
+// outside this database: no approval, no tool, no merge, no session command.
+// It decides which lane may write five records about one task.
 package main
 
 import (
@@ -59,22 +60,23 @@ import (
 	"time"
 )
 
-// workFocusDDL is additive on purpose, and there is no schema version bump
-// with it. An image without this file simply has no sp_work_focus: it opens
+// workDirectDDL is additive on purpose, and there is no schema version bump
+// with it. An image without this file simply has no sp_work_direct: it opens
 // the database, ignores the table and keeps the AC-N11 boundary it already
 // enforced — a parent lane with no write tools at all, which is the *closed*
-// side of this change. So a rollback loses the focused path and cannot lose a
+// side of this change. So a rollback loses the direct path and cannot lose a
 // record, which is why this one does not need the fence a status change needed
 // (session_work.go, workSchemaVersionStatusFence).
 //
-// The released rows stay. A focus is a thing that happened to a task, and the
-// generation only means something if the row it came from is still there — so
-// the key is the pair, one row per episode, and claiming a task again appends
-// the next generation rather than writing over the one that was handed back.
+// The released rows stay. A direct hold is a thing that happened to a task,
+// and the generation only means something if the row it came from is still
+// there — so the key is the pair, one row per episode, and claiming a task
+// again appends the next generation rather than writing over the one that was
+// handed back.
 // "Who held this, from when, until when and why they let go" is readable for
-// every generation a task has had (focus_get with a task_id).
-const workFocusDDL = `
-CREATE TABLE IF NOT EXISTS sp_work_focus (
+// every generation a task has had (task_direct_get with a task_id).
+const workDirectDDL = `
+CREATE TABLE IF NOT EXISTS sp_work_direct (
   task_id TEXT NOT NULL,
   generation INTEGER NOT NULL,
   selection_id TEXT NOT NULL,
@@ -89,31 +91,31 @@ CREATE TABLE IF NOT EXISTS sp_work_focus (
   release_next_action TEXT,
   PRIMARY KEY (task_id, generation)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS sp_work_focus_one_held ON sp_work_focus (state)
+CREATE UNIQUE INDEX IF NOT EXISTS sp_work_direct_one_held ON sp_work_direct (state)
  WHERE state='held';`
 
 const (
-	focusClaimTool   = "focus_claim"
-	focusReleaseTool = "focus_release"
-	focusGetTool     = "focus_get"
+	directClaimTool   = "task_direct_claim"
+	directReleaseTool = "task_direct_release"
+	directGetTool     = "task_direct_get"
 
-	// focusStateHeld/Released are the two states a focus row is in. Held is the
-	// one the unique index counts, so there is never a second.
-	focusStateHeld     = "held"
-	focusStateReleased = "released"
+	// directStateHeld/Released are the two states a direct-hold row is in.
+	// Held is the one the unique index counts, so there is never a second.
+	directStateHeld     = "held"
+	directStateReleased = "released"
 
-	// focusBasisMax bounds the person's own words for taking this task on. It
+	// directBasisMax bounds the person's own words for taking this task on. It
 	// is a reason, not a transcript — the same bound the handover's request has
 	// for the same reason (session_work_lane.go).
-	focusBasisMax = 4096
-	// focusNoteMax bounds the release's reason and next action.
-	focusNoteMax = 1024
+	directBasisMax = 4096
+	// directNoteMax bounds the release's reason and next action.
+	directNoteMax = 1024
 )
 
-// focusUnlockedWrites are the record writes a held focus moves from the
-// monitor lane to the parent lane, for the focused task only.
+// directUnlockedWrites are the record writes a direct hold moves from the
+// monitor lane to the parent lane, for the directly held task only.
 //
-// They are exactly the calls the focused path needs and nothing adjacent:
+// They are exactly the calls the direct path needs and nothing adjacent:
 // take a turn and record what was passed to the worker (turn_append,
 // turn_patch), record the outside action before making it (turn_dispatch),
 // move the task's own state and its metadata (task_put), and keep the cursors
@@ -121,27 +123,27 @@ const (
 // needs no new call at all — the receipt path already reads the *calling*
 // lane's own turn (session_work_remote_receipt.go), so a parent that wrote to
 // a worker inside its own turn is the lane that can prove what came back.
-var focusUnlockedWrites = []string{
+var directUnlockedWrites = []string{
 	"task_put", "turn_append", "turn_patch", "turn_dispatch", taskBookPutTool,
 }
 
-func isFocusUnlockedWrite(name string) bool { return containsString(focusUnlockedWrites, name) }
+func isDirectUnlockedWrite(name string) bool { return containsString(directUnlockedWrites, name) }
 
-func isFocusTool(name string) bool {
+func isDirectTool(name string) bool {
 	switch name {
-	case focusClaimTool, focusReleaseTool, focusGetTool:
+	case directClaimTool, directReleaseTool, directGetTool:
 		return true
 	}
 	return false
 }
 
-// focusMutates names the two focus calls that write. focus_get reads.
-func focusMutates(name string) bool {
-	return name == focusClaimTool || name == focusReleaseTool
+// directMutates names the two direct calls that write. task_direct_get reads.
+func directMutates(name string) bool {
+	return name == directClaimTool || name == directReleaseTool
 }
 
-// workFocus is one focus row as a caller reads it.
-type workFocus struct {
+// workDirect is one direct-hold row as a caller reads it.
+type workDirect struct {
 	TaskID            string  `json:"task_id"`
 	SelectionID       string  `json:"selection_id"`
 	HolderLane        string  `json:"holder_lane"`
@@ -156,7 +158,7 @@ type workFocus struct {
 	ReleaseNextAction *string `json:"release_next_action"`
 }
 
-// focusInflightTurn is one open turn the claim hands over: the turn, whether
+// directInflightTurn is one open turn the claim hands over: the turn, whether
 // somebody had taken it, the reissued proof that it is now this lane's, and
 // what its dispatch record already says went out.
 //
@@ -165,7 +167,7 @@ type workFocus struct {
 // monitor's token stops working the moment the parent's is minted, and the
 // turn keeps its started_at, so the time it was taken is not rewritten into
 // the time it was taken over.
-type focusInflightTurn struct {
+type directInflightTurn struct {
 	TurnID          int64   `json:"turn_id"`
 	SessionSeq      *int64  `json:"session_seq"`
 	StartedAt       *string `json:"started_at"`
@@ -176,7 +178,7 @@ type focusInflightTurn struct {
 	DispatchState   *string `json:"dispatch_state"`
 }
 
-func focusToolDefinitions(lane string) []map[string]any {
+func directToolDefinitions(lane string) []map[string]any {
 	// The monitor is offered the read and nothing else: it has to know which
 	// task is not its to write this round, and it is never the lane a person
 	// selects. A manager running a single lane is offered none of the three —
@@ -188,9 +190,9 @@ func focusToolDefinitions(lane string) []map[string]any {
 	}
 	str := func() map[string]any { return map[string]any{"type": "string"} }
 	get := map[string]any{
-		"name": focusGetTool,
+		"name": directGetTool,
 		"description": "Which task, if any, this manager's parent lane holds the writer role for, and the record of the last one it held. " +
-			"Call it with no task_id for the focus that is held now (state is absent when none is); call it with a task_id for that task's own focus history, " +
+			"Call it with no task_id for the direct hold that is in place now (state is absent when none is); call it with a task_id for that task's own direct-hold history, " +
 			"held or released. The monitor reads this to know which task is not its to write this round — a refusal on a write says the same thing, " +
 			"but reading it first means not having to be refused to find out. Reading changes nothing and grants nothing.",
 		// The empty required list is not decoration: every definition's schema is
@@ -204,95 +206,96 @@ func focusToolDefinitions(lane string) []map[string]any {
 	}
 	return []map[string]any{
 		{
-			"name": focusClaimTool,
+			"name": directClaimTool,
 			"description": "Takes the writer role for ONE task, because the person in front of you asked for that task to be carried through here rather than handed to the monitor. " +
-				"While you hold it, " + fmt.Sprintf("%v", focusUnlockedWrites) + " are yours for this task and refused for the monitor; every other task is unchanged — still the monitor's to write and not yours. " +
+				"While you hold it, " + fmt.Sprintf("%v", directUnlockedWrites) + " are yours for this task and refused for the monitor; every other task is unchanged — still the monitor's to write and not yours. " +
 				"The answer is what is already in flight, so you continue that work instead of starting it again: each open turn comes back with a reissued claim_token (the monitor's stops working) " +
 				"and with whatever its dispatch record already says left, so an assignment that has gone out is not sent twice. " +
 				"expected_version is the task version you read, selection_id names this selection in your own bookkeeping, and basis is why the person chose it. " +
 				"request_id replays the original answer, so a lost reply costs a repeated call and never a second generation. " +
-				"One focus is held at a time: claiming while another task is held is a conflict naming it. This grants no approval, no tool and no merge — it decides which lane writes five records about one task.",
+				"One direct hold is in place at a time: claiming while another task is held is a conflict naming it. This grants no approval, no tool and no merge — it decides which lane writes five records about one task.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 				"task_id": str(), "request_id": str(), "selection_id": str(),
 				"expected_version": map[string]any{"type": "integer", "minimum": 1},
 				"basis": map[string]any{"type": "string",
-					"description": fmt.Sprintf("Why this task is being carried here, in the person's words where they gave them (1..%d characters).", focusBasisMax)},
+					"description": fmt.Sprintf("Why this task is being carried here, in the person's words where they gave them (1..%d characters).", directBasisMax)},
 			}, "required": []string{"task_id", "request_id", "selection_id", "expected_version", "basis"},
 				"additionalProperties": false},
 		},
 		{
-			"name": focusReleaseTool,
-			"description": "Hands the writer role for the focused task back to the monitor lane, which picks it up on its own round. " +
-				"Call it when the person's request is done, when they switch to something else, and when what is left needs a call focus does not unlock — deleting the task, " +
-				"or recording a decision only they can make (the three review calls). expected_focus_version is the version focus_claim or " + focusGetTool + " returned, so of two calls holding the same value one succeeds. " +
+			"name": directReleaseTool,
+			"description": "Hands the writer role for the directly held task back to the monitor lane, which picks it up on its own round. " +
+				"Call it when the person's request is done, when they switch to something else, and when what is left needs a call a direct hold does not unlock — deleting the task, " +
+				"or recording a decision only they can make (the three review calls). expected_direct_version is the version task_direct_claim or " + directGetTool + " returned, so of two calls holding the same value one succeeds. " +
 				"reason and next_action are recorded on the row, which stays readable after the release: the next claim raises the generation rather than overwriting who held it before. " +
 				"The answer carries open_turns — the turns still unfinished, with the seq and dispatch record of each — which is the handover note to put in your final report. " +
 				"Releasing ends nothing else — an open turn stays open, a dispatch that went out stays recorded, and no request is cancelled by it.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 				"task_id": str(), "request_id": str(),
-				"expected_focus_version": map[string]any{"type": "integer", "minimum": 1},
-				"reason":                 str(), "next_action": str(),
-			}, "required": []string{"task_id", "request_id", "expected_focus_version", "reason", "next_action"},
+				"expected_direct_version": map[string]any{"type": "integer", "minimum": 1},
+				"reason":                  str(), "next_action": str(),
+			}, "required": []string{"task_id", "request_id", "expected_direct_version", "reason", "next_action"},
 				"additionalProperties": false},
 		},
 		get,
 	}
 }
 
-// heldFocus reads the one held focus, if there is one.
-func heldFocus(ctx context.Context, tx *sql.Tx) (*workFocus, error) {
-	return scanFocus(tx.QueryRowContext(ctx, focusSelect+" WHERE state=?", focusStateHeld))
+// heldDirect reads the one direct hold in place, if there is one.
+func heldDirect(ctx context.Context, tx *sql.Tx) (*workDirect, error) {
+	return scanDirect(tx.QueryRowContext(ctx, directSelect+" WHERE state=?", directStateHeld))
 }
 
-// focusOf reads one task's current focus — its newest generation, whatever
-// state that one is in. A task that has never been focused has none, which is
-// not an error. Older generations are history and are read by focusHistory.
-func focusOf(ctx context.Context, tx *sql.Tx, taskID string) (*workFocus, error) {
-	return scanFocus(tx.QueryRowContext(ctx,
-		focusSelect+" WHERE task_id=? ORDER BY generation DESC LIMIT 1", taskID))
+// directOf reads one task's current direct hold — its newest generation,
+// whatever state that one is in. A task that has never been held directly has
+// none, which is not an error. Older generations are history and are read by
+// directHistory.
+func directOf(ctx context.Context, tx *sql.Tx, taskID string) (*workDirect, error) {
+	return scanDirect(tx.QueryRowContext(ctx,
+		directSelect+" WHERE task_id=? ORDER BY generation DESC LIMIT 1", taskID))
 }
 
-// focusHistory is every generation a task has been held under, oldest first.
+// directHistory is every generation a task has been held under, oldest first.
 // This is what makes a release a record rather than a step: the next claim is
 // a new row beside it, so a person asking "who carried this, and what did each
 // of them hand back" is answered from the rows themselves.
-func focusHistory(ctx context.Context, tx *sql.Tx, taskID string) ([]workFocus, error) {
-	rows, err := tx.QueryContext(ctx, focusSelect+" WHERE task_id=? ORDER BY generation", taskID)
+func directHistory(ctx context.Context, tx *sql.Tx, taskID string) ([]workDirect, error) {
+	rows, err := tx.QueryContext(ctx, directSelect+" WHERE task_id=? ORDER BY generation", taskID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	history := []workFocus{}
+	history := []workDirect{}
 	for rows.Next() {
-		var focus workFocus
-		if err := rows.Scan(&focus.TaskID, &focus.SelectionID, &focus.HolderLane, &focus.HolderIncarnation,
-			&focus.Basis, &focus.Generation, &focus.Version, &focus.State, &focus.OpenedAt,
-			&focus.ReleasedAt, &focus.ReleaseReason, &focus.ReleaseNextAction); err != nil {
+		var hold workDirect
+		if err := rows.Scan(&hold.TaskID, &hold.SelectionID, &hold.HolderLane, &hold.HolderIncarnation,
+			&hold.Basis, &hold.Generation, &hold.Version, &hold.State, &hold.OpenedAt,
+			&hold.ReleasedAt, &hold.ReleaseReason, &hold.ReleaseNextAction); err != nil {
 			return nil, err
 		}
-		history = append(history, focus)
+		history = append(history, hold)
 	}
 	return history, rows.Err()
 }
 
-const focusSelect = `SELECT task_id,selection_id,holder_lane,holder_incarnation,basis,generation,version,state,
- opened_at,released_at,release_reason,release_next_action FROM sp_work_focus`
+const directSelect = `SELECT task_id,selection_id,holder_lane,holder_incarnation,basis,generation,version,state,
+ opened_at,released_at,release_reason,release_next_action FROM sp_work_direct`
 
-func scanFocus(row *sql.Row) (*workFocus, error) {
-	var focus workFocus
-	err := row.Scan(&focus.TaskID, &focus.SelectionID, &focus.HolderLane, &focus.HolderIncarnation,
-		&focus.Basis, &focus.Generation, &focus.Version, &focus.State, &focus.OpenedAt,
-		&focus.ReleasedAt, &focus.ReleaseReason, &focus.ReleaseNextAction)
+func scanDirect(row *sql.Row) (*workDirect, error) {
+	var hold workDirect
+	err := row.Scan(&hold.TaskID, &hold.SelectionID, &hold.HolderLane, &hold.HolderIncarnation,
+		&hold.Basis, &hold.Generation, &hold.Version, &hold.State, &hold.OpenedAt,
+		&hold.ReleasedAt, &hold.ReleaseReason, &hold.ReleaseNextAction)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &focus, nil
+	return &hold, nil
 }
 
-// checkFocusWrite is the boundary itself, run inside the write's own
+// checkDirectWrite is the boundary itself, run inside the write's own
 // transaction for every record write that names one task.
 //
 // It is in the transaction rather than in front of the arguments because,
@@ -300,47 +303,48 @@ func scanFocus(row *sql.Row) (*workFocus, error) {
 // on which task the call names and on what the database says about it — and a
 // decision read outside the transaction that writes could be stale by the time
 // the write landed. The lane check still runs first and still refuses the
-// calls no focus unlocks, so an argument is only ever read once the lane could
-// have made this call at all.
-func checkFocusWrite(ctx context.Context, tx *sql.Tx, caller workCaller, name string, taskID string) error {
+// calls no direct hold unlocks, so an argument is only ever read once the
+// lane could have made this call at all.
+func checkDirectWrite(ctx context.Context, tx *sql.Tx, caller workCaller, name string, taskID string) error {
 	if taskID == "" || caller.lane == "" {
 		// A manager running a single lane owns every record; there is no other
-		// lane for a focus to move anything to (focusToolDefinitions).
+		// lane for a direct hold to move anything to (directToolDefinitions).
 		return nil
 	}
-	focus, err := focusOf(ctx, tx, taskID)
+	hold, err := directOf(ctx, tx, taskID)
 	if err != nil {
 		return err
 	}
-	held := focus != nil && focus.State == focusStateHeld
+	held := hold != nil && hold.State == directStateHeld
 	switch caller.lane {
 	case laneParent:
 		if !held {
 			return workFail("conflict", name+" writes a work record, which is the monitor lane's by default: "+
 				"this parent lane may write only the one task a person has selected for it. Take that selection with "+
-				focusClaimTool+" (it answers with what is already in flight so you continue it), or hand this task to the monitor with "+
+				directClaimTool+" (it answers with what is already in flight so you continue it), or hand this task to the monitor with "+
 				laneAskTool)
 		}
-		if !isFocusUnlockedWrite(name) {
-			return workFail("conflict", name+" is not one of the calls a focus unlocks ("+
-				fmt.Sprintf("%v", focusUnlockedWrites)+"): deleting a task retires its id for good, and a decision only the person can make "+
-				"is recorded by the monitor. Hand the task back with "+focusReleaseTool+" and the monitor's round takes it from there")
+		if !isDirectUnlockedWrite(name) {
+			return workFail("conflict", name+" is not one of the calls a direct hold unlocks ("+
+				fmt.Sprintf("%v", directUnlockedWrites)+"): deleting a task retires its id for good, and a decision only the person can make "+
+				"is recorded by the monitor. Hand the task back with "+directReleaseTool+" and the monitor's round takes it from there")
 		}
 	case laneMonitor:
 		if held {
 			return workFail("conflict", name+" is refused on this task while the parent lane holds it: "+
 				"a person selected it to be carried through the conversation, so it has one writer and that is not you (selection_id "+
-				focus.SelectionID+", generation "+fmt.Sprint(focus.Generation)+"). Every other task is yours as before — "+
-				"read "+focusGetTool+" to see which one this is, skip it this round, and do not re-send anything you already handed over on it")
+				hold.SelectionID+", generation "+fmt.Sprint(hold.Generation)+"). Every other task is yours as before — "+
+				"read "+directGetTool+" to see which one this is, skip it this round, and do not re-send anything you already handed over on it")
 		}
 	}
 	return nil
 }
 
 // workNamedTask is the one task a call is about, or "" for a call that names
-// none. A focus decides who writes one task, so a call that is not about one
-// task is not something a focus can move — which is why the monitor's own rows
-// and the cancellation scan are not in focusUnlockedWrites.
+// none. A direct hold decides who writes one task, so a call that is not
+// about one task is not something a direct hold can move — which is why the
+// monitor's own rows and the cancellation scan are not in
+// directUnlockedWrites.
 func workNamedTask(name string, a workArgs) string {
 	switch name {
 	case "task_put", "task_delete":
@@ -352,79 +356,79 @@ func workNamedTask(name string, a workArgs) string {
 	return ""
 }
 
-func validateFocus(name string, a workArgs) error {
+func validateDirect(name string, a workArgs) error {
 	bad := func(s string) error { return workFail("invalid_argument", s) }
-	if !workID.MatchString(a.TaskID) && !(name == focusGetTool && a.TaskID == "") {
+	if !workID.MatchString(a.TaskID) && !(name == directGetTool && a.TaskID == "") {
 		return bad("task_id must be 1..128 letters, digits, _ or -")
 	}
 	switch name {
-	case focusClaimTool:
+	case directClaimTool:
 		if !workID.MatchString(a.SelectionID) {
 			return bad("selection_id must be 1..128 letters, digits, _ or -")
 		}
 		if a.ExpectedVersion == nil || *a.ExpectedVersion < 1 {
 			return bad("expected_version must be the task version you read")
 		}
-		if l := len(a.Basis); l == 0 || l > focusBasisMax {
-			return bad(fmt.Sprintf("basis must be 1..%d characters", focusBasisMax))
+		if l := len(a.Basis); l == 0 || l > directBasisMax {
+			return bad(fmt.Sprintf("basis must be 1..%d characters", directBasisMax))
 		}
-	case focusReleaseTool:
-		if a.ExpectedFocusVersion == nil || *a.ExpectedFocusVersion < 1 {
-			return bad("expected_focus_version must be the version the focus carries")
+	case directReleaseTool:
+		if a.ExpectedDirectVersion == nil || *a.ExpectedDirectVersion < 1 {
+			return bad("expected_direct_version must be the version the direct hold carries")
 		}
-		if l := len(a.Reason); l == 0 || l > focusNoteMax {
-			return bad(fmt.Sprintf("reason must be 1..%d characters", focusNoteMax))
+		if l := len(a.Reason); l == 0 || l > directNoteMax {
+			return bad(fmt.Sprintf("reason must be 1..%d characters", directNoteMax))
 		}
-		if l := len(a.NextAction); l == 0 || l > focusNoteMax {
-			return bad(fmt.Sprintf("next_action must be 1..%d characters", focusNoteMax))
+		if l := len(a.NextAction); l == 0 || l > directNoteMax {
+			return bad(fmt.Sprintf("next_action must be 1..%d characters", directNoteMax))
 		}
 	}
 	return nil
 }
 
-// runFocusTool is the three calls. Only the parent lane reaches claim and
+// runDirectTool is the three calls. Only the parent lane reaches claim and
 // release; the lane check in front of the arguments has already refused the
 // monitor and a single-lane manager by name (session_db_mcp.go).
-func runFocusTool(ctx context.Context, tx *sql.Tx, caller workCaller, name string, a workArgs, now time.Time) (any, error) {
+func runDirectTool(ctx context.Context, tx *sql.Tx, caller workCaller, name string, a workArgs, now time.Time) (any, error) {
 	switch name {
-	case focusGetTool:
-		return readFocus(ctx, tx, a)
-	case focusClaimTool:
-		return claimFocus(ctx, tx, caller, a, now)
+	case directGetTool:
+		return readDirect(ctx, tx, a)
+	case directClaimTool:
+		return claimDirect(ctx, tx, caller, a, now)
 	default:
-		return releaseFocus(ctx, tx, a, now)
+		return releaseDirect(ctx, tx, a, now)
 	}
 }
 
-func readFocus(ctx context.Context, tx *sql.Tx, a workArgs) (any, error) {
+func readDirect(ctx context.Context, tx *sql.Tx, a workArgs) (any, error) {
 	// Asked with no task_id, this is the monitor's round-opening question: which
 	// one task, if any, is not mine this round. Asked about a task, it is the
 	// whole story of that task's selections — the current generation, and every
 	// one before it with what its holder handed back.
 	if a.TaskID == "" {
-		focus, err := heldFocus(ctx, tx)
+		hold, err := heldDirect(ctx, tx)
 		if err != nil {
 			return nil, err
 		}
-		// A read answers "nothing is held" rather than not_found: no focus is the
-		// ordinary state of this slot, and reporting it as a missing record would
-		// send a monitor looking for a bug every round.
-		return map[string]any{"focus": focus, "unlocks": focusUnlockedWrites}, nil
+		// A read answers "nothing is held" rather than not_found: no direct hold
+		// is the ordinary state of this slot, and reporting it as a missing record
+		// would send a monitor looking for a bug every round.
+		return map[string]any{"direct": hold, "unlocks": directUnlockedWrites}, nil
 	}
-	history, err := focusHistory(ctx, tx, a.TaskID)
+	history, err := directHistory(ctx, tx, a.TaskID)
 	if err != nil {
 		return nil, err
 	}
-	var current *workFocus
+	var current *workDirect
 	if len(history) > 0 {
 		current = &history[len(history)-1]
 	}
-	return map[string]any{"focus": current, "history": history, "unlocks": focusUnlockedWrites}, nil
+	return map[string]any{"direct": current, "history": history, "unlocks": directUnlockedWrites}, nil
 }
 
-// claimFocus takes the writer role for one task and answers with what is
+// claimDirect takes the writer role for one task and answers with what is
 // already in flight on it.
-func claimFocus(ctx context.Context, tx *sql.Tx, caller workCaller, a workArgs, now time.Time) (any, error) {
+func claimDirect(ctx context.Context, tx *sql.Tx, caller workCaller, a workArgs, now time.Time) (any, error) {
 	version, owned, err := workTaskVersionOf(ctx, tx, a.TaskID)
 	if err != nil {
 		return nil, err
@@ -437,18 +441,18 @@ func claimFocus(ctx context.Context, tx *sql.Tx, caller workCaller, a workArgs, 
 			"expected_version does not match: this task is at version %d. Read it again with task_get — "+
 				"a selection is made on the task the person is actually looking at", version))
 	}
-	existing, err := focusOf(ctx, tx, a.TaskID)
+	existing, err := directOf(ctx, tx, a.TaskID)
 	if err != nil {
 		return nil, err
 	}
-	if other, err := heldFocus(ctx, tx); err != nil {
+	if other, err := heldDirect(ctx, tx); err != nil {
 		return nil, err
 	} else if other != nil && other.TaskID != a.TaskID {
 		return nil, workFail("conflict", "this parent lane already holds task "+other.TaskID+
 			" (selection_id "+other.SelectionID+"): one task is carried at a time. Hand that one back with "+
-			focusReleaseTool+" first — releasing it ends nothing on it, and the monitor's round takes it from there")
+			directReleaseTool+" first — releasing it ends nothing on it, and the monitor's round takes it from there")
 	}
-	if existing != nil && existing.State == focusStateHeld {
+	if existing != nil && existing.State == directStateHeld {
 		// Already held on this task. A re-claim under the same selection is the
 		// same selection, and the receipt replay above has already handled the
 		// same request_id; a *different* selection on a task that is still held
@@ -456,7 +460,7 @@ func claimFocus(ctx context.Context, tx *sql.Tx, caller workCaller, a workArgs, 
 		// release record are what say which selection did what.
 		if existing.SelectionID != a.SelectionID {
 			return nil, workFail("conflict", "this task is already held under selection_id "+existing.SelectionID+
-				" at generation "+fmt.Sprint(existing.Generation)+". Hand it back with "+focusReleaseTool+
+				" at generation "+fmt.Sprint(existing.Generation)+". Hand it back with "+directReleaseTool+
 				" before taking it again under another selection")
 		}
 		// A re-claim from a different incarnation is the restart: the parent lane
@@ -469,50 +473,50 @@ func claimFocus(ctx context.Context, tx *sql.Tx, caller workCaller, a workArgs, 
 		// chose this task once, and a restart is not a second choice.
 		if existing.HolderIncarnation != caller.incarnation {
 			if _, err := tx.ExecContext(ctx,
-				"UPDATE sp_work_focus SET holder_incarnation=?, version=version+1 WHERE task_id=? AND generation=? AND state=?",
-				caller.incarnation, a.TaskID, existing.Generation, focusStateHeld); err != nil {
+				"UPDATE sp_work_direct SET holder_incarnation=?, version=version+1 WHERE task_id=? AND generation=? AND state=?",
+				caller.incarnation, a.TaskID, existing.Generation, directStateHeld); err != nil {
 				return nil, err
 			}
 			existing.HolderIncarnation = caller.incarnation
 			existing.Version++
 		}
-		inflight, err := inheritFocusTurns(ctx, tx, a.TaskID, now)
+		inflight, err := inheritDirectTurns(ctx, tx, a.TaskID, now)
 		if err != nil {
 			return nil, err
 		}
-		return focusAnswer(ctx, tx, existing, a.TaskID, inflight, true)
+		return directAnswer(ctx, tx, existing, a.TaskID, inflight, true)
 	}
 	generation := int64(1)
 	if existing != nil {
 		generation = existing.Generation + 1
 	}
-	focus := &workFocus{
+	hold := &workDirect{
 		TaskID: a.TaskID, SelectionID: a.SelectionID, HolderLane: caller.lane,
 		HolderIncarnation: caller.incarnation, Basis: a.Basis, Generation: generation,
-		Version: 1, State: focusStateHeld, OpenedAt: workNow(now),
+		Version: 1, State: directStateHeld, OpenedAt: workNow(now),
 	}
 	// A plain INSERT of the next generation, so the unique partial index is what
-	// refuses a second held focus even if the read above raced with another
+	// refuses a second direct hold even if the read above raced with another
 	// writer on the same connection. The constraint is the guarantee; the read
 	// is the message. Nothing is updated in place: the generation that was
 	// handed back keeps its own row and its own release note.
 	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO sp_work_focus
+		`INSERT INTO sp_work_direct
 		 (task_id,generation,selection_id,holder_lane,holder_incarnation,basis,version,state,opened_at,
 		  released_at,release_reason,release_next_action)
 		 VALUES (?,?,?,?,?,?,?,?,?,NULL,NULL,NULL)`,
-		focus.TaskID, focus.Generation, focus.SelectionID, focus.HolderLane, focus.HolderIncarnation,
-		focus.Basis, focus.Version, focus.State, focus.OpenedAt); err != nil {
+		hold.TaskID, hold.Generation, hold.SelectionID, hold.HolderLane, hold.HolderIncarnation,
+		hold.Basis, hold.Version, hold.State, hold.OpenedAt); err != nil {
 		return nil, err
 	}
-	inflight, err := inheritFocusTurns(ctx, tx, a.TaskID, now)
+	inflight, err := inheritDirectTurns(ctx, tx, a.TaskID, now)
 	if err != nil {
 		return nil, err
 	}
-	return focusAnswer(ctx, tx, focus, a.TaskID, inflight, false)
+	return directAnswer(ctx, tx, hold, a.TaskID, inflight, false)
 }
 
-// inheritFocusTurns is the handover. Every open turn on the task comes back
+// inheritDirectTurns is the handover. Every open turn on the task comes back
 // with what it already is — the seq it was accepted at, whether somebody had
 // taken it, and what its dispatch record says went out — and a turn that was
 // taken gets a fresh claim token so the lane that now holds the task is the
@@ -521,8 +525,8 @@ func claimFocus(ctx context.Context, tx *sql.Tx, caller workCaller, a workArgs, 
 // started_at is not touched. It says when the turn was taken, and rewriting it
 // to the time of the handover would turn an assignment already running into
 // one that looks like it just started.
-func inheritFocusTurns(ctx context.Context, tx *sql.Tx, taskID string, now time.Time) ([]focusInflightTurn, error) {
-	inflight, err := openFocusTurns(ctx, tx, taskID)
+func inheritDirectTurns(ctx context.Context, tx *sql.Tx, taskID string, now time.Time) ([]directInflightTurn, error) {
+	inflight, err := openDirectTurns(ctx, tx, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -544,11 +548,11 @@ func inheritFocusTurns(ctx context.Context, tx *sql.Tx, taskID string, now time.
 	return inflight, nil
 }
 
-// openFocusTurns reads the task's unfinished turns and what each one already
+// openDirectTurns reads the task's unfinished turns and what each one already
 // is, minting nothing. It is what a claim inherits and what a release hands
 // back, and the two differ only in whether a token follows — so a release can
 // say which turns are still open without taking them.
-func openFocusTurns(ctx context.Context, tx *sql.Tx, taskID string) ([]focusInflightTurn, error) {
+func openDirectTurns(ctx context.Context, tx *sql.Tx, taskID string) ([]directInflightTurn, error) {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT t.id,t.session_seq,t.started_at,c.turn_id IS NOT NULL,
 		        a.operation_key,a.operation_target,a.dispatch_state
@@ -560,9 +564,9 @@ func openFocusTurns(ctx context.Context, tx *sql.Tx, taskID string) ([]focusInfl
 		return nil, err
 	}
 	defer rows.Close()
-	open := []focusInflightTurn{}
+	open := []directInflightTurn{}
 	for rows.Next() {
-		var turn focusInflightTurn
+		var turn directInflightTurn
 		if err := rows.Scan(&turn.TurnID, &turn.SessionSeq, &turn.StartedAt, &turn.HadClaim,
 			&turn.OperationKey, &turn.OperationTarget, &turn.DispatchState); err != nil {
 			return nil, err
@@ -575,10 +579,10 @@ func openFocusTurns(ctx context.Context, tx *sql.Tx, taskID string) ([]focusInfl
 	return open, nil
 }
 
-// focusAnswer is what a claim returns: the focus, the counters the parent has
-// to hold for its first write, and the work already in flight.
-func focusAnswer(ctx context.Context, tx *sql.Tx, focus *workFocus, taskID string,
-	inflight []focusInflightTurn, replayedSelection bool) (any, error) {
+// directAnswer is what a claim returns: the direct hold, the counters the
+// parent has to hold for its first write, and the work already in flight.
+func directAnswer(ctx context.Context, tx *sql.Tx, hold *workDirect, taskID string,
+	inflight []directInflightTurn, replayedSelection bool) (any, error) {
 	turnVersion, bookVersion, err := workGuards(ctx, tx, taskID)
 	if err != nil {
 		return nil, err
@@ -588,34 +592,34 @@ func focusAnswer(ctx context.Context, tx *sql.Tx, focus *workFocus, taskID strin
 		return nil, err
 	}
 	return map[string]any{
-		"focus": focus, "task": task,
+		"direct": hold, "task": task,
 		"turn_version": turnVersion, "book_version": bookVersion,
-		"inflight": inflight, "unlocks": focusUnlockedWrites,
+		"inflight": inflight, "unlocks": directUnlockedWrites,
 		"already_held": replayedSelection,
 	}, nil
 }
 
-// releaseFocus hands the task back under a compare-and-swap on the focus's own
-// version. The row stays, so the next claim raises the generation rather than
-// erasing who held it before and why they let go.
-func releaseFocus(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (any, error) {
-	focus, err := focusOf(ctx, tx, a.TaskID)
+// releaseDirect hands the task back under a compare-and-swap on the direct
+// hold's own version. The row stays, so the next claim raises the generation
+// rather than erasing who held it before and why they let go.
+func releaseDirect(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (any, error) {
+	hold, err := directOf(ctx, tx, a.TaskID)
 	if err != nil {
 		return nil, err
 	}
-	if focus == nil {
-		return nil, workFail("not_found", "no focus was ever taken on that task")
+	if hold == nil {
+		return nil, workFail("not_found", "no direct hold was ever taken on that task")
 	}
-	if focus.State != focusStateHeld {
-		return nil, workFail("conflict", "that focus was already released at "+
-			derefOr(focus.ReleasedAt, "an unrecorded time")+" (generation "+fmt.Sprint(focus.Generation)+
+	if hold.State != directStateHeld {
+		return nil, workFail("conflict", "that direct hold was already released at "+
+			derefOr(hold.ReleasedAt, "an unrecorded time")+" (generation "+fmt.Sprint(hold.Generation)+
 			"); the monitor lane writes this task. Releasing twice would record a return that did not happen")
 	}
 	result, err := tx.ExecContext(ctx,
-		`UPDATE sp_work_focus SET state=?, version=version+1, released_at=?, release_reason=?, release_next_action=?
+		`UPDATE sp_work_direct SET state=?, version=version+1, released_at=?, release_reason=?, release_next_action=?
 		 WHERE task_id=? AND generation=? AND state=? AND version=?`,
-		focusStateReleased, workNow(now), a.Reason, a.NextAction, a.TaskID, focus.Generation,
-		focusStateHeld, *a.ExpectedFocusVersion)
+		directStateReleased, workNow(now), a.Reason, a.NextAction, a.TaskID, hold.Generation,
+		directStateHeld, *a.ExpectedDirectVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -625,10 +629,10 @@ func releaseFocus(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (a
 	}
 	if changed != 1 {
 		return nil, workFail("conflict", fmt.Sprintf(
-			"expected_focus_version does not match: this focus is at version %d. Read it again with %s — "+
-				"the version moves when the selection does", focus.Version, focusGetTool))
+			"expected_direct_version does not match: this direct hold is at version %d. Read it again with %s — "+
+				"the version moves when the selection does", hold.Version, directGetTool))
 	}
-	released, err := focusOf(ctx, tx, a.TaskID)
+	released, err := directOf(ctx, tx, a.TaskID)
 	if err != nil {
 		return nil, err
 	}
@@ -640,11 +644,11 @@ func releaseFocus(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (a
 	// (turn_patch, session_work_turns.go). Reading it here rather than making
 	// the parent ask again is what keeps "I handed it back" and "here is what
 	// was in flight when I did" from being two different answers.
-	open, err := openFocusTurns(ctx, tx, a.TaskID)
+	open, err := openDirectTurns(ctx, tx, a.TaskID)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"focus": released, "released": true, "open_turns": open}, nil
+	return map[string]any{"direct": released, "released": true, "open_turns": open}, nil
 }
 
 func derefOr(value *string, fallback string) string {
@@ -654,8 +658,8 @@ func derefOr(value *string, fallback string) string {
 	return *value
 }
 
-// focusRefusesHandover reports why a named task may not also be handed to the
-// monitor, or "" when it may. It is the other half of checkFocusWrite: that
+// directRefusesHandover reports why a named task may not also be handed to the
+// monitor, or "" when it may. It is the other half of checkDirectWrite: that
 // one keeps the monitor from writing a selected task, and this one keeps the
 // parent from asking it to.
 //
@@ -663,24 +667,24 @@ func derefOr(value *string, fallback string) string {
 // cannot be checked against one, and this does not guess — the skill contract
 // is what asks for the id, and a request that withholds it is a request this
 // code cannot tell apart from one about something else.
-func (s *sessionDB) focusRefusesHandover(ctx context.Context, taskID string) (string, error) {
+func (s *sessionDB) directRefusesHandover(ctx context.Context, taskID string) (string, error) {
 	db, err := s.handle(ctx)
 	if err != nil {
 		return "", err
 	}
-	var focus *workFocus
+	var hold *workDirect
 	if err := s.workTx(ctx, db, func(tx *sql.Tx) error {
 		var readErr error
-		focus, readErr = focusOf(ctx, tx, taskID)
+		hold, readErr = directOf(ctx, tx, taskID)
 		return readErr
 	}); err != nil {
 		return "", err
 	}
-	if focus == nil || focus.State != focusStateHeld {
+	if hold == nil || hold.State != directStateHeld {
 		return "", nil
 	}
-	return "conflict: task " + taskID + " is the one you hold as selection_id " + focus.SelectionID +
-		" (generation " + fmt.Sprint(focus.Generation) + "), so handing it to the monitor as well would put two lanes on one turn. " +
-		"Write it here with " + fmt.Sprintf("%v", focusUnlockedWrites) + ", or hand it back with " + focusReleaseTool +
+	return "conflict: task " + taskID + " is the one you hold as selection_id " + hold.SelectionID +
+		" (generation " + fmt.Sprint(hold.Generation) + "), so handing it to the monitor as well would put two lanes on one turn. " +
+		"Write it here with " + fmt.Sprintf("%v", directUnlockedWrites) + ", or hand it back with " + directReleaseTool +
 		" first and let the monitor's round take it", nil
 }

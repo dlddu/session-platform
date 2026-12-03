@@ -139,7 +139,7 @@ CREATE TABLE IF NOT EXISTS sp_work_request_wake (
 	recorded_at TEXT NOT NULL,
 	claimed_at TEXT NOT NULL
 );
-` + workTransitionIntentDDL + workObservationDDL + workCompletionDDL + workReviewDecisionDDL + workFocusDDL
+` + workTransitionIntentDDL + workObservationDDL + workCompletionDDL + workReviewDecisionDDL + workDirectDDL
 
 // The records that existed only to manage the move onto the work records, and
 // that this image removes once a slot is past it: the step logs of the
@@ -476,13 +476,13 @@ type workArgs struct {
 	// The one task a person selected to be carried through the conversation:
 	// which selection it is, why they chose it, the compare-and-swap value for
 	// handing it back, and what the parent says on the way out (AC-N16,
-	// session_work_focus.go). Like the two above, none of these is a field of
+	// session_work_direct.go). Like the two above, none of these is a field of
 	// the agreed records.
-	SelectionID          string `json:"selection_id,omitempty"`
-	Basis                string `json:"basis,omitempty"`
-	ExpectedFocusVersion *int64 `json:"expected_focus_version,omitempty"`
-	Reason               string `json:"reason,omitempty"`
-	NextAction           string `json:"next_action,omitempty"`
+	SelectionID           string `json:"selection_id,omitempty"`
+	Basis                 string `json:"basis,omitempty"`
+	ExpectedDirectVersion *int64 `json:"expected_direct_version,omitempty"`
+	Reason                string `json:"reason,omitempty"`
+	NextAction            string `json:"next_action,omitempty"`
 }
 
 var workTools = []string{
@@ -507,9 +507,9 @@ var workTools = []string{
 	taskCancelBackfillTool,
 	// The one task a person selected to be carried through the conversation,
 	// and the calls that take and hand back the writer role for it (AC-N16,
-	// session_work_focus.go). They are not a record of a person's work either;
+	// session_work_direct.go). They are not a record of a person's work either;
 	// they decide which lane writes five records about one task.
-	focusClaimTool, focusReleaseTool, focusGetTool,
+	directClaimTool, directReleaseTool, directGetTool,
 }
 
 // workLedgerWrites are the calls that change the work records a person reads —
@@ -521,13 +521,13 @@ var workTools = []string{
 // exactly what a person reads, so it belongs to the lane that owns those rows
 // even though it runs once (session_work_cancel.go).
 //
-// Five of them are no longer refused on the lane alone. A focus moves the
+// Five of them are no longer refused on the lane alone. A direct hold moves the
 // writer role for ONE named task to the parent lane (AC-N16), and which task
 // that is cannot be known in front of the arguments — so those five are
-// refused in the write's own transaction instead, where the focus can be read
-// atomically with the write it decides (session_work_focus.go,
-// checkFocusWrite). The ones a focus never unlocks are still refused here, on
-// the lane, before an argument is read: isLaneOnlyLedgerWrite.
+// refused in the write's own transaction instead, where the direct hold can be
+// read atomically with the write it decides (session_work_direct.go,
+// checkDirectWrite). The ones a direct hold never unlocks are still refused
+// here, on the lane, before an argument is read: isLaneOnlyLedgerWrite.
 func isWorkLedgerWrite(name string) bool {
 	switch name {
 	case "task_put", "task_delete", "turn_append", "turn_patch", "turn_dispatch",
@@ -540,13 +540,14 @@ func isWorkLedgerWrite(name string) bool {
 	return isReviewTool(name)
 }
 
-// isLaneOnlyLedgerWrite is the part of that set no focus can move, and so the
-// part that is still refused on the lane in front of the arguments: deleting a
-// task retires its id for good, the monitoring rows and the cancellation scan
-// are not about one task at all, and the three review calls are where a
-// person's judgement is recorded, which AC-N15 entitles to the monitor.
+// isLaneOnlyLedgerWrite is the part of that set no direct hold can move, and
+// so the part that is still refused on the lane in front of the arguments:
+// deleting a task retires its id for good, the monitoring rows and the
+// cancellation scan are not about one task at all, and the three review calls
+// are where a person's judgement is recorded, which AC-N15 entitles to the
+// monitor.
 func isLaneOnlyLedgerWrite(name string) bool {
-	return isWorkLedgerWrite(name) && !isFocusUnlockedWrite(name)
+	return isWorkLedgerWrite(name) && !isDirectUnlockedWrite(name)
 }
 
 // workRemovedTools names what to call instead of a tool that is gone. The
@@ -624,8 +625,8 @@ func isWorkMutation(name string) bool {
 	}
 	// Taking and handing back a selection are writes, and they are replayed for
 	// the reason every other mutation is: a lost reply must cost a repeated
-	// call and never a second generation (session_work_focus.go).
-	return isReviewTool(name) || focusMutates(name)
+	// call and never a second generation (session_work_direct.go).
+	return isReviewTool(name) || directMutates(name)
 }
 
 // migrateWork creates this namespace transactionally on first use and refuses a
@@ -848,9 +849,9 @@ func (s *sessionDB) work(ctx context.Context, caller workCaller, name string, a 
 	// transaction that writes them, so the decision and the write cannot be
 	// separated by another writer. The lane check in front of the arguments has
 	// already refused the calls no selection can move (session_db_mcp.go); this
-	// is the one that knows *which* task was named (session_work_focus.go).
+	// is the one that knows *which* task was named (session_work_direct.go).
 	if isWorkLedgerWrite(name) {
-		if err = checkFocusWrite(ctx, tx, caller, name, workNamedTask(name, a)); err != nil {
+		if err = checkDirectWrite(ctx, tx, caller, name, workNamedTask(name, a)); err != nil {
 			return nil, err
 		}
 	}
@@ -886,8 +887,8 @@ func (s *sessionDB) work(ctx context.Context, caller workCaller, name string, a 
 		result, err = runReviewTool(ctx, tx, name, a, now)
 	case taskCancelBackfillTool:
 		result, err = backfillCancelledTasks(ctx, tx, a, now)
-	case focusClaimTool, focusReleaseTool, focusGetTool:
-		result, err = runFocusTool(ctx, tx, caller, name, a, now)
+	case directClaimTool, directReleaseTool, directGetTool:
+		result, err = runDirectTool(ctx, tx, caller, name, a, now)
 	default:
 		return nil, workFail("invalid_argument", "unknown work tool")
 	}
