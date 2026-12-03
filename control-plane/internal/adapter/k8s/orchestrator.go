@@ -90,6 +90,7 @@ type WorkloadSpec struct {
 //   - Reach       → AC-D1/AC-E1
 //   - Gone        → AC-C5
 type PodOrchestrator interface {
+	ReclaimWorkloadPod(context.Context, string, session.WorkloadPodTarget) (string, error)
 	// Start provisions the session's fresh pod set.
 	Start(ctx context.Context, sessionID string, workload WorkloadSpec) (SessionPods, error)
 	// Stop tears down the given pods and reclaims their CPU/memory.
@@ -283,4 +284,9 @@ func (o *StubOrchestrator) Gone(_ context.Context, ref PodRef) (bool, error) {
 		}
 	}
 	return true, nil
+}
+
+// The stub has no Kubernetes UID or resource version to fence a delete with.
+func (o *StubOrchestrator) ReclaimWorkloadPod(context.Context, string, session.WorkloadPodTarget) (string, error) {
+	return "", fmt.Errorf("%w: no Kubernetes pod identity", session.ErrInvalidState)
 }
