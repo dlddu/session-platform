@@ -80,3 +80,15 @@
 > 러너 쪽 계약(기다림·후속 턴 없이 출력 안내 줄만·대기 상한의 중단·메인 턴 중에 끝난 에이전트는 싣지 않음·하위 에이전트의 금지 아이템)은
 > `data-plane/codex-runner`의 `node --test`가 가짜 app server로 확인한다. 실 모델이 하위 에이전트를 띄우는 왕복은 실 ChatGPT
 > 로그인 뒤의 턴이라 e2e 로 돌리지 않는다(`e2e.md` 예외).
+
+### 시나리오 9: 짝 매니저의 모니터 레인만 승인 대상 K3s 도구를 보지 못한다
+- **사전 조건**: `manager-monitor-lane: "1"` 로 띄운 `codex-manager` 세션 하나(두 레인), 그리고 같은 SUT 의 `codex-task` 세션 하나
+- **실행 단계**: 각 레인의 **관리 설정에서 실제로 읽은** K3s MCP 주소로 (a) 모니터 레인에서 `tools/list` → (b) 부모 레인과 `codex-task` 에서 `tools/list` → (c) 모니터 레인에서 `resource_exec` 호출 → (d) 모니터 레인에서 `resource_get{kind: Pod, subresource: log}` 와 `resource_watch{kind: Deployment}` 호출 → (e) 모니터 레인에서 `resource_get{kind: Secret}` 호출
+- **기대 결과**: 모니터 레인의 주소는 `…/mcp/lane/monitor/<incarnation>` 이고 부모의 것은 `…/mcp/lane/parent/<incarnation>` 이며, `codex-task` 는 평범한 `…/mcp` 다. (a) 목록에 항상 승인인 아홉(`resource_create`·`resource_update`·`resource_patch`·`resource_delete`·`resource_delete_collection`·`resource_exec`·`resource_attach`·`resource_port_forward`·`resource_proxy`)이 없고 `resource_get`·`resource_watch`·`resource_list`·`api_resources` 는 있다. (b) 두 목록 모두 아홉을 **포함한** 전체 표면이다 — 좁아진 것은 모니터 하나뿐이다. (c) 도구 결과로 거절되고(`isError`) 거절문이 무인 레인임과 부모에게 넘기는 길을 말하며, 승인 요청은 **생기지 않는다**. (d) 둘 다 정상 응답한다 — Pod 상태·컨테이너 로그·롤아웃 관측이 보존된다. (e) 거절되고 거절문이 「이 레인은 `Secret` 을 읽지 않으며 다른 kind 는 열려 있다」를 말한다
+- **검증 AC**: AC-J6
+
+> 프록시 계약 전부(목록 필터·호출 가드·레인 세그먼트 스트립·짝 아닌 파드와 형식 오류의 404·네 가지 도구 정책에서의 생존·SSE 목록·이해하지
+> 못한 응답의 통과·배치 403·살아남은 도구의 스키마 바이트 보존)는 `data-plane/cmd/agent/k3s_mcp_lane_test.go` 가 가짜 K3s MCP 로 확인한다.
+> 이 시나리오가 e2e 에 남기는 몫은 **실 파드에서 각 레인의 관리 설정에 실제로 쓰인 주소**와 그 주소가 가르는 표면이다 — 그 배선은
+> 단위 테스트가 볼 수 없다. **(e) 의 실제 거절은 민감 데이터에 닿지 않는다** — 거절은 호출이 서버에 가기 전에 일어나므로 SUT 에 `Secret`
+> 을 둘 필요가 없다. 승인 요청이 생기지 않는 것은 PocketAide 로 나가는 요청의 부재로 확인하며, **운영 승인 경로를 쓰지 않는다**.
