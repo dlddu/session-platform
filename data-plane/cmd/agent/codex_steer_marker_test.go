@@ -130,3 +130,28 @@ func TestCodexStreamProjector_WithoutATurnSeqNoMarkerIsWritten(t *testing.T) {
 		t.Fatalf("output = %q, want no marker without a turn seq", got)
 	}
 }
+
+// The caller is told the same name the record carries, so "applied" and the
+// place in the output can be matched up by the caller rather than guessed.
+func TestCodexStreamProjector_TheOutcomeCarriesTheMarkerID(t *testing.T) {
+	var desk steerDesk
+	desk.open(&steerBuffer{})
+	defer desk.close()
+	reply := make(chan steerOutcome, 1)
+	desk.mu.Lock()
+	desk.waiting["steer-9"] = reply
+	desk.mu.Unlock()
+
+	var out strings.Builder
+	p := newCodexStreamProjector(&out).withSteerDesk(&desk).withTurnSeq(4)
+	if _, err := p.Write([]byte(steerReplyLine("steer-9", steerStatusApplied) + "\n")); err != nil {
+		t.Fatal(err)
+	}
+	got := <-reply
+	if got.ID != "steer-9" {
+		t.Fatalf("outcome.ID = %q, want the marker id", got.ID)
+	}
+	if !strings.Contains(out.String(), "id=steer-9") {
+		t.Fatalf("output = %q, want the same id in the record", out.String())
+	}
+}

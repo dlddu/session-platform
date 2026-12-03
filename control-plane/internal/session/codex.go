@@ -70,6 +70,11 @@ func (r SteerRequest) Targeted() bool { return r.Ticket != "" }
 // ending, so nothing but Target.EndStatus ever reports an ending.
 type Steered struct {
 	Status string `json:"status"`
+	// ID is the platform's name for this message, carried straight through
+	// from the pod. The same name is in the turn's output on the applied
+	// marker, so a caller told "applied" can find the place its request was
+	// given and attach it there once (AC-J9).
+	ID     string `json:"id,omitempty"`
 	TurnID string `json:"turnId,omitempty"`
 	Reason string `json:"reason,omitempty"`
 	// Ticket, when the message named one, is the receipt this answer is about.
