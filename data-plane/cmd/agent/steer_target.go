@@ -167,10 +167,12 @@ func (c *claudeWorkload) steerTargeted(ctx context.Context, text, rawTicket stri
 		return steerOutcome{}, target, err
 	}
 	outcome, err := c.steer.steerTo(ctx, text, n)
-	if errors.Is(err, errSteerTargetMoved) {
-		// Report where the receipt stands now rather than where it stood when
-		// it resolved: "it was running when I looked" is not an answer anybody
-		// can use.
+	if errors.Is(err, errSteerTargetMoved) || errors.Is(err, errSteerNoTurn) {
+		// The turn the receipt named was running when it resolved and is not
+		// any more — it moved on, or it was the last one and the desk has
+		// closed. Report where the receipt stands *now*: "it was running when I
+		// looked" is not an answer anybody can use, and a target still called
+		// running is the stale reading this whole path exists to prevent.
 		moved, _, _ := c.resolveSteerTarget(rawTicket, 0)
 		return steerOutcome{}, moved, err
 	}

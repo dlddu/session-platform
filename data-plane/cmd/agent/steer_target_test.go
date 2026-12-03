@@ -311,6 +311,34 @@ func TestTheWriteIsBoundToTheTurnTheReceiptNamed(t *testing.T) {
 	}
 }
 
+// The receipt resolved as running and the turn ended before the line went out.
+// The refusal has to report where the receipt stands *now* — a target still
+// called running would be the stale reading this path exists to prevent.
+func TestARefusalAfterTheTurnEndedReportsTheTargetAsItNowStands(t *testing.T) {
+	runner := newSteerEchoRunner()
+	c, _ := newSteerTestLane(t, runner)
+	running := mustEnqueue(t, c, "the request that ends under us")
+	runner.awaitTurn(t)
+
+	// Resolve while it runs, so the gap this guards is the one under test.
+	if _, n, err := c.resolveSteerTarget(running, 0); err != nil || n == 0 {
+		t.Fatalf("resolve while running = %d, %v", n, err)
+	}
+	runner.releaseTurn()
+	waitForIdleLane(t, c)
+
+	_, target, err := c.steerTargeted(context.Background(), "wind down", running, 0)
+	if err == nil {
+		t.Fatal("a steer into a turn that has ended was not refused")
+	}
+	if target.State != turnTicketDone {
+		t.Fatalf("target = %+v, want %q once the turn has ended", target, turnTicketDone)
+	}
+	if target.EndStatus == "" {
+		t.Fatalf("target = %+v, want the turn's own end status", target)
+	}
+}
+
 // The agent's own route: the receipt travels in the body, the refusal comes
 // back as a 409 carrying the target's state, and a delivery is a 200 that
 // reports where the request stands without claiming it ended.
