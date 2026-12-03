@@ -111,13 +111,20 @@ func serveAgentWorkRequests(w http.ResponseWriter, r *http.Request, c *claudeWor
 // serveAgentWorkTasks relays one page of this slot's work tasks.
 func serveAgentWorkTasks(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
 	relayWorkView(w, r, c, sessionWorkTasksURLFor,
-		[]string{"limit", "after_id", "status", "session_id"}, "the work task view")
+		[]string{"limit", "after_id", "status", "session_id"}, nil, "the work task view")
 }
 
 // serveAgentWorkTurns relays one page of one task's turns.
+//
+// before_turn_id is forwarded by presence, not by value: on the sidecar's view
+// the parameter being there at all — even empty — is what asks for the
+// newest-first page. Leaving it out of the relay made every newest-first read
+// silently come back oldest first without its order, which a reader rightly
+// refuses as a slot that cannot serve that page.
 func serveAgentWorkTurns(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
 	relayWorkView(w, r, c, sessionWorkTurnsURLFor,
-		[]string{"task_id", "after_turn_id", "limit", "open"}, "the work turn view")
+		[]string{"task_id", "after_turn_id", "limit", "open"}, []string{"before_turn_id"},
+		"the work turn view")
 }
 
 // relayWorkView is the one relay both work reads use. A workload that keeps no
@@ -128,7 +135,7 @@ func serveAgentWorkTurns(w http.ResponseWriter, r *http.Request, c *claudeWorklo
 // so a sidecar fault is never read as work data.
 func relayWorkView(
 	w http.ResponseWriter, r *http.Request, c *claudeWorkload,
-	targetOf func(string) string, forward []string, what string,
+	targetOf func(string) string, forward, forwardByPresence []string, what string,
 ) {
 	target := ""
 	if reporter, ok := c.cli.(workReporter); ok {
@@ -138,10 +145,18 @@ func relayWorkView(
 		http.Error(w, "this session keeps no work records", http.StatusNotImplemented)
 		return
 	}
+	incoming := r.URL.Query()
 	query := url.Values{}
 	for _, name := range forward {
-		if v := strings.TrimSpace(r.URL.Query().Get(name)); v != "" {
+		if v := strings.TrimSpace(incoming.Get(name)); v != "" {
 			query.Set(name, v)
+		}
+	}
+	// A parameter whose presence carries the meaning goes on even when empty;
+	// dropping an empty one would change which page the caller asked for.
+	for _, name := range forwardByPresence {
+		if incoming.Has(name) {
+			query.Set(name, strings.TrimSpace(incoming.Get(name)))
 		}
 	}
 	if len(query) > 0 {
