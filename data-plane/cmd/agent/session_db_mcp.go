@@ -519,6 +519,8 @@ func withSessionDBMCP(proxy http.Handler, db *sessionDB) http.Handler {
 			db.serveWorkTasks(w, r)
 		case sessionDBWorkTurnsPath:
 			db.serveWorkTurns(w, r)
+		case sessionDBWorkMonitorPath:
+			db.serveWorkMonitor(w, r)
 		default:
 			proxy.ServeHTTP(w, r)
 		}

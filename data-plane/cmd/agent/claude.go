@@ -1602,6 +1602,13 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 		serveAgentTurn(w, r, c)
 	})
 
+	// This run's recent prompts, for the sidecar assembling the monitor lane's
+	// standing (AC-N16, session_work_monitor_view.go). Loopback-only like the
+	// receipt route beside it.
+	mux.HandleFunc("GET "+agentTurnsPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentTurns(w, r, c)
+	})
+
 	// AC-N9/AC-N10: the agreed work records, relayed from the sidecar that
 	// mounts the slot's database. Read-only and passive — a read starts no turn,
 	// counts as no access and restores no snapshot.
@@ -1610,6 +1617,13 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 	})
 	mux.HandleFunc("GET "+agentWorkTurnsPath, func(w http.ResponseWriter, r *http.Request) {
 		serveAgentWorkTurns(w, r, c)
+	})
+
+	// AC-N16: where the monitor lane stands — what it is working on, what is
+	// still owed to it, and what became of each request. Read-only and passive
+	// like the two above, and it starts, cancels and re-sends nothing.
+	mux.HandleFunc("GET "+agentWorkMonitorPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentWorkMonitor(w, r, c)
 	})
 
 	// The one write: a person's request becomes the next turn of a task. It

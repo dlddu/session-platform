@@ -113,3 +113,22 @@ func (c *StubClient) Lanes(_ context.Context, pod string) (session.LaneInventory
 	}
 	return inventory, nil
 }
+
+// WorkMonitor answers where this pod's monitor lane stands (AC-N16).
+//
+// Whether there is a monitor at all comes from LanePaired rather than from the
+// canned view, so a stub cannot answer about a monitor on a pod it also says
+// runs one conversation — a test could otherwise assert on a pairing the
+// product never produces. It writes nothing: this read is passive in the stub
+// for the same reason it is passive in the pod.
+func (c *StubClient) WorkMonitor(_ context.Context, _ string) (session.WorkMonitorView, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.MonitorReads++
+	if !c.lanePaired {
+		return session.WorkMonitorView{Paired: false}, nil
+	}
+	view := c.MonitorView
+	view.Paired = true
+	return view, nil
+}

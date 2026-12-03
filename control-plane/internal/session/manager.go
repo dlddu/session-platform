@@ -170,6 +170,11 @@ type Manager interface {
 	// task. It writes no task field and starts no turn of the session's own:
 	// the parent finds it when it next reads the task's open turns (AC-N10).
 	CreateWorkRequest(ctx context.Context, id string, in WorkRequestInput) (WorkRequestStored, error)
+	// WorkMonitor reads where the session's monitor lane stands — whether it is
+	// working, what is still owed to it, and what became of each request
+	// (AC-N16). It is about the lane rather than the records, and it is the
+	// same kind of read: nothing is started, cancelled or re-sent.
+	WorkMonitor(ctx context.Context, id string) (WorkMonitorView, error)
 	// Recover calls admit with the recovered record before anything is
 	// written, so the caller decides who may see it (AC-K2).
 	Recover(ctx context.Context, id string, opts RestoreOptions, admit func(*Session) error) (*Session, error)

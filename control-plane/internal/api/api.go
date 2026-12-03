@@ -116,6 +116,12 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/sessions/{id}/work/tasks", a.listWorkTasks)
 	mux.HandleFunc("GET /api/v1/sessions/{id}/work/tasks/{taskID}/turns", a.listWorkTurns)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/work/tasks/{taskID}/requests", a.createWorkRequest)
+	// AC-N16: where that session's monitor lane stands. It sits under work/
+	// because it is about the lane that writes those records and is only
+	// meaningful beside them, but it is not a task read — the three routes above
+	// answer about tasks, and none of them can say whether anything is looking
+	// at one.
+	mux.HandleFunc("GET /api/v1/sessions/{id}/work/monitor", a.readWorkMonitor)
 }
 
 // ---- request/response DTOs ----
