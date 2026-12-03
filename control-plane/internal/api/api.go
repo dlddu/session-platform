@@ -97,6 +97,7 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/sessions/{id}/lanes", a.listSessionLanes)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/switch", a.switchSession)
 
+	mux.HandleFunc("POST /api/v1/sessions/{id}/reclaim-workload-pod", a.reclaimWorkloadPod)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/snapshot", a.snapshotSession)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/plugins/refresh", a.refreshPlugins)
 	mux.HandleFunc("GET /api/v1/sessions/{id}/questions", a.listQuestions)
@@ -576,6 +577,25 @@ func (a *API) switchSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, sess)
+}
+
+func (a *API) reclaimWorkloadPod(w http.ResponseWriter, r *http.Request) {
+	caller, ok := a.authorizedCaller(w, r)
+	if !ok {
+		return
+	}
+	var target session.WorkloadPodTarget
+	if err := decodeRequestBody(r.Body, &target, true); err != nil {
+		writeErr(w, err)
+		return
+	}
+	id := r.PathValue("id")
+	outcome, err := a.mgr.ReclaimWorkloadPod(r.Context(), id, target, caller.Sees)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sessionId": id, "target": target, "outcome": outcome})
 }
 
 // snapshotSession freezes a session and reclaims its pod (AC-B1/AC-A3).
