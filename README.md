@@ -439,7 +439,10 @@ For a legacy worker without an immutable parent reference, the control plane rea
 operator-owned immutable ConfigMap named `monitor-reclaim-<pod UID>` in the platform
 namespace. Its string data fields are `owner` (manager SID), `slot` (codex-manager
 slot number), `workerTenant`, `session` (worker SID), `pod`, `uid` and `node`.
-The monitor cannot issue this grant. Its slot PVC, current lease holder, current manager
+After verifying the immutable data, an operator pins the Kubernetes-assigned ConfigMap UID
+in the reviewed production overlay as `MONITOR_RECLAIM_GRANT_UID`. The control plane
+refuses all grants without this pin, including same-name replacements with a new UID.
+Creating a ConfigMap alone therefore grants no authority. Its slot PVC, current lease holder, current manager
 pod and the individual target must all match. Keep live grant data out of the repository.
 
 The monitor checks the slot's associated work and observed finals before submission.

@@ -7,3 +7,13 @@ kind: Kustomization
 namespace: session-platform
 resources:
   - ../../base
+patches:
+  - target:
+      kind: Deployment
+      name: control-plane
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: MONITOR_RECLAIM_GRANT_UID
+          value: 9da0b5dd-6399-4eaf-800a-2311b7ff5f69
