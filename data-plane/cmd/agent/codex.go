@@ -122,8 +122,13 @@ type codexCLI struct {
 	// renders no [otel] table.
 	otelEndpoint string
 	// lane is this workload's manager lane, empty for a single-lane manager or
-	// codex-task; it names the telemetry's environment.
+	// codex-task; it names the telemetry's environment and the lane this
+	// workload reaches the K3s MCP as (AC-N11).
 	lane string
+	// laneIncarnation is this run of that lane. It goes into the lane's K3s MCP
+	// address beside the role, so the sidecar can tell this run from an earlier
+	// one — the same reason the database and the scheduler carry it.
+	laneIncarnation string
 	// probeSidecar reads what the sidecar offers; a field so tests need no
 	// server. It reports what it learned even when it also returns an error.
 	probeSidecar func(proxyURL string) (codexSidecar, error)
@@ -219,6 +224,16 @@ func (c codexCLI) ensureHome(homeDir string, _ toolSurface) error {
 		mcpURL, err := k3sProxyMCPURL(c.k3sProxyURL)
 		if err != nil {
 			return err
+		}
+		// A lane reaches the K3s MCP as itself, for the reason it reaches the
+		// database and the scheduler as itself: what a lane is offered follows
+		// the address it calls from, so the role has to be configuration the
+		// platform writes on every boot rather than anything the model could
+		// claim (AC-N11, AC-J6 monitor exception).
+		if c.lane != "" {
+			if mcpURL, err = k3sLaneMCPURL(mcpURL, c.lane, c.laneIncarnation); err != nil {
+				return err
+			}
 		}
 		cfg.k3sMCPURL = mcpURL
 		// Only a sidecar holding a token has a marketplace to refresh.
@@ -381,6 +396,7 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 	}
 	cli.otelEndpoint = otel.endpoint
 	cli.lane = lane.role
+	cli.laneIncarnation = lane.incarnation
 	if workload == workloadCodexTask {
 		cli.task = true
 	} else {
