@@ -207,8 +207,14 @@ func (p *codexStreamProjector) projectLine(line []byte) error {
 		if p.turnSeq > 0 {
 			var reply steerReply
 			if json.Unmarshal(line, &reply) == nil && reply.ID != "" && reply.Status == steerStatusApplied {
-				if err := p.writeLine(steerAppliedMarker(p.turnSeq, reply.ID)); err != nil {
-					return err
+				// Written as a marker, not as a line of output: writeLine would
+				// go out as model output, and the sink strips the sentinel from
+				// that — the record would become a plain sentence in the middle
+				// of the answer and would eat the answer's own byte budget. A
+				// pipeline that cannot carry markers records nothing rather
+				// than that (claude_stream.go, markerWriter).
+				if sink, ok := p.dst.(markerWriter); ok {
+					sink.WriteMarker(steerAppliedMarker(p.turnSeq, reply.ID) + "\n")
 				}
 			}
 		}
