@@ -339,6 +339,8 @@ func main() {
 			}
 			if paired {
 				db.monitorLane = newMonitorLaneClient(writeURL)
+				db.reclaimURL = os.Getenv("MONITOR_RECLAIM_URL")
+				db.reclaimTokenFile = "/run/session-monitor-control/token"
 				logger.Info("manager lane handover enabled", "write_url", writeURL)
 			}
 			handler = withSessionDBMCP(proxy, db)
