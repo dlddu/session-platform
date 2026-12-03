@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -535,19 +536,14 @@ func (s codexSkillsServer) refreshSkills() (string, error) {
 	return renderCodexRefreshResult(result), nil
 }
 
-func renderCodexRefreshResult(result pluginRefresh) string {
-	if result.State == miniMaxSeedStateUnconfigured {
-		return "This session has no plugin marketplace to refresh; its skills are unchanged."
-	}
-	revision := ""
-	if result.Revision != "" {
-		revision = " at marketplace revision " + shortRevision(result.Revision)
-	}
+// quotedChangeSummary names what a refresh did to one set of installed files,
+// with the skill names in backticks for the model reading it.
+func quotedChangeSummary(added, updated, removed []string) string {
 	var parts []string
 	for _, group := range []struct {
 		kind  string
 		names []string
-	}{{codexSkillChangeAdded, result.Added}, {codexSkillChangeUpdated, result.Updated}, {codexSkillChangeRemoved, result.Removed}} {
+	}{{codexSkillChangeAdded, added}, {codexSkillChangeUpdated, updated}, {codexSkillChangeRemoved, removed}} {
 		if len(group.names) == 0 {
 			continue
 		}
@@ -557,10 +553,60 @@ func renderCodexRefreshResult(result pluginRefresh) string {
 		}
 		parts = append(parts, group.kind+": "+strings.Join(quoted, ", "))
 	}
-	if len(parts) == 0 {
-		return "Plugin skills refreshed" + revision + "; nothing changed."
+	return strings.Join(parts, "; ")
+}
+
+// codexRefreshLanesSentence tells the model what became of every conversation
+// of this pod, one by one. It is spelled out per lane rather than summed
+// because the lanes are what the model acts on: it hands work to the other
+// lane, and a lane still on the old files is a lane working from rules this
+// turn has already replaced. A lane that did not take the seed is named as
+// such, with its reason, rather than being left out of a sentence that would
+// then read as "everything is current".
+func codexRefreshLanesSentence(lanes []laneRefresh) string {
+	if len(lanes) == 0 {
+		return ""
 	}
-	return "Plugin skills refreshed" + revision + " — " + strings.Join(parts, "; ") + ". " +
+	notes := make([]string, 0, len(lanes))
+	stale := make([]string, 0, len(lanes))
+	for _, lane := range lanes {
+		switch lane.State {
+		case miniMaxSeedStateReady:
+			summary := quotedChangeSummary(lane.Added, lane.Updated, lane.Removed)
+			if summary == "" {
+				summary = "nothing changed"
+			}
+			notes = append(notes, lane.Role+" — "+summary)
+		case laneRefreshSkipped, laneRefreshFailed:
+			notes = append(notes, lane.Role+" — not installed ("+lane.Error+")")
+			stale = append(stale, lane.Role)
+		default:
+			notes = append(notes, lane.Role+" — no plugin marketplace")
+		}
+	}
+	sentence := " This pod runs " + strconv.Itoa(len(lanes)) +
+		" conversations and one marketplace clone was installed into each: " + strings.Join(notes, "; ") + "."
+	if len(stale) > 0 {
+		sentence += " The " + strings.Join(stale, " and ") +
+			" lane is still on its previous skill files, so do not treat it as reading what this refresh installed."
+	}
+	return sentence
+}
+
+func renderCodexRefreshResult(result pluginRefresh) string {
+	if result.State == miniMaxSeedStateUnconfigured {
+		return "This session has no plugin marketplace to refresh; its skills are unchanged."
+	}
+	revision := ""
+	if result.Revision != "" {
+		revision = " at marketplace revision " + shortRevision(result.Revision)
+	}
+	lanes := codexRefreshLanesSentence(result.Lanes)
+	summary := quotedChangeSummary(result.Added, result.Updated, result.Removed)
+	if summary == "" {
+		return "Plugin skills refreshed" + revision + "; nothing changed." + lanes
+	}
+	return "Plugin skills refreshed" + revision + " — " + summary + "." + lanes + " " +
 		"Skill files read earlier in this conversation may differ from the current ones. The skill list given at " +
 		"the start of this turn is not updated until the next turn; `list_skills` shows the current set."
 }

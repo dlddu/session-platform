@@ -103,6 +103,29 @@ type PluginChanges struct {
 	Added    []string `json:"added"`
 	Updated  []string `json:"updated"`
 	Removed  []string `json:"removed"`
+	// Lanes is each conversation of the session's pod the refresh installed
+	// into, present only for a pod that runs more than one (AC-N11). The pod
+	// clones the marketplace once and installs it into every lane, so this is
+	// where a lane that did not take it becomes visible; the fields above stay
+	// the asking lane's own. Empty means the pod has one conversation and the
+	// fields above are the whole answer.
+	Lanes []PluginLaneChanges `json:"lanes,omitempty"`
+}
+
+// PluginLaneChanges is one lane's share of one refresh. The control plane
+// passes it through without interpreting it: which lanes a pod runs is the
+// pod's own answer (AC-N11), and a lane's state here is what that lane's
+// installed files actually became — "skipped" and "failed" are as real an
+// outcome as "ready", and a reader that collapsed them into the session's
+// overall state would lose the only signal that two lanes disagree.
+type PluginLaneChanges struct {
+	Role     string   `json:"role"`
+	State    string   `json:"state"`
+	Revision string   `json:"revision,omitempty"`
+	Added    []string `json:"added"`
+	Updated  []string `json:"updated"`
+	Removed  []string `json:"removed"`
+	Error    string   `json:"error,omitempty"`
 }
 
 // PluginRefreshResult is the state-branched result of RefreshPlugins.
