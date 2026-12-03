@@ -88,6 +88,9 @@ func withK3SMCPLane(next http.Handler, mcpPath string, paired bool, logger *slog
 		logger = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	prefix := k3sMCPLanePathPrefix(mcpPath)
+	// Built once rather than per request: the monitor's surface is a property
+	// of the role, not of the call.
+	monitor := narrowK3SMCPToMonitor(next)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		caller, underPrefix, refusal := laneCallerFromPath(prefix, r.URL.Path)
 		if !underPrefix {
@@ -112,6 +115,14 @@ func withK3SMCPLane(next http.Handler, mcpPath string, paired bool, logger *slog
 		scoped := r.Clone(r.Context())
 		scoped.URL.Path = mcpPath
 		logger.Debug("k3s mcp lane request", "lane", caller.lane, "incarnation", caller.incarnation)
+		// Only the monitor is narrowed. The parent lane is the conversation a
+		// person is reading, so it keeps the surface it always had — an
+		// approval it raises has someone there to answer it
+		// (k3s_mcp_monitor_surface.go).
+		if caller.lane == laneMonitor {
+			monitor.ServeHTTP(w, scoped)
+			return
+		}
 		next.ServeHTTP(w, scoped)
 	})
 }
