@@ -654,11 +654,13 @@ func (c *claudeWorkload) runWorker() {
 		err = errors.Join(err, stderr.Close())
 		err = errors.Join(err, output.Close())
 		turnStatus := claudeTurnStatus(err, timedOut)
-		projector, _ := stdout.(*codexStreamProjector)
-		if output.truncated || output.sessionFull {
-			projector = nil
+		// Either projector knows its turn's final answer; a turn whose output
+		// was cut has none the scrollback can stand behind.
+		var final turnFinalSource
+		if source, ok := stdout.(turnFinalSource); ok && !output.truncated && !output.sessionFull {
+			final = source
 		}
-		c.finishTicket(job.ticket, seq, turnStatus, projector)
+		c.finishTicket(job.ticket, seq, turnStatus, final)
 		c.dropTurnQuestions(seq)
 		c.dropTurnToolApprovals(seq)
 		c.mu.Lock()

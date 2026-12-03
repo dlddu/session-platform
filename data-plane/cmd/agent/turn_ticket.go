@@ -132,9 +132,17 @@ func (b *turnTicketBook) begin(n uint64, seq, from int, now string) {
 	}
 }
 
+// turnFinalSource is a projector that knows the final answer of the turn it
+// projected: the codex projector from its final_answer message, the Claude
+// Code projector from the turn's last result record. replyKnown is false when
+// the projector cannot name a single parent reply context for the turn.
+type turnFinalSource interface {
+	turnFinal() (answer string, reply parentReplyContext, replyKnown bool)
+}
+
 // Publish the end marker and its outcome together. Otherwise a reader could
 // advance its cursor past the marker just before the ticket becomes visible.
-func (c *claudeWorkload) finishTicket(n uint64, seq int, status string, p *codexStreamProjector) {
+func (c *claudeWorkload) finishTicket(n uint64, seq int, status string, p turnFinalSource) {
 	b := c.tickets
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -148,16 +156,20 @@ func (c *claudeWorkload) finishTicket(n uint64, seq int, status string, p *codex
 		return
 	}
 	t.state, t.to, t.pageEnd, t.status, t.endedAt = turnTicketDone, outputEnd, pageEnd, status, ended
-	if status != "ok" || p == nil || p.finalAnswer == "" || !bytes.HasSuffix(c.out.slice(outputEnd, pageEnd), []byte(marker)) {
+	if status != "ok" || p == nil || !bytes.HasSuffix(c.out.slice(outputEnd, pageEnd), []byte(marker)) {
 		return
 	}
-	final := c.redactString(p.finalAnswer)
+	answer, reply, replyKnown := p.turnFinal()
+	if answer == "" {
+		return
+	}
+	final := c.redactString(answer)
 	if len(final) > workTurnTextMax {
 		return
 	}
 	t.finalAnswer = final
-	if !p.ambiguousReply {
-		t.reply = p.reply
+	if replyKnown {
+		t.reply = reply
 	}
 }
 
