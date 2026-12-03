@@ -232,6 +232,7 @@ func main() {
 	}
 	defer repoAccess.close()
 	repoAccess.routes(mux, client, namespace, mgr, logger)
+	api.RegisterMonitorReclaim(mux, client, namespace, mgr)
 	mux.Handle("/", static.Handler())
 
 	srv := &http.Server{
