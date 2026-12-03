@@ -514,6 +514,15 @@ func dispatchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time
 			"claim_token does not hold this turn; the parent that took it holds it. "+
 				"Do not act outside on its behalf — read the turn again")
 	}
+	var reservedKey, reservedTarget string
+	err = tx.QueryRowContext(ctx, "SELECT operation_key,target FROM sp_work_round_effect WHERE task=? AND turn=? AND action='assign'", a.TaskID, *a.TurnID).Scan(&reservedKey, &reservedTarget)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	if err == nil && (reservedKey != a.OperationKey || reservedTarget != a.OperationTarget) {
+		return nil, workFail("conflict", "reconcile the round's reserved worker handover before dispatch")
+	}
+
 	var recordedKey, recordedTarget, recordedState string
 	err = tx.QueryRowContext(ctx,
 		"SELECT operation_key,operation_target,dispatch_state FROM sp_work_turn_admin WHERE turn_id=?", *a.TurnID).

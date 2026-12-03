@@ -139,7 +139,7 @@ CREATE TABLE IF NOT EXISTS sp_work_request_wake (
 	recorded_at TEXT NOT NULL,
 	claimed_at TEXT NOT NULL
 );
-` + workTransitionIntentDDL + workObservationDDL + workCompletionDDL + workReviewDecisionDDL + workFocusDDL
+` + workTransitionIntentDDL + workObservationDDL + workCompletionDDL + workReviewDecisionDDL + workFocusDDL + workRoundDDL
 
 // The records that existed only to manage the move onto the work records, and
 // that this image removes once a slot is past it: the step logs of the
@@ -419,6 +419,12 @@ type workTurnInput struct {
 }
 
 type workArgs struct {
+	Action      string           `json:"action,omitempty"`
+	TaskVersion int64            `json:"task_version,omitempty"`
+	RunID       string           `json:"run_id,omitempty"`
+	Generation  int64            `json:"generation,omitempty"`
+	Settlement  *roundSettlement `json:"settlement,omitempty"`
+
 	ID              string `json:"id,omitempty"`
 	TaskID          string `json:"task_id,omitempty"`
 	TurnID          *int64 `json:"turn_id,omitempty"`
@@ -486,6 +492,7 @@ type workArgs struct {
 }
 
 var workTools = []string{
+	roundPrepare, roundNext, roundSettle, roundInspect, roundIntent,
 	"task_get", "task_list", "task_put", "task_delete",
 	"turn_append", "turn_patch", "turn_list", "turn_dispatch",
 	// The parent's own bookkeeping beside a task, which is not part of the
@@ -857,6 +864,8 @@ func (s *sessionDB) work(ctx context.Context, caller workCaller, name string, a 
 	now := workClock()
 	var result any
 	switch name {
+	case roundPrepare, roundNext, roundSettle, roundInspect, roundIntent:
+		result, err = runRound(ctx, tx, caller, name, a, now)
 	case "task_get":
 		result, err = readWorkTask(ctx, tx, a.ID)
 	case "task_list":

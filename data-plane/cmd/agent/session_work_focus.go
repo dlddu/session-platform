@@ -587,8 +587,13 @@ func focusAnswer(ctx context.Context, tx *sql.Tx, focus *workFocus, taskID strin
 	if err != nil {
 		return nil, err
 	}
+	effects, err := roundEffects(ctx, tx, taskID)
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{
-		"focus": focus, "task": task,
+		"action_intents": effects,
+		"focus":          focus, "task": task,
 		"turn_version": turnVersion, "book_version": bookVersion,
 		"inflight": inflight, "unlocks": focusUnlockedWrites,
 		"already_held": replayedSelection,

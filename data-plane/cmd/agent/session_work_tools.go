@@ -136,6 +136,9 @@ func workSurfaceTail(lane string) []map[string]any {
 	// handing it back. It sits next to the handover because the two are the same
 	// question answered either way — this task goes through the monitor's queue,
 	// or it is carried here (session_work_focus.go).
+	if lane == laneMonitor {
+		tail = append(tail, roundDefinitions()...)
+	}
 	tail = append(tail, focusToolDefinitions(lane)...)
 	return append(tail, laneHandoverToolDefinitions(lane)...)
 }
@@ -161,6 +164,9 @@ func validateWork(name string, a workArgs) error {
 	}
 	if (name == "task_put" || name == taskReviewCompleteTool) && a.Legacy != nil {
 		return bad("bookkeeping must be committed by task_book_put before completing")
+	}
+	if isRoundTool(name) {
+		return validateRound(name, a)
 	}
 	if isFocusTool(name) {
 		return validateFocus(name, a)
