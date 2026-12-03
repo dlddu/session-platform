@@ -607,7 +607,10 @@ func (c *claudeWorkload) runWorker() {
 		var steerIn io.Reader
 		closeSteer := func() {}
 		if steerer, ok := c.cli.(steerable); ok && steerer.takesSteering() {
-			stdin, closePipe, err := c.steer.openPipe()
+			// The desk is opened for this turn's receipt, so a message that
+			// names a request can be refused once that request's turn is over
+			// rather than written into the next one (steer_target.go).
+			stdin, closePipe, err := c.steer.openPipe(job.ticket)
 			if err != nil {
 				c.logger.Error("open the steering pipe; this turn takes no mid-turn messages", "err", c.redactString(err.Error()))
 			} else {
@@ -1690,28 +1693,44 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 		r.Body = http.MaxBytesReader(w, r.Body, maxSteerBodyBytes)
 		var body struct {
 			Text string `json:"text"`
+			// The request this message is for, when the caller has more than
+			// one in flight and must not reach the wrong one (steer_target.go).
+			Ticket string `json:"ticket"`
+			Seq    int    `json:"seq"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			http.Error(w, "read steered message: "+c.redactString(err.Error()), http.StatusBadRequest)
 			return
 		}
-		outcome, err := c.steer.steer(r.Context(), strings.TrimSpace(body.Text))
-		switch {
-		case errors.Is(err, errSteerInvalid):
+		ticket, seq, err := steerTicketAndSeq(strings.TrimSpace(body.Ticket), body.Seq)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
-		case errors.Is(err, errSteerNoTurn):
-			http.Error(w, err.Error(), http.StatusConflict)
+		}
+		outcome, target, err := c.steerTargeted(r.Context(), strings.TrimSpace(body.Text), ticket, seq)
+		switch {
+		case errors.Is(err, errSteerInvalid), errors.Is(err, errSteerTicketInvalid):
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		case errors.Is(err, errSteerNoTurn), errors.Is(err, errSteerTargetNotRunning), errors.Is(err, errSteerTargetMoved):
+			// A refusal, not a failure: it carries the target's own state so
+			// the caller learns what its receipt came to without asking again —
+			// and so that "not delivered" is never read as "ended".
+			writeSteerRefusal(w, c.redactString(err.Error()), target)
 			return
 		case err != nil:
 			http.Error(w, c.redactString(err.Error()), http.StatusServiceUnavailable)
 			return
 		}
+		answer := steerAnswer{steerOutcome: outcome}
+		if ticket != "" {
+			answer.Target = &target
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if !outcome.applied() {
 			w.WriteHeader(http.StatusConflict)
 		}
-		_ = json.NewEncoder(w).Encode(outcome)
+		_ = json.NewEncoder(w).Encode(answer)
 	})
 
 	mux.HandleFunc("GET /read", func(w http.ResponseWriter, r *http.Request) {

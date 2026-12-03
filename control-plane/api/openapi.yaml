@@ -416,6 +416,16 @@ paths:
         a write. Only the codex workloads take it; another type is 422.
         Passive like read: a snapshotted session is not restored, it has no
         running turn and is answered as a rejection.
+
+
+        A caller holding several receipts at once — a parent chat conveying an
+        intent to one of the requests it set going — names the receipt in
+        `ticket`. The session then resolves it before writing anything and
+        refuses, with that receipt's own state, rather than reaching a
+        different request's turn. Delivery and ending stay separate: `status`
+        is what became of the message, `target` is where the request stands.
+        This neither cancels a turn, kills a session, nor drops a queued
+        request.
       parameters:
         - $ref: "#/components/parameters/SessionId"
       requestBody:
@@ -440,7 +450,10 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "409":
-          description: No turn is running, or codex refused the message; the body carries the reason
+          description: >
+            No turn is running, the request named is not the running turn, or
+            codex refused the message; the body carries the reason and, for a
+            targeted message, the receipt's own state
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Steered" }
@@ -1571,6 +1584,22 @@ components:
         text:
           type: string
           description: The message for the running turn.
+        ticket:
+          type: string
+          description: >
+            Optional: the receipt a write returned for the request this
+            message is for. Supply it when more than one of your requests is
+            in flight — without it the message goes to whichever turn is
+            running, which may be a different request's. A receipt whose turn
+            is not running is a 409 naming its state (queued, done, expired,
+            absent, unknown_run) and never reaches the session.
+        seq:
+          type: integer
+          minimum: 1
+          description: >
+            Optional: that receipt's turn number, if you kept it. A number
+            that disagrees with the receipt is a 409, not a guess. Needs
+            `ticket`.
     Steered:
       type: object
       required: [status]
@@ -1579,14 +1608,53 @@ components:
           type: string
           enum: [applied, rejected]
           description: >
-            `applied` means the running turn took the message. `rejected`
-            means it did not — never treat it as delivered.
+            What became of the **delivery**. `applied` means the running turn
+            took the message. `rejected` means it did not — never treat it as
+            delivered. It is not a statement about the turn ending: a turn
+            that was given an intent to stop has not thereby stopped, and only
+            `target.state` and `target.endStatus` report that.
         turnId:
           type: string
           description: The turn the message landed in, when applied.
         reason:
           type: string
           description: Why the message was rejected.
+        ticket:
+          type: string
+          description: The receipt this answer is about, when the request named one.
+        replayed:
+          type: boolean
+          description: >
+            An identical message for the same receipt, answered from the
+            first delivery's outcome instead of reaching the turn twice.
+        target:
+          $ref: "#/components/schemas/SteerTarget"
+    SteerTarget:
+      type: object
+      description: >
+        Where the request the message named stands, resolved by the session's
+        own run. Present exactly when the request named a receipt.
+      properties:
+        ticket:
+          type: string
+        epoch:
+          type: string
+          description: >
+            The run of the session's lane that answered. A receipt from an
+            earlier run resolves to `unknown_run` rather than to this run's
+            turn of the same number.
+        seq:
+          type: integer
+          description: The turn the receipt became, absent before it started.
+        state:
+          type: string
+          enum: [running, queued, done, absent, expired, unknown_run]
+        endStatus:
+          type: string
+          enum: [ok, error, timeout, canceled]
+          description: >
+            The target turn's own end status, once it is done. The only field
+            that reports an ending.
     WriteRequest:
       type: object
       additionalProperties: false
