@@ -361,6 +361,16 @@ func (s *sessionDB) callLaneHandover(ctx context.Context, caller workCaller, nam
 		if !workID.MatchString(args.TaskID) || args.TurnID < 1 {
 			return nil, &jsonRPCError{Code: jsonRPCInvalidParams, Message: "supply task_id and turn_id together"}
 		}
+		// A task a person selected to be carried here is not handed over as
+		// well. Doing both is the one way to get the work done twice — the
+		// monitor would take the turn the parent is holding, and nothing in
+		// either lane would know the other had started. So the selection is the
+		// answer: write the task yourself, or hand it back first (AC-N16).
+		if refusal, err := s.focusRefusesHandover(ctx, args.TaskID); err != nil {
+			return sessionDBToolResult(map[string]string{"error": err.Error()}, true), nil
+		} else if refusal != "" {
+			return sessionDBToolResult(map[string]string{"error": refusal}, true), nil
+		}
 		var err error
 		assignment, err = s.captureLaneAssignment(ctx, args.TaskID, args.TurnID, args.RequestID, request)
 		if err != nil {
