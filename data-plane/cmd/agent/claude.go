@@ -743,6 +743,14 @@ func (c *claudeWorkload) runWorker() {
 				if recorder, ok := stdout.(turnRecorder); ok {
 					recorder.hearSteerReplies(&c.steer)
 				}
+				// The turn's seq, so an applied mid-turn message can be
+				// recorded against the turn a reader is following (AC-J9). A
+				// narrow assertion of its own: upstream's turnRecorder is about
+				// the turn's event record, and widening it would make every
+				// projector answer for a marker only the Codex one writes.
+				if seqRecorder, ok := stdout.(interface{ recordTurnSeq(int) }); ok {
+					seqRecorder.recordTurnSeq(seq)
+				}
 				closeSteer = closePipe
 			}
 		}
