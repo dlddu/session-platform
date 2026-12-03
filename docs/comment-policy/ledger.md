@@ -317,7 +317,8 @@
 | 2026-11-05 | `web/src/app/AppShell.tsx` | 2 | `1e13f7ba0453` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-11-05 `approval-gated` 타입 제거에서 들어온 파일(승인 게이트 e2e 하네스 또는 그 이식분). |
 | 2026-11-14 | `web/src/app/QuestionCard.tsx` | 4 | `d93de329ed37` | — | 등록 — 2026-11-14 신규 파일(claude-code AskUserQuestion 턴 중 응답, AC-E2). 필요성 기준 판정 대기. |
 | 2026-11-02 | `web/src/screens/RepoAccess.tsx` | 2 | `c21abf2e406d` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 범위 개정(포함 목록 → 레포 전체 − 제외)으로 판정 범위에 들어온 파일. |
-| 2026-11-02 | `web/vite.config.ts` | 3 | `033452f25490` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 범위 개정(포함 목록 → 레포 전체 − 제외)으로 판정 범위에 들어온 파일. || 2026-12-03 | `control-plane/internal/adapter/k8s/workload_pod.go` | 2 | `459cf7fb846c` | 완료 | UID와 resourceVersion의 역할 및 종속 리소스를 보존하는 삭제 전파 선택을 설명한다. |
+| 2026-11-02 | `web/vite.config.ts` | 3 | `033452f25490` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 범위 개정(포함 목록 → 레포 전체 − 제외)으로 판정 범위에 들어온 파일. |
+| 2026-12-03 | `control-plane/internal/adapter/k8s/workload_pod.go` | 2 | `459cf7fb846c` | 완료 | UID와 resourceVersion의 역할 및 종속 리소스를 보존하는 삭제 전파 선택을 설명한다. |
 | 2026-12-03 | `control-plane/internal/service/workload_pod.go` | 3 | `cd1389adb8d3` | 완료 | 공유 Lease의 보호 범위와 요청 시한을 Lease 기간보다 짧게 두는 이유를 설명한다. |
 <!-- /판정-원장 -->
 
