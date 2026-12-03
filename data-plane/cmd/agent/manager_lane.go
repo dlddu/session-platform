@@ -158,12 +158,13 @@ func laneCallerFromPath(prefix, path string) (caller workCaller, underPrefix boo
 	return workCaller{lane: parts[0], incarnation: parts[1]}, true, ""
 }
 
-// managerLanePaths is what a lane answers: its conversation and the diagnostics
-// that are about that conversation. Everything else an agent serves —
-// checkpoint, restore, the auth slot's state, the work views the control plane
-// relays, the plugin refresh — is about the pod or the slot rather than one
-// lane, and the pod has one of each. A lane address for one of those would be a
-// second way to do a thing that must happen once, so there is none.
+// managerLanePaths is what a lane answers: its conversation, the diagnostics
+// that are about that conversation, and the things whose caller *is* this
+// lane's running turn. Everything else an agent serves — checkpoint, restore,
+// the auth slot's state, the work views the control plane relays, the
+// operator's between-turns plugin refresh — is about the pod or the slot rather
+// than one lane, and the pod has one of each. A lane address for one of those
+// would be a second way to do a thing that must happen once, so there is none.
 var managerLanePaths = map[string]bool{
 	"/healthz": true,
 	"/read":    true,
@@ -175,6 +176,18 @@ var managerLanePaths = map[string]bool{
 	// (turn_ticket.go). Loopback-only, like /queue: the caller is the sidecar
 	// answering the other lane's "what came of what I asked".
 	agentTurnPath: true,
+	// The in-turn plugin refresh (AC-J7). This one is a lane's despite the
+	// refresh itself being the pod's, and the distinction is the gate: the
+	// in-turn route may only run under a *running turn*, and the only turn it
+	// can mean is the one of the lane that called it. Addressed at the pod, the
+	// monitor lane's own refresh_skills asks the parent's gate — refused
+	// outright whenever the person's chat happens to be idle, and syncing the
+	// parent's HOME rather than the caller's when it is not.
+	//
+	// The refresh it starts still reaches both lanes (claude.go,
+	// installPodSeed), so this is a second address for the call, not a second
+	// refresh: whichever lane asks, one clone is installed into both.
+	pluginRefreshTurnPath: true,
 }
 
 // managerLane is which lane a workload is, and the state that is its own.
@@ -366,10 +379,25 @@ func serveManagerLanes(w http.ResponseWriter, parent, monitor *claudeWorkload) {
 
 func sortedManagerLanePaths() []string {
 	out := make([]string, 0, len(managerLanePaths))
-	for _, path := range []string{"/healthz", "/read", "/write", "/stream", "/queue", "/steer"} {
+	for _, path := range []string{"/healthz", "/read", "/write", "/stream", "/queue", "/steer", pluginRefreshTurnPath} {
 		if managerLanePaths[path] {
 			out = append(out, managerLanePathPrefix+path)
 		}
 	}
 	return out
+}
+
+// pairManagerLanes tells each lane of a manager pod which lane it is and where
+// the other one is. It happens after both are built because neither exists when
+// the other is constructed, and before either serves a request, so no caller
+// can ever see a lane that does not yet know its pair — a refresh that arrived
+// in that window would quietly reach one HOME and report success.
+//
+// What the pair is for here is the plugin skills: one refresh, one clone, and an
+// install into each lane's own HOME (claude.go, installPodSeed). It deliberately
+// does not give the lanes each other's conversation; nothing in either lane
+// reads the peer's queue, scrollback or tickets through this.
+func pairManagerLanes(parent, monitor *claudeWorkload) {
+	parent.laneRole, monitor.laneRole = laneParent, laneMonitor
+	parent.peer, monitor.peer = monitor, parent
 }
