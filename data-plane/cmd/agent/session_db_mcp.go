@@ -65,7 +65,9 @@ const (
 // a directory that was not ready when the sidecar started costs a tool error,
 // not the sidecar (which also carries the K3s MCP).
 type sessionDB struct {
-	path string
+	reclaimURL       string
+	reclaimTokenFile string
+	path             string
 	// rawSQL is the debug opt-in: false leaves raw_query and raw_exec out of
 	// tools/list and refuses them in tools/call. The record tools do not read
 	// it — their statements are this type's methods, not model-supplied SQL.
@@ -314,8 +316,11 @@ func laneToolDefinitions(lane string) []map[string]any {
 // The refusals stay in place for a client holding an older list: it is told what
 // to call instead (session_work.go), because a list is a hint and a guard is a
 // guarantee.
-func (s *sessionDB) toolDefinitions(_ context.Context, caller workCaller) []map[string]any {
+func (s *sessionDB) toolDefinitions(ctx context.Context, caller workCaller) []map[string]any {
 	defs := sessionDBToolDefinitions(s.rawSQL, caller)
+	if s.canReclaim(ctx, caller) {
+		defs = append(defs, monitorReclaimDefinition())
+	}
 	if s.parentAgent != nil && caller.lane != laneMonitor {
 		defs = append(defs, parentReplyDefinition())
 	}
@@ -346,6 +351,9 @@ func (s *sessionDB) callTool(ctx context.Context, caller workCaller, params json
 	// The handover's own refusals are specific for the same reason — a caller
 	// that cannot use these tools has to learn which lane they belong to, not
 	// that its arguments were wrong (session_work_lane.go).
+	if call.Name == monitorReclaimTool {
+		return s.callMonitorReclaim(ctx, caller, call.Arguments)
+	}
 	if isLaneHandoverTool(call.Name) {
 		return s.callLaneHandover(ctx, caller, call.Name, call.Arguments)
 	}
@@ -468,6 +476,9 @@ func (s *sessionDB) serveMCP(w http.ResponseWriter, r *http.Request, caller work
 	if len(req.ID) == 0 {
 		w.WriteHeader(http.StatusAccepted)
 		return
+	}
+	if caller.lane == laneMonitor && s.reclaimURL != "" {
+		r = r.WithContext(context.WithValue(r.Context(), monitorProofKey{}, r.Header.Get("Authorization")))
 	}
 	switch req.Method {
 	case "initialize":

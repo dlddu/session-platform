@@ -31,6 +31,14 @@ type CreateRequest struct {
 	Tenant string
 }
 
+// WorkloadPodTarget identifies one incarnation of a workload pod.
+type WorkloadPodTarget struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	UID       string `json:"uid"`
+	Node      string `json:"node"`
+}
+
 // RestoreOptions changes what a restore from snapshot brings back. A nil
 // field keeps the value the session already holds.
 type RestoreOptions struct {
@@ -146,6 +154,7 @@ type Manager interface {
 	WriteTurn(ctx context.Context, id, payload string, opts WriteOptions) (*WriteResult, error)
 	Switch(ctx context.Context, id string, opts RestoreOptions) (*Session, error)
 	Snapshot(ctx context.Context, id string) (*Session, error)
+	ReclaimMonitorWorkloadPod(ctx context.Context, owner, ownerPod, worker, tenant string, target WorkloadPodTarget) (string, error)
 	Restore(ctx context.Context, id string) (*Session, error)
 	Terminate(ctx context.Context, id string) error
 	RefreshPlugins(ctx context.Context, id string) (*PluginRefreshResult, error)
