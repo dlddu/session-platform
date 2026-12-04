@@ -873,6 +873,49 @@ GET, and the one durable table it touches it only reads. Steering a request that
 is already running, and assigning work, are other routes; a view that could do
 either would be a second way to do a thing that must happen once.
 
+##### What one turn did, in what may be published
+
+A receipt carries that turn's **final answer**, so a turn still going had nothing
+to show and a finished one showed only its last paragraph. The scrollback holds
+more, and it is still not what gets published — the reason is the shape rather
+than the size. A transcript is one text stream: a reader outside cannot tell an
+assistant's sentence from a tool line from an error, and whatever a future
+projector writes into it would go out with it.
+
+So a turn carries a short list of **classified events, written where the
+classification already happens** (`data-plane/cmd/agent/codex_stream.go`). Two
+kinds and no others:
+
+- **A message** is a sentence the lane already wrote into its own conversation.
+  Publishing it is not a new exposure: the owner reads that conversation through
+  the lane read today.
+- **A tool** is a call's **display name** and whether it started or failed. The
+  name is the one the projector already writes, and that is the surface the
+  session's managed config allows it to call (AC-J5) — so the permission that
+  decided the tool is the permission that decides the publication. This path
+  makes no judgement of its own.
+
+What is left out, each for its own reason: **reasoning** (already dropped by the
+projector — it is what the model thought, not what it said), **tool arguments
+and results** (a name says a tool ran; an argument says what it ran on),
+**failure text** (it quotes the call often enough to be the arguments by another
+route — the status says it failed), and **command output, file diffs,
+credentials and anything of another session** (none of them is this reader's,
+and the only input here is what the projector classified for this turn).
+
+The list lives with the run's receipts and **nothing is backfilled**: a turn
+from before this code, or from a previous run, has no list and the answer says
+`events_collected: false`. "Nothing was recorded" and "nothing happened" are the
+two readings this surface exists to keep apart, and both bounds — the list's
+length and one message's length — are said rather than hidden.
+
+It is read on the one path a person's screen uses: `POST /read` with a `lane`
+and a `ticket`, where the session is the tenant's, the lane is named and the
+turn is the receipt's. A receipt names the run that issued it, so a previous
+run's number resolves to nothing. The sidecar's own `/turn` hop, which resolves
+receipts in bulk for the monitor view, does **not** carry the list. And the read
+gives the lane nothing: it issues no receipt and queues no prompt.
+
 #### The one write, and the receipt it records
 
 A reader outside the session has one write: a person's request about one task,

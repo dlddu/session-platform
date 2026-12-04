@@ -104,6 +104,12 @@ type turnTicket struct {
 	queuedAt          string
 	startedAt,
 	endedAt string
+	// public is what this turn did, in the few facts a reader outside the
+	// session may see (turn_public_events.go). publishes says this turn's lane
+	// was writing them down at all — without it an empty list would read as a
+	// quiet turn rather than as a turn nobody recorded.
+	public    turnPublicEventLog
+	publishes bool
 }
 
 // turnTicketBook is a lane's receipts. It is in memory on purpose: a receipt is
@@ -341,6 +347,13 @@ type turnTicketAnswer struct {
 	QueuedAt    string `json:"queued_at,omitempty"`
 	StartedAt   string `json:"started_at,omitempty"`
 	EndedAt     string `json:"ended_at,omitempty"`
+	// Events is what this turn did, in the facts a reader outside the session
+	// may see (turn_public_events.go). EventsCollected false is "this turn was
+	// never recorded" — a previous run's receipt, or a turn from before this
+	// code — and is a different answer from an empty list.
+	Events          []turnPublicEvent `json:"events,omitempty"`
+	EventsDropped   int               `json:"events_dropped,omitempty"`
+	EventsCollected bool              `json:"events_collected,omitempty"`
 }
 
 // answerTurnTicket resolves a receipt against this lane.
@@ -381,6 +394,21 @@ func (c *claudeWorkload) ticketOutcome(raw string, includeOutput bool) (turnTick
 		answer.Response = string(c.out.slice(ticket.from, to))
 	}
 	return answer, nil
+}
+
+// publicTurnEvents is one receipt's published list.
+//
+// It parses the receipt again rather than taking a number from the caller: the
+// receipt names the run that issued it, and a number without that name would
+// resolve against whichever turn of *this* run happens to hold it. A receipt
+// from another run is not collected here — it is gone with its conversation,
+// which is the same answer the rest of the ticket path gives.
+func (c *claudeWorkload) publicTurnEvents(raw string) ([]turnPublicEvent, int, bool) {
+	n, thisRun, err := parseTurnTicket(raw)
+	if err != nil || !thisRun {
+		return nil, 0, false
+	}
+	return c.tickets.publicEvents(n)
 }
 
 func serveAgentTurn(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
