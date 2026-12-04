@@ -449,3 +449,9 @@ The monitor checks the slot's associated work and observed finals before submiss
 Unverifiable legacy assignments stay pending review. An ambiguous transport outcome
 retains the intent under the UID. Subsequent calls return the stored receipt and
 the normal round verifies disappearance independently.
+
+Under the worker lifecycle lease, the control plane checks the committed checkpoint
+against its manifest and reads the archive object's writer metadata. A missing
+writer, an overwritten object or an unavailable verification keeps the pod in place.
+The monitor separately verifies the target pod's results and workspace artifacts
+when several pod incarnations share the same session archive key.
