@@ -175,6 +175,10 @@ var managerLanePaths = map[string]bool{
 	// (turn_ticket.go). Loopback-only, like /queue: the caller is the sidecar
 	// answering the other lane's "what came of what I asked".
 	agentTurnPath: true,
+	// This run's recent prompts, without having to name a receipt first.
+	// Loopback-only for the same reason, and it is about *this* lane's
+	// conversation — which is why it is a lane path rather than the pod's.
+	agentTurnsPath: true,
 }
 
 // managerLane is which lane a workload is, and the state that is its own.
@@ -366,7 +370,7 @@ func serveManagerLanes(w http.ResponseWriter, parent, monitor *claudeWorkload) {
 
 func sortedManagerLanePaths() []string {
 	out := make([]string, 0, len(managerLanePaths))
-	for _, path := range []string{"/healthz", "/read", "/write", "/stream", "/queue", "/steer"} {
+	for _, path := range []string{"/healthz", "/read", "/write", "/stream", "/queue", "/steer", agentTurnsPath} {
 		if managerLanePaths[path] {
 			out = append(out, managerLanePathPrefix+path)
 		}

@@ -33,6 +33,14 @@ type StubClient struct {
 	// id-idempotency and task-link rules the sidecar applies. Each one became a
 	// turn on its task, which is where a test looks for it.
 	WorkRequests []session.WorkRequestInput
+	// MonitorView is what this pod says about where its monitor lane stands
+	// (AC-N16). A test sets the parts it is about; Paired is not one of them —
+	// it comes from LanePaired, so the stub cannot describe a monitor on a pod
+	// it also says runs a single lane.
+	MonitorView session.WorkMonitorView
+	// MonitorReads counts those reads, so a test can show the view is passive:
+	// it answered and queued the lane nothing.
+	MonitorReads int
 
 	mu      sync.Mutex
 	bufs    map[string][]byte

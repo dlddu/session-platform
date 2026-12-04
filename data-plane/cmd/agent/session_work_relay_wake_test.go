@@ -27,7 +27,23 @@ type stubLane struct {
 	// ticketState is what /turn says about any receipt. The default is this
 	// run still holding it; turnTicketUnknownRun is the lane having restarted.
 	ticketState string
-	issued      int
+	// ticketSeq is the turn the receipt became, carried only when set — a
+	// receipt that has not started has no turn number, and the two readings are
+	// what a reader of the standing has to tell apart.
+	ticketSeq int
+	issued    int
+
+	// The lane's own account of itself, which is the other half of where it
+	// stands (session_work_monitor_view.go). The defaults are a lane that
+	// answers: this run, resting, nothing finished, nothing to list.
+	queueRefusal int
+	epoch        string
+	idle         bool
+	finished     uint64
+	turnsRefusal int
+	turns        []map[string]any
+	turnsKept    int
+	turnsTrunc   bool
 }
 
 func (l *stubLane) took() []string {
@@ -56,7 +72,7 @@ func newWakeTestSlot(t *testing.T) (*sessionDB, *httptest.Server, *stubLane) {
 	sidecar := httptest.NewServer(withSessionDBMCP(http.NotFoundHandler(), db))
 	t.Cleanup(sidecar.Close)
 
-	lane := &stubLane{ticketState: turnTicketQueued}
+	lane := &stubLane{ticketState: turnTicketQueued, epoch: "run1", idle: true}
 	mux := http.NewServeMux()
 	mux.HandleFunc(managerLanePathPrefix+"/write", func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -75,11 +91,45 @@ func newWakeTestSlot(t *testing.T) (*sessionDB, *httptest.Server, *stubLane) {
 	})
 	mux.HandleFunc(managerLanePathPrefix+agentTurnPath, func(w http.ResponseWriter, r *http.Request) {
 		lane.mu.Lock()
-		state := lane.ticketState
+		state, seq := lane.ticketState, lane.ticketSeq
 		lane.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
+		answer := map[string]any{"ticket": r.URL.Query().Get("ticket"), "state": state}
+		if seq != 0 {
+			answer["seq"] = seq
+		}
+		_ = json.NewEncoder(w).Encode(answer)
+	})
+	// The two reads behind the lane's standing. Both are the real paths on the
+	// real methods, so what is stubbed is the conversation and not the contract.
+	mux.HandleFunc(managerLanePathPrefix+agentQueuePath, func(w http.ResponseWriter, _ *http.Request) {
+		lane.mu.Lock()
+		refusal, epoch, idle, finished := lane.queueRefusal, lane.epoch, lane.idle, lane.finished
+		lane.mu.Unlock()
+		if refusal != 0 {
+			http.Error(w, "the lane is not answering about itself", refusal)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ticket": r.URL.Query().Get("ticket"), "state": state,
+			"idle": idle, "finished": finished, "epoch": epoch,
+		})
+	})
+	mux.HandleFunc(managerLanePathPrefix+agentTurnsPath, func(w http.ResponseWriter, _ *http.Request) {
+		lane.mu.Lock()
+		refusal, epoch := lane.turnsRefusal, lane.epoch
+		turns, kept, truncated := lane.turns, lane.turnsKept, lane.turnsTrunc
+		lane.mu.Unlock()
+		if refusal != 0 {
+			http.Error(w, "the lane is not listing what it did", refusal)
+			return
+		}
+		if turns == nil {
+			turns = []map[string]any{}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"epoch": epoch, "turns": turns, "kept": kept, "truncated": truncated,
 		})
 	})
 	laneSrv := httptest.NewServer(mux)
@@ -88,6 +138,8 @@ func newWakeTestSlot(t *testing.T) (*sessionDB, *httptest.Server, *stubLane) {
 	db.monitorLane = newMonitorLaneClient("http://127.0.0.1:1" + managerLanePathPrefix + "/write")
 	db.monitorLane.writeURL = laneSrv.URL + managerLanePathPrefix + "/write"
 	db.monitorLane.turnURL = laneSrv.URL + managerLanePathPrefix + agentTurnPath
+	db.monitorLane.turnsURL = laneSrv.URL + managerLanePathPrefix + agentTurnsPath
+	db.monitorLane.queueURL = laneSrv.URL + managerLanePathPrefix + agentQueuePath
 	return db, sidecar, lane
 }
 
