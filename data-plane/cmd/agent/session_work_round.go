@@ -755,10 +755,16 @@ func roundDirectOwner(ctx context.Context, tx *sql.Tx, id string) (string, error
 		return "", err
 	}
 	if exists {
-		var owner string
-		err = tx.QueryRowContext(ctx, "SELECT holder_lane FROM sp_work_direct WHERE task_id=? AND state='held'", id).Scan(&owner)
+		var owner, state string
+		err = tx.QueryRowContext(ctx, "SELECT holder_lane,state FROM sp_work_direct WHERE task_id=? ORDER BY generation DESC LIMIT 1", id).Scan(&owner, &state)
 		if err == nil {
-			return owner, nil
+			switch state {
+			case "released":
+				return "", nil
+			case "held":
+				return owner, nil
+			}
+			return "", workFail("conflict", "unknown direct owner state")
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return "", err
