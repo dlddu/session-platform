@@ -95,16 +95,28 @@ type WorkTurn struct {
 	Origin string `json:"origin,omitempty"`
 }
 
+type WorkMonitorObservation struct {
+	State         string  `json:"state"`
+	TurnID        int64   `json:"turn_id,omitempty"`
+	ReceiptTurnID int64   `json:"receipt_turn_id,omitempty"`
+	ObservedAt    string  `json:"observed_at"`
+	RequestedAt   *string `json:"requested_at,omitempty"`
+	Owner         string  `json:"owner"`
+	Evidence      string  `json:"evidence"`
+	Next          string  `json:"next"`
+}
+
 // WorkTaskRecord is one task with the two facts a reader would otherwise need
 // a call per task for. Migrated says the task came from the ledger, which is
 // how a reader knows the ledger also holds history and parent bookkeeping about
 // it; a task created after the cutover has neither and is not shown as if it
 // did.
 type WorkTaskRecord struct {
-	Task       WorkTask  `json:"task"`
-	TurnsTotal int64     `json:"turns_total"`
-	LatestTurn *WorkTurn `json:"latest_turn,omitempty"`
-	Migrated   bool      `json:"migrated,omitempty"`
+	Observation *WorkMonitorObservation `json:"monitor_observation,omitempty"`
+	Task        WorkTask                `json:"task"`
+	TurnsTotal  int64                   `json:"turns_total"`
+	LatestTurn  *WorkTurn               `json:"latest_turn,omitempty"`
+	Migrated    bool                    `json:"migrated,omitempty"`
 }
 
 // WorkTaskPage is one keyset page of work tasks. NextCursor is the id to
