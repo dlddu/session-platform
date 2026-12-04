@@ -705,36 +705,36 @@ offered the first two:
 | `task_direct_release` | Hands it back, under a compare-and-swap on the direct hold's own version. |
 | `task_direct_get` | Says who holds what. The monitor reads this to know which task is not its this round. |
 
-While a direct hold is in place, exactly five writes move — `task_put`, `turn_append`,
-`turn_patch`, `turn_dispatch`, `task_book_put` — and only for that task. They
-are refused for the monitor on that task and allowed for the parent; **every
-other task is exactly as it was.** Collecting a worker's result needs no new
-call: the receipt path already reads the *calling* lane's own turn, so a parent
-that wrote to a worker inside its own turn is the lane that can prove what came
-back.
+While a direct hold is in place, exactly five writes move — `task_put`,
+`turn_append`, `turn_patch`, `turn_dispatch`, `task_book_put` — and only for
+that task. They are refused for the monitor on that task and allowed for the
+parent; **every other task is exactly as it was.** Collecting a worker's result
+needs no new call: the receipt path already reads the *calling* lane's own
+turn, so a parent that wrote to a worker inside its own turn is the lane that
+can prove what came back.
 
-What a direct hold never moves: `task_delete` retires an id for good, the monitoring
-rows and `task_cancel_backfill` are not about one task at all, and the three
-review calls are where a person's judgement is recorded, which the section above
-entitles to the monitor. A parent that needs one of those releases the direct hold and
-hands the task back. Outside this database a direct hold grants nothing — no approval,
-no tool, no merge, no session command. It decides which lane writes five records
-about one task.
+What a direct hold never moves: `task_delete` retires an id for good, the
+monitoring rows and `task_cancel_backfill` are not about one task at all, and
+the three review calls are where a person's judgement is recorded, which the
+section above entitles to the monitor. A parent that needs one of those
+releases the direct hold and hands the task back. Outside this database a
+direct hold grants nothing — no approval, no tool, no merge, no session
+command. It decides which lane writes five records about one task.
 
 Four properties, each enforced rather than described:
 
-- **One writer.** The right moves; it is never held twice. The calls a direct hold
-  cannot move are refused on the lane, in front of the arguments. The five it
-  can are refused inside the write's own transaction — the answer depends on
+- **One writer.** The right moves; it is never held twice. The calls a direct
+  hold cannot move are refused on the lane, in front of the arguments. The five
+  it can are refused inside the write's own transaction — the answer depends on
   which task was named and on a row that could change between reading it
   outside and writing it inside. The tool list offers the five to both lanes,
   because a list that reads no state cannot know which task is selected, and
   hiding them would hide them from the lane that is supposed to use them the
   moment a person selects one. The boundary is the guard, not the menu.
 - **One direct hold.** A partial unique index on `state='held'` makes "at most
-  one direct hold" a database constraint rather than a Go check — the same two-layer
-  discipline the transition fence uses. The read before it is the message; the
-  constraint is the guarantee.
+  one direct hold" a database constraint rather than a Go check — the same
+  two-layer discipline the transition fence uses. The read before it is the
+  message; the constraint is the guarantee.
 - **Inheritance, not restart.** A claim returns each open turn with the seq it
   was accepted at, whether somebody had taken it, and what its dispatch record
   already says went out — and **reissues the claim token** of every turn that
@@ -749,17 +749,17 @@ Four properties, each enforced rather than described:
   renamed to the holder that is actually there, version moved, **generation
   unchanged** — a restart is not a second choice. A different `selection_id` on
   a held task is refused rather than quietly renamed.
-- **Return is recorded.** Release is a compare-and-swap on the direct hold's version
-  and the released row stays. The key is `(task_id, generation)`, so the next
-  claim **appends** the next generation beside the one that was handed back
-  instead of writing over it — "who held this, from when, until when and why
-  they let go" is readable for every generation (`task_direct_get` with a `task_id`
-  returns that history). The answer carries `open_turns`: what was still
-  running, with each turn's seq and dispatch record, which is the handover note
-  the parent owes. No token goes with it — releasing is not taking, and the
-  lane that picks the task up next takes its turns the way any lane does. A
-  release ends nothing else: an open turn stays open, a dispatch that went out
-  stays recorded, and no request is cancelled by it.
+- **Return is recorded.** Release is a compare-and-swap on the direct hold's
+  version and the released row stays. The key is `(task_id, generation)`, so
+  the next claim **appends** the next generation beside the one that was handed
+  back instead of writing over it — "who held this, from when, until when and
+  why they let go" is readable for every generation (`task_direct_get` with a
+  `task_id` returns that history). The answer carries `open_turns`: what was
+  still running, with each turn's seq and dispatch record, which is the
+  handover note the parent owes. No token goes with it — releasing is not
+  taking, and the lane that picks the task up next takes its turns the way any
+  lane does. A release ends nothing else: an open turn stays open, a dispatch
+  that went out stays recorded, and no request is cancelled by it.
 
 **Selecting and handing over are mutually exclusive.** Doing both is the one way
 to get the work done twice — the monitor would take the turn the parent is
@@ -774,15 +774,16 @@ without this code simply has no such table: it opens the database and keeps the
 AC-N11 boundary it already enforced — a parent lane with no write tools at all,
 which is the *closed* side of this change. A rollback loses the direct path and
 cannot lose a record. Forward, the table appears on existing slots the next time
-they open. Nothing is backfilled: a direct hold records what happened from here on.
+they open. Nothing is backfilled: a direct hold records what happened from here
+on.
 
 ### API
 
 `task_get`, `task_list`, `task_put`, `task_delete`, `turn_append`, `turn_patch`,
 `turn_list`, `turn_dispatch`, the one-off `task_cancel_backfill`
 (§「Cancelling a task」), the three selection calls `task_direct_claim`,
-`task_direct_release` and `task_direct_get` (§「The one task a parent lane may write
-itself」 — they write no record of a person's work, they decide which lane
+`task_direct_release` and `task_direct_get` (§「The one task a parent lane may
+write itself」 — they write no record of a person's work, they decide which lane
 writes five of them about one task), and the two migration tools below. Reads change
 nothing; `task_get` carries `turns_total` and the latest turn, so a parent sees
 at a glance whether a request is waiting, and `turn_list({open: true})` selects
