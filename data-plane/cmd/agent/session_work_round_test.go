@@ -443,3 +443,38 @@ func TestRoundPartialInventoryAndFairBatches(t *testing.T) {
 		t.Fatal(audit)
 	}
 }
+
+func TestRoundInheritsActualDirectHold(t *testing.T) {
+	if !isWorkTool("task_direct_claim") {
+		t.Skip("slot version predates the direct writer")
+	}
+	s, _ := newTestSessionDB(t)
+	newWorkTask(t, s, "a", "create-a", nil)
+	createRoundMonitor(t, s)
+	callTestRound(t, s, roundPrepare, map[string]any{"dry_run": false})
+	args := map[string]any{"task_id": "a", "turn_id": 0, "action": "assign", "operation_target": "worker", "task_version": 1, "expected_turn_version": 1, "expected_book_version": 1}
+	grant := callTestRound(t, s, roundIntent, args)
+	if grant["may_attempt"] != true {
+		t.Fatal(grant)
+	}
+	result, rpc := s.callWork(context.Background(), workCaller{lane: laneParent, incarnation: "direct-parent"}, "task_direct_claim", json.RawMessage(`{"task_id":"a","request_id":"claim-a","selection_id":"selection","expected_version":1,"basis":"user direct request"}`))
+	if rpc != nil {
+		t.Fatal(rpc)
+	}
+	var claim struct {
+		Task struct {
+			Intents []roundEffect `json:"action_intents"`
+		} `json:"task"`
+	}
+	payload := result.(map[string]any)["content"].([]map[string]any)[0]["text"].(string)
+	if err := json.Unmarshal([]byte(payload), &claim); err != nil || len(claim.Task.Intents) != 1 || claim.Task.Intents[0].Key != grant["operation_key"] {
+		t.Fatal(payload, err)
+	}
+	if denied := callTestRound(t, s, roundIntent, args); denied["code"] != "conflict" {
+		t.Fatal(denied)
+	}
+	batch := callTestRound(t, s, roundNext, nil)["items"].([]any)
+	if batch[0].(map[string]any)["action"] != "direct" {
+		t.Fatal(batch)
+	}
+}

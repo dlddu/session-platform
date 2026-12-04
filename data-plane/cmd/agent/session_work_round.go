@@ -750,13 +750,13 @@ func guardRoundDispatch(ctx context.Context, tx *sql.Tx, a workArgs, turn workTu
 // row when installed, and the direct_execution bookkeeping on earlier slots.
 // A retained or unreadable handover needs reconciliation before another send.
 func roundDirectOwner(ctx context.Context, tx *sql.Tx, id string) (string, error) {
-	exists, err := workTableExists(ctx, tx, "sp_work_focus")
+	exists, err := workTableExists(ctx, tx, "sp_work_direct")
 	if err != nil {
 		return "", err
 	}
 	if exists {
 		var owner string
-		err = tx.QueryRowContext(ctx, "SELECT holder_lane FROM sp_work_focus WHERE task_id=? AND state='held'", id).Scan(&owner)
+		err = tx.QueryRowContext(ctx, "SELECT holder_lane FROM sp_work_direct WHERE task_id=? AND state='held'", id).Scan(&owner)
 		if err == nil {
 			return owner, nil
 		}
