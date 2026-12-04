@@ -62,7 +62,11 @@ func TestOpenDecisionThroughMonitorLanes(t *testing.T) {
 			if mode == "split" {
 				var parent workCaller
 				s, parent, writer = newLaneTestDB(t)
-				if _, why := laneTool(t, s, parent, "turn_append", map[string]any{}); why == "" {
+				// The review calls are the ones a selection never moves — a
+				// person's judgement is the monitor's to record (AC-N15) — so
+				// the parent is refused this one on the lane alone, whatever is
+				// selected (AC-N16, isLaneOnlyLedgerWrite).
+				if _, why := laneTool(t, s, parent, taskReviewOpenTool, map[string]any{}); why == "" {
 					t.Fatal("parent exposed writer")
 				}
 			}
