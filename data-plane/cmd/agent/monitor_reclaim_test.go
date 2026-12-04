@@ -2,12 +2,15 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -37,6 +40,55 @@ func TestReclaimMonitorProof(t *testing.T) {
 	}
 	if s.canReclaim(ctx, mon) {
 		t.Fatal("stale process credential allowed")
+	}
+}
+
+func TestMonitorVerifierAcrossContainerUIDs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "proof")
+	t.Setenv("MONITOR_LANE_PROOF_FILE", path)
+	if err := os.WriteFile(path, []byte("legacy-private-file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	proof, err := newMonitorProof(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0444 {
+		t.Fatalf("verifier mode %o: sidecar runs under a different UID and GID", info.Mode().Perm())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256([]byte(proof))
+	if !slices.Equal(data, digest[:]) {
+		t.Fatal("shared file must contain only the binary verifier")
+	}
+	db := &sessionDB{monitorLane: &monitorLaneClient{}, reclaimURL: "http://control"}
+	handler := withSessionDBMCP(http.NotFoundHandler(), db)
+	for _, tc := range []struct {
+		lane, bearer string
+		visible      bool
+	}{
+		{laneMonitor, proof, true},
+		{laneParent, proof, false},
+		{laneMonitor, "", false},
+		{laneMonitor, hex.EncodeToString(data), false},
+	} {
+		client := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.URL.Path = sessionDBLaneMCPPath(tc.lane, "test-instance")
+			if tc.bearer != "" {
+				r.Header.Set("Authorization", "Bearer "+tc.bearer)
+			}
+			handler.ServeHTTP(w, r)
+		})
+		if got := slices.Contains(sessionDBToolNames(t, client), monitorReclaimTool); got != tc.visible {
+			t.Fatalf("%s reclaim listed=%v, want %v", tc.lane, got, tc.visible)
+		}
 	}
 }
 

@@ -26,8 +26,13 @@ func TestReclaimWorkloadPodPreservesSnapshotAndFencesDelete(t *testing.T) {
 	cs := fake.NewSimpleClientset(pod)
 	store := configmap.NewStore(cs, target.Namespace)
 	manifests := newMemManifests()
-	svc := service.New(k8s.NewClientOrchestrator(cs, target.Namespace), store, nil, nil, service.WithSessionManifests(manifests))
-	snapshot := &session.Session{ID: "abc", Tenant: "a", WorkloadType: session.WorkloadTypeCodexTask, State: session.StateSnapshot, Checkpoint: &session.Checkpoint{Ref: "archive"}}
+	archives := &memAutoArchives{writers: make(map[string]string)}
+	ref, err := archives.ArchiveRef("abc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := service.New(k8s.NewClientOrchestrator(cs, target.Namespace), store, nil, nil, service.WithSessionManifests(manifests), service.WithAutoArchives(archives))
+	snapshot := &session.Session{ID: "abc", Tenant: "a", WorkloadType: session.WorkloadTypeCodexTask, State: session.StateSnapshot, Checkpoint: &session.Checkpoint{Ref: ref, Writer: session.SnapshotWriter("generation")}}
 	if err := store.Put(ctx, snapshot); err != nil {
 		t.Fatal(err)
 	}
@@ -75,6 +80,26 @@ func TestReclaimWorkloadPodPreservesSnapshotAndFencesDelete(t *testing.T) {
 		}
 	}
 	if err := store.Put(ctx, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	for _, writer := range []string{"", session.PodWriter("later-pod")} {
+		if writer != "" {
+			archives.write("abc", writer)
+		}
+		if _, err := reclaim(); !errors.Is(err, session.ErrConflict) {
+			t.Fatalf("missing or overwritten archive: %v", err)
+		}
+	}
+	archives.write("abc", snapshot.Checkpoint.Writer)
+	mismatch := session.ManifestFor(snapshot, snapshot.Checkpoint)
+	mismatch.Checkpoint.Writer = session.PodWriter("different-writer")
+	if err := manifests.PutManifest(ctx, mismatch); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reclaim(); !errors.Is(err, session.ErrConflict) {
+		t.Fatalf("inconsistent manifest accepted: %v", err)
+	}
+	if err := manifests.PutManifest(ctx, session.ManifestFor(snapshot, snapshot.Checkpoint)); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := reclaim(); err != nil || got != "accepted" {

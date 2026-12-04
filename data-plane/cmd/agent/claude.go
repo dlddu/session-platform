@@ -186,6 +186,10 @@ type claudeConfig struct {
 	// pod's: what one workload (one lane) needs and its sibling must not
 	// share, such as codex's telemetry identity.
 	RunEnv []string
+	// ScrollbackFile, when set, is where the scrollback is mirrored on the
+	// pod's own disk so a container restart resumes it
+	// (scrollback_mirror.go). Empty keeps it in memory only.
+	ScrollbackFile string
 }
 
 // toolSurface is what the platform lets a session's agent reach beyond its own
@@ -248,6 +252,8 @@ type claudeWorkload struct {
 	tools    toolSurface
 	cli      agentCLI
 	out      scrollback
+	// scrollbackFile is claudeConfig.ScrollbackFile.
+	scrollbackFile string
 	// tickets is the receipt book for prompts queued on this lane
 	// (turn_ticket.go). It is per-run, like the scrollback the answers live in.
 	workerReceipts workerReceiptIndex
@@ -375,6 +381,7 @@ func newClaudeWorkload(cfg claudeConfig) (*claudeWorkload, error) {
 		runTimeout:      runTimeout,
 		runOutputLimit:  runOutputLimit,
 		scrollbackLimit: scrollbackLimit,
+		scrollbackFile:  cfg.ScrollbackFile,
 		runEnv:          slices.Clone(cfg.RunEnv),
 		queue:           list.New(),
 		tickets:         newTurnTicketBook(),
@@ -399,6 +406,7 @@ func newClaudeWorkload(cfg claudeConfig) (*claudeWorkload, error) {
 			return nil, err
 		}
 		c.hasRun = hasRun
+		c.resumeScrollback()
 		c.ready = true
 		c.accepting = true
 	}
@@ -511,6 +519,49 @@ func (c *claudeWorkload) appendTurnBlock(block string) {
 
 func (c *claudeWorkload) timestamp() string {
 	return c.now().UTC().Format(time.RFC3339)
+}
+
+// resumeScrollback takes up the scrollback a previous container of this pod
+// left in its mirror (scrollback_mirror.go), as a restore takes up the one in
+// an archive: same bytes, so every cursor already issued still names them;
+// turn numbers carrying on from the last one, so a new turn does not reuse a
+// number the scrollback already has; and a turn the old container died in
+// closed as canceled, since nothing is running it any more. A mirror that
+// cannot be used is dropped and the scrollback starts empty, as it did before
+// there was a mirror.
+func (c *claudeWorkload) resumeScrollback() {
+	if c.scrollbackFile == "" {
+		return
+	}
+	kept, err := readScrollbackMirror(c.scrollbackFile, c.scrollbackLimit)
+	if err != nil {
+		c.logger.Warn("scrollback mirror unusable; starting with an empty scrollback", "path", c.scrollbackFile, "err", err)
+		kept = nil
+	}
+	if len(kept) > 0 {
+		c.out.restore(kept)
+		c.turns = bytes.Count(kept, []byte(claudeTurnMarkerLead+"input "))
+		c.logger.Info("scrollback kept across a container restart", "bytes", len(kept), "turns", c.turns)
+	}
+	c.mirrorScrollback(err == nil && len(kept) > 0)
+	if seq, open := openTurnSeq(kept); open {
+		c.logger.Warn("the previous container ended inside a turn; closing it as canceled", "seq", seq)
+		c.endTurn(seq, "canceled")
+	}
+}
+
+// mirrorScrollback starts keeping the scrollback in its mirror. resumed says
+// the mirror already holds it (resumeScrollback just read it from there).
+func (c *claudeWorkload) mirrorScrollback(resumed bool) {
+	if c.scrollbackFile == "" {
+		return
+	}
+	err := c.out.mirrorTo(c.scrollbackFile, resumed, func(err error) {
+		c.logger.Warn("scrollback mirror stopped; a container restart will start an empty scrollback", "path", c.scrollbackFile, "err", err)
+	})
+	if err != nil {
+		c.logger.Warn("scrollback mirror not kept; a container restart will start an empty scrollback", "path", c.scrollbackFile, "err", err)
+	}
 }
 
 // openTurnSeq reports the last turn of a restored scrollback when it has no end
@@ -1153,6 +1204,7 @@ func (c *claudeWorkload) restore(r io.Reader) error {
 	// put up must not land on this one (AC-E2, 「턴 중 도구 승인」).
 	c.toolApprovals.rotateEpoch()
 	c.out.restore(scrollbackBytes)
+	c.mirrorScrollback(false)
 	if seq, open := openTurnSeq(scrollbackBytes); open {
 		c.logger.Warn("the archive ends inside a turn; closing it as canceled", "seq", seq)
 		c.endTurn(seq, "canceled")
