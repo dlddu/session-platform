@@ -11,26 +11,31 @@ import (
 func reviewWaitFixture(t *testing.T, ids ...string) (*sessionDB, map[string]int64) {
 	t.Helper()
 	s, _ := newTestSessionDB(t)
+	// Seeded whole while the fixture is still at v3, because the served schema
+	// refuses a turn insert on a task at review outright
+	// (sp_work_review_refuses_turn, session_work_open_decision.go): the only way
+	// a turn reaches such a task is the person's official request submission.
+	// That fence is the product working, so the fixture is built before it exists
+	// rather than around it, and the first work call below migrates into it.
+	turns := map[string]int64{}
 	for index, id := range ids {
 		if index == 0 {
 			seedStoredStatus(t, s, id, workStatusReview)
-			continue
+		} else {
+			seedStoredStatusRaw(t, s, id, workStatusReview)
 		}
-		seedStoredStatusRaw(t, s, id, workStatusReview)
-	}
-	// The first work call migrates the fixture, after which a raw turn insert is
-	// writing a turn rather than a status, so no fence is involved.
-	mustWork(t, s, "task_get", map[string]any{"id": ids[0]})
-	turns := map[string]int64{}
-	targets := make([]reviewWaitTarget, 0, len(ids))
-	for _, id := range ids {
 		workExec(t, s,
 			`INSERT INTO sp_work_turns (task_id,request,requested_at,started_at,ended_at,choices,artifacts)
 			 VALUES (?,?,?,?,?,'[]','[]')`,
 			id, "사용자가 보낸 말", "2026-11-30T03:00:00Z", "2026-11-30T03:01:00Z", "2026-11-30T03:02:00Z")
-		turnID := workRow(t, s,
+		turns[id] = workRow(t, s,
 			"SELECT id FROM sp_work_turns WHERE task_id=? ORDER BY id DESC LIMIT 1", id)["id"].(int64)
-		turns[id] = turnID
+	}
+	// The first work call migrates the fixture to the shape this image serves.
+	mustWork(t, s, "task_get", map[string]any{"id": ids[0]})
+	targets := make([]reviewWaitTarget, 0, len(ids))
+	for _, id := range ids {
+		turnID := turns[id]
 		turnVersion, _ := taskGuardsOf(t, s, id)
 		targets = append(targets, reviewWaitTarget{
 			id: id, latestTurnID: turnID, taskVersion: int64(taskVersionOf(t, s, id)),
@@ -146,7 +151,10 @@ func TestReviewWaitApplyNeedsTheCounterTheCallerRead(t *testing.T) {
 
 	// Somebody else writes the bookkeeping between the read and the apply.
 	mustWork(t, s, taskBookPutTool, map[string]any{"task_id": "alpha", "request_id": "other",
-		"expected_book_version": book, "record": map[string]any{"stage": "진행"}})
+		"expected_book_version": book, "record": map[string]any{
+			"stage": "진행", "owner": "다른 부모", "sessions": []any{},
+			"details": map[string]any{"approval": "다른 부모가 적은 범위"},
+		}})
 	moved := reconcile(t, s, map[string]any{"request_id": "a2", "mode": reviewWaitModeApply,
 		"expected_book_versions": map[string]any{"alpha": book}})
 	if len(moved["recorded"].([]any)) != 0 {
