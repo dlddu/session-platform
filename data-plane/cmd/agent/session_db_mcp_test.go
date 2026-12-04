@@ -88,13 +88,19 @@ func sessionDBLaneHandler(db *sessionDB, caller workCaller) http.Handler {
 // three review calls for the one status a person's judgement owns
 // (session_work_review.go, AC-N13), and last the one-off that writes the
 // cancelled status onto tasks whose cancellation only that bookkeeping
-// recorded (session_work_cancel.go, AC-N12).
+// recorded (session_work_cancel.go, AC-N12), and the one-off that records why
+// ten tasks already at review are waiting
+// (session_work_review_wait_reconcile.go).
+//
+// This is the whole surface, pinned so that a tool arriving by accident fails
+// here. Adding one is therefore a deliberate edit to this line, which is the
+// point.
 const workToolNames = "task_get,task_list,task_put,task_delete," +
 	"turn_append,turn_patch,turn_list,turn_dispatch," +
 	"task_book_get,task_book_put," +
 	"monitor_get,monitor_list,monitor_put,monitor_delete," +
 	"task_review_open,task_review_resume,task_review_complete," +
-	"task_cancel_backfill"
+	"task_cancel_backfill,task_review_wait_reconcile"
 
 // sessionDBToolNames is what the model is offered by one sidecar.
 func sessionDBToolNames(t *testing.T, h http.Handler) []string {
