@@ -75,6 +75,13 @@ func readWorkTask(ctx context.Context, tx *sql.Tx, id string) (any, error) {
 		"task": answer, "turns_total": total,
 		"turn_version": turnVersion, "book_version": bookVersion,
 	}
+	effects, err := roundEffects(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(effects) > 0 {
+		result["action_intents"] = effects
+	}
 	if latest != nil {
 		result["latest_turn"] = *latest
 	}
