@@ -425,6 +425,8 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 		CLI:         cli,
 		AuthSlot:    slot,
 		RunEnv:      runEnv,
+		// Each lane has its own state directory, so each keeps its own.
+		ScrollbackFile: scrollbackMirrorPath(stateDir),
 	})
 }
 
