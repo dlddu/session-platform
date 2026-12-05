@@ -247,7 +247,7 @@ func (s *Service) Create(ctx context.Context, req session.CreateRequest) (*sessi
 	}
 	memory := req.MemoryMultiplier
 	if memory == 0 {
-		memory = 1
+		memory = session.DefaultMemoryMultiplier(workload)
 	}
 	if !session.ValidMemoryMultiplier(memory) {
 		return nil, session.ErrInvalidInput

@@ -14,6 +14,17 @@ func ValidMemoryMultiplier(m int) bool {
 	return false
 }
 
+// DefaultMemoryMultiplier is the tier a create that omits memoryMultiplier
+// runs at. codex-manager starts at 2: its long-lived single session repeatedly
+// hit the 1Gi limit, and a tier above 1 also keeps it off spot nodes
+// (WithHighMemoryPlacement) — AC-J1, 2026-12-06.
+func DefaultMemoryMultiplier(w WorkloadType) int {
+	if w == WorkloadTypeCodexManager {
+		return 2
+	}
+	return 1
+}
+
 // MemoryTier is the session's memory multiplier; an absent one is 1.
 func (s *Session) MemoryTier() int {
 	if s.MemoryMultiplier > 1 {
