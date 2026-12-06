@@ -111,7 +111,10 @@ type codexCLI struct {
 	// agentBinary is what codex spawns as the skills MCP.
 	agentBinary string
 	// agentURL is this agent on loopback, which the skills MCP's
-	// refresh_skills calls (AC-J7); empty offers no refresh tool.
+	// refresh_skills calls (AC-J7); empty offers no refresh tool. On a paired
+	// manager it carries the lane's own prefix, for the reason the database and
+	// scheduler addresses do: the in-turn refresh may only run under a running
+	// turn, and the turn it means is the caller's (manager_lane.go).
 	agentURL string
 	// sessionDBURL is the sidecar's session DB MCP (AC-N6), codex-manager only;
 	// empty registers no `db` server.
@@ -359,6 +362,14 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 	}
 	if cli.schedulerURL, err = schedulerMCPURLFromEnv(os.Getenv); err != nil {
 		return nil, err
+	}
+	// The monitor lane's refresh_skills calls its own conversation's route. The
+	// refresh is the pod's — one clone, installed into both lanes — but the
+	// in-turn gate is the *caller's* running turn, so a monitor that asked at
+	// the pod's address would be asking whether the person's chat is mid-turn
+	// (manager_lane.go, managerLanePaths).
+	if lane.role == laneMonitor {
+		cli.agentURL += managerLanePathPrefix
 	}
 	// A lane registers the scheduler as itself, for the reason it calls the
 	// database as itself: the address is what says which conversation a round

@@ -70,6 +70,13 @@
 > 안내 줄이 `end` 표식 뒤·성공·실패와 무관하게 다음 턴 프롬프트는 사용자의 것 그대로)·`TestFromLoopback`(파드 IP 403)·`TestCodexSkillsMCPRefreshSkills`
 > (에이전트 URL이 있을 때만 도구가 보이고 결과·거절을 도구 결과로 돌려줌)·`TestRenderCodexConfig`/`TestCodexEnsureHome`(마켓플레이스가
 > 있을 때만 스킬 MCP env에 에이전트 URL·도구 시간 상한). 실 ChatGPT 턴이 필요해 e2e 로 돌리지 않는다.
+>
+> 레인이 둘인 파드(AC-J7 「레인이 둘인 파드」, 2026-12-03)도 단위 테스트가 맡는다 — kind SUT 에는 마켓플레이스 토큰이 없어 설치본을 비교할 수가 없다.
+> `codex_plugin_refresh_lanes_test.go`: `TestOneRefreshInstallsBothLanesFromOneClone`(두 레인 HOME 의 **설치 파일 본문**과 새 참조 파일·클론 1회·레인별 revision),
+> `TestMonitorLaneRefreshesFromItsOwnTurn`(채팅이 한가한 채 모니터만 턴 중일 때 파드 주소 409·레인 주소 성공·레인마다 턴당 한 번·안내 줄이 `end` 뒤이고 짝을 말함),
+> `TestMonitorLaneSkillsMCPCallsItsOwnRefreshRoute`(모니터 레인의 스킬 MCP 가 받는 주소), `TestPeerLaneInstallFailureIsReported`(`ready`/`failed` 분리·실패 레인에 revision 없음·
+> 부른 레인의 파일은 바뀜·도구 결과가 「이전 파일에 있다」고 말함), `TestLaneAwaitingRestoreIsSkipped`(`skipped` + 재시작이 스스로 설치),
+> `TestUnpairedPodReportsNoLanes`(레인 하나면 `lanes` 없음 — 짝 도입 전 세션의 답이 그대로), `TestMonitorLaneStillRefusesPodLevelRefresh`(`/monitor` 아래 운영자 경로는 이름으로 거절).
 
 ### 시나리오 8: 답 뒤에도 하위 에이전트가 마저 돌고, 그 결과가 세션 출력에 남는다
 - **사전 조건**: 로그인된 `codex` 세션(시나리오 3을 마친 세션)

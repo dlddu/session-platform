@@ -260,6 +260,20 @@ type claudeWorkload struct {
 	tickets        *turnTicketBook
 	authSlot       *authSlot
 
+	// laneRole and peer are this workload's place in a manager pod's pair
+	// (manager_lane.go): which lane this is, and the other lane of the same
+	// pod. Both are empty or nil on every workload that runs one conversation,
+	// which is every type but a paired codex-manager.
+	//
+	// They exist for the one thing that is neither the pod's nor a lane's
+	// alone: the plugin skills. A refresh is one clone of the marketplace, but
+	// each lane installs it into its own HOME, so the lane that was asked has
+	// to be able to reach the lane that was not. They are wired after both
+	// lanes are built (pairManagerLanes) because neither exists when the other
+	// is constructed.
+	laneRole string
+	peer     *claudeWorkload
+
 	// approvals is what AC-F3's idle exception is decided from.
 	approvals approvalWaits
 	// questions are the running turn's AskUserQuestion calls waiting on a
@@ -285,7 +299,9 @@ type claudeWorkload struct {
 	lastAbortedCheckpointID string
 	restoring               bool
 	// refreshing holds the worker between turns while AC-J7's plugin refresh
-	// rewrites the session's skills.
+	// rewrites the session's skills. It also excludes a refresh this lane did
+	// not ask for — the pod's other lane installing a seed into this lane's
+	// HOME — so one lane's files are never being written by two syncs at once.
 	refreshing bool
 	// turnRefreshed is set once the running turn asked for its one refresh
 	// (AC-J7); turnRefreshNotice is the transcript line that refresh left,
@@ -820,7 +836,7 @@ func (c *claudeWorkload) refreshPlugins() (pluginRefresh, error) {
 	c.refreshing = true
 	c.mu.Unlock()
 
-	result, err := refresher.refreshPlugins(c.homeDir)
+	result, peer, err := c.installPodSeed(refresher)
 
 	c.mu.Lock()
 	c.refreshing = false
@@ -830,8 +846,116 @@ func (c *claudeWorkload) refreshPlugins() (pluginRefresh, error) {
 		c.logger.Warn("plugin refresh failed", "err", c.redactString(err.Error()))
 		return pluginRefresh{}, err
 	}
-	c.appendPlatformNotice(pluginRefreshNotice(result))
+	c.appendPlatformNotice(pluginRefreshNotice(result, peer))
 	return result, nil
+}
+
+// installPodSeed is the whole of a refresh after the asking lane's gate has
+// let it through: one clone of the marketplace, installed into this lane's HOME
+// and into the HOME of the pod's other lane if it has one.
+//
+// Why one fetch and two installs rather than a refresh per lane: the lanes are
+// refreshed so they can be relied on to be reading the same rules, and two
+// clones are two revisions the moment the marketplace is pushed to between
+// them. One clone cannot disagree with itself.
+//
+// The caller holds this lane's refreshing flag; the peer's is taken inside
+// installPeerSeed. The peer is never required to be idle — a monitor lane's
+// round can run far longer than any refresh, and a refresh that waited for it
+// would be a refresh that never reached the lane most in need of it.
+func (c *claudeWorkload) installPodSeed(refresher pluginRefresher) (pluginRefresh, *laneRefresh, error) {
+	seed, err := refresher.fetchPluginSeed()
+	if err != nil {
+		return pluginRefresh{}, nil, err
+	}
+	result, err := refresher.installPluginSeed(c.homeDir, seed)
+	if err != nil {
+		return pluginRefresh{}, nil, err
+	}
+	peer := c.peer
+	if peer == nil {
+		return result, nil, nil
+	}
+	// The asking lane's own entry comes first, so the list reads in the order
+	// the installs happened.
+	mine := laneRefresh{
+		Role: c.laneRole, State: result.State, Revision: result.Revision,
+		Added: result.Added, Updated: result.Updated, Removed: result.Removed,
+	}
+	theirs := peer.installPeerSeed(seed)
+	result.Lanes = []laneRefresh{mine, theirs}
+	return result, &theirs, nil
+}
+
+// installPeerSeed installs a seed the pod's other lane fetched into this lane's
+// HOME, and reports what this lane's files became. It never returns an error:
+// a peer lane that could not take the seed is a fact about that lane rather
+// than a failure of the refresh the other lane asked for, and reporting it as
+// one would make a pair with a frozen monitor unable to refresh its parent at
+// all. The caller carries it in the result instead, which is the only place
+// either lane's real state can be read.
+func (c *claudeWorkload) installPeerSeed(seed pluginSeed) laneRefresh {
+	lane := laneRefresh{Role: c.laneRole, Added: []string{}, Updated: []string{}, Removed: []string{}}
+	refresher, ok := c.cli.(pluginRefresher)
+	if !ok {
+		lane.State, lane.Error = laneRefreshSkipped, errPluginRefreshUnsupported.Error()
+		return lane
+	}
+	c.mu.Lock()
+	var refusal error
+	switch {
+	case c.stopping:
+		refusal = errClaudeStopping
+	case !c.ready:
+		// A lane awaiting its restore has no HOME to install into yet; the
+		// restore seeds it from the marketplace itself (ensureHome).
+		refusal = errClaudeAwaitingRestore
+	case c.checkpointing:
+		refusal = errClaudeAdmissionClosed
+	case c.refreshing:
+		refusal = errPluginRefreshRunning
+	}
+	if refusal != nil {
+		c.mu.Unlock()
+		lane.State, lane.Error = laneRefreshSkipped, c.redactString(refusal.Error())
+		c.logger.Info("a lane did not take the pod's plugin refresh", "lane", c.laneRole, "reason", lane.Error)
+		return lane
+	}
+	c.refreshing = true
+	c.mu.Unlock()
+
+	result, err := refresher.installPluginSeed(c.homeDir, seed)
+
+	c.mu.Lock()
+	c.refreshing = false
+	c.cond.Broadcast()
+	c.mu.Unlock()
+	if err != nil {
+		lane.State, lane.Error = laneRefreshFailed, c.redactString(err.Error())
+		c.logger.Warn("a lane's plugin install failed", "lane", c.laneRole, "err", lane.Error)
+		return lane
+	}
+	lane.State, lane.Revision = result.State, result.Revision
+	lane.Added, lane.Updated, lane.Removed = result.Added, result.Updated, result.Removed
+	c.noteRefresh(pluginRefreshNotice(result, nil))
+	return lane
+}
+
+// noteRefresh puts a refresh's transcript line where this lane's reader will
+// see it. A lane between turns gets it straight away; a lane with a turn
+// running gets it after that turn's end marker, because a platform line written
+// into the middle of a turn's output reads as part of the model's own answer.
+// It is added to any line already waiting rather than replacing it: both are
+// things that happened to this lane's files.
+func (c *claudeWorkload) noteRefresh(notice string) {
+	c.mu.Lock()
+	if c.active {
+		c.turnRefreshNotice += notice
+		c.mu.Unlock()
+		return
+	}
+	c.mu.Unlock()
+	c.appendPlatformNotice(notice)
 }
 
 // refreshPluginsInTurn is AC-J7: the running turn's own `refresh_skills` call.
@@ -869,7 +993,7 @@ func (c *claudeWorkload) refreshPluginsInTurn() (pluginRefresh, error) {
 	seq := c.turns
 	c.mu.Unlock()
 
-	result, err := refresher.refreshPlugins(c.homeDir)
+	result, peer, err := c.installPodSeed(refresher)
 
 	c.mu.Lock()
 	c.refreshing = false
@@ -877,7 +1001,7 @@ func (c *claudeWorkload) refreshPluginsInTurn() (pluginRefresh, error) {
 	// carry the line, and never saw the result, so the note stays pending.
 	sameTurn := c.active && c.turns == seq
 	if err == nil && sameTurn {
-		c.turnRefreshNotice = pluginRefreshNotice(result)
+		c.turnRefreshNotice += pluginRefreshNotice(result, peer)
 	}
 	c.cond.Broadcast()
 	c.mu.Unlock()
@@ -886,7 +1010,7 @@ func (c *claudeWorkload) refreshPluginsInTurn() (pluginRefresh, error) {
 		return pluginRefresh{}, err
 	}
 	if !sameTurn {
-		c.appendPlatformNotice(pluginRefreshNotice(result))
+		c.appendPlatformNotice(pluginRefreshNotice(result, peer))
 	}
 	return result, nil
 }
