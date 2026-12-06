@@ -1735,6 +1735,14 @@ type workAgent interface {
 	WorkTurns(ctx context.Context, pod, taskID string, cursor session.WorkTurnCursor, limit int, openOnly bool) (session.WorkTurnPage, error)
 }
 
+// workMonitorAgent is the capability behind where the monitor lane stands
+// (AC-N16). It is a second interface rather than a method on workAgent so that
+// an agent image which has the work records but not this read is reported as
+// not offering it, rather than making the records themselves unsupported.
+type workMonitorAgent interface {
+	WorkMonitor(ctx context.Context, pod string) (session.WorkMonitorView, error)
+}
+
 // workReadable is the check every call on this path shares: the slot keeps work
 // records, a live pod holds the slot now, and this deployment's agent can be
 // asked. The records belong to the slot rather than to the session, so a
@@ -1773,6 +1781,29 @@ func (s *Service) WorkTasks(
 		return empty, err
 	}
 	return agentW.WorkTasks(ctx, sess.Pod, limit, afterID, status, sessionID)
+}
+
+// WorkMonitor reads where the session's monitor lane stands (AC-N16). Passive
+// in the same way the two page reads are: no restore, no access, no turn — and
+// it queues the monitor nothing, so opening the panel cannot be a second way to
+// ask for work.
+//
+// It shares workReadable's checks, which means a snapshot session is
+// unavailable rather than unpaired: the handover rows are still on the slot's
+// volume, and answering "no monitor" for a session that has one would be the
+// reassuring wrong answer this view exists to avoid.
+func (s *Service) WorkMonitor(ctx context.Context, id string) (session.WorkMonitorView, error) {
+	sess, _, err := s.workReadable(ctx, id)
+	if err != nil {
+		return session.WorkMonitorView{}, err
+	}
+	agentM, ok := s.agent.(workMonitorAgent)
+	if !ok {
+		return session.WorkMonitorView{}, fmt.Errorf(
+			"%w: this deployment's agent cannot be asked where the monitor lane stands",
+			session.ErrWorkUnsupported)
+	}
+	return agentM.WorkMonitor(ctx, sess.Pod)
 }
 
 // WorkTurns reads one keyset page of one task's turns (AC-N9).

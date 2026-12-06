@@ -188,6 +188,10 @@ var managerLanePaths = map[string]bool{
 	// installPodSeed), so this is a second address for the call, not a second
 	// refresh: whichever lane asks, one clone is installed into both.
 	pluginRefreshTurnPath: true,
+	// This run's recent prompts, without having to name a receipt first.
+	// Loopback-only for the same reason, and it is about *this* lane's
+	// conversation — which is why it is a lane path rather than the pod's.
+	agentTurnsPath: true,
 }
 
 // managerLane is which lane a workload is, and the state that is its own.
@@ -379,7 +383,10 @@ func serveManagerLanes(w http.ResponseWriter, parent, monitor *claudeWorkload) {
 
 func sortedManagerLanePaths() []string {
 	out := make([]string, 0, len(managerLanePaths))
-	for _, path := range []string{"/healthz", "/read", "/write", "/stream", "/queue", "/steer", pluginRefreshTurnPath} {
+	for _, path := range []string{
+		"/healthz", "/read", "/write", "/stream", "/queue", "/steer",
+		pluginRefreshTurnPath, agentTurnsPath,
+	} {
 		if managerLanePaths[path] {
 			out = append(out, managerLanePathPrefix+path)
 		}

@@ -822,6 +822,100 @@ ledger history and none is invented for it, and a past management event is not
 dressed up as a turn. A migrated task keeps its ledger history on the ledger's
 own `/ledger/events` route, which is where a reader goes for it.
 
+#### Where the monitor lane stands (AC-N16)
+
+The reads above answer about *tasks*. None of them is about the lane that writes
+those records, so a person whose request was handed to a monitor could see the
+task sitting in review and not whether anything was looking at it — the one
+recourse was reading the monitor's own transcript and inferring. One more read
+answers that, on the same shape of path: sidecar
+`GET /session-db/work/monitor` (loopback only, GET only) → the agent's
+`/work/monitor` → `GET /api/v1/sessions/{id}/work/monitor`. It takes no
+parameters: the answer is about that session's one monitor lane, so there is
+nothing to page through and nothing a caller could point elsewhere.
+
+Four distinctions are the whole reason for the shape, and in each the wrong
+reading is the reassuring one:
+
+- **Not paired, versus nothing waiting.** A manager running one conversation
+  answers `paired: false` with no queue at all, rather than an empty queue that
+  reads as a monitor which is caught up.
+- **Idle, versus not observed.** Whether the lane is working is the lane's own
+  answer, read from its `/queue`; when it does not give one, `observed: false`
+  carries why. A zero value here would paint an unreachable lane as a resting
+  one, which is the exact failure this read exists to catch.
+- **Waiting, versus lost with a restart.** A handover the lane took is recorded
+  with the receipt it issued, and a receipt names the run that issued it
+  ([Transitions are events, and the server decides (AC-N15)](#transitions-are-events-and-the-server-decides-ac-n15) keeps the records; the
+  receipt is the lane's). When the lane's run has changed, that queued prompt
+  went with the conversation: it is reported `lost_with_lane_restart` rather
+  than in flight. The row is still owed and the next request's sweep carries it
+  again — what is lost is the prompt, not the request.
+- **What survives a restart, versus what does not.** The queue is rows on the
+  slot's database and comes back. The recent activity is the lane's own
+  in-memory receipts and does not — the lane starts with an empty table and a
+  new run id by design. The two travel in separate fields, and the activity
+  carries `scope: "this_lane_run"`, because a reader that mixed them would
+  report a restart as work that vanished.
+
+A row the read could not ask the lane about is `unobserved` — not a state of the
+handover but the absence of an observation, and conflating the two is how a view
+starts lying. Both bounds are said out loud rather than hiding a tail: the queue
+page carries `truncated`, and the per-read hops onto receipts are bounded, with
+the rows past that bound reported `unobserved` rather than guessed.
+
+What the answer does not carry is any turn's words or final answer. The record
+is the one copy: a turn's words are in the lane's own conversation, already
+readable under its lane parameter, and what the monitor decided is in the work
+records it wrote. A third copy here could disagree with either. And the read
+starts nothing, cancels nothing and re-sends nothing — every hop it makes is a
+GET, and the one durable table it touches it only reads. Steering a request that
+is already running, and assigning work, are other routes; a view that could do
+either would be a second way to do a thing that must happen once.
+
+##### What one turn did, in what may be published
+
+A receipt carries that turn's **final answer**, so a turn still going had nothing
+to show and a finished one showed only its last paragraph. The scrollback holds
+more, and it is still not what gets published — the reason is the shape rather
+than the size. A transcript is one text stream: a reader outside cannot tell an
+assistant's sentence from a tool line from an error, and whatever a future
+projector writes into it would go out with it.
+
+So a turn carries a short list of **classified events, written where the
+classification already happens** (`data-plane/cmd/agent/codex_stream.go`). Two
+kinds and no others:
+
+- **A message** is a sentence the lane already wrote into its own conversation.
+  Publishing it is not a new exposure: the owner reads that conversation through
+  the lane read today.
+- **A tool** is a call's **display name** and whether it started or failed. The
+  name is the one the projector already writes, and that is the surface the
+  session's managed config allows it to call (AC-J5) — so the permission that
+  decided the tool is the permission that decides the publication. This path
+  makes no judgement of its own.
+
+What is left out, each for its own reason: **reasoning** (already dropped by the
+projector — it is what the model thought, not what it said), **tool arguments
+and results** (a name says a tool ran; an argument says what it ran on),
+**failure text** (it quotes the call often enough to be the arguments by another
+route — the status says it failed), and **command output, file diffs,
+credentials and anything of another session** (none of them is this reader's,
+and the only input here is what the projector classified for this turn).
+
+The list lives with the run's receipts and **nothing is backfilled**: a turn
+from before this code, or from a previous run, has no list and the answer says
+`events_collected: false`. "Nothing was recorded" and "nothing happened" are the
+two readings this surface exists to keep apart, and both bounds — the list's
+length and one message's length — are said rather than hidden.
+
+It is read on the one path a person's screen uses: `POST /read` with a `lane`
+and a `ticket`, where the session is the tenant's, the lane is named and the
+turn is the receipt's. A receipt names the run that issued it, so a previous
+run's number resolves to nothing. The sidecar's own `/turn` hop, which resolves
+receipts in bulk for the monitor view, does **not** carry the list. And the read
+gives the lane nothing: it issues no receipt and queues no prompt.
+
 #### The one write, and the receipt it records
 
 A reader outside the session has one write: a person's request about one task,

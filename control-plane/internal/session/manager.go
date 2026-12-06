@@ -92,7 +92,51 @@ type TicketTurn struct {
 	Status      string `json:"status,omitempty"`
 	EndedAt     string `json:"ended_at,omitempty"`
 	FinalAnswer string `json:"final_answer,omitempty"`
+	// Events is what that turn did, in the few facts a reader outside the
+	// session may see (AC-N16): the assistant's own sentences and the display
+	// names of the tools it called. It carries no reasoning, no tool arguments
+	// or results and no failure text — the pod decides that, and this is a
+	// relay (data-plane/cmd/agent/turn_public_events.go).
+	//
+	// EventsCollected false is "that turn was never recorded" — a receipt from
+	// a previous run of the lane, or a turn from before the pod published any
+	// of this. It is a different answer from an empty list, and a reader that
+	// collapsed the two would report an unrecorded turn as a quiet one.
+	Events          []TurnPublicEvent `json:"events,omitempty"`
+	EventsDropped   int               `json:"events_dropped,omitempty"`
+	EventsCollected bool              `json:"events_collected,omitempty"`
 }
+
+// TurnPublicEvent is one of those facts: either a sentence the assistant wrote
+// into its own conversation, or a tool call's display name and whether it
+// started or failed.
+//
+// Keep in step with data-plane/cmd/agent/turn_public_events.go — the pod is
+// where the classification happens, and widening it here would be widening a
+// decision this layer does not make.
+type TurnPublicEvent struct {
+	// Kind is TurnPublicEventMessage or TurnPublicEventTool.
+	Kind string `json:"kind"`
+	Text string `json:"text,omitempty"`
+	// Truncated says the pod's list cut Text. The lane's own conversation has
+	// it whole.
+	Truncated bool `json:"truncated,omitempty"`
+	// Tool is `<server>.<tool>`, the name the lane's conversation already
+	// shows — so the permission that let the lane call it is the permission
+	// that lets a reader see the name.
+	Tool   string `json:"tool,omitempty"`
+	Status string `json:"status,omitempty"`
+	At     string `json:"at,omitempty"`
+}
+
+// The two kinds and the two tool statuses, named so that a reader and the pod
+// cannot disagree about the spelling.
+const (
+	TurnPublicEventMessage = "message"
+	TurnPublicEventTool    = "tool"
+	TurnPublicToolStarted  = "started"
+	TurnPublicToolFailed   = "failed"
+)
 
 // PluginChanges is what a plugin refresh did inside the session (AC-J7):
 // State is "ready", or "unconfigured" when the session has no marketplace;
@@ -202,6 +246,11 @@ type Manager interface {
 	// task. It writes no task field and starts no turn of the session's own:
 	// the parent finds it when it next reads the task's open turns (AC-N10).
 	CreateWorkRequest(ctx context.Context, id string, in WorkRequestInput) (WorkRequestStored, error)
+	// WorkMonitor reads where the session's monitor lane stands — whether it is
+	// working, what is still owed to it, and what became of each request
+	// (AC-N16). It is about the lane rather than the records, and it is the
+	// same kind of read: nothing is started, cancelled or re-sent.
+	WorkMonitor(ctx context.Context, id string) (WorkMonitorView, error)
 	// Recover calls admit with the recovered record before anything is
 	// written, so the caller decides who may see it (AC-K2).
 	Recover(ctx context.Context, id string, opts RestoreOptions, admit func(*Session) error) (*Session, error)

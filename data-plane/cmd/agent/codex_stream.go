@@ -30,6 +30,13 @@ type codexStreamProjector struct {
 	ambiguousReply bool
 	workerReceipts *workerReceiptIndex
 	writing        map[string]writeInFlight
+	// public, when set, receives this turn's published events (AC-N16,
+	// turn_public_events.go). It is written at the same two places the
+	// conversation is, so what a reader outside the session can see is never
+	// wider than what the owner's own conversation already shows.
+	public publicEventSink
+	// now stamps those events. Injected so a test can read a fixed clock.
+	now func() string
 }
 
 const (
@@ -192,6 +199,7 @@ func (p *codexStreamProjector) projectItem(event string, item codexStreamItem) e
 			}
 		}
 		if text != "" {
+			p.publishMessage(text)
 			return p.writeLine(text)
 		}
 	case "mcp_tool_call":
@@ -204,18 +212,53 @@ func (p *codexStreamProjector) projectItem(event string, item codexStreamItem) e
 		}
 		name := oneLine(jsonString(item.Server)) + "." + oneLine(jsonString(item.Tool))
 		if event == "item.started" {
+			p.publishTool(name, turnPublicToolStarted)
 			return p.writeLine("· " + name)
 		}
 		message := errorMessage(item.Error)
 		if message == "" && jsonString(item.Status) != "failed" {
 			return nil
 		}
+		// The failure is published as the name and the status, without the
+		// message: a tool's error text quotes the call often enough that
+		// carrying it would be carrying the arguments by another route. The
+		// conversation keeps the message for the owner.
+		p.publishTool(name, turnPublicToolFailed)
 		if message == "" {
 			message = "failed"
 		}
 		return p.writeLine("error: " + name + ": " + oneLine(message))
 	}
 	return nil
+}
+
+// publishMessage and publishTool are the only two doors to the published list.
+// A new kind of item the projector learns to show is not published until
+// somebody adds a call here — which is the point: the default for a new item is
+// "not published".
+func (p *codexStreamProjector) publishMessage(text string) {
+	if p.public == nil {
+		return
+	}
+	p.public.publishMessage(text, p.stamp())
+}
+
+func (p *codexStreamProjector) publishTool(name, status string) {
+	if p.public == nil {
+		return
+	}
+	if status == turnPublicToolFailed {
+		p.public.publishToolFailed(name, p.stamp())
+		return
+	}
+	p.public.publishToolStarted(name, p.stamp())
+}
+
+func (p *codexStreamProjector) stamp() string {
+	if p.now == nil {
+		return ""
+	}
+	return p.now()
 }
 
 func (p *codexStreamProjector) writeError(message string) error {

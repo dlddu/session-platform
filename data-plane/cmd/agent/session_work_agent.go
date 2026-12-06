@@ -29,6 +29,11 @@ const (
 	agentWorkTasksPath    = "/work/tasks"
 	agentWorkTurnsPath    = "/work/turns"
 	agentWorkRequestsPath = "/work/requests"
+	// agentWorkMonitorPath is where the monitor lane's standing is read
+	// (AC-N16). It sits beside the work reads because it is read-only and
+	// passive in exactly the same way, and because the thing it is about — the
+	// lane that writes those records — is only meaningful next to them.
+	agentWorkMonitorPath = "/work/monitor"
 )
 
 func sessionWorkTasksURLFor(mcpURL string) string {
@@ -41,6 +46,10 @@ func sessionWorkTurnsURLFor(mcpURL string) string {
 
 func sessionWorkRequestsURLFor(mcpURL string) string {
 	return sessionWorkURLFor(mcpURL, sessionDBWorkRequestsPath)
+}
+
+func sessionWorkMonitorURLFor(mcpURL string) string {
+	return sessionWorkURLFor(mcpURL, sessionDBWorkMonitorPath)
 }
 
 // sessionWorkURLFor keeps only the sidecar's host: a manager lane's MCP address
@@ -125,6 +134,13 @@ func serveAgentWorkTurns(w http.ResponseWriter, r *http.Request, c *claudeWorklo
 	relayWorkView(w, r, c, sessionWorkTurnsURLFor,
 		[]string{"task_id", "after_turn_id", "limit", "open"}, []string{"before_turn_id"},
 		"the work turn view")
+}
+
+// serveAgentWorkMonitor relays where the monitor lane stands (AC-N16). It takes
+// no parameters: the answer is about this pod's one monitor lane, and there is
+// nothing for a caller to page through or point elsewhere.
+func serveAgentWorkMonitor(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
+	relayWorkView(w, r, c, sessionWorkMonitorURLFor, nil, nil, "the monitor lane view")
 }
 
 // relayWorkView is the one relay both work reads use. A workload that keeps no

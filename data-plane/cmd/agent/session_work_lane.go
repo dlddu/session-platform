@@ -80,6 +80,13 @@ const (
 type monitorLaneClient struct {
 	writeURL string
 	turnURL  string
+	// turnsURL and queueURL are the two reads behind the lane's standing
+	// (AC-N16): what it has been doing, and whether it is doing anything now.
+	// They are built from the write address rather than configured separately,
+	// because a second address for the same lane is a second thing that can
+	// point somewhere else.
+	turnsURL string
+	queueURL string
 	client   *http.Client
 
 	mu     sync.Mutex
@@ -117,12 +124,75 @@ func monitorWriteURLFromEnv(getenv func(string) string) (string, error) {
 }
 
 func newMonitorLaneClient(writeURL string) *monitorLaneClient {
+	base := strings.TrimSuffix(writeURL, "/write")
 	return &monitorLaneClient{
 		writeURL: writeURL,
-		turnURL:  strings.TrimSuffix(writeURL, "/write") + agentTurnPath,
+		turnURL:  base + agentTurnPath,
+		turnsURL: base + agentTurnsPath,
+		queueURL: base + agentQueuePath,
 		client:   &http.Client{Timeout: laneCallTimeout},
 		asked:    map[string]askedRequest{},
 	}
+}
+
+// standing is whether the lane is doing anything right now, and which run of
+// itself it is. Both come from the lane's own /queue (scheduler_agent.go) — the
+// process that actually has the queue, rather than this sidecar's guess at it.
+//
+// The error is returned rather than folded into a zero value on purpose: "the
+// lane did not answer" and "the lane is idle" are the two readings a visibility
+// surface must never confuse, and a struct of zeros reads as the second.
+func (c *monitorLaneClient) standing(ctx context.Context) (agentQueueState, error) {
+	var state agentQueueState
+	if err := c.readLane(ctx, c.queueURL, &state); err != nil {
+		return agentQueueState{}, err
+	}
+	if strings.TrimSpace(state.Epoch) == "" {
+		// Every answer from a lane that can answer carries its run. One without
+		// it is an image that predates the route or something else answering on
+		// that address, and treating it as this run would let a receipt from
+		// another run resolve against it.
+		return agentQueueState{}, fmt.Errorf("the monitor lane answered its queue without naming its run")
+	}
+	return state, nil
+}
+
+// recentTurns is this run's recent prompts and what became of them
+// (turn_ticket.go). One call, not one per receipt: the reader does not know
+// which receipts exist until it has asked.
+func (c *monitorLaneClient) recentTurns(ctx context.Context) (laneTurnPage, error) {
+	page := laneTurnPage{Turns: []laneTurnSummary{}}
+	if err := c.readLane(ctx, c.turnsURL, &page); err != nil {
+		return laneTurnPage{Turns: []laneTurnSummary{}}, err
+	}
+	if page.Turns == nil {
+		page.Turns = []laneTurnSummary{}
+	}
+	return page, nil
+}
+
+// readLane is the one GET both of those make, so both read a refusal the same
+// way. A non-2xx is an error and never a zero value: this is the read path a
+// person's screen is built on, and an unreachable lane shown as an idle one is
+// the failure this whole view exists to make visible.
+func (c *monitorLaneClient) readLane(ctx context.Context, address string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("the monitor lane answered %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out); err != nil {
+		return fmt.Errorf("the monitor lane's answer could not be read: %w", err)
+	}
+	return nil
 }
 
 // replay reports the receipt a request_id already got in this run.

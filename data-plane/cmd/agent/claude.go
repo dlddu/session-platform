@@ -665,6 +665,13 @@ func (c *claudeWorkload) runWorker() {
 		stdout := c.cli.newProjector(stdoutUTF8)
 		if projector, ok := stdout.(*codexStreamProjector); ok {
 			projector.workerReceipts = &c.workerReceipts
+			// This turn's published events (AC-N16). The sink is bound to the
+			// receipt the turn was issued, so a turn's events can only ever
+			// land on that turn; marking the ticket is what makes an empty list
+			// mean "this turn showed nothing" rather than "nobody recorded it".
+			projector.public = c.tickets.eventSink(job.ticket)
+			projector.now = c.timestamp
+			c.tickets.markPublishing(job.ticket)
 		}
 		stderr := newUTF8NormalizingWriter(output)
 		// A workload whose turns take mid-turn messages (AC-J9) gets a pipe
@@ -1781,6 +1788,13 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 		serveAgentTurn(w, r, c)
 	})
 
+	// This run's recent prompts, for the sidecar assembling the monitor lane's
+	// standing (AC-N16, session_work_monitor_view.go). Loopback-only like the
+	// receipt route beside it.
+	mux.HandleFunc("GET "+agentTurnsPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentTurns(w, r, c)
+	})
+
 	// AC-N9/AC-N10: the agreed work records, relayed from the sidecar that
 	// mounts the slot's database. Read-only and passive — a read starts no turn,
 	// counts as no access and restores no snapshot.
@@ -1789,6 +1803,13 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 	})
 	mux.HandleFunc("GET "+agentWorkTurnsPath, func(w http.ResponseWriter, r *http.Request) {
 		serveAgentWorkTurns(w, r, c)
+	})
+
+	// AC-N16: where the monitor lane stands — what it is working on, what is
+	// still owed to it, and what became of each request. Read-only and passive
+	// like the two above, and it starts, cancels and re-sends nothing.
+	mux.HandleFunc("GET "+agentWorkMonitorPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentWorkMonitor(w, r, c)
 	})
 
 	// The one write: a person's request becomes the next turn of a task. It
@@ -1931,6 +1952,12 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
+			// What that turn did, in the facts a reader outside the session may
+			// see (AC-N16). Only here: this is the read a person's screen makes
+			// about one named receipt, where the sidecar's own /turn hop
+			// resolves receipts in bulk for the monitor view and has no reader
+			// for these.
+			turn.Events, turn.EventsDropped, turn.EventsCollected = c.publicTurnEvents(raw)
 			page["turn"] = turn
 		} else if turns := c.tickets.turnsInPage(offset, next); len(turns) > 0 {
 			page["turns"] = turns
