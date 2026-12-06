@@ -1,0 +1,192 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+)
+
+func TestReclaimMonitorProof(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "proof")
+	t.Setenv("MONITOR_LANE_PROOF_FILE", path)
+	proof, err := newMonitorProof(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &sessionDB{monitorLane: &monitorLaneClient{}, reclaimURL: "http://control"}
+	ctx := context.WithValue(context.Background(), monitorProofKey{}, "Bearer "+proof)
+	mon := workCaller{lane: laneMonitor, incarnation: "run"}
+	if !s.canReclaim(ctx, mon) {
+		t.Fatal("monitor denied")
+	}
+	for _, caller := range []workCaller{{}, {lane: laneParent, incarnation: "other"}} {
+		if s.canReclaim(ctx, caller) {
+			t.Fatal("foreign lane allowed")
+		}
+	}
+	if s.canReclaim(context.Background(), mon) {
+		t.Fatal("role path alone authorized")
+	}
+	if _, err := newMonitorProof(path); err != nil {
+		t.Fatal(err)
+	}
+	if s.canReclaim(ctx, mon) {
+		t.Fatal("stale process credential allowed")
+	}
+}
+
+func TestMonitorVerifierAcrossContainerUIDs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "proof")
+	t.Setenv("MONITOR_LANE_PROOF_FILE", path)
+	if err := os.WriteFile(path, []byte("legacy-private-file"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	proof, err := newMonitorProof(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0444 {
+		t.Fatalf("verifier mode %o: sidecar runs under a different UID and GID", info.Mode().Perm())
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256([]byte(proof))
+	if !slices.Equal(data, digest[:]) {
+		t.Fatal("shared file must contain only the binary verifier")
+	}
+	db := &sessionDB{monitorLane: &monitorLaneClient{}, reclaimURL: "http://control"}
+	handler := withSessionDBMCP(http.NotFoundHandler(), db)
+	for _, tc := range []struct {
+		lane, bearer string
+		visible      bool
+	}{
+		{laneMonitor, proof, true},
+		{laneParent, proof, false},
+		{laneMonitor, "", false},
+		{laneMonitor, hex.EncodeToString(data), false},
+	} {
+		client := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			r.URL.Path = sessionDBLaneMCPPath(tc.lane, "test-instance")
+			if tc.bearer != "" {
+				r.Header.Set("Authorization", "Bearer "+tc.bearer)
+			}
+			handler.ServeHTTP(w, r)
+		})
+		if got := slices.Contains(sessionDBToolNames(t, client), monitorReclaimTool); got != tc.visible {
+			t.Fatalf("%s reclaim listed=%v, want %v", tc.lane, got, tc.visible)
+		}
+	}
+}
+
+func TestMonitorReclaimPreservesReceipts(t *testing.T) {
+	for _, mode := range []string{"success", "lost response", "unpreserved", "foreign worker", "open preserved", "open assignment", "refused"} {
+		t.Run(mode, func(t *testing.T) {
+			s, _ := newTestSessionDB(t)
+			ctx := context.Background()
+			terminalFixture(t, s, workViewHandler(t, s), "task")
+			db, err := s.handle(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = s.workTx(ctx, db, func(tx *sql.Tx) error {
+				for _, stmt := range []string{
+					`UPDATE sp_work_turn_admin SET operation_target='worker-1'`,
+					`UPDATE sp_work_observed_turn SET operation_target='worker-1' WHERE operation_target IS NOT NULL`,
+				} {
+					if _, err := tx.ExecContext(ctx, stmt); err != nil {
+						return err
+					}
+				}
+				if mode == "unpreserved" {
+					_, err := tx.ExecContext(ctx, "UPDATE sp_work_observed_turn SET final_text=NULL")
+					return err
+				}
+				if mode == "open assignment" {
+					_, err := tx.ExecContext(ctx, "UPDATE sp_work_observed_turn SET ended_at=NULL")
+					return err
+				}
+				if mode == "open preserved" {
+					_, err := tx.ExecContext(ctx, "UPDATE sp_work_turns SET ended_at=NULL")
+					return err
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if r.Header.Get("Authorization") != "Bearer test" || r.URL.Path != "/api/v1/internal/monitor/sessions/worker-1/reclaim-workload-pod" {
+					t.Error("wrong request")
+				}
+				if mode == "refused" {
+					w.Header().Set("X-Session-Reclaim", "refused")
+					w.WriteHeader(409)
+					return
+				}
+				if mode == "lost response" {
+					w.WriteHeader(502)
+					return
+				}
+				json.NewEncoder(w).Encode(map[string]any{"sessionId": "worker-1", "outcome": "accepted", "target": map[string]string{"name": "sess-worker", "uid": "uid", "node": "node", "namespace": "ns"}})
+			}))
+			defer h.Close()
+			s.reclaimURL = h.URL
+			s.reclaimTokenFile = filepath.Join(t.TempDir(), "token")
+			if err := os.WriteFile(s.reclaimTokenFile, []byte("test"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			target := monitorPodTarget{"worker-1", "sess-worker", "uid", "node"}
+			if mode == "foreign worker" {
+				target.Session = "other"
+			}
+			outcome, err := s.reclaimStoredWorker(ctx, target)
+			switch mode {
+			case "refused":
+				if err == nil || calls != 1 {
+					t.Fatal("expected definite refusal")
+				}
+				if _, err = s.reclaimStoredWorker(ctx, target); err == nil || calls != 2 {
+					t.Fatal("definite refusal blocked retry")
+				}
+				return
+			case "success", "open preserved":
+				if err != nil || outcome != "accepted" {
+					t.Fatalf("%q: %v", outcome, err)
+				}
+			case "lost response":
+				if err == nil {
+					t.Fatal("lost response accepted")
+				}
+			default:
+				if err == nil || calls != 0 {
+					t.Fatalf("unsafe attempt %d, %v", calls, err)
+				}
+				return
+			}
+			repeated, err := s.reclaimStoredWorker(ctx, target)
+			if err != nil || calls != 1 || (mode == "success" && repeated != "accepted") || (mode == "lost response" && repeated != "pending") {
+				t.Fatalf("repeat: %s, %v; %d calls", repeated, err, calls)
+			}
+			target.Name = "replacement"
+			if _, err := s.reclaimStoredWorker(ctx, target); err == nil || calls != 1 {
+				t.Fatal("reused UID crossed targets")
+			}
+		})
+	}
+}

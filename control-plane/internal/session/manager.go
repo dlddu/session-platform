@@ -177,7 +177,7 @@ type Manager interface {
 	WriteTurn(ctx context.Context, id, payload string, opts WriteOptions) (*WriteResult, error)
 	Switch(ctx context.Context, id string, opts RestoreOptions) (*Session, error)
 	Snapshot(ctx context.Context, id string) (*Session, error)
-	ReclaimWorkloadPod(ctx context.Context, id string, target WorkloadPodTarget, seesTenant func(string) bool) (string, error)
+	ReclaimMonitorWorkloadPod(ctx context.Context, owner, ownerPod, worker, tenant string, target WorkloadPodTarget) (string, error)
 	Restore(ctx context.Context, id string) (*Session, error)
 	Terminate(ctx context.Context, id string) error
 	RefreshPlugins(ctx context.Context, id string) (*PluginRefreshResult, error)
@@ -187,7 +187,7 @@ type Manager interface {
 	AnswerQuestion(ctx context.Context, id, questionID string, answers map[string]string) error
 	// Steer hands a message to a codex session's running turn instead of the
 	// queue behind it (AC-J9). The answer says whether that turn took it.
-	Steer(ctx context.Context, id, text string) (Steered, error)
+	Steer(ctx context.Context, id string, req SteerRequest) (Steered, error)
 	// ToolApprovals lists the tool calls a claude-code session's running turn
 	// put to its owner; DecideToolApproval relays one decision (AC-E2).
 	ToolApprovals(ctx context.Context, id string) (ToolApprovalPage, error)

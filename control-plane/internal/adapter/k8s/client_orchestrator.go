@@ -717,6 +717,9 @@ func (o *ClientOrchestrator) buildPod(sessionID, checkpointRef, suffix string, w
 	if err != nil {
 		return nil, err
 	}
+	if workloadType == session.WorkloadTypeCodexManager && workload.AuthSlot != nil && o.repoAccessURL != "" {
+		volumes = append(volumes, monitorReclaimVolumes(&container, sidecars, o.repoAccessURL)...)
+	}
 	name := podName(sessionID)
 	var annotations map[string]string
 	if checkpointRef != "" {

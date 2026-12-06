@@ -97,7 +97,6 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/sessions/{id}/lanes", a.listSessionLanes)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/switch", a.switchSession)
 
-	mux.HandleFunc("POST /api/v1/sessions/{id}/reclaim-workload-pod", a.reclaimWorkloadPod)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/snapshot", a.snapshotSession)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/plugins/refresh", a.refreshPlugins)
 	mux.HandleFunc("GET /api/v1/sessions/{id}/questions", a.listQuestions)
@@ -579,25 +578,6 @@ func (a *API) switchSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, sess)
 }
 
-func (a *API) reclaimWorkloadPod(w http.ResponseWriter, r *http.Request) {
-	caller, ok := a.authorizedCaller(w, r)
-	if !ok {
-		return
-	}
-	var target session.WorkloadPodTarget
-	if err := decodeRequestBody(r.Body, &target, true); err != nil {
-		writeErr(w, err)
-		return
-	}
-	id := r.PathValue("id")
-	outcome, err := a.mgr.ReclaimWorkloadPod(r.Context(), id, target, caller.Sees)
-	if err != nil {
-		writeErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"sessionId": id, "target": target, "outcome": outcome})
-}
-
 // snapshotSession freezes a session and reclaims its pod (AC-B1/AC-A3).
 func (a *API) snapshotSession(w http.ResponseWriter, r *http.Request) {
 	if !a.authorizeSession(w, r) {
@@ -714,7 +694,11 @@ func (a *API) steerSession(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	steered, err := a.mgr.Steer(r.Context(), r.PathValue("id"), strings.TrimSpace(req.Text))
+	steered, err := a.mgr.Steer(r.Context(), r.PathValue("id"), session.SteerRequest{
+		Text:   strings.TrimSpace(req.Text),
+		Ticket: strings.TrimSpace(req.Ticket),
+		Seq:    req.Seq,
+	})
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -789,9 +773,12 @@ type answerQuestionReq struct {
 	Answers map[string]string `json:"answers"`
 }
 
-// steerReq is one mid-turn message (AC-J9).
+// steerReq is one mid-turn message and, when the caller holds more than one
+// request in flight, the receipt it is for (AC-J9).
 type steerReq struct {
-	Text string `json:"text"`
+	Text   string `json:"text"`
+	Ticket string `json:"ticket"`
+	Seq    int    `json:"seq"`
 }
 
 type answerQuestionResp struct {

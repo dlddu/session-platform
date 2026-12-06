@@ -100,6 +100,7 @@ var codexReasoningEfforts = []string{"minimal", "low", "medium", "high", "xhigh"
 // no key: the runner's codex child signs in with a ChatGPT account — the
 // session's own (AC-J3) or its slot's (AC-M2).
 type codexCLI struct {
+	monitorAuth bool
 	// task selects codex-task's surface (AC-M1) over codex-manager's (AC-J5).
 	task bool
 	// effort is the session's reasoning effort (AC-M4) or the type's
@@ -205,6 +206,7 @@ func (c codexCLI) ensureHome(homeDir string, _ toolSurface) error {
 		return err
 	}
 	cfg := codexConfig{
+		monitorAuth:  c.monitorAuth,
 		task:         c.task,
 		agentBinary:  c.agentBinary,
 		skillsDir:    skillsDir,
@@ -411,6 +413,17 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 	if lane.stateDir != "" {
 		stateDir = lane.stateDir
 	}
+	redact := codexRedactionLiterals()
+	runEnv := otel.runEnv(os.Getenv(sessionIDEnv), cli.workloadName(), lane.role)
+	if path := os.Getenv("MONITOR_LANE_PROOF_FILE"); lane.role == laneMonitor && path != "" {
+		proof, err := newMonitorProof(path)
+		if err != nil {
+			return nil, err
+		}
+		runEnv = append(runEnv, "SESSION_MONITOR_PROOF="+proof)
+		redact = append(redact, proof)
+		cli.monitorAuth = true
+	}
 	return newClaudeWorkload(claudeConfig{
 		StateDir:    stateDir,
 		Model:       env(codexModelEnv, platformDefaultModel),
@@ -418,11 +431,13 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 		RestoreMode: restoreMode,
 		Runner:      execCommandRunner{},
 		Logger:      logger,
-		Redact:      codexRedactionLiterals(),
+		Redact:      redact,
 		RunTimeout:  runTimeout,
 		CLI:         cli,
 		AuthSlot:    slot,
-		RunEnv:      otel.runEnv(os.Getenv(sessionIDEnv), cli.workloadName(), lane.role),
+		RunEnv:      runEnv,
+		// Each lane has its own state directory, so each keeps its own.
+		ScrollbackFile: scrollbackMirrorPath(stateDir),
 	})
 }
 

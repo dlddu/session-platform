@@ -60,6 +60,7 @@ var codexTaskDisabledFeatures = []string{
 
 // codexConfig is what varies between pods.
 type codexConfig struct {
+	monitorAuth bool
 	// task renders codex-task's surface (AC-M1) instead of codex-manager's.
 	task bool
 	// k3sMCPURL is the sidecar's MCP endpoint, or empty when it holds no token.
@@ -134,6 +135,9 @@ func renderCodexConfig(cfg codexConfig) []byte {
 	if cfg.sessionDBURL != "" {
 		doc.table("mcp_servers", codexSessionDBServerName)
 		doc.set("url", tomlString(cfg.sessionDBURL))
+		if cfg.monitorAuth {
+			doc.set("bearer_token_env_var", tomlString("SESSION_MONITOR_PROOF"))
+		}
 		doc.set("default_tools_approval_mode", tomlString("approve"))
 		doc.set("tool_timeout_sec", tomlInt(int64(codexSessionDBToolTimeout/time.Second)))
 	}

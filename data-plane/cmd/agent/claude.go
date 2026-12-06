@@ -186,6 +186,10 @@ type claudeConfig struct {
 	// pod's: what one workload (one lane) needs and its sibling must not
 	// share, such as codex's telemetry identity.
 	RunEnv []string
+	// ScrollbackFile, when set, is where the scrollback is mirrored on the
+	// pod's own disk so a container restart resumes it
+	// (scrollback_mirror.go). Empty keeps it in memory only.
+	ScrollbackFile string
 }
 
 // toolSurface is what the platform lets a session's agent reach beyond its own
@@ -248,6 +252,8 @@ type claudeWorkload struct {
 	tools    toolSurface
 	cli      agentCLI
 	out      scrollback
+	// scrollbackFile is claudeConfig.ScrollbackFile.
+	scrollbackFile string
 	// tickets is the receipt book for prompts queued on this lane
 	// (turn_ticket.go). It is per-run, like the scrollback the answers live in.
 	workerReceipts workerReceiptIndex
@@ -391,6 +397,7 @@ func newClaudeWorkload(cfg claudeConfig) (*claudeWorkload, error) {
 		runTimeout:      runTimeout,
 		runOutputLimit:  runOutputLimit,
 		scrollbackLimit: scrollbackLimit,
+		scrollbackFile:  cfg.ScrollbackFile,
 		runEnv:          slices.Clone(cfg.RunEnv),
 		queue:           list.New(),
 		tickets:         newTurnTicketBook(),
@@ -415,6 +422,7 @@ func newClaudeWorkload(cfg claudeConfig) (*claudeWorkload, error) {
 			return nil, err
 		}
 		c.hasRun = hasRun
+		c.resumeScrollback()
 		c.ready = true
 		c.accepting = true
 	}
@@ -529,6 +537,49 @@ func (c *claudeWorkload) timestamp() string {
 	return c.now().UTC().Format(time.RFC3339)
 }
 
+// resumeScrollback takes up the scrollback a previous container of this pod
+// left in its mirror (scrollback_mirror.go), as a restore takes up the one in
+// an archive: same bytes, so every cursor already issued still names them;
+// turn numbers carrying on from the last one, so a new turn does not reuse a
+// number the scrollback already has; and a turn the old container died in
+// closed as canceled, since nothing is running it any more. A mirror that
+// cannot be used is dropped and the scrollback starts empty, as it did before
+// there was a mirror.
+func (c *claudeWorkload) resumeScrollback() {
+	if c.scrollbackFile == "" {
+		return
+	}
+	kept, err := readScrollbackMirror(c.scrollbackFile, c.scrollbackLimit)
+	if err != nil {
+		c.logger.Warn("scrollback mirror unusable; starting with an empty scrollback", "path", c.scrollbackFile, "err", err)
+		kept = nil
+	}
+	if len(kept) > 0 {
+		c.out.restore(kept)
+		c.turns = bytes.Count(kept, []byte(claudeTurnMarkerLead+"input "))
+		c.logger.Info("scrollback kept across a container restart", "bytes", len(kept), "turns", c.turns)
+	}
+	c.mirrorScrollback(err == nil && len(kept) > 0)
+	if seq, open := openTurnSeq(kept); open {
+		c.logger.Warn("the previous container ended inside a turn; closing it as canceled", "seq", seq)
+		c.endTurn(seq, "canceled")
+	}
+}
+
+// mirrorScrollback starts keeping the scrollback in its mirror. resumed says
+// the mirror already holds it (resumeScrollback just read it from there).
+func (c *claudeWorkload) mirrorScrollback(resumed bool) {
+	if c.scrollbackFile == "" {
+		return
+	}
+	err := c.out.mirrorTo(c.scrollbackFile, resumed, func(err error) {
+		c.logger.Warn("scrollback mirror stopped; a container restart will start an empty scrollback", "path", c.scrollbackFile, "err", err)
+	})
+	if err != nil {
+		c.logger.Warn("scrollback mirror not kept; a container restart will start an empty scrollback", "path", c.scrollbackFile, "err", err)
+	}
+}
+
 // openTurnSeq reports the last turn of a restored scrollback when it has no end
 // marker: the pod that wrote the archive went away mid-turn without closing it
 // (docs/prd/claude-code-workload.md AC-E3).
@@ -623,7 +674,10 @@ func (c *claudeWorkload) runWorker() {
 		var steerIn io.Reader
 		closeSteer := func() {}
 		if steerer, ok := c.cli.(steerable); ok && steerer.takesSteering() {
-			stdin, closePipe, err := c.steer.openPipe()
+			// The desk is opened for this turn's receipt, so a message that
+			// names a request can be refused once that request's turn is over
+			// rather than written into the next one (steer_target.go).
+			stdin, closePipe, err := c.steer.openPipe(job.ticket)
 			if err != nil {
 				c.logger.Error("open the steering pipe; this turn takes no mid-turn messages", "err", c.redactString(err.Error()))
 			} else {
@@ -1277,6 +1331,7 @@ func (c *claudeWorkload) restore(r io.Reader) error {
 	// put up must not land on this one (AC-E2, 「턴 중 도구 승인」).
 	c.toolApprovals.rotateEpoch()
 	c.out.restore(scrollbackBytes)
+	c.mirrorScrollback(false)
 	if seq, open := openTurnSeq(scrollbackBytes); open {
 		c.logger.Warn("the archive ends inside a turn; closing it as canceled", "seq", seq)
 		c.endTurn(seq, "canceled")
@@ -1814,28 +1869,44 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 		r.Body = http.MaxBytesReader(w, r.Body, maxSteerBodyBytes)
 		var body struct {
 			Text string `json:"text"`
+			// The request this message is for, when the caller has more than
+			// one in flight and must not reach the wrong one (steer_target.go).
+			Ticket string `json:"ticket"`
+			Seq    int    `json:"seq"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			http.Error(w, "read steered message: "+c.redactString(err.Error()), http.StatusBadRequest)
 			return
 		}
-		outcome, err := c.steer.steer(r.Context(), strings.TrimSpace(body.Text))
-		switch {
-		case errors.Is(err, errSteerInvalid):
+		ticket, seq, err := steerTicketAndSeq(strings.TrimSpace(body.Ticket), body.Seq)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
-		case errors.Is(err, errSteerNoTurn):
-			http.Error(w, err.Error(), http.StatusConflict)
+		}
+		outcome, target, err := c.steerTargeted(r.Context(), strings.TrimSpace(body.Text), ticket, seq)
+		switch {
+		case errors.Is(err, errSteerInvalid), errors.Is(err, errSteerTicketInvalid):
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		case errors.Is(err, errSteerNoTurn), errors.Is(err, errSteerTargetNotRunning), errors.Is(err, errSteerTargetMoved):
+			// A refusal, not a failure: it carries the target's own state so
+			// the caller learns what its receipt came to without asking again —
+			// and so that "not delivered" is never read as "ended".
+			writeSteerRefusal(w, c.redactString(err.Error()), target)
 			return
 		case err != nil:
 			http.Error(w, c.redactString(err.Error()), http.StatusServiceUnavailable)
 			return
 		}
+		answer := steerAnswer{steerOutcome: outcome}
+		if ticket != "" {
+			answer.Target = &target
+		}
 		w.Header().Set("Content-Type", "application/json")
 		if !outcome.applied() {
 			w.WriteHeader(http.StatusConflict)
 		}
-		_ = json.NewEncoder(w).Encode(outcome)
+		_ = json.NewEncoder(w).Encode(answer)
 	})
 
 	mux.HandleFunc("GET /read", func(w http.ResponseWriter, r *http.Request) {
