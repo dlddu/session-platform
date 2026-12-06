@@ -15,9 +15,9 @@ import (
 	"github.com/dlddu/session-platform/control-plane/internal/session"
 )
 
-func RegisterMonitorReclaim(mux *http.ServeMux, client kubernetes.Interface, namespace string, mgr session.Manager) {
+func RegisterMonitorReclaim(mux *http.ServeMux, client kubernetes.Interface, namespace string, mgr session.Manager, grantUID string) {
 	verifier := helperauth.New(client, namespace, k8s.DataPlaneServiceAccountName, k8s.MonitorReclaimAudience, k8s.LabelSessionID, k8s.LabelPodRole, k8s.PodRoleWorkload)
-	h := monitorReclaim{client, namespace, mgr, verifier.Pod}
+	h := monitorReclaim{client, namespace, mgr, verifier.Pod, grantUID}
 	mux.HandleFunc("POST /api/v1/internal/monitor/sessions/{id}/reclaim-workload-pod", h.serve)
 }
 
@@ -26,6 +26,7 @@ type monitorReclaim struct {
 	namespace string
 	mgr       session.Manager
 	boundPod  func(*http.Request) (*corev1.Pod, error)
+	grantUID  string
 }
 
 func (h monitorReclaim) serve(w http.ResponseWriter, r *http.Request) {
@@ -48,7 +49,7 @@ func (h monitorReclaim) serve(w http.ResponseWriter, r *http.Request) {
 	owner := pod.Labels[k8s.LabelSessionID]
 	worker := r.PathValue("id")
 	grant, err := h.client.CoreV1().ConfigMaps(h.namespace).Get(ctx, "monitor-reclaim-"+target.UID, metav1.GetOptions{})
-	if err != nil || grant.Immutable == nil || !*grant.Immutable || grant.DeletionTimestamp != nil || grant.Data["owner"] != owner || owner == "" || owner == worker ||
+	if err != nil || h.grantUID == "" || string(grant.UID) != h.grantUID || grant.Immutable == nil || !*grant.Immutable || grant.DeletionTimestamp != nil || grant.Data["owner"] != owner || owner == "" || owner == worker ||
 		grant.Data["session"] != worker || grant.Data["uid"] != target.UID || grant.Data["pod"] != target.Name || grant.Data["node"] != target.Node {
 		reclaimError(w, session.ErrForbidden)
 		return

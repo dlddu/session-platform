@@ -700,7 +700,11 @@ func (a *API) steerSession(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	steered, err := a.mgr.Steer(r.Context(), r.PathValue("id"), strings.TrimSpace(req.Text))
+	steered, err := a.mgr.Steer(r.Context(), r.PathValue("id"), session.SteerRequest{
+		Text:   strings.TrimSpace(req.Text),
+		Ticket: strings.TrimSpace(req.Ticket),
+		Seq:    req.Seq,
+	})
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -775,9 +779,12 @@ type answerQuestionReq struct {
 	Answers map[string]string `json:"answers"`
 }
 
-// steerReq is one mid-turn message (AC-J9).
+// steerReq is one mid-turn message and, when the caller holds more than one
+// request in flight, the receipt it is for (AC-J9).
 type steerReq struct {
-	Text string `json:"text"`
+	Text   string `json:"text"`
+	Ticket string `json:"ticket"`
+	Seq    int    `json:"seq"`
 }
 
 type answerQuestionResp struct {

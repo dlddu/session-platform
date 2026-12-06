@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
@@ -13,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -35,7 +37,17 @@ func newMonitorProof(path string) (string, error) {
 		return "", err
 	}
 	proof := hex.EncodeToString(key)
-	if err := os.WriteFile(path, []byte(proof), 0600); err != nil {
+	digest := sha256.Sum256([]byte(proof))
+	f, err := os.CreateTemp(filepath.Dir(path), ".monitor-verifier-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(f.Name())
+	_, writeErr := f.Write(digest[:])
+	if err := errors.Join(writeErr, f.Chmod(0444), f.Close()); err != nil {
+		return "", err
+	}
+	if err := os.Rename(f.Name(), path); err != nil {
 		return "", err
 	}
 	return proof, nil
@@ -46,8 +58,13 @@ func (s *sessionDB) canReclaim(ctx context.Context, caller workCaller) bool {
 		return false
 	}
 	header, _ := ctx.Value(monitorProofKey{}).(string)
-	proof, err := os.ReadFile(os.Getenv("MONITOR_LANE_PROOF_FILE"))
-	return err == nil && len(proof) == 64 && subtle.ConstantTimeCompare([]byte(header), []byte("Bearer "+string(proof))) == 1
+	proof, ok := strings.CutPrefix(header, "Bearer ")
+	if !ok || len(proof) != 64 {
+		return false
+	}
+	digest := sha256.Sum256([]byte(proof))
+	verifier, err := os.ReadFile(os.Getenv("MONITOR_LANE_PROOF_FILE"))
+	return err == nil && subtle.ConstantTimeCompare(digest[:], verifier) == 1
 }
 
 func monitorReclaimDefinition() map[string]any {
