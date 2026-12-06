@@ -1543,7 +1543,8 @@ components:
             request/limit is the platform default (currently 512Mi/1Gi) times
             this value — 2 → 1Gi/2Gi, 4 → 2Gi/4Gi, 8 → 4Gi/8Gi. Carried across
             snapshot/restore and changeable only when a snapshot is restored
-            (switch or recover). Omitted means 1; applies to every workload
+            (switch or recover). Omitted means the type's default: 2 for
+            codex-manager (and its alias codex-chat), 1 for every other
             type. A deployment may schedule tiers above 1 onto dedicated
             nodes (SESSION_HIGH_MEMORY_NODE_SELECTOR / _TOLERATIONS). Any
             other value is rejected with 400 before any pod is provisioned.
