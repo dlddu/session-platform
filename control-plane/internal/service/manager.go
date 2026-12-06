@@ -601,16 +601,19 @@ func (s *Service) AnswerQuestion(ctx context.Context, id, questionID string, ans
 
 // steerAgent is the agent capability behind a mid-turn message (AC-J9).
 type steerAgent interface {
-	Steer(ctx context.Context, pod, text string) (session.Steered, error)
+	Steer(ctx context.Context, pod string, req session.SteerRequest) (session.Steered, error)
 }
 
 // Steer hands text to the session's running turn instead of the queue behind
 // it (AC-J9). Passive like Questions: it neither restores a snapshot nor
 // promotes an idle session — a session with no pod has no running turn, so
 // there is nothing to steer and the answer says so.
-func (s *Service) Steer(ctx context.Context, id, text string) (session.Steered, error) {
-	if text == "" {
+func (s *Service) Steer(ctx context.Context, id string, req session.SteerRequest) (session.Steered, error) {
+	if req.Text == "" {
 		return session.Steered{}, fmt.Errorf("%w: text is required", session.ErrInvalidInput)
+	}
+	if req.Seq < 0 || (req.Seq != 0 && !req.Targeted()) {
+		return session.Steered{}, fmt.Errorf("%w: seq names a turn of a receipt, so it needs the ticket it belongs to", session.ErrInvalidInput)
 	}
 	sess, err := s.Get(ctx, id)
 	if err != nil {
@@ -620,13 +623,16 @@ func (s *Service) Steer(ctx context.Context, id, text string) (session.Steered, 
 		return session.Steered{}, fmt.Errorf("%w: mid-turn messages are taken by codex sessions only", session.ErrInvalidState)
 	}
 	if sess.State == session.StateSnapshot || sess.Pod == "" {
-		return session.Steered{Status: "rejected", Reason: "no turn is running"}, nil
+		// A session with no pod has no run, so a receipt for it cannot be
+		// resolved here either — and a receipt whose run is gone is exactly
+		// what unknown_run means to the caller holding it.
+		return steerNoTurn(req), nil
 	}
 	agentS, ok := s.agent.(steerAgent)
 	if !ok {
-		return session.Steered{Status: "rejected", Reason: "no turn is running"}, nil
+		return steerNoTurn(req), nil
 	}
-	steered, err := agentS.Steer(ctx, sess.Pod, text)
+	steered, err := agentS.Steer(ctx, sess.Pod, req)
 	if err != nil {
 		return session.Steered{}, err
 	}
@@ -634,6 +640,18 @@ func (s *Service) Steer(ctx context.Context, id, text string) (session.Steered, 
 		s.touch(ctx, id)
 	}
 	return steered, nil
+}
+
+// steerNoTurn is the rejection for a session that is not running a turn at all.
+// A targeted message gets the receipt it named back with unknown_run, because
+// that is what the caller's receipt now means: the run that issued it is gone.
+func steerNoTurn(req session.SteerRequest) session.Steered {
+	rejected := session.Steered{Status: "rejected", Reason: "no turn is running"}
+	if req.Targeted() {
+		rejected.Ticket = req.Ticket
+		rejected.Target = &session.SteerTarget{Ticket: req.Ticket, State: "unknown_run"}
+	}
+	return rejected
 }
 
 // toolApprovalAgent is the agent capability behind a claude-code turn's tool
