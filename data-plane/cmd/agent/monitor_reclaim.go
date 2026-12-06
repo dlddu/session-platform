@@ -1,0 +1,274 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const monitorReclaimTool = "reclaim_snapshot_workload_pod"
+
+var errReclaimRefused = errors.New("control plane refused before deletion")
+
+type monitorProofKey struct{}
+type monitorPodTarget struct {
+	Session string `json:"session_id"`
+	Name    string `json:"name"`
+	UID     string `json:"uid"`
+	Node    string `json:"node"`
+}
+
+func newMonitorProof(path string) (string, error) {
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return "", err
+	}
+	proof := hex.EncodeToString(key)
+	digest := sha256.Sum256([]byte(proof))
+	f, err := os.CreateTemp(filepath.Dir(path), ".monitor-verifier-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(f.Name())
+	_, writeErr := f.Write(digest[:])
+	if err := errors.Join(writeErr, f.Chmod(0444), f.Close()); err != nil {
+		return "", err
+	}
+	if err := os.Rename(f.Name(), path); err != nil {
+		return "", err
+	}
+	return proof, nil
+}
+
+func (s *sessionDB) canReclaim(ctx context.Context, caller workCaller) bool {
+	if s.rawSQL || s.monitorLane == nil || caller.lane != laneMonitor || caller.incarnation == "" || s.reclaimURL == "" {
+		return false
+	}
+	header, _ := ctx.Value(monitorProofKey{}).(string)
+	proof, ok := strings.CutPrefix(header, "Bearer ")
+	if !ok || len(proof) != 64 {
+		return false
+	}
+	digest := sha256.Sum256([]byte(proof))
+	verifier, err := os.ReadFile(os.Getenv("MONITOR_LANE_PROOF_FILE"))
+	return err == nil && subtle.ConstantTimeCompare(digest[:], verifier) == 1
+}
+
+func monitorReclaimDefinition() map[string]any {
+	props := map[string]any{}
+	for _, k := range []string{"session_id", "name", "uid", "node"} {
+		props[k] = map[string]string{"type": "string"}
+	}
+	return map[string]any{"name": monitorReclaimTool, "description": "Reclaim one explicitly authorized leftover pod of a snapshotted worker after checking this slot's stored results. Verify absence separately.", "inputSchema": map[string]any{"type": "object", "properties": props, "additionalProperties": false, "required": []string{"session_id", "name", "uid", "node"}}}
+}
+
+func (s *sessionDB) callMonitorReclaim(ctx context.Context, caller workCaller, raw json.RawMessage) (any, *jsonRPCError) {
+	if !s.canReclaim(ctx, caller) {
+		return nil, &jsonRPCError{Code: jsonRPCInvalidParams, Message: "authenticated monitor required"}
+	}
+	var target monitorPodTarget
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&target); err != nil || !workID.MatchString(target.Session) || !workID.MatchString(target.UID) || target.Name == "" || target.Node == "" {
+		return nil, &jsonRPCError{Code: jsonRPCInvalidParams, Message: "session_id, name, uid and node required"}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	outcome, err := s.reclaimStoredWorker(ctx, target)
+	if err != nil {
+		return sessionDBToolResult(map[string]string{"error": err.Error()}, true), nil
+	}
+	return sessionDBToolResult(map[string]any{"target": target, "outcome": outcome}, false), nil
+}
+
+func (s *sessionDB) reclaimStoredWorker(ctx context.Context, target monitorPodTarget) (string, error) {
+	db, err := s.handle(ctx)
+	if err != nil {
+		return "", err
+	}
+	key := "monitor-pod/" + target.UID
+	fingerprint := receiptDigest(os.Getenv(sessionIDEnv), target)
+	// Commit the claim before the network call. Any crash or lost response leaves
+	// one durable pending receipt; an ordinary round never reissues that call.
+	claimed := false
+	var outcome string
+	err = s.workTx(ctx, db, func(tx *sql.Tx) error {
+		var previous string
+		err := tx.QueryRowContext(ctx, "SELECT fingerprint,response FROM sp_work_receipts WHERE id=?", key).Scan(&previous, &outcome)
+		if err == nil {
+			if previous != fingerprint {
+				return errors.New("UID already claimed for different coordinates")
+			}
+			return nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err := verifyWorkerResults(ctx, tx, target.Session); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "INSERT INTO sp_work_receipts(id,fingerprint,response) VALUES(?,?,'pending')", key, fingerprint)
+		claimed = err == nil
+		return err
+	})
+	if err != nil || !claimed {
+		return outcome, err
+	}
+	var refusal error
+	err = s.workTx(ctx, db, func(tx *sql.Tx) error {
+		refusal = verifyWorkerResults(ctx, tx, target.Session)
+		if refusal == nil {
+			var err error
+			outcome, err = s.submitMonitorReclaim(ctx, target)
+			if err != nil && !errors.Is(err, errReclaimRefused) {
+				return err
+			}
+			refusal = err
+		}
+		if refusal != nil {
+			_, err := tx.ExecContext(ctx, "DELETE FROM sp_work_receipts WHERE id=? AND fingerprint=? AND response='pending'", key, fingerprint)
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE sp_work_receipts SET response=? WHERE id=? AND fingerprint=? AND response='pending'", outcome, key, fingerprint)
+		return err
+	})
+	return outcome, errors.Join(err, refusal)
+}
+
+func verifyWorkerResults(ctx context.Context, tx *sql.Tx, sid string) error {
+	const tasks = `SELECT k.id,k.status FROM sp_work_tasks k LEFT JOIN sp_work_task_book b ON b.task_id=k.id
+ WHERE k.session_id=?1 OR EXISTS(SELECT 1 FROM json_each(b.sessions) j WHERE json_extract(j.value,'$.id')=?1)
+ OR EXISTS(SELECT 1 FROM sp_work_turns t JOIN sp_work_turn_admin a ON a.turn_id=t.id WHERE t.task_id=k.id AND a.operation_target IN (?1,'session/'||?1))
+ OR EXISTS(SELECT 1 FROM sp_work_observed_turn o WHERE o.task_id=k.id AND (o.session_id=?1 OR o.operation_target IN (?1,'session/'||?1)))`
+	rows, err := tx.QueryContext(ctx, tasks, sid)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id, status string
+		if err := rows.Scan(&id, &status); err != nil {
+			return err
+		}
+		if status != "completed" && status != "review" {
+			return fmt.Errorf("task %s still needs its worker (%s)", id, status)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		return errors.New("worker is absent from this slot")
+	}
+	for _, id := range ids {
+		if err := verifyTaskWorkerTurns(ctx, tx, id, sid); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func verifyTaskWorkerTurns(ctx context.Context, tx *sql.Tx, id, sid string) error {
+	// A later assignment can change the task's current SID. Compare each worker
+	// turn with its own dispatched ticket and captured final, including an open
+	// historical request whose result was already collected without closing it.
+	rows, err := tx.QueryContext(ctx, `SELECT t.id,coalesce(a.operation_target,''),coalesce(o.operation_target,''),
+ COALESCE(o.session_id=? AND a.dispatch_state='dispatched' AND a.operation_key=o.operation_key
+ AND c.claim_token=o.claim_token AND o.instruction=t.instruction AND length(trim(o.ticket))>0
+ AND t.session_seq=o.session_seq AND o.session_seq>0 AND length(trim(o.final_text))>0
+ AND length(trim(o.ended_at))>0 AND (t.response IS NULL OR t.response=o.final_text)
+ AND (t.ended_at IS NULL OR t.ended_at=o.ended_at),0)
+ FROM sp_work_turns t LEFT JOIN sp_work_turn_admin a ON a.turn_id=t.id
+ LEFT JOIN sp_work_turn_claim c ON c.turn_id=t.id LEFT JOIN sp_work_observed_turn o ON o.turn_id=t.id AND o.task_id=t.task_id
+ WHERE t.task_id=? AND (t.session_seq IS NOT NULL OR t.instruction IS NOT NULL OR a.turn_id IS NOT NULL OR o.operation_target IS NOT NULL)
+ ORDER BY t.id`, sid, id)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	bound := false
+	for rows.Next() {
+		var n int64
+		var assigned, observed string
+		var preserved bool
+		if err := rows.Scan(&n, &assigned, &observed, &preserved); err != nil {
+			return err
+		}
+		if assigned == "" || assigned != observed {
+			return fmt.Errorf("task %s turn %d lacks a bound worker receipt", id, n)
+		}
+		if assigned == sid || assigned == "session/"+sid {
+			if !preserved {
+				return fmt.Errorf("task %s turn %d lacks its observed final and end", id, n)
+			}
+			bound = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !bound {
+		return fmt.Errorf("task %s lacks a preserved result bound to this worker", id)
+	}
+	return nil
+}
+
+func (s *sessionDB) submitMonitorReclaim(ctx context.Context, target monitorPodTarget) (string, error) {
+	token, err := os.ReadFile(s.reclaimTokenFile)
+	if err != nil {
+		return "", err
+	}
+	body, err := json.Marshal(map[string]string{"uid": target.UID, "node": target.Node, "name": target.Name})
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(s.reclaimURL, "/")+"/api/v1/internal/monitor/sessions/"+target.Session+"/reclaim-workload-pod", bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(token)))
+	req.Header.Set("Content-Type", "application/json")
+	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.Header.Get("X-Session-Reclaim") == "refused" {
+		return "", fmt.Errorf("%w (HTTP %d)", errReclaimRefused, resp.StatusCode)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("control plane returned %d; reconcile the pending receipt", resp.StatusCode)
+	}
+	var receipt struct {
+		Session string `json:"sessionId"`
+		Outcome string
+		Target  struct{ Name, UID, Node, Namespace string }
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8192)).Decode(&receipt); err != nil {
+		return "", err
+	}
+	if receipt.Session != target.Session || receipt.Target.Name != target.Name || receipt.Target.UID != target.UID || receipt.Target.Node != target.Node || receipt.Target.Namespace == "" {
+		return "", errors.New("receipt target changed")
+	}
+	switch receipt.Outcome {
+	case "absent", "accepted", "terminating":
+		return receipt.Outcome, nil
+	}
+	return "", errors.New("unrecognized pod receipt")
+}

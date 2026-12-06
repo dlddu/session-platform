@@ -46,7 +46,7 @@ import (
 // need are not here and must never be re-added — a CREATE TABLE IF NOT EXISTS
 // over a database that is past the move would resurrect them as empty ones,
 // which reads as "the transition is still here" to anything that checks.
-const workSchemaLive = `CREATE TABLE IF NOT EXISTS sp_work_meta (version INTEGER NOT NULL);
+const workSchemaLive = workRoundDDL + `CREATE TABLE IF NOT EXISTS sp_work_meta (version INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sp_work_tasks (
 	id TEXT PRIMARY KEY,
 	session_id TEXT,
@@ -419,6 +419,13 @@ type workTurnInput struct {
 }
 
 type workArgs struct {
+	ProofID     string           `json:"proof_id,omitempty"`
+	Action      string           `json:"action,omitempty"`
+	TaskVersion int64            `json:"task_version,omitempty"`
+	RunID       string           `json:"run_id,omitempty"`
+	Generation  int64            `json:"generation,omitempty"`
+	Settlement  *roundSettlement `json:"settlement,omitempty"`
+
 	ID              string `json:"id,omitempty"`
 	TaskID          string `json:"task_id,omitempty"`
 	TurnID          *int64 `json:"turn_id,omitempty"`
@@ -476,6 +483,7 @@ type workArgs struct {
 }
 
 var workTools = []string{
+	roundPrepare, roundNext, roundSettle, roundInspect, roundIntent,
 	"task_get", "task_list", "task_put", "task_delete",
 	"turn_append", "turn_patch", "turn_list", "turn_dispatch",
 	// The parent's own bookkeeping beside a task, which is not part of the
@@ -811,6 +819,8 @@ func (s *sessionDB) work(ctx context.Context, caller workCaller, name string, a 
 	now := workClock()
 	var result any
 	switch name {
+	case roundPrepare, roundNext, roundSettle, roundInspect, roundIntent:
+		result, err = runRound(ctx, tx, caller, name, a, now)
 	case "task_get":
 		result, err = readWorkTask(ctx, tx, a.ID)
 	case "task_list":

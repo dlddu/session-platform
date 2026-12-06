@@ -557,6 +557,45 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+  /internal/monitor/sessions/{id}/reclaim-workload-pod:
+    post:
+      operationId: reclaimWorkloadPod
+      summary: Reclaim a granted snapshot workload pod from the authenticated manager sidecar
+      description: Requires a pod-bound monitor audience token, current owner slot lease, and an immutable grant for this UID.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, uid, node]
+              properties:
+                name: { type: string, minLength: 1 }
+                uid: { type: string, minLength: 1 }
+                node: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: Observation or delete acceptance. Verify disappearance separately.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sessionId, target, outcome]
+                properties:
+                  sessionId: { type: string }
+                  target: { $ref: "#/components/schemas/WorkloadPodTarget" }
+                  outcome: { type: string, enum: [accepted, terminating, absent] }
+        "400":
+          description: Missing or invalid pod coordinates
+        "403":
+          description: Invalid monitor identity, owner, slot or grant
+        "404":
+          description: Session missing or outside the tenant
+        "409":
+          description: Lifecycle busy, snapshot ineligible or pod identity changed
   /sessions/{id}/recover:
     post:
       summary: Put a deleted session back from its last archive (AC-B4)
@@ -1147,6 +1186,15 @@ components:
         SSE reconnect cursor. When present it takes precedence over the offset
         query parameter.
   schemas:
+    WorkloadPodTarget:
+      type: object
+      additionalProperties: false
+      required: [namespace, name, uid, node]
+      properties:
+        namespace: { type: string, minLength: 1 }
+        name: { type: string, minLength: 1 }
+        uid: { type: string, minLength: 1 }
+        node: { type: string, minLength: 1 }
     Lane:
       type: string
       enum: [parent, monitor]
@@ -1508,7 +1556,8 @@ components:
             request/limit is the platform default (currently 512Mi/1Gi) times
             this value — 2 → 1Gi/2Gi, 4 → 2Gi/4Gi, 8 → 4Gi/8Gi. Carried across
             snapshot/restore and changeable only when a snapshot is restored
-            (switch or recover). Omitted means 1; applies to every workload
+            (switch or recover). Omitted means the type's default: 2 for
+            codex-manager (and its alias codex-chat), 1 for every other
             type. A deployment may schedule tiers above 1 onto dedicated
             nodes (SESSION_HIGH_MEMORY_NODE_SELECTOR / _TOLERATIONS). Any
             other value is rejected with 400 before any pod is provisioned.

@@ -426,3 +426,34 @@ ServiceAccount, kept outside this base for the reason `deploy/base/rbac.yaml` gi
 
 The [`deploy/overlays/e2e/`](deploy/overlays/e2e/) directory remains the local `kind` setup for the
 integration harness; `deploy/base/` is the deployed-cluster source of truth.
+
+### Monitor-scoped recovery of a leftover workload pod
+
+A paired manager serves `reclaim_snapshot_workload_pod` on its monitor's session DB MCP.
+The manager runner authenticates that lane to its slot sidecar. The shared
+memory volume carries a SHA-256 verifier readable by the sidecar UID. The
+runner retains the random bearer value in its own process environment. A separate pod-bound
+service account token in the sidecar authenticates the internal control-plane request.
+The old public session route is retired. Existing manager pods need the new pod spec
+and agent image before their monitor can use the operation.
+
+For a legacy worker without an immutable parent reference, the control plane reads an
+operator-owned immutable ConfigMap named `monitor-reclaim-<pod UID>` in the platform
+namespace. Its string data fields are `owner` (manager SID), `slot` (codex-manager
+slot number), `workerTenant`, `session` (worker SID), `pod`, `uid` and `node`.
+After verifying the immutable data, an operator pins the Kubernetes-assigned ConfigMap UID
+in the reviewed production overlay as `MONITOR_RECLAIM_GRANT_UID`. The control plane
+refuses all grants without this pin, including same-name replacements with a new UID.
+Creating a ConfigMap alone therefore grants no authority. Its slot PVC, current lease holder, current manager
+pod and the individual target must all match. Keep live grant data out of the repository.
+
+The monitor checks the slot's associated work and observed finals before submission.
+Unverifiable legacy assignments stay pending review. An ambiguous transport outcome
+retains the intent under the UID. Subsequent calls return the stored receipt and
+the normal round verifies disappearance independently.
+
+Under the worker lifecycle lease, the control plane checks the committed checkpoint
+against its manifest and reads the archive object's writer metadata. A missing
+writer, an overwritten object or an unavailable verification keeps the pod in place.
+The monitor separately verifies the target pod's results and workspace artifacts
+when several pod incarnations share the same session archive key.

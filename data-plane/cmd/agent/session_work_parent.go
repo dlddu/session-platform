@@ -51,6 +51,7 @@ type workLegacyInput struct {
 // workLegacyRecord is what a reader gets back: the input plus the facts that
 // say what it belongs to and whether it is still a task.
 type workLegacyRecord struct {
+	ActionIntents   []roundEffect        `json:"action_intents,omitempty"`
 	CompletionCheck *workCompletionCheck `json:"completion_check,omitempty"`
 	TaskID          string               `json:"task_id"`
 	Kind            string               `json:"kind"`
@@ -129,6 +130,10 @@ func readWorkLegacy(ctx context.Context, tx *sql.Tx, taskID string) (any, error)
 		TaskID: taskID, Sessions: []workBookSession{}, Details: map[string]any{}, TaskVersion: version,
 	}
 	if owned {
+		record.ActionIntents, err = roundEffects(ctx, tx, taskID)
+		if err != nil {
+			return nil, err
+		}
 		_, book, guardErr := workGuards(ctx, tx, taskID)
 		if guardErr != nil {
 			return nil, guardErr
