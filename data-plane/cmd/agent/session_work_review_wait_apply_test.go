@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -100,8 +101,13 @@ func TestReviewWaitApplyWritesOnlyTheRecordAndTheBookCounter(t *testing.T) {
 	version, turnVersion := taskVersionOf(t, s, "alpha"), int64(0)
 	tv, book := taskGuardsOf(t, s, "alpha")
 	turnVersion = int64(tv)
-	turnBefore := workRow(t, s, "SELECT request,question,choices,ended_at FROM sp_work_turns WHERE id=?",
-		turns["alpha"])
+	// The whole turn row, because the person's own words are in it: a one-off
+	// that reconciles a *display* must not be able to touch what they said, what
+	// the worker answered, or when the exchange happened.
+	turnColumns := "session_seq,request,instruction,response,explanation,question,choices," +
+		"artifacts,requested_at,started_at,ended_at"
+	turnBefore := workRow(t, s, "SELECT "+turnColumns+" FROM sp_work_turns WHERE id=?", turns["alpha"])
+	turnsBefore := workRow(t, s, "SELECT count(*) AS n FROM sp_work_turns WHERE task_id=?", "alpha")["n"]
 
 	got := reconcile(t, s, map[string]any{"request_id": "a1", "mode": reviewWaitModeApply,
 		"expected_book_versions": map[string]any{"alpha": book}})
@@ -121,12 +127,14 @@ func TestReviewWaitApplyWritesOnlyTheRecordAndTheBookCounter(t *testing.T) {
 	if int64(nowBook) != int64(book)+1 {
 		t.Fatalf("book counter = %v, want %v", nowBook, int64(book)+1)
 	}
-	turnAfter := workRow(t, s, "SELECT request,question,choices,ended_at FROM sp_work_turns WHERE id=?",
-		turns["alpha"])
-	for _, column := range []string{"request", "question", "choices", "ended_at"} {
+	turnAfter := workRow(t, s, "SELECT "+turnColumns+" FROM sp_work_turns WHERE id=?", turns["alpha"])
+	for _, column := range strings.Split(turnColumns, ",") {
 		if turnBefore[column] != turnAfter[column] {
 			t.Fatalf("the turn's %s changed: %v -> %v", column, turnBefore[column], turnAfter[column])
 		}
+	}
+	if n := workRow(t, s, "SELECT count(*) AS n FROM sp_work_turns WHERE task_id=?", "alpha")["n"]; n != turnsBefore {
+		t.Fatalf("the turn count changed: %v -> %v", turnsBefore, n)
 	}
 	wait := mustWork(t, s, "task_get", map[string]any{"id": "alpha"})["task"].(map[string]any)["review_wait"].(map[string]any)
 	if wait["kind"] != workWaitTechnical || wait["next_owner"] != "implementation" {
