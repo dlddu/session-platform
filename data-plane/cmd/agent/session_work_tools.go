@@ -135,6 +135,10 @@ func workSurfaceTail(lane string) []map[string]any {
 	// that already exists rather than a move anybody makes on a live task
 	// (session_work_cancel.go).
 	tail = append(tail, taskCancelBackfillDefinition())
+	// The review-wait one-off comes after it for the same reason: it is a
+	// migration over work that already exists rather than a move anybody makes
+	// on a live task (session_work_review_wait_reconcile.go).
+	tail = append(tail, taskReviewWaitReconcileDefinition())
 	// Then the selection: taking one task into the parent lane's own hands, and
 	// handing it back. It sits next to the handover because the two are the same
 	// question answered either way — this task goes through the monitor's queue,
@@ -202,6 +206,47 @@ func validateWork(name string, a workArgs) error {
 	switch name {
 	case monitorGetTool, monitorListTool, monitorPutTool, monitorDeleteTool:
 		return validateMonitorTool(name, a)
+	case taskReviewWaitReconcileTool:
+		// It names no task either: its targets are fixed in the image, and every
+		// condition a write is applied against is checked per target inside the
+		// run (session_work_review_wait_apply.go). What is checked here is the
+		// one thing that decides whether this call writes at all — a mode the
+		// caller has to name, and name correctly.
+		switch a.Mode {
+		case reviewWaitModeReport, reviewWaitModeApply:
+		case "":
+			return bad("mode is required: " + reviewWaitModeReport + " reads and writes nothing, " +
+				reviewWaitModeApply + " writes. A one-off over work a person already has does not " +
+				"default to writing")
+		default:
+			return bad("mode must be " + reviewWaitModeReport + " or " + reviewWaitModeApply)
+		}
+		for id, pinned := range a.ExpectedBookVersions {
+			if !workID.MatchString(id) {
+				return bad("expected_book_versions names an invalid task id")
+			}
+			if pinned < 1 {
+				return bad("each expected_book_versions value must be the counter that was read")
+			}
+		}
+		for id, observed := range a.ObservedPullRequests {
+			if !workID.MatchString(id) {
+				return bad("observed_pull_requests names an invalid task id")
+			}
+			if observed == nil {
+				return bad("observed_pull_requests." + id + " is empty; omit it rather than " +
+					"passing nothing, so a missing reading is never mistaken for one that was taken")
+			}
+			if observed.Number < 1 || strings.TrimSpace(observed.Head) == "" ||
+				strings.TrimSpace(observed.CISuccess) == "" || strings.TrimSpace(observed.Approval) == "" ||
+				strings.TrimSpace(observed.Mergeable) == "" {
+				return bad("observed_pull_requests." + id + " must name number, head, ci_success, " +
+					"approval and mergeable as they were just read; use approval=\"" +
+					reviewWaitApprovalUnchecked + "\" when it was not read and \"" +
+					reviewWaitApprovalAbsent + "\" when the head carries no such status")
+			}
+		}
+		return nil
 	case taskCancelBackfillTool:
 		// It names no task, so there is no version for a caller to hold: it finds
 		// its own candidates from what the bookkeeping already says

@@ -480,6 +480,16 @@ type workArgs struct {
 	// agreed records (session_work_review.go).
 	Review  *workReviewInput   `json:"review,omitempty"`
 	Outcome *workReviewOutcome `json:"outcome,omitempty"`
+	// Mode, ObservedPullRequests and ExpectedBookVersions are the review-wait
+	// one-off's apply contract (session_work_review_wait_reconcile.go). Mode is
+	// what separates reading from writing, so that getting the conditions right
+	// is never on its own enough to write; the other two are the conditions a
+	// write is applied against — the bookkeeping counter the caller just read for
+	// each target, and the transient pull request state a recorded reason rests
+	// on. They are the one-off's own arguments and no other tool reads them.
+	Mode                 string                           `json:"mode,omitempty"`
+	ObservedPullRequests map[string]*reviewWaitPREvidence `json:"observed_pull_requests,omitempty"`
+	ExpectedBookVersions map[string]int64                 `json:"expected_book_versions,omitempty"`
 	// The one task a person selected to be carried through the conversation:
 	// which selection it is, why they chose it, the compare-and-swap value for
 	// handing it back, and what the parent says on the way out (AC-N17,
@@ -513,6 +523,10 @@ var workTools = []string{
 	// the parent had already recorded in its own bookkeeping, back when there was
 	// no status to write it to (session_work_cancel.go).
 	taskCancelBackfillTool,
+	// The one-off that records why ten existing tasks at review are waiting, and
+	// gives the ones whose next move is the person's a question they can answer
+	// on (session_work_review_wait_reconcile.go).
+	taskReviewWaitReconcileTool,
 	// The one task a person selected to be carried through the conversation,
 	// and the calls that take and hand back the writer role for it (AC-N17,
 	// session_work_direct.go). They are not a record of a person's work either;
@@ -539,7 +553,8 @@ var workTools = []string{
 func isWorkLedgerWrite(name string) bool {
 	switch name {
 	case "task_put", "task_delete", "turn_append", "turn_patch", "turn_dispatch",
-		taskBookPutTool, monitorPutTool, monitorDeleteTool, taskCancelBackfillTool:
+		taskBookPutTool, monitorPutTool, monitorDeleteTool, taskCancelBackfillTool,
+		taskReviewWaitReconcileTool:
 		return true
 	}
 	// The review moves write a task's status and the question on its turn,
@@ -628,7 +643,8 @@ func isWorkTool(name string) bool {
 func isWorkMutation(name string) bool {
 	switch name {
 	case "task_put", "task_delete", "turn_append", "turn_patch", "turn_dispatch",
-		taskBookPutTool, monitorPutTool, monitorDeleteTool, taskCancelBackfillTool:
+		taskBookPutTool, monitorPutTool, monitorDeleteTool, taskCancelBackfillTool,
+		taskReviewWaitReconcileTool:
 		return true
 	}
 	// Taking and handing back a selection are writes, and they are replayed for
@@ -897,6 +913,8 @@ func (s *sessionDB) work(ctx context.Context, caller workCaller, name string, a 
 		result, err = runReviewTool(ctx, tx, name, a, now)
 	case taskCancelBackfillTool:
 		result, err = backfillCancelledTasks(ctx, tx, a, now)
+	case taskReviewWaitReconcileTool:
+		result, err = reconcileReviewWaits(ctx, tx, a, now)
 	case directClaimTool, directReleaseTool, directGetTool:
 		result, err = runDirectTool(ctx, tx, caller, name, a, now)
 	default:

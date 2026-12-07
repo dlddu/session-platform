@@ -1091,6 +1091,17 @@ type workTaskAnswer struct {
 	// StatusBasis names the field that decided, so a reader can go and read the
 	// same field. It is present exactly when StoredStatus is.
 	StatusBasis string `json:"status_basis,omitempty"`
+	// ReviewWait is why a task shown at `review` is waiting, whose move is next,
+	// and — when it is the person's — the question they can answer on the spot.
+	// Present exactly when the answer's status is `review`, whether the byte said
+	// so or a legacy one resolved to it (session_work_review_wait.go).
+	//
+	// It is beside StatusBasis rather than folded into it because the two answer
+	// different questions: StatusBasis says why this row reads as the status it
+	// does, and this says why the work is not moving. A row whose byte already
+	// said `review` has nothing to resolve and so has no basis, which is exactly
+	// the row that used to come back with no explanation at all.
+	ReviewWait *workReviewWait `json:"review_wait,omitempty"`
 }
 
 // resolveWorkTaskAnswer is the one place a stored row becomes an answer, so the
@@ -1098,7 +1109,7 @@ type workTaskAnswer struct {
 // a task's status is.
 func resolveWorkTaskAnswer(ctx context.Context, tx *sql.Tx, task workTask) (workTaskAnswer, error) {
 	if task.Status != workStatusBlockedLegacy {
-		return projectUnknownWorkStatus(workTaskAnswer{workTask: task}), nil
+		return withReviewWait(ctx, tx, projectUnknownWorkStatus(workTaskAnswer{workTask: task}))
 	}
 	effective, basis, err := resolveWorkStatus(ctx, tx, task)
 	if err != nil {
@@ -1106,6 +1117,21 @@ func resolveWorkTaskAnswer(ctx context.Context, tx *sql.Tx, task workTask) (work
 	}
 	answer := workTaskAnswer{workTask: task, StoredStatus: task.Status, StatusBasis: basis}
 	answer.Status = effective
+	return withReviewWait(ctx, tx, answer)
+}
+
+// withReviewWait attaches why a task shown at `review` is waiting. It runs on
+// both paths out of resolveWorkTaskAnswer, so the tool path, the sidecar view
+// and the control plane cannot disagree about it any more than they can about
+// the status itself.
+func withReviewWait(
+	ctx context.Context, tx *sql.Tx, answer workTaskAnswer,
+) (workTaskAnswer, error) {
+	wait, err := projectReviewWait(ctx, tx, answer)
+	if err != nil {
+		return workTaskAnswer{}, err
+	}
+	answer.ReviewWait = wait
 	return answer, nil
 }
 
