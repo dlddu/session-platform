@@ -210,9 +210,14 @@ func main() {
 				os.Exit(1)
 			}
 			a.monitor = monitor
+			// Both lanes know the pair before either serves anything, so a
+			// plugin refresh can never reach one HOME and call that the pod's
+			// (manager_lane.go).
+			pairManagerLanes(claude, monitor)
 			logger.Info("monitor lane started", "workload", workload,
 				"state_dir", monitor.stateDir, "path_prefix", managerLanePathPrefix)
 		}
+		startProcessMemorySampler(workload, parentLane.role, claude.stateDir, a.monitor, logger)
 	case workloadMiniMaxCode:
 		claude, err := newMiniMaxWorkloadFromEnv(logger, restoreMode)
 		if err != nil {

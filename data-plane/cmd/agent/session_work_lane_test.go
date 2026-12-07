@@ -77,7 +77,7 @@ func TestLaneSurfaceSplitsReadsFromWrites(t *testing.T) {
 	// The five a selection does move are offered to both, because which task is
 	// selected is not something a tool list can know — the parent is refused
 	// per task, in the write's own transaction, and is offered the calls it is
-	// supposed to use the moment a person selects one (AC-N16,
+	// supposed to use the moment a person selects one (AC-N17,
 	// laneToolDefinitions, checkDirectWrite).
 	for _, name := range directUnlockedWrites {
 		if !containsString(parentTools, name) {
@@ -140,7 +140,7 @@ func TestLaneSurfaceSplitsReadsFromWrites(t *testing.T) {
 //
 // A write a selection *could* move is refused on the task rather than on the
 // lane, so the refusal arrives as the tool's own error and names the call that
-// takes the selection (AC-N16). The default is unchanged: with nothing
+// takes the selection (AC-N17). The default is unchanged: with nothing
 // selected, this lane writes nothing.
 func TestParentLaneCannotWriteTheRecords(t *testing.T) {
 	db, parent, _ := newLaneTestDB(t)

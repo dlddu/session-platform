@@ -102,7 +102,7 @@ func workToolDefinitions(lane string) []map[string]any {
 				"task_id": str(), "turn_id": integer(1), "request_id": str(), "expected_version": integer(1),
 				"expected_turn_version": integer(1),
 				"claim_token":           str(),
-				"operation_key":         str(), "operation_target": str(), "dispatch_state": str(), "observed": str(),
+				"operation_key":         str(), "operation_target": str(), "dispatch_state": str(), "observed": str(), "proof_id": str(), "expected_book_version": integer(1),
 			}, "required": []string{"task_id", "turn_id", "request_id", "expected_version", "expected_turn_version", "claim_token", "operation_key", "dispatch_state"}, "additionalProperties": false},
 		},
 	}, workSurfaceTail(lane)...)
@@ -121,6 +121,9 @@ func workToolDefinitions(lane string) []map[string]any {
 // (session_work.go, workRemovedTools).
 func workSurfaceTail(lane string) []map[string]any {
 	tail := append(taskBookToolDefinitions(), monitorToolDefinitions()...)
+	if lane == laneMonitor {
+		tail = append(tail, roundDefinitions()...)
+	}
 	// The three review calls sit after the records' own calls and before the
 	// handover: they are about one task's status, so a reader meets them having
 	// already met the task calls they build on (session_work_review.go). The
@@ -141,6 +144,9 @@ func workSurfaceTail(lane string) []map[string]any {
 }
 
 func validateWork(name string, a workArgs) error {
+	if isRoundTool(name) {
+		return validateRound(name, a)
+	}
 	bad := func(s string) error { return workFail("invalid_argument", s) }
 	if !isWorkTool(name) {
 		return bad("unknown work tool")

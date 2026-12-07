@@ -91,7 +91,7 @@ func putStatusArgs(task map[string]any, id, requestID, title string) map[string]
 
 // TestDirectMovesOneTasksWritesAndLeavesEveryOtherAlone is the single-writer
 // property, which is the whole point: the right to write one task moves to the
-// parent lane, it is never held twice, and no other task changes hands (AC-N16).
+// parent lane, it is never held twice, and no other task changes hands (AC-N17).
 func TestDirectMovesOneTasksWritesAndLeavesEveryOtherAlone(t *testing.T) {
 	db, parent, monitor := newLaneTestDB(t)
 	selected := seedDirectTask(t, db, monitor, "task-a")

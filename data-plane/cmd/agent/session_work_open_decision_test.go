@@ -65,7 +65,7 @@ func TestOpenDecisionThroughMonitorLanes(t *testing.T) {
 				// The review calls are the ones a selection never moves — a
 				// person's judgement is the monitor's to record (AC-N15) — so
 				// the parent is refused this one on the lane alone, whatever is
-				// selected (AC-N16, isLaneOnlyLedgerWrite).
+				// selected (AC-N17, isLaneOnlyLedgerWrite).
 				if _, why := laneTool(t, s, parent, taskReviewOpenTool, map[string]any{}); why == "" {
 					t.Fatal("parent exposed writer")
 				}

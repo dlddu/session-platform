@@ -101,6 +101,26 @@ func (a *API) listWorkTurns(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, page)
 }
 
+// readWorkMonitor reads where the session's monitor lane stands (AC-N16):
+// whether it is working, what is still owed to it, and what became of each
+// request a person sent.
+//
+// It takes no parameters. The answer is about the one monitor lane of the
+// session in the path, and the route is scoped by that id like every other —
+// so there is nothing here that could aim the read at another person's session,
+// and nothing a caller could page or filter into asking a different question.
+func (a *API) readWorkMonitor(w http.ResponseWriter, r *http.Request) {
+	if !a.authorizeSession(w, r) {
+		return
+	}
+	view, err := a.mgr.WorkMonitor(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
 // createWorkRequestReq is one request to store. The task is in the path, so the
 // body cannot name a different one than the URL it was sent to.
 type createWorkRequestReq struct {

@@ -46,7 +46,7 @@ import (
 // need are not here and must never be re-added — a CREATE TABLE IF NOT EXISTS
 // over a database that is past the move would resurrect them as empty ones,
 // which reads as "the transition is still here" to anything that checks.
-const workSchemaLive = `CREATE TABLE IF NOT EXISTS sp_work_meta (version INTEGER NOT NULL);
+const workSchemaLive = workRoundDDL + `CREATE TABLE IF NOT EXISTS sp_work_meta (version INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sp_work_tasks (
 	id TEXT PRIMARY KEY,
 	session_id TEXT,
@@ -419,6 +419,13 @@ type workTurnInput struct {
 }
 
 type workArgs struct {
+	ProofID     string           `json:"proof_id,omitempty"`
+	Action      string           `json:"action,omitempty"`
+	TaskVersion int64            `json:"task_version,omitempty"`
+	RunID       string           `json:"run_id,omitempty"`
+	Generation  int64            `json:"generation,omitempty"`
+	Settlement  *roundSettlement `json:"settlement,omitempty"`
+
 	ID              string `json:"id,omitempty"`
 	TaskID          string `json:"task_id,omitempty"`
 	TurnID          *int64 `json:"turn_id,omitempty"`
@@ -475,7 +482,7 @@ type workArgs struct {
 	Outcome *workReviewOutcome `json:"outcome,omitempty"`
 	// The one task a person selected to be carried through the conversation:
 	// which selection it is, why they chose it, the compare-and-swap value for
-	// handing it back, and what the parent says on the way out (AC-N16,
+	// handing it back, and what the parent says on the way out (AC-N17,
 	// session_work_direct.go). Like the two above, none of these is a field of
 	// the agreed records.
 	SelectionID           string `json:"selection_id,omitempty"`
@@ -486,6 +493,7 @@ type workArgs struct {
 }
 
 var workTools = []string{
+	roundPrepare, roundNext, roundSettle, roundInspect, roundIntent,
 	"task_get", "task_list", "task_put", "task_delete",
 	"turn_append", "turn_patch", "turn_list", "turn_dispatch",
 	// The parent's own bookkeeping beside a task, which is not part of the
@@ -506,7 +514,7 @@ var workTools = []string{
 	// no status to write it to (session_work_cancel.go).
 	taskCancelBackfillTool,
 	// The one task a person selected to be carried through the conversation,
-	// and the calls that take and hand back the writer role for it (AC-N16,
+	// and the calls that take and hand back the writer role for it (AC-N17,
 	// session_work_direct.go). They are not a record of a person's work either;
 	// they decide which lane writes five records about one task.
 	directClaimTool, directReleaseTool, directGetTool,
@@ -522,7 +530,7 @@ var workTools = []string{
 // even though it runs once (session_work_cancel.go).
 //
 // Five of them are no longer refused on the lane alone. A direct hold moves the
-// writer role for ONE named task to the parent lane (AC-N16), and which task
+// writer role for ONE named task to the parent lane (AC-N17), and which task
 // that is cannot be known in front of the arguments — so those five are
 // refused in the write's own transaction instead, where the direct hold can be
 // read atomically with the write it decides (session_work_direct.go,
@@ -858,6 +866,8 @@ func (s *sessionDB) work(ctx context.Context, caller workCaller, name string, a 
 	now := workClock()
 	var result any
 	switch name {
+	case roundPrepare, roundNext, roundSettle, roundInspect, roundIntent:
+		result, err = runRound(ctx, tx, caller, name, a, now)
 	case "task_get":
 		result, err = readWorkTask(ctx, tx, a.ID)
 	case "task_list":

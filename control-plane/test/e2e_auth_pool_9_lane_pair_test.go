@@ -393,7 +393,7 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	}
 	// The five a selection does move are offered to both, because the tool list
 	// reads no state and cannot know which task is selected — the boundary is
-	// the per-task guard, not the menu (AC-N16). Taking the selection is the
+	// the per-task guard, not the menu (AC-N17). Taking the selection is the
 	// parent's; reading it is both lanes'.
 	for _, name := range []string{"task_put", "turn_append", "turn_patch", "turn_dispatch", "task_book_put"} {
 		if _, offered := parentSurface[name]; !offered {
@@ -547,7 +547,7 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	// ---- the parent still may not write the records -----------------------
 	// Nothing is selected in this pod, which is the default: this lane writes no
 	// task's records. A write a selection *could* move is refused on the task
-	// and names the call that takes the selection (AC-N16).
+	// and names the call that takes the selection (AC-N17).
 	_, refusal := laneMCP(t, ctx, cs, cfg, p.pod.Name, parentMCP, "tools/call", map[string]any{
 		"name": "task_put", "arguments": map[string]any{
 			"id": "e2e-parent-forbidden", "request_id": "e2e-parent-write-1", "expected_version": 0,

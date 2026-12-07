@@ -16,8 +16,12 @@
 // to know the shape of beyond relaying what came of it
 // (data-plane/cmd/agent/session_work_relay_wake.go).
 //
+// Beside them is one more read, about the lane rather than the records: where
+// the session's monitor stands (AC-N16). It is passive in exactly the same way,
+// and it starts nothing, cancels nothing and re-sends nothing.
+//
 // Keep the paths in sync with data-plane/cmd/agent (agentWorkTasksPath,
-// agentWorkTurnsPath, agentWorkRequestsPath).
+// agentWorkTurnsPath, agentWorkRequestsPath, agentWorkMonitorPath).
 package agent
 
 import (
@@ -57,6 +61,21 @@ func (c *HTTPClient) WorkTasks(
 		page.Tasks = []session.WorkTaskRecord{}
 	}
 	return page, nil
+}
+
+// WorkMonitor reads where the session's monitor lane stands (AC-N16): whether
+// it is working, what is still owed to it, and what became of each request.
+//
+// It takes no parameters beyond the pod. The answer is about that pod's one
+// monitor lane, so there is nothing to page through and nothing to point
+// elsewhere — and a read that cannot be aimed is a read that cannot be aimed at
+// somebody else's session.
+func (c *HTTPClient) WorkMonitor(ctx context.Context, pod string) (session.WorkMonitorView, error) {
+	var view session.WorkMonitorView
+	if err := c.readWork(ctx, pod, "/work/monitor", nil, "the monitor lane view", &view); err != nil {
+		return session.WorkMonitorView{}, err
+	}
+	return view, nil
 }
 
 // WorkTurns reads one keyset page of one task's turns, from whichever end

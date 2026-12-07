@@ -1,4 +1,4 @@
-// Direct: the one task a manager's parent lane may write itself (AC-N16).
+// Direct: the one task a manager's parent lane may write itself (AC-N17).
 //
 // AC-N11 put the records in one lane's hands. The parent reads them and hands
 // work over with lane_ask; the monitor writes. That is right for the general

@@ -52,6 +52,20 @@ const (
 	// and loopback-only, because the only caller is the sidecar beside it.
 	agentTurnPath = "/turn"
 
+	// agentTurnsPath answers this run's recent prompts without naming a
+	// receipt, which is what a reader asking "what has this lane been doing"
+	// needs: one call instead of one per receipt it would have to know about
+	// first. It is a lane path and loopback-only for the same reason
+	// agentTurnPath is — the caller is the sidecar beside it, assembling the
+	// monitor lane's standing (session_work_monitor_view.go).
+	agentTurnsPath = "/turns"
+
+	// turnTicketsReported bounds one answer of that route. The table keeps
+	// turnTicketsKept, which is far more than a reader shows; what is left out
+	// is said rather than silently trimmed, because a bounded page that looks
+	// complete is how "this is everything the lane did" becomes a false claim.
+	turnTicketsReported = 20
+
 	// turnTicketsKept bounds the table. A manager's parent asks about a
 	// receipt within a turn or two of handing it over, so this is far more
 	// history than the design uses; it exists so that a long-lived pod cannot
@@ -90,6 +104,12 @@ type turnTicket struct {
 	queuedAt          string
 	startedAt,
 	endedAt string
+	// public is what this turn did, in the few facts a reader outside the
+	// session may see (turn_public_events.go). publishes says this turn's lane
+	// was writing them down at all — without it an empty list would read as a
+	// quiet turn rather than as a turn nobody recorded.
+	public    turnPublicEventLog
+	publishes bool
 }
 
 // turnTicketBook is a lane's receipts. It is in memory on purpose: a receipt is
@@ -195,6 +215,86 @@ func (b *turnTicketBook) turnsInPage(offset, next int) []turnTicketAnswer {
 	return turns
 }
 
+// laneTurnSummary is one prompt of this run of a lane as a reader outside the
+// pod gets it: what became of it, not what it said.
+//
+// No output and no final answer. That is not an oversight and not a size
+// limit — it is the same rule the work views keep: the record is the one copy.
+// A turn's words live in the lane's own conversation, which is already readable
+// from outside under its own lane parameter, and what the monitor decided lives
+// in the work records it writes. A third copy here could disagree with either,
+// and the question this shape answers is "what became of the request", which
+// the state, the end status and the three timestamps answer completely.
+type laneTurnSummary struct {
+	Ticket string `json:"ticket"`
+	State  string `json:"state"`
+	// Seq is the turn in the conversation, so a reader of this summary and a
+	// reader of the lane's scrollback are talking about the same turn. It is 0
+	// before the turn started.
+	Seq int `json:"seq"`
+	// Status is the turn's end status — ok, error, timeout or canceled — and is
+	// absent until the turn has ended. A turn that ended badly is a result, not
+	// a missing one, which is why this is carried rather than folded into State.
+	Status    string `json:"status,omitempty"`
+	QueuedAt  string `json:"queued_at,omitempty"`
+	StartedAt string `json:"started_at,omitempty"`
+	EndedAt   string `json:"ended_at,omitempty"`
+}
+
+// laneTurnPage is this run's recent prompts. The epoch travels with them
+// because that is what makes them *this run's*: an answer without it could be
+// read as the lane's history, and the lane has no history across a restart —
+// the table is in memory and starts empty (turnTicketBook).
+type laneTurnPage struct {
+	Epoch string            `json:"epoch"`
+	Turns []laneTurnSummary `json:"turns"`
+	// Kept is how many prompts this run still holds, so a reader can tell a
+	// page that is all of them from one that is a window onto more.
+	Kept      int  `json:"kept"`
+	Truncated bool `json:"truncated"`
+}
+
+// recent is this run's most recent prompts, newest first. Newest first because
+// a reader asking what the lane is doing is asking about now, and the one entry
+// that is certainly interesting — a turn still running — is the latest.
+func (b *turnTicketBook) recent(limit int) laneTurnPage {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	page := laneTurnPage{Epoch: agentEpoch, Turns: []laneTurnSummary{}}
+	for n := b.oldest + 1; n <= b.next; n++ {
+		if b.byNum[n] != nil {
+			page.Kept++
+		}
+	}
+	for n := b.next; n >= b.oldest+1; n-- {
+		t := b.byNum[n]
+		if t == nil {
+			continue
+		}
+		if len(page.Turns) == limit {
+			// More are held than this page carries. Said out loud for the reason
+			// the handover sweep says what it left behind: a window that reads as
+			// the whole is the one way a bound becomes a wrong answer.
+			page.Truncated = true
+			break
+		}
+		page.Turns = append(page.Turns, laneTurnSummary{
+			Ticket: formatTurnTicket(n), State: t.state, Seq: t.seq, Status: t.status,
+			QueuedAt: t.queuedAt, StartedAt: t.startedAt, EndedAt: t.endedAt,
+		})
+	}
+	return page
+}
+
+func serveAgentTurns(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
+	if !fromLoopback(r) {
+		http.Error(w, "a lane's receipts are only for the sidecar beside it", http.StatusForbidden)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(c.tickets.recent(turnTicketsReported))
+}
+
 // lookup resolves a receipt within this run. The bool reports whether there is
 // an entry; the state carries why there is not.
 func (b *turnTicketBook) lookup(n uint64) (turnTicket, string) {
@@ -247,6 +347,13 @@ type turnTicketAnswer struct {
 	QueuedAt    string `json:"queued_at,omitempty"`
 	StartedAt   string `json:"started_at,omitempty"`
 	EndedAt     string `json:"ended_at,omitempty"`
+	// Events is what this turn did, in the facts a reader outside the session
+	// may see (turn_public_events.go). EventsCollected false is "this turn was
+	// never recorded" — a previous run's receipt, or a turn from before this
+	// code — and is a different answer from an empty list.
+	Events          []turnPublicEvent `json:"events,omitempty"`
+	EventsDropped   int               `json:"events_dropped,omitempty"`
+	EventsCollected bool              `json:"events_collected,omitempty"`
 }
 
 // answerTurnTicket resolves a receipt against this lane.
@@ -287,6 +394,21 @@ func (c *claudeWorkload) ticketOutcome(raw string, includeOutput bool) (turnTick
 		answer.Response = string(c.out.slice(ticket.from, to))
 	}
 	return answer, nil
+}
+
+// publicTurnEvents is one receipt's published list.
+//
+// It parses the receipt again rather than taking a number from the caller: the
+// receipt names the run that issued it, and a number without that name would
+// resolve against whichever turn of *this* run happens to hold it. A receipt
+// from another run is not collected here — it is gone with its conversation,
+// which is the same answer the rest of the ticket path gives.
+func (c *claudeWorkload) publicTurnEvents(raw string) ([]turnPublicEvent, int, bool) {
+	n, thisRun, err := parseTurnTicket(raw)
+	if err != nil || !thisRun {
+		return nil, 0, false
+	}
+	return c.tickets.publicEvents(n)
 }
 
 func serveAgentTurn(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
