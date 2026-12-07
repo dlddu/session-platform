@@ -29,14 +29,59 @@ func (w WorkloadType) IsCodex() bool {
 	return w == WorkloadTypeCodexManager || w == WorkloadTypeCodexTask
 }
 
+// SteerRequest is one mid-turn message and, optionally, the request it is for
+// (AC-J9). A caller with one request in flight needs only the text: there is
+// one running turn and it is theirs. A caller holding several receipts at once
+// — a parent chat conveying an intent to one of the requests it set going —
+// names the receipt, and the agent then refuses rather than reaching a
+// different request's turn.
+type SteerRequest struct {
+	Text string
+	// Ticket is the receipt the session's write returned for that request.
+	Ticket string
+	// Seq is that receipt's turn number, when the caller kept it. Zero asks the
+	// agent not to check it.
+	Seq int
+}
+
+// Targeted reports whether this message names a request rather than whichever
+// turn happens to be running.
+func (r SteerRequest) Targeted() bool { return r.Ticket != "" }
+
 // Steered is what one mid-turn message did (AC-J9). Applied means codex put
 // it into the turn that was running; anything else is a rejection with the
 // reason the runner reported, so a caller can tell "the turn took it" from
 // "it never reached the turn" and queue it behind the turn instead.
+//
+// A targeted message answers with Target as well, and the two say different
+// things: Status is what became of the *delivery*, Target is where the
+// *request* stands. Conveying an intent to a running turn is not that turn
+// ending, so nothing but Target.EndStatus ever reports an ending.
 type Steered struct {
 	Status string `json:"status"`
 	TurnID string `json:"turnId,omitempty"`
 	Reason string `json:"reason,omitempty"`
+	// Ticket, when the message named one, is the receipt this answer is about.
+	Ticket string `json:"ticket,omitempty"`
+	// Replayed marks an identical message for the same receipt answered from
+	// the first delivery rather than delivered to the turn a second time.
+	Replayed bool         `json:"replayed,omitempty"`
+	Target   *SteerTarget `json:"target,omitempty"`
+}
+
+// SteerTarget is where the request a message named stands, as the session's
+// own run resolves its receipt (AC-J9, AC-N11's receipts).
+type SteerTarget struct {
+	Ticket string `json:"ticket,omitempty"`
+	// Epoch is the run of the session's lane that answered. A receipt from an
+	// earlier run resolves to unknown_run rather than to this run's turn of
+	// the same number.
+	Epoch string `json:"epoch,omitempty"`
+	Seq   int    `json:"seq,omitempty"`
+	// State is one of running, queued, done, absent, expired, unknown_run.
+	State string `json:"state,omitempty"`
+	// EndStatus is the target turn's own end status once it is done.
+	EndStatus string `json:"endStatus,omitempty"`
 }
 
 // SteerStatusApplied is the one status that means the running turn has it.

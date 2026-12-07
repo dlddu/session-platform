@@ -100,6 +100,7 @@ var codexReasoningEfforts = []string{"minimal", "low", "medium", "high", "xhigh"
 // no key: the runner's codex child signs in with a ChatGPT account — the
 // session's own (AC-J3) or its slot's (AC-M2).
 type codexCLI struct {
+	monitorAuth bool
 	// task selects codex-task's surface (AC-M1) over codex-manager's (AC-J5).
 	task bool
 	// effort is the session's reasoning effort (AC-M4) or the type's
@@ -110,7 +111,10 @@ type codexCLI struct {
 	// agentBinary is what codex spawns as the skills MCP.
 	agentBinary string
 	// agentURL is this agent on loopback, which the skills MCP's
-	// refresh_skills calls (AC-J7); empty offers no refresh tool.
+	// refresh_skills calls (AC-J7); empty offers no refresh tool. On a paired
+	// manager it carries the lane's own prefix, for the reason the database and
+	// scheduler addresses do: the in-turn refresh may only run under a running
+	// turn, and the turn it means is the caller's (manager_lane.go).
 	agentURL string
 	// sessionDBURL is the sidecar's session DB MCP (AC-N6), codex-manager only;
 	// empty registers no `db` server.
@@ -202,6 +206,7 @@ func (c codexCLI) ensureHome(homeDir string, _ toolSurface) error {
 		return err
 	}
 	cfg := codexConfig{
+		monitorAuth:  c.monitorAuth,
 		task:         c.task,
 		agentBinary:  c.agentBinary,
 		skillsDir:    skillsDir,
@@ -358,6 +363,14 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 	if cli.schedulerURL, err = schedulerMCPURLFromEnv(os.Getenv); err != nil {
 		return nil, err
 	}
+	// The monitor lane's refresh_skills calls its own conversation's route. The
+	// refresh is the pod's — one clone, installed into both lanes — but the
+	// in-turn gate is the *caller's* running turn, so a monitor that asked at
+	// the pod's address would be asking whether the person's chat is mid-turn
+	// (manager_lane.go, managerLanePaths).
+	if lane.role == laneMonitor {
+		cli.agentURL += managerLanePathPrefix
+	}
 	// A lane registers the scheduler as itself, for the reason it calls the
 	// database as itself: the address is what says which conversation a round
 	// runs in, so a lane cannot register a schedule that fires in the other
@@ -400,6 +413,17 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 	if lane.stateDir != "" {
 		stateDir = lane.stateDir
 	}
+	redact := codexRedactionLiterals()
+	runEnv := otel.runEnv(os.Getenv(sessionIDEnv), cli.workloadName(), lane.role)
+	if path := os.Getenv("MONITOR_LANE_PROOF_FILE"); lane.role == laneMonitor && path != "" {
+		proof, err := newMonitorProof(path)
+		if err != nil {
+			return nil, err
+		}
+		runEnv = append(runEnv, "SESSION_MONITOR_PROOF="+proof)
+		redact = append(redact, proof)
+		cli.monitorAuth = true
+	}
 	return newClaudeWorkload(claudeConfig{
 		StateDir:    stateDir,
 		Model:       env(codexModelEnv, platformDefaultModel),
@@ -407,11 +431,13 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 		RestoreMode: restoreMode,
 		Runner:      execCommandRunner{},
 		Logger:      logger,
-		Redact:      codexRedactionLiterals(),
+		Redact:      redact,
 		RunTimeout:  runTimeout,
 		CLI:         cli,
 		AuthSlot:    slot,
-		RunEnv:      otel.runEnv(os.Getenv(sessionIDEnv), cli.workloadName(), lane.role),
+		RunEnv:      runEnv,
+		// Each lane has its own state directory, so each keeps its own.
+		ScrollbackFile: scrollbackMirrorPath(stateDir),
 	})
 }
 

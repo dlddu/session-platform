@@ -685,11 +685,106 @@ an instruction on it, so the replay moves nothing.
 New tasks start at `planned`. Verification completes running work. Cancellation
 requires its own decision and bookkeeping, and leaves the task at `cancelled`.
 
+### The one task a parent lane may write itself (AC-N17)
+
+AC-N11 put writing in one lane's hands. That is right for the general case — the
+parent is a person's conversation and must not block — and wrong for the case a
+person asks for by name: *"진행해줘, 끝까지 봐줘."* There the work is one task, the
+person is sitting in front of the parent lane, and every step of it went through
+a second lane's queue: hand over, take a receipt, poll the receipt, read the
+record the other lane wrote. Each hop added a state nobody wanted — *accepted,
+outcome unknown* — to a conversation whose whole point was immediacy.
+
+So one task at a time moves into the parent's own hands. **Not by relaxing the
+boundary — by moving it.** Three calls, and the parent lane is the only one
+offered the first two:
+
+| Call | Does |
+| --- | --- |
+| `task_direct_claim` | Takes the writer role for one named task, and answers with everything already in flight on it. |
+| `task_direct_release` | Hands it back, under a compare-and-swap on the direct hold's own version. |
+| `task_direct_get` | Says who holds what. The monitor reads this to know which task is not its this round. |
+
+While a direct hold is in place, exactly five writes move — `task_put`,
+`turn_append`, `turn_patch`, `turn_dispatch`, `task_book_put` — and only for
+that task. They are refused for the monitor on that task and allowed for the
+parent; **every other task is exactly as it was.** Collecting a worker's result
+needs no new call: the receipt path already reads the *calling* lane's own
+turn, so a parent that wrote to a worker inside its own turn is the lane that
+can prove what came back.
+
+What a direct hold never moves: `task_delete` retires an id for good, the
+monitoring rows and `task_cancel_backfill` are not about one task at all, and
+the three review calls are where a person's judgement is recorded, which the
+section above entitles to the monitor. A parent that needs one of those
+releases the direct hold and hands the task back. Outside this database a
+direct hold grants nothing — no approval, no tool, no merge, no session
+command. It decides which lane writes five records about one task.
+
+Four properties, each enforced rather than described:
+
+- **One writer.** The right moves; it is never held twice. The calls a direct
+  hold cannot move are refused on the lane, in front of the arguments. The five
+  it can are refused inside the write's own transaction — the answer depends on
+  which task was named and on a row that could change between reading it
+  outside and writing it inside. The tool list offers the five to both lanes,
+  because a list that reads no state cannot know which task is selected, and
+  hiding them would hide them from the lane that is supposed to use them the
+  moment a person selects one. The boundary is the guard, not the menu.
+- **One direct hold.** A partial unique index on `state='held'` makes "at most
+  one direct hold" a database constraint rather than a Go check — the same
+  two-layer discipline the transition fence uses. The read before it is the
+  message; the constraint is the guarantee.
+- **Inheritance, not restart.** A claim returns each open turn with the seq it
+  was accepted at, whether somebody had taken it, and what its dispatch record
+  already says went out — and **reissues the claim token** of every turn that
+  was taken. Reissuing is what makes this a single-writer transfer rather than
+  two writers holding a token each: the monitor's token stops working the
+  moment the parent's is minted, and `turn_dispatch` requires the token, so of
+  the two lanes exactly one can act for that assignment. `started_at` is not
+  touched — rewriting it to the handover time would make an assignment already
+  running look like one that just started. The dispatch itself is never
+  rewound, so the record keeps saying what happened. A re-claim from a
+  different incarnation is the parent restarting: same `selection_id`, the row
+  renamed to the holder that is actually there, version moved, **generation
+  unchanged** — a restart is not a second choice. A different `selection_id` on
+  a held task is refused rather than quietly renamed.
+- **Return is recorded.** Release is a compare-and-swap on the direct hold's
+  version and the released row stays. The key is `(task_id, generation)`, so
+  the next claim **appends** the next generation beside the one that was handed
+  back instead of writing over it — "who held this, from when, until when and
+  why they let go" is readable for every generation (`task_direct_get` with a
+  `task_id` returns that history). The answer carries `open_turns`: what was
+  still running, with each turn's seq and dispatch record, which is the
+  handover note the parent owes. No token goes with it — releasing is not
+  taking, and the lane that picks the task up next takes its turns the way any
+  lane does. A release ends nothing else: an open turn stays open, a dispatch
+  that went out stays recorded, and no request is cancelled by it.
+
+**Selecting and handing over are mutually exclusive.** Doing both is the one way
+to get the work done twice — the monitor would take the turn the parent is
+holding, and neither side would know the other had started. So a `lane_ask` that
+names a held task is refused before anything is sent, and the refusal names the
+two ways forward: write it here, or release it and let the monitor's round take
+it. A handover that names no task, or names another one, works exactly as
+before.
+
+`sp_work_direct` is additive and carries **no schema version bump**. An image
+without this code simply has no such table: it opens the database and keeps the
+AC-N11 boundary it already enforced — a parent lane with no write tools at all,
+which is the *closed* side of this change. A rollback loses the direct path and
+cannot lose a record. Forward, the table appears on existing slots the next time
+they open. Nothing is backfilled: a direct hold records what happened from here
+on.
+
 ### API
 
 `task_get`, `task_list`, `task_put`, `task_delete`, `turn_append`, `turn_patch`,
 `turn_list`, `turn_dispatch`, the one-off `task_cancel_backfill`
-(§「Cancelling a task」), and the two migration tools below. Reads change
+(§「Cancelling a task」), the three selection calls `task_direct_claim`,
+`task_direct_release` and `task_direct_get` (§「The one task a parent lane may
+write itself」 — they write no record of a person's work, they decide which lane
+writes five of them about one task), and the two migration tools below. Reads change
 nothing; `task_get` carries `turns_total` and the latest turn, so a parent sees
 at a glance whether a request is waiting, and `turn_list({open: true})` selects
 the turns that still need it — a request arrived and the turn has no `ended_at`.
@@ -821,6 +916,100 @@ New work's history **is** its turns: a task created after the cutover has no
 ledger history and none is invented for it, and a past management event is not
 dressed up as a turn. A migrated task keeps its ledger history on the ledger's
 own `/ledger/events` route, which is where a reader goes for it.
+
+#### Where the monitor lane stands (AC-N16)
+
+The reads above answer about *tasks*. None of them is about the lane that writes
+those records, so a person whose request was handed to a monitor could see the
+task sitting in review and not whether anything was looking at it — the one
+recourse was reading the monitor's own transcript and inferring. One more read
+answers that, on the same shape of path: sidecar
+`GET /session-db/work/monitor` (loopback only, GET only) → the agent's
+`/work/monitor` → `GET /api/v1/sessions/{id}/work/monitor`. It takes no
+parameters: the answer is about that session's one monitor lane, so there is
+nothing to page through and nothing a caller could point elsewhere.
+
+Four distinctions are the whole reason for the shape, and in each the wrong
+reading is the reassuring one:
+
+- **Not paired, versus nothing waiting.** A manager running one conversation
+  answers `paired: false` with no queue at all, rather than an empty queue that
+  reads as a monitor which is caught up.
+- **Idle, versus not observed.** Whether the lane is working is the lane's own
+  answer, read from its `/queue`; when it does not give one, `observed: false`
+  carries why. A zero value here would paint an unreachable lane as a resting
+  one, which is the exact failure this read exists to catch.
+- **Waiting, versus lost with a restart.** A handover the lane took is recorded
+  with the receipt it issued, and a receipt names the run that issued it
+  ([Transitions are events, and the server decides (AC-N15)](#transitions-are-events-and-the-server-decides-ac-n15) keeps the records; the
+  receipt is the lane's). When the lane's run has changed, that queued prompt
+  went with the conversation: it is reported `lost_with_lane_restart` rather
+  than in flight. The row is still owed and the next request's sweep carries it
+  again — what is lost is the prompt, not the request.
+- **What survives a restart, versus what does not.** The queue is rows on the
+  slot's database and comes back. The recent activity is the lane's own
+  in-memory receipts and does not — the lane starts with an empty table and a
+  new run id by design. The two travel in separate fields, and the activity
+  carries `scope: "this_lane_run"`, because a reader that mixed them would
+  report a restart as work that vanished.
+
+A row the read could not ask the lane about is `unobserved` — not a state of the
+handover but the absence of an observation, and conflating the two is how a view
+starts lying. Both bounds are said out loud rather than hiding a tail: the queue
+page carries `truncated`, and the per-read hops onto receipts are bounded, with
+the rows past that bound reported `unobserved` rather than guessed.
+
+What the answer does not carry is any turn's words or final answer. The record
+is the one copy: a turn's words are in the lane's own conversation, already
+readable under its lane parameter, and what the monitor decided is in the work
+records it wrote. A third copy here could disagree with either. And the read
+starts nothing, cancels nothing and re-sends nothing — every hop it makes is a
+GET, and the one durable table it touches it only reads. Steering a request that
+is already running, and assigning work, are other routes; a view that could do
+either would be a second way to do a thing that must happen once.
+
+##### What one turn did, in what may be published
+
+A receipt carries that turn's **final answer**, so a turn still going had nothing
+to show and a finished one showed only its last paragraph. The scrollback holds
+more, and it is still not what gets published — the reason is the shape rather
+than the size. A transcript is one text stream: a reader outside cannot tell an
+assistant's sentence from a tool line from an error, and whatever a future
+projector writes into it would go out with it.
+
+So a turn carries a short list of **classified events, written where the
+classification already happens** (`data-plane/cmd/agent/codex_stream.go`). Two
+kinds and no others:
+
+- **A message** is a sentence the lane already wrote into its own conversation.
+  Publishing it is not a new exposure: the owner reads that conversation through
+  the lane read today.
+- **A tool** is a call's **display name** and whether it started or failed. The
+  name is the one the projector already writes, and that is the surface the
+  session's managed config allows it to call (AC-J5) — so the permission that
+  decided the tool is the permission that decides the publication. This path
+  makes no judgement of its own.
+
+What is left out, each for its own reason: **reasoning** (already dropped by the
+projector — it is what the model thought, not what it said), **tool arguments
+and results** (a name says a tool ran; an argument says what it ran on),
+**failure text** (it quotes the call often enough to be the arguments by another
+route — the status says it failed), and **command output, file diffs,
+credentials and anything of another session** (none of them is this reader's,
+and the only input here is what the projector classified for this turn).
+
+The list lives with the run's receipts and **nothing is backfilled**: a turn
+from before this code, or from a previous run, has no list and the answer says
+`events_collected: false`. "Nothing was recorded" and "nothing happened" are the
+two readings this surface exists to keep apart, and both bounds — the list's
+length and one message's length — are said rather than hidden.
+
+It is read on the one path a person's screen uses: `POST /read` with a `lane`
+and a `ticket`, where the session is the tenant's, the lane is named and the
+turn is the receipt's. A receipt names the run that issued it, so a previous
+run's number resolves to nothing. The sidecar's own `/turn` hop, which resolves
+receipts in bulk for the monitor view, does **not** carry the list. And the read
+gives the lane nothing: it issues no receipt and queues no prompt.
 
 #### The one write, and the receipt it records
 

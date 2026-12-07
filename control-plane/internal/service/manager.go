@@ -247,7 +247,7 @@ func (s *Service) Create(ctx context.Context, req session.CreateRequest) (*sessi
 	}
 	memory := req.MemoryMultiplier
 	if memory == 0 {
-		memory = 1
+		memory = session.DefaultMemoryMultiplier(workload)
 	}
 	if !session.ValidMemoryMultiplier(memory) {
 		return nil, session.ErrInvalidInput
@@ -601,16 +601,19 @@ func (s *Service) AnswerQuestion(ctx context.Context, id, questionID string, ans
 
 // steerAgent is the agent capability behind a mid-turn message (AC-J9).
 type steerAgent interface {
-	Steer(ctx context.Context, pod, text string) (session.Steered, error)
+	Steer(ctx context.Context, pod string, req session.SteerRequest) (session.Steered, error)
 }
 
 // Steer hands text to the session's running turn instead of the queue behind
 // it (AC-J9). Passive like Questions: it neither restores a snapshot nor
 // promotes an idle session — a session with no pod has no running turn, so
 // there is nothing to steer and the answer says so.
-func (s *Service) Steer(ctx context.Context, id, text string) (session.Steered, error) {
-	if text == "" {
+func (s *Service) Steer(ctx context.Context, id string, req session.SteerRequest) (session.Steered, error) {
+	if req.Text == "" {
 		return session.Steered{}, fmt.Errorf("%w: text is required", session.ErrInvalidInput)
+	}
+	if req.Seq < 0 || (req.Seq != 0 && !req.Targeted()) {
+		return session.Steered{}, fmt.Errorf("%w: seq names a turn of a receipt, so it needs the ticket it belongs to", session.ErrInvalidInput)
 	}
 	sess, err := s.Get(ctx, id)
 	if err != nil {
@@ -620,13 +623,16 @@ func (s *Service) Steer(ctx context.Context, id, text string) (session.Steered, 
 		return session.Steered{}, fmt.Errorf("%w: mid-turn messages are taken by codex sessions only", session.ErrInvalidState)
 	}
 	if sess.State == session.StateSnapshot || sess.Pod == "" {
-		return session.Steered{Status: "rejected", Reason: "no turn is running"}, nil
+		// A session with no pod has no run, so a receipt for it cannot be
+		// resolved here either — and a receipt whose run is gone is exactly
+		// what unknown_run means to the caller holding it.
+		return steerNoTurn(req), nil
 	}
 	agentS, ok := s.agent.(steerAgent)
 	if !ok {
-		return session.Steered{Status: "rejected", Reason: "no turn is running"}, nil
+		return steerNoTurn(req), nil
 	}
-	steered, err := agentS.Steer(ctx, sess.Pod, text)
+	steered, err := agentS.Steer(ctx, sess.Pod, req)
 	if err != nil {
 		return session.Steered{}, err
 	}
@@ -634,6 +640,18 @@ func (s *Service) Steer(ctx context.Context, id, text string) (session.Steered, 
 		s.touch(ctx, id)
 	}
 	return steered, nil
+}
+
+// steerNoTurn is the rejection for a session that is not running a turn at all.
+// A targeted message gets the receipt it named back with unknown_run, because
+// that is what the caller's receipt now means: the run that issued it is gone.
+func steerNoTurn(req session.SteerRequest) session.Steered {
+	rejected := session.Steered{Status: "rejected", Reason: "no turn is running"}
+	if req.Targeted() {
+		rejected.Ticket = req.Ticket
+		rejected.Target = &session.SteerTarget{Ticket: req.Ticket, State: "unknown_run"}
+	}
+	return rejected
 }
 
 // toolApprovalAgent is the agent capability behind a claude-code turn's tool
@@ -1717,6 +1735,14 @@ type workAgent interface {
 	WorkTurns(ctx context.Context, pod, taskID string, cursor session.WorkTurnCursor, limit int, openOnly bool) (session.WorkTurnPage, error)
 }
 
+// workMonitorAgent is the capability behind where the monitor lane stands
+// (AC-N16). It is a second interface rather than a method on workAgent so that
+// an agent image which has the work records but not this read is reported as
+// not offering it, rather than making the records themselves unsupported.
+type workMonitorAgent interface {
+	WorkMonitor(ctx context.Context, pod string) (session.WorkMonitorView, error)
+}
+
 // workReadable is the check every call on this path shares: the slot keeps work
 // records, a live pod holds the slot now, and this deployment's agent can be
 // asked. The records belong to the slot rather than to the session, so a
@@ -1755,6 +1781,29 @@ func (s *Service) WorkTasks(
 		return empty, err
 	}
 	return agentW.WorkTasks(ctx, sess.Pod, limit, afterID, status, sessionID)
+}
+
+// WorkMonitor reads where the session's monitor lane stands (AC-N16). Passive
+// in the same way the two page reads are: no restore, no access, no turn — and
+// it queues the monitor nothing, so opening the panel cannot be a second way to
+// ask for work.
+//
+// It shares workReadable's checks, which means a snapshot session is
+// unavailable rather than unpaired: the handover rows are still on the slot's
+// volume, and answering "no monitor" for a session that has one would be the
+// reassuring wrong answer this view exists to avoid.
+func (s *Service) WorkMonitor(ctx context.Context, id string) (session.WorkMonitorView, error) {
+	sess, _, err := s.workReadable(ctx, id)
+	if err != nil {
+		return session.WorkMonitorView{}, err
+	}
+	agentM, ok := s.agent.(workMonitorAgent)
+	if !ok {
+		return session.WorkMonitorView{}, fmt.Errorf(
+			"%w: this deployment's agent cannot be asked where the monitor lane stands",
+			session.ErrWorkUnsupported)
+	}
+	return agentM.WorkMonitor(ctx, sess.Pod)
 }
 
 // WorkTurns reads one keyset page of one task's turns (AC-N9).

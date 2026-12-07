@@ -378,12 +378,22 @@ func (c *HTTPClient) DecideToolApproval(ctx context.Context, pod, approvalID str
 // workloads' agent takes it. The answer distinguishes a message the turn
 // took (applied) from one that never reached it, so the caller can queue a
 // rejected message behind the turn instead of calling it delivered.
-func (c *HTTPClient) Steer(ctx context.Context, pod, text string) (session.Steered, error) {
+func (c *HTTPClient) Steer(ctx context.Context, pod string, steer session.SteerRequest) (session.Steered, error) {
 	ip, err := c.resolve(ctx, pod)
 	if err != nil {
 		return session.Steered{}, err
 	}
-	body, err := json.Marshal(map[string]string{"text": text})
+	// The receipt travels only when there is one. An agent that predates
+	// targeting ignores the field; one that has it refuses rather than reaching
+	// a request the caller did not name.
+	payload := map[string]any{"text": steer.Text}
+	if steer.Targeted() {
+		payload["ticket"] = steer.Ticket
+		if steer.Seq != 0 {
+			payload["seq"] = steer.Seq
+		}
+	}
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return session.Steered{}, err
 	}
@@ -398,18 +408,19 @@ func (c *HTTPClient) Steer(ctx context.Context, pod, text string) (session.Steer
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
-	var out session.Steered
+	var wire steerWire
 	switch resp.StatusCode {
 	case http.StatusOK:
-		if err := json.Unmarshal(raw, &out); err != nil {
+		if err := json.Unmarshal(raw, &wire); err != nil {
 			return session.Steered{}, fmt.Errorf("steer session pod %s: decode: %w", pod, err)
 		}
-		return out, nil
+		return wire.steered(), nil
 	case http.StatusConflict:
-		// Either no turn is running or codex refused the message. Both are
-		// rejections the caller acts on, not transport errors.
-		if json.Unmarshal(raw, &out) == nil && out.Status != "" {
-			return out, nil
+		// Either no turn is running, the request named is not the running turn,
+		// or codex refused the message. All are rejections the caller acts on,
+		// not transport errors. A pod too old to answer in JSON gives a line.
+		if json.Unmarshal(raw, &wire) == nil && wire.Status != "" {
+			return wire.steered(), nil
 		}
 		return session.Steered{Status: "rejected", Reason: strings.TrimSpace(string(raw))}, nil
 	case http.StatusBadRequest:
@@ -418,6 +429,37 @@ func (c *HTTPClient) Steer(ctx context.Context, pod, text string) (session.Steer
 		return session.Steered{}, fmt.Errorf("steer session pod %s: agent returned %d: %s",
 			pod, resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
+}
+
+// steerWire is the agent's own answer to a steer. It is spelt out rather than
+// decoded straight into session.Steered because the two spellings differ — the
+// agent writes the pod's snake_case, the API answers the SPA's camelCase — and
+// a field that silently fails to decode is a field the caller is told nothing
+// about (which is what happened to turn_id before targeting needed the rest).
+type steerWire struct {
+	Status   string `json:"status"`
+	TurnID   string `json:"turn_id"`
+	Reason   string `json:"reason"`
+	Ticket   string `json:"ticket"`
+	Replayed bool   `json:"replayed"`
+	Target   *struct {
+		Ticket    string `json:"ticket"`
+		Epoch     string `json:"epoch"`
+		Seq       int    `json:"seq"`
+		State     string `json:"state"`
+		EndStatus string `json:"end_status"`
+	} `json:"target"`
+}
+
+func (w steerWire) steered() session.Steered {
+	out := session.Steered{Status: w.Status, TurnID: w.TurnID, Reason: w.Reason, Ticket: w.Ticket, Replayed: w.Replayed}
+	if w.Target != nil {
+		out.Target = &session.SteerTarget{
+			Ticket: w.Target.Ticket, Epoch: w.Target.Epoch, Seq: w.Target.Seq,
+			State: w.Target.State, EndStatus: w.Target.EndStatus,
+		}
+	}
+	return out
 }
 
 // PendingQuestions lists the AskUserQuestion calls a claude-code turn waits on

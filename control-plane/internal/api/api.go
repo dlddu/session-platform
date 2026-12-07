@@ -116,6 +116,12 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/sessions/{id}/work/tasks", a.listWorkTasks)
 	mux.HandleFunc("GET /api/v1/sessions/{id}/work/tasks/{taskID}/turns", a.listWorkTurns)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/work/tasks/{taskID}/requests", a.createWorkRequest)
+	// AC-N16: where that session's monitor lane stands. It sits under work/
+	// because it is about the lane that writes those records and is only
+	// meaningful beside them, but it is not a task read — the three routes above
+	// answer about tasks, and none of them can say whether anything is looking
+	// at one.
+	mux.HandleFunc("GET /api/v1/sessions/{id}/work/monitor", a.readWorkMonitor)
 }
 
 // ---- request/response DTOs ----
@@ -694,7 +700,11 @@ func (a *API) steerSession(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	steered, err := a.mgr.Steer(r.Context(), r.PathValue("id"), strings.TrimSpace(req.Text))
+	steered, err := a.mgr.Steer(r.Context(), r.PathValue("id"), session.SteerRequest{
+		Text:   strings.TrimSpace(req.Text),
+		Ticket: strings.TrimSpace(req.Ticket),
+		Seq:    req.Seq,
+	})
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -769,9 +779,12 @@ type answerQuestionReq struct {
 	Answers map[string]string `json:"answers"`
 }
 
-// steerReq is one mid-turn message (AC-J9).
+// steerReq is one mid-turn message and, when the caller holds more than one
+// request in flight, the receipt it is for (AC-J9).
 type steerReq struct {
-	Text string `json:"text"`
+	Text   string `json:"text"`
+	Ticket string `json:"ticket"`
+	Seq    int    `json:"seq"`
 }
 
 type answerQuestionResp struct {

@@ -33,10 +33,19 @@ type StubClient struct {
 	// id-idempotency and task-link rules the sidecar applies. Each one became a
 	// turn on its task, which is where a test looks for it.
 	WorkRequests []session.WorkRequestInput
+	// MonitorView is what this pod says about where its monitor lane stands
+	// (AC-N16). A test sets the parts it is about; Paired is not one of them —
+	// it comes from LanePaired, so the stub cannot describe a monitor on a pod
+	// it also says runs a single lane.
+	MonitorView session.WorkMonitorView
+	// MonitorReads counts those reads, so a test can show the view is passive:
+	// it answered and queued the lane nothing.
+	MonitorReads int
 
-	mu      sync.Mutex
-	bufs    map[string][]byte
-	steered map[string][]string
+	mu            sync.Mutex
+	bufs          map[string][]byte
+	steered       map[string][]string
+	steerRequests []StubSteer
 	// The lane half (AC-N11, stub_lane.go): one buffer and one write log per
 	// (pod, lane), and what this stub's pod says about itself.
 	laneBufs        map[laneKey][]byte
@@ -73,24 +82,48 @@ func (c *StubClient) PendingQuestions(context.Context, string) ([]session.Pendin
 // Steer records the message and reports it applied, so a test can see the
 // relay reach the pod. SteerOutcome lets a test ask for the rejection path
 // instead — the one the real agent gives when no turn is running.
-func (c *StubClient) Steer(_ context.Context, pod, text string) (session.Steered, error) {
+func (c *StubClient) Steer(_ context.Context, pod string, steer session.SteerRequest) (session.Steered, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.steered == nil {
 		c.steered = map[string][]string{}
 	}
-	c.steered[pod] = append(c.steered[pod], text)
+	c.steered[pod] = append(c.steered[pod], steer.Text)
+	c.steerRequests = append(c.steerRequests, StubSteer{Pod: pod, Request: steer})
 	if c.SteerOutcome != nil {
 		return *c.SteerOutcome, nil
 	}
-	return session.Steered{Status: session.SteerStatusApplied, TurnID: "stub-turn"}, nil
+	applied := session.Steered{Status: session.SteerStatusApplied, TurnID: "stub-turn"}
+	if steer.Targeted() {
+		// The stub stands in for a pod whose named turn is the one running, so
+		// that a test can tell the relay carrying the receipt from the relay
+		// losing it on the way.
+		applied.Ticket = steer.Ticket
+		applied.Target = &session.SteerTarget{Ticket: steer.Ticket, Epoch: "stub-run", Seq: steer.Seq, State: "running"}
+	}
+	return applied, nil
 }
 
-// Steered is what Steer was given for pod, in order.
+// Steered is the text Steer was given for pod, in order.
 func (c *StubClient) Steered(pod string) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]string(nil), c.steered[pod]...)
+}
+
+// StubSteer is one relayed mid-turn message as the stub received it — the pod
+// it was for and the whole request, so a test can assert the receipt reached
+// the pod and not just the words.
+type StubSteer struct {
+	Pod     string
+	Request session.SteerRequest
+}
+
+// SteerRequests is every Steer this stub took, in order and across pods.
+func (c *StubClient) SteerRequests() []StubSteer {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]StubSteer(nil), c.steerRequests...)
 }
 
 // AnswerQuestion finds nothing waiting, for the same reason.

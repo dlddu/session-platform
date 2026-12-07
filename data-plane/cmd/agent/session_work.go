@@ -46,7 +46,7 @@ import (
 // need are not here and must never be re-added — a CREATE TABLE IF NOT EXISTS
 // over a database that is past the move would resurrect them as empty ones,
 // which reads as "the transition is still here" to anything that checks.
-const workSchemaLive = `CREATE TABLE IF NOT EXISTS sp_work_meta (version INTEGER NOT NULL);
+const workSchemaLive = workRoundDDL + `CREATE TABLE IF NOT EXISTS sp_work_meta (version INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sp_work_tasks (
 	id TEXT PRIMARY KEY,
 	session_id TEXT,
@@ -139,7 +139,7 @@ CREATE TABLE IF NOT EXISTS sp_work_request_wake (
 	recorded_at TEXT NOT NULL,
 	claimed_at TEXT NOT NULL
 );
-` + workTransitionIntentDDL + workObservationDDL + workCompletionDDL + workReviewDecisionDDL
+` + workTransitionIntentDDL + workObservationDDL + workCompletionDDL + workReviewDecisionDDL + workDirectDDL
 
 // The records that existed only to manage the move onto the work records, and
 // that this image removes once a slot is past it: the step logs of the
@@ -419,6 +419,13 @@ type workTurnInput struct {
 }
 
 type workArgs struct {
+	ProofID     string           `json:"proof_id,omitempty"`
+	Action      string           `json:"action,omitempty"`
+	TaskVersion int64            `json:"task_version,omitempty"`
+	RunID       string           `json:"run_id,omitempty"`
+	Generation  int64            `json:"generation,omitempty"`
+	Settlement  *roundSettlement `json:"settlement,omitempty"`
+
 	ID              string `json:"id,omitempty"`
 	TaskID          string `json:"task_id,omitempty"`
 	TurnID          *int64 `json:"turn_id,omitempty"`
@@ -483,9 +490,20 @@ type workArgs struct {
 	Mode                 string                           `json:"mode,omitempty"`
 	ObservedPullRequests map[string]*reviewWaitPREvidence `json:"observed_pull_requests,omitempty"`
 	ExpectedBookVersions map[string]int64                 `json:"expected_book_versions,omitempty"`
+	// The one task a person selected to be carried through the conversation:
+	// which selection it is, why they chose it, the compare-and-swap value for
+	// handing it back, and what the parent says on the way out (AC-N17,
+	// session_work_direct.go). Like the two above, none of these is a field of
+	// the agreed records.
+	SelectionID           string `json:"selection_id,omitempty"`
+	Basis                 string `json:"basis,omitempty"`
+	ExpectedDirectVersion *int64 `json:"expected_direct_version,omitempty"`
+	Reason                string `json:"reason,omitempty"`
+	NextAction            string `json:"next_action,omitempty"`
 }
 
 var workTools = []string{
+	roundPrepare, roundNext, roundSettle, roundInspect, roundIntent,
 	"task_get", "task_list", "task_put", "task_delete",
 	"turn_append", "turn_patch", "turn_list", "turn_dispatch",
 	// The parent's own bookkeeping beside a task, which is not part of the
@@ -509,15 +527,29 @@ var workTools = []string{
 	// gives the ones whose next move is the person's a question they can answer
 	// on (session_work_review_wait_reconcile.go).
 	taskReviewWaitReconcileTool,
+	// The one task a person selected to be carried through the conversation,
+	// and the calls that take and hand back the writer role for it (AC-N17,
+	// session_work_direct.go). They are not a record of a person's work either;
+	// they decide which lane writes five records about one task.
+	directClaimTool, directReleaseTool, directGetTool,
 }
 
 // workLedgerWrites are the calls that change the work records a person reads —
-// the records the monitor lane owns (AC-N11). They are not refused here but in
-// front of the arguments (session_db_mcp.go), so a parent lane learns that the
-// records are not its to write rather than that its arguments were wrong.
+// the records the monitor lane owns by default (AC-N11). They are not refused
+// here but in front of the arguments (session_db_mcp.go), so a parent lane
+// learns that the records are not its to write rather than that its arguments
+// were wrong.
 // The one-off is one of them: it writes a task's status and title, which is
 // exactly what a person reads, so it belongs to the lane that owns those rows
 // even though it runs once (session_work_cancel.go).
+//
+// Five of them are no longer refused on the lane alone. A direct hold moves the
+// writer role for ONE named task to the parent lane (AC-N17), and which task
+// that is cannot be known in front of the arguments — so those five are
+// refused in the write's own transaction instead, where the direct hold can be
+// read atomically with the write it decides (session_work_direct.go,
+// checkDirectWrite). The ones a direct hold never unlocks are still refused
+// here, on the lane, before an argument is read: isLaneOnlyLedgerWrite.
 func isWorkLedgerWrite(name string) bool {
 	switch name {
 	case "task_put", "task_delete", "turn_append", "turn_patch", "turn_dispatch",
@@ -529,6 +561,16 @@ func isWorkLedgerWrite(name string) bool {
 	// which is exactly what a person reads, so they belong to the lane that
 	// owns those rows (session_work_review.go).
 	return isReviewTool(name)
+}
+
+// isLaneOnlyLedgerWrite is the part of that set no direct hold can move, and
+// so the part that is still refused on the lane in front of the arguments:
+// deleting a task retires its id for good, the monitoring rows and the
+// cancellation scan are not about one task at all, and the three review calls
+// are where a person's judgement is recorded, which AC-N15 entitles to the
+// monitor.
+func isLaneOnlyLedgerWrite(name string) bool {
+	return isWorkLedgerWrite(name) && !isDirectUnlockedWrite(name)
 }
 
 // workRemovedTools names what to call instead of a tool that is gone. The
@@ -605,7 +647,10 @@ func isWorkMutation(name string) bool {
 		taskReviewWaitReconcileTool:
 		return true
 	}
-	return isReviewTool(name)
+	// Taking and handing back a selection are writes, and they are replayed for
+	// the reason every other mutation is: a lost reply must cost a repeated
+	// call and never a second generation (session_work_direct.go).
+	return isReviewTool(name) || directMutates(name)
 }
 
 // migrateWork creates this namespace transactionally on first use and refuses a
@@ -824,9 +869,21 @@ func (s *sessionDB) work(ctx context.Context, caller workCaller, name string, a 
 		}
 		fingerprint = print
 	}
+	// Which lane may write one task's records is read here, inside the
+	// transaction that writes them, so the decision and the write cannot be
+	// separated by another writer. The lane check in front of the arguments has
+	// already refused the calls no selection can move (session_db_mcp.go); this
+	// is the one that knows *which* task was named (session_work_direct.go).
+	if isWorkLedgerWrite(name) {
+		if err = checkDirectWrite(ctx, tx, caller, name, workNamedTask(name, a)); err != nil {
+			return nil, err
+		}
+	}
 	now := workClock()
 	var result any
 	switch name {
+	case roundPrepare, roundNext, roundSettle, roundInspect, roundIntent:
+		result, err = runRound(ctx, tx, caller, name, a, now)
 	case "task_get":
 		result, err = readWorkTask(ctx, tx, a.ID)
 	case "task_list":
@@ -858,6 +915,8 @@ func (s *sessionDB) work(ctx context.Context, caller workCaller, name string, a 
 		result, err = backfillCancelledTasks(ctx, tx, a, now)
 	case taskReviewWaitReconcileTool:
 		result, err = reconcileReviewWaits(ctx, tx, a, now)
+	case directClaimTool, directReleaseTool, directGetTool:
+		result, err = runDirectTool(ctx, tx, caller, name, a, now)
 	default:
 		return nil, workFail("invalid_argument", "unknown work tool")
 	}

@@ -30,7 +30,7 @@
 ### 시나리오 2: 파드 모양 — 사이드카 하나, 자격 증명은 사이드카에만
 - **사전 조건**: SUT와 그 클러스터의 kube 접근
 - **실행 단계**: `codex` 세션을 만들고 그 워크로드 파드를 조회한다
-- **기대 결과**: 세션의 보조 파드가 없다. 파드에 컨테이너가 둘(주 컨테이너, `k3s-mcp-proxy`)이고 `automountServiceAccountToken`이 false다. 주 컨테이너의 `K3S_MCP_PROXY_URL`은 `http://127.0.0.1:8093`이고, Secret 참조는 같은 `codex-credentials`의 선택 `otel-token`(`CODEX_OTEL_TOKEN`, 2026-11-30 AC-J6 텔레메트리 예외) 하나뿐이다. `k3s-mcp-proxy`만 `codex-credentials`의 선택 `k3s-mcp-token`을 읽고, `K3S_MCP_TOOL_POLICY=allow-all`을 받는다(거부 목록 없음). *2026-11-09*: 파드의 PVC는 `codex-chat` 풀의 슬롯 하나이고, 주 컨테이너는 그 `auth`만, 사이드카는 `db`만 마운트한다(`agent-auth-pool.md` AC-N6 — 상세는 `agent-auth-pool.md#시나리오 5`)
+- **기대 결과**: 세션의 보조 파드가 없다. 파드에 컨테이너가 둘(주 컨테이너, `k3s-mcp-proxy`)이고 `automountServiceAccountToken`이 false다. 주 컨테이너의 `K3S_MCP_PROXY_URL`은 `http://127.0.0.1:8093`이고, Secret 참조는 같은 `codex-credentials`의 선택 `otel-token`(`CODEX_OTEL_TOKEN`, 2026-11-30 AC-J6 텔레메트리 예외) 하나뿐이다. `k3s-mcp-proxy`만 `codex-credentials`의 선택 `k3s-mcp-token`을 읽고, `K3S_MCP_TOOL_POLICY=allow-all`을 받는다(거부 목록 없음). *2026-11-09*: 파드의 PVC는 `codex-chat` 풀의 슬롯 하나이고, 주 컨테이너는 그 `auth`만, 사이드카는 `db`만 마운트한다(`agent-auth-pool.md` AC-N6 — 상세는 `agent-auth-pool.md#시나리오 5`) `memoryMultiplier`를 생략하고 만든 세션은 주 컨테이너가 request 1Gi / limit 2Gi(등급 2)이고 응답의 `memoryMultiplier`가 2이며, 배포가 고메모리 배치를 설정했으면 파드에 그 노드 선택자·toleration이 붙는다(2026-12-06). `memoryMultiplier: 1`을 명시하면 512Mi / 1Gi다.
 - **검증 AC**: AC-J1, AC-J6
 
 ### 시나리오 3: 첫 프롬프트가 device code 로그인을 띄우고, 승인하면 턴이 이어진다
@@ -70,6 +70,13 @@
 > 안내 줄이 `end` 표식 뒤·성공·실패와 무관하게 다음 턴 프롬프트는 사용자의 것 그대로)·`TestFromLoopback`(파드 IP 403)·`TestCodexSkillsMCPRefreshSkills`
 > (에이전트 URL이 있을 때만 도구가 보이고 결과·거절을 도구 결과로 돌려줌)·`TestRenderCodexConfig`/`TestCodexEnsureHome`(마켓플레이스가
 > 있을 때만 스킬 MCP env에 에이전트 URL·도구 시간 상한). 실 ChatGPT 턴이 필요해 e2e 로 돌리지 않는다.
+>
+> 레인이 둘인 파드(AC-J7 「레인이 둘인 파드」, 2026-12-03)도 단위 테스트가 맡는다 — kind SUT 에는 마켓플레이스 토큰이 없어 설치본을 비교할 수가 없다.
+> `codex_plugin_refresh_lanes_test.go`: `TestOneRefreshInstallsBothLanesFromOneClone`(두 레인 HOME 의 **설치 파일 본문**과 새 참조 파일·클론 1회·레인별 revision),
+> `TestMonitorLaneRefreshesFromItsOwnTurn`(채팅이 한가한 채 모니터만 턴 중일 때 파드 주소 409·레인 주소 성공·레인마다 턴당 한 번·안내 줄이 `end` 뒤이고 짝을 말함),
+> `TestMonitorLaneSkillsMCPCallsItsOwnRefreshRoute`(모니터 레인의 스킬 MCP 가 받는 주소), `TestPeerLaneInstallFailureIsReported`(`ready`/`failed` 분리·실패 레인에 revision 없음·
+> 부른 레인의 파일은 바뀜·도구 결과가 「이전 파일에 있다」고 말함), `TestLaneAwaitingRestoreIsSkipped`(`skipped` + 재시작이 스스로 설치),
+> `TestUnpairedPodReportsNoLanes`(레인 하나면 `lanes` 없음 — 짝 도입 전 세션의 답이 그대로), `TestMonitorLaneStillRefusesPodLevelRefresh`(`/monitor` 아래 운영자 경로는 이름으로 거절).
 
 ### 시나리오 8: 답 뒤에도 하위 에이전트가 마저 돌고, 그 결과가 세션 출력에 남는다
 - **사전 조건**: 로그인된 `codex` 세션(시나리오 3을 마친 세션)
