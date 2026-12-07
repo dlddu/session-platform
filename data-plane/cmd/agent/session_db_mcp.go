@@ -286,7 +286,20 @@ func sessionDBToolDefinitions(rawSQL bool, caller workCaller) []map[string]any {
 
 // laneToolDefinitions is the work surface one lane is offered: everything for a
 // manager that runs a single lane or for the monitor that owns the records, and
-// the reads plus the relay for the parent that does not.
+// for the parent that does not — the reads, the relay, the selection, and the
+// five writes a selection unlocks.
+//
+// Those five are listed for the parent even though it may not call them on an
+// unselected task, and that is deliberate. This list is read from no state at
+// all (toolDefinitions below), so it cannot tell which task is selected right
+// now; a list that hid them would hide them from the lane that is *supposed*
+// to use them the moment a person asks for one task to be carried here. The
+// boundary is where it has always been — the guard — and the refusal says
+// exactly which call takes the selection (session_work_direct.go).
+//
+// What stays out is the part no selection moves: deleting a task, the
+// monitoring rows, the cancellation one-off and the three review calls
+// (isLaneOnlyLedgerWrite).
 func laneToolDefinitions(lane string) []map[string]any {
 	all := workToolDefinitions(lane)
 	if lane != laneParent {
@@ -294,7 +307,7 @@ func laneToolDefinitions(lane string) []map[string]any {
 	}
 	offered := make([]map[string]any, 0, len(all))
 	for _, definition := range all {
-		if name, _ := definition["name"].(string); isWorkLedgerWrite(name) {
+		if name, _ := definition["name"].(string); isLaneOnlyLedgerWrite(name) {
 			continue
 		}
 		offered = append(offered, definition)
@@ -343,10 +356,40 @@ func (s *sessionDB) callTool(ctx context.Context, caller workCaller, params json
 	// that the record it sent was malformed. This is the guard behind the list —
 	// it answers a client holding a list from before the pair, and it is what
 	// makes the role an enforced boundary rather than a filtered menu.
-	if caller.lane == laneParent && isWorkLedgerWrite(call.Name) {
+	//
+	// It covers the calls no selection moves. The five a selection does move are
+	// refused one layer in, in the write's own transaction, because the answer
+	// depends on which task the call names and on a row that could change
+	// between reading it here and writing there (session_work_direct.go,
+	// checkDirectWrite). A parent on an unselected task gets a refusal that
+	// names task_direct_claim either way; what differs is only that the second one
+	// could not have been given without looking at the arguments.
+	if caller.lane == laneParent && isLaneOnlyLedgerWrite(call.Name) {
 		return nil, &jsonRPCError{Code: jsonRPCInvalidParams, Message: call.Name +
-			" is the monitor lane's to call: this manager's parent lane reads the work records and does not write them. " +
+			" is the monitor lane's to call, and a selection does not move it: this manager's parent lane reads the work records, " +
+			"writes only the one task a person selected for it (" + directClaimTool + "), and never this call. " +
 			"Hand the request to the monitor with " + laneAskTool + " and read what came of it with " + laneAnswerTool}
+	}
+	// Taking and handing back a selection are the parent's own: the monitor is
+	// the lane a selection takes a task *away* from, and a manager running a
+	// single lane has no other lane to take it from. Both learn that rather
+	// than having their arguments read.
+	//
+	// A single lane is refused all three, the read included. The other two
+	// lanes each have a reason to read it — the parent to find the selection it
+	// lost track of, the monitor to know which task to skip — but a lane that
+	// writes every record has nothing to learn from an answer that can only
+	// ever be "nothing is held", and answering it would offer a boundary this
+	// manager does not have (directToolDefinitions offers it nothing either).
+	if isDirectTool(call.Name) && caller.lane == "" {
+		return nil, &jsonRPCError{Code: jsonRPCInvalidParams, Message: call.Name +
+			" moves one task's records from a monitor lane to a parent lane; this session database is serving a single lane, " +
+			"which already writes every record, so there is nothing for a selection to move"}
+	}
+	if directMutates(call.Name) && caller.lane != laneParent {
+		return nil, &jsonRPCError{Code: jsonRPCInvalidParams, Message: call.Name +
+			" is the parent lane's: a person selects one task to be carried through the conversation they are in, " +
+			"and you are the monitor. Read " + directGetTool + " to see which task that is and leave it alone this round."}
 	}
 	// The handover's own refusals are specific for the same reason — a caller
 	// that cannot use these tools has to learn which lane they belong to, not

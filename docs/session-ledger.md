@@ -685,11 +685,106 @@ an instruction on it, so the replay moves nothing.
 New tasks start at `planned`. Verification completes running work. Cancellation
 requires its own decision and bookkeeping, and leaves the task at `cancelled`.
 
+### The one task a parent lane may write itself (AC-N17)
+
+AC-N11 put writing in one lane's hands. That is right for the general case — the
+parent is a person's conversation and must not block — and wrong for the case a
+person asks for by name: *"진행해줘, 끝까지 봐줘."* There the work is one task, the
+person is sitting in front of the parent lane, and every step of it went through
+a second lane's queue: hand over, take a receipt, poll the receipt, read the
+record the other lane wrote. Each hop added a state nobody wanted — *accepted,
+outcome unknown* — to a conversation whose whole point was immediacy.
+
+So one task at a time moves into the parent's own hands. **Not by relaxing the
+boundary — by moving it.** Three calls, and the parent lane is the only one
+offered the first two:
+
+| Call | Does |
+| --- | --- |
+| `task_direct_claim` | Takes the writer role for one named task, and answers with everything already in flight on it. |
+| `task_direct_release` | Hands it back, under a compare-and-swap on the direct hold's own version. |
+| `task_direct_get` | Says who holds what. The monitor reads this to know which task is not its this round. |
+
+While a direct hold is in place, exactly five writes move — `task_put`,
+`turn_append`, `turn_patch`, `turn_dispatch`, `task_book_put` — and only for
+that task. They are refused for the monitor on that task and allowed for the
+parent; **every other task is exactly as it was.** Collecting a worker's result
+needs no new call: the receipt path already reads the *calling* lane's own
+turn, so a parent that wrote to a worker inside its own turn is the lane that
+can prove what came back.
+
+What a direct hold never moves: `task_delete` retires an id for good, the
+monitoring rows and `task_cancel_backfill` are not about one task at all, and
+the three review calls are where a person's judgement is recorded, which the
+section above entitles to the monitor. A parent that needs one of those
+releases the direct hold and hands the task back. Outside this database a
+direct hold grants nothing — no approval, no tool, no merge, no session
+command. It decides which lane writes five records about one task.
+
+Four properties, each enforced rather than described:
+
+- **One writer.** The right moves; it is never held twice. The calls a direct
+  hold cannot move are refused on the lane, in front of the arguments. The five
+  it can are refused inside the write's own transaction — the answer depends on
+  which task was named and on a row that could change between reading it
+  outside and writing it inside. The tool list offers the five to both lanes,
+  because a list that reads no state cannot know which task is selected, and
+  hiding them would hide them from the lane that is supposed to use them the
+  moment a person selects one. The boundary is the guard, not the menu.
+- **One direct hold.** A partial unique index on `state='held'` makes "at most
+  one direct hold" a database constraint rather than a Go check — the same
+  two-layer discipline the transition fence uses. The read before it is the
+  message; the constraint is the guarantee.
+- **Inheritance, not restart.** A claim returns each open turn with the seq it
+  was accepted at, whether somebody had taken it, and what its dispatch record
+  already says went out — and **reissues the claim token** of every turn that
+  was taken. Reissuing is what makes this a single-writer transfer rather than
+  two writers holding a token each: the monitor's token stops working the
+  moment the parent's is minted, and `turn_dispatch` requires the token, so of
+  the two lanes exactly one can act for that assignment. `started_at` is not
+  touched — rewriting it to the handover time would make an assignment already
+  running look like one that just started. The dispatch itself is never
+  rewound, so the record keeps saying what happened. A re-claim from a
+  different incarnation is the parent restarting: same `selection_id`, the row
+  renamed to the holder that is actually there, version moved, **generation
+  unchanged** — a restart is not a second choice. A different `selection_id` on
+  a held task is refused rather than quietly renamed.
+- **Return is recorded.** Release is a compare-and-swap on the direct hold's
+  version and the released row stays. The key is `(task_id, generation)`, so
+  the next claim **appends** the next generation beside the one that was handed
+  back instead of writing over it — "who held this, from when, until when and
+  why they let go" is readable for every generation (`task_direct_get` with a
+  `task_id` returns that history). The answer carries `open_turns`: what was
+  still running, with each turn's seq and dispatch record, which is the
+  handover note the parent owes. No token goes with it — releasing is not
+  taking, and the lane that picks the task up next takes its turns the way any
+  lane does. A release ends nothing else: an open turn stays open, a dispatch
+  that went out stays recorded, and no request is cancelled by it.
+
+**Selecting and handing over are mutually exclusive.** Doing both is the one way
+to get the work done twice — the monitor would take the turn the parent is
+holding, and neither side would know the other had started. So a `lane_ask` that
+names a held task is refused before anything is sent, and the refusal names the
+two ways forward: write it here, or release it and let the monitor's round take
+it. A handover that names no task, or names another one, works exactly as
+before.
+
+`sp_work_direct` is additive and carries **no schema version bump**. An image
+without this code simply has no such table: it opens the database and keeps the
+AC-N11 boundary it already enforced — a parent lane with no write tools at all,
+which is the *closed* side of this change. A rollback loses the direct path and
+cannot lose a record. Forward, the table appears on existing slots the next time
+they open. Nothing is backfilled: a direct hold records what happened from here
+on.
+
 ### API
 
 `task_get`, `task_list`, `task_put`, `task_delete`, `turn_append`, `turn_patch`,
 `turn_list`, `turn_dispatch`, the one-off `task_cancel_backfill`
-(§「Cancelling a task」), and the two migration tools below. Reads change
+(§「Cancelling a task」), the three selection calls `task_direct_claim`,
+`task_direct_release` and `task_direct_get` (§「The one task a parent lane may
+write itself」 — they write no record of a person's work, they decide which lane
+writes five of them about one task), and the two migration tools below. Reads change
 nothing; `task_get` carries `turns_total` and the latest turn, so a parent sees
 at a glance whether a request is waiting, and `turn_list({open: true})` selects
 the turns that still need it — a request arrived and the turn has no `ended_at`.
