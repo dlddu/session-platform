@@ -217,6 +217,7 @@ func main() {
 			logger.Info("monitor lane started", "workload", workload,
 				"state_dir", monitor.stateDir, "path_prefix", managerLanePathPrefix)
 		}
+		startProcessMemorySampler(workload, parentLane.role, claude.stateDir, a.monitor, logger)
 	case workloadMiniMaxCode:
 		claude, err := newMiniMaxWorkloadFromEnv(logger, restoreMode)
 		if err != nil {
