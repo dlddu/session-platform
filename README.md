@@ -417,7 +417,7 @@ its pool (`CODEX_CHAT_AUTH_SLOTS`, with `CODEX_CHAT_AUTH_STORAGE_CLASS` /
 session's SQLite database, which the sidecar serves as the `db` MCP server
 (`ledger_get`, `ledger_list`, `ledger_put`, `ledger_delete`; the `raw_query`
 and `raw_exec` debug pair only where `session-db-raw-sql: debug` opts that
-deployment in).
+deployment in, and then only on the parent lane — never the monitor).
 See [session ledger contracts and storage migration](docs/session-ledger.md). Tenancy needs the
 `session-platform-tenants` ConfigMap
 ([example](deploy/base/session-platform-tenants-configmap.example.yaml)) and a

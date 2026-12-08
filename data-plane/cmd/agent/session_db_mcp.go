@@ -6,7 +6,8 @@
 //
 // The versioned work records are the whole surface a chat session gets. Raw SQL
 // is a debug tool: it is neither listed nor callable unless the deployment
-// opts the sidecar in with SESSION_DB_RAW_SQL=debug.
+// opts the sidecar in with SESSION_DB_RAW_SQL=debug, and even then only by the
+// lane a person talks to — never a paired manager's monitor lane.
 package main
 
 import (
@@ -249,7 +250,7 @@ func sessionDBValue(v any) any {
 // worse way to learn a rule than never being offered it. The guard behind the
 // list stays, for a client holding an older one.
 func sessionDBToolDefinitions(rawSQL bool, caller workCaller) []map[string]any {
-	if !rawSQL {
+	if !rawSQLOffered(rawSQL, caller) {
 		return laneToolDefinitions(caller.lane)
 	}
 	statement := func(what string) map[string]any {
@@ -282,6 +283,16 @@ func sessionDBToolDefinitions(rawSQL bool, caller workCaller) []map[string]any {
 			"inputSchema": statement("The SQLite statement or statements to run."),
 		},
 	}, laneToolDefinitions(caller.lane)...)
+}
+
+// rawSQLOffered is whether one caller gets the raw SQL pair: only on a sidecar
+// opted into debug, and only for the lane a person talks to — a paired
+// manager's parent, or a manager running a single lane. The monitor never gets
+// it. It owns writing the work records (AC-N11), and a debug statement is a way
+// to write them past every guard those writes carry; the person debugging is in
+// the parent's conversation, so that is where the tool belongs.
+func rawSQLOffered(rawSQL bool, caller workCaller) bool {
+	return rawSQL && caller.lane != laneMonitor
 }
 
 // laneToolDefinitions is the work surface one lane is offered: everything for a
@@ -428,6 +439,11 @@ func (s *sessionDB) callTool(ctx context.Context, caller workCaller, params json
 		return nil, &jsonRPCError{Code: jsonRPCInvalidParams, Message: call.Name +
 			" is off: this session database offers the work record tools, and raw SQL only where the sidecar has " +
 			sessionDBRawSQLEnv + "=" + sessionDBRawSQLDebug}
+	}
+	if !rawSQLOffered(s.rawSQL, caller) {
+		return nil, &jsonRPCError{Code: jsonRPCInvalidParams, Message: call.Name +
+			" is the parent lane's debug tool: raw SQL is offered only to the lane a person talks to, never to the monitor. " +
+			"Read and write the work records with their own tools"}
 	}
 	var stmt sessionDBStatement
 	if len(call.Arguments) > 0 {

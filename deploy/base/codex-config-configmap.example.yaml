@@ -21,8 +21,10 @@
 #                           projected into the sidecar as SESSION_DB_RAW_SQL.
 #                           Omit it and the MCP offers the task ledger alone;
 #                           the only accepted value is `debug`, which adds
-#                           raw_query/raw_exec (any other value fails the
-#                           sidecar's start rather than reading as off).
+#                           raw_query/raw_exec on the parent lane only — a
+#                           paired manager's monitor never gets them (any
+#                           other value fails the sidecar's start rather than
+#                           reading as off).
 #   manager-monitor-lane    Opt-in for the codex-manager pod's second execution
 #                           context (AC-N11), projected into the workload
 #                           container as MANAGER_MONITOR_LANE. `1` runs the
