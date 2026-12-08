@@ -5,7 +5,9 @@ The `db` MCP on the codex-manager loopback sidecar offers `ledger_get`,
 default surface: `raw_query` and `raw_exec` are debug tools, left out of
 `tools/list` and refused in `tools/call` unless the deployment opted that
 sidecar in with `SESSION_DB_RAW_SQL=debug` (ConfigMap key
-`session-db-raw-sql`). The ledger API is unchanged either way.
+`session-db-raw-sql`). Even then the pair is the parent lane's alone (or a
+single-lane manager's): a paired manager's monitor lane is neither shown nor
+allowed it. The ledger API is unchanged either way.
 This is the chat slot's bookkeeping, not a global task service or authoritative
 platform session inventory. No tool calls session create/delete, sends push,
 starts turns, or schedules work. codex-task and Claude workers do not receive

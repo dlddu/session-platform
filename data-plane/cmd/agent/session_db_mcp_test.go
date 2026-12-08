@@ -287,3 +287,41 @@ func TestWithSessionDBMCP_Routes(t *testing.T) {
 		t.Fatalf("proxied = %v", proxied)
 	}
 }
+
+// Raw SQL on a debug sidecar is the parent lane's alone: a paired manager's
+// monitor is neither shown the pair nor allowed to call it, while the parent
+// and a single-lane manager (the lane a person talks to) keep it.
+func TestSessionDBMCP_RawSQLIsParentLaneOnly(t *testing.T) {
+	db, _ := newTestSessionDBWithRawSQL(t, true)
+	hasRaw := func(h http.Handler) bool {
+		for _, name := range sessionDBToolNames(t, h) {
+			if name == "raw_query" || name == "raw_exec" {
+				return true
+			}
+		}
+		return false
+	}
+
+	monitor := sessionDBLaneHandler(db, workCaller{lane: laneMonitor, incarnation: "m1"})
+	if hasRaw(monitor) {
+		t.Fatalf("monitor tools = %v, want no raw SQL", sessionDBToolNames(t, monitor))
+	}
+	for _, name := range []string{"raw_query", "raw_exec"} {
+		resp := sessionDBCall(t, monitor, "tools/call", map[string]any{
+			"name": name, "arguments": map[string]any{"sql": "SELECT 1"},
+		})
+		if resp.Error == nil || resp.Error.Code != jsonRPCInvalidParams || !strings.Contains(resp.Error.Message, "parent lane") {
+			t.Fatalf("monitor %s = %+v, want a refusal naming the parent lane", name, resp.Error)
+		}
+	}
+
+	for _, caller := range []workCaller{{lane: laneParent, incarnation: "p1"}, {}} {
+		h := sessionDBLaneHandler(db, caller)
+		if !hasRaw(h) {
+			t.Fatalf("lane %q tools = %v, want raw SQL on a debug sidecar", caller.lane, sessionDBToolNames(t, h))
+		}
+		if out, isErr := sessionDBTool(t, h, "raw_query", "SELECT 1 AS one"); isErr {
+			t.Fatalf("lane %q raw_query = %v", caller.lane, out)
+		}
+	}
+}
