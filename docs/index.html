@@ -278,6 +278,40 @@
     <span class="links"><a href="reader.html?doc=doc-tracker/index.md">문서 체계</a> <a href="reader.html?doc=doc-structure-state.md">구조 상태</a></span>
   </div>
 
+  <h2>코드베이스 문서</h2>
+  <p class="hint">코드를 근거로 한 이해 문서 — 6개 도메인의 관계와 도메인 사이 인터페이스, 데이터, 외부 의존성, 이해하기 어려운 지점. 모든 항목이 코드 위치를 가진다. 점검 커밋과 위험은 <a href="reader.html?doc=codebase/index.md">코드베이스 문서 허브</a> 가 갖는다.</p>
+
+  <div class="row">
+    <span class="name">코드베이스 문서 허브</span>
+    <span class="meta">문서 목록 · 마지막 점검 · 열린·수용된 위험</span>
+    <span class="spacer"></span>
+    <span class="links"><a href="reader.html?doc=codebase/index.md">읽기</a></span>
+  </div>
+  <div class="row">
+    <span class="name">도메인 관계도</span>
+    <span class="meta">도메인 6개 · 관계마다 근거 인터페이스</span>
+    <span class="spacer"></span>
+    <span class="links"><a href="reader.html?doc=codebase/domain-map.md">읽기</a></span>
+  </div>
+  <div class="row">
+    <span class="name">도메인 사이 인터페이스</span>
+    <span class="meta">제공하는 도메인 기준 6개 파일</span>
+    <span class="spacer"></span>
+    <span class="links"><a href="reader.html?doc=codebase/interfaces/entry.md">진입점·테넌시</a> <a href="reader.html?doc=codebase/interfaces/lifecycle.md">세션 수명주기</a> <a href="reader.html?doc=codebase/interfaces/workload.md">워크로드 실행</a> <a href="reader.html?doc=codebase/interfaces/sidecars.md">사이드카</a> <a href="reader.html?doc=codebase/interfaces/approval-gate.md">승인 게이트</a> <a href="reader.html?doc=codebase/interfaces/work.md">작업 원장·레인</a></span>
+  </div>
+  <div class="row">
+    <span class="name">데이터 · 외부 의존성</span>
+    <span class="meta">저장 단위와 소유 도메인 · 레포 밖 시스템과 핵심 라이브러리</span>
+    <span class="spacer"></span>
+    <span class="links"><a href="reader.html?doc=codebase/data.md">데이터</a> <a href="reader.html?doc=codebase/external-dependencies.md">외부 의존성</a></span>
+  </div>
+  <div class="row">
+    <span class="name">용어집 · 복잡성</span>
+    <span class="meta">업무 이름 ↔ 코드 이름 · 잘못 고치기 쉬운 지점과 이유</span>
+    <span class="spacer"></span>
+    <span class="links"><a href="reader.html?doc=codebase/glossary.md">용어집</a> <a href="reader.html?doc=codebase/complexity.md">복잡성</a></span>
+  </div>
+
   <h2>사용자 여정</h2>
   <p class="hint">여정 하나 = 문서 하나 + 여정 mockup 페이지 하나(<code>journeys/&lt;journey-id&gt;/</code>). 판정 대상 9개가 모두 채워졌다 — 남은 1개(<code>JRN-concurrent-access</code>)는 그리지 않기로 예외 등재된 여정이다 — 매핑은 <a href="reader.html?doc=mockups/README.md">mockup 인덱스</a>, 페이지 규약은 <a href="reader.html?doc=journeys/README.md">여정 mockup 규약</a> 이 갖는다. 식별자는 2026-08-30 부터 슬러그(<code>JRN-…</code> / <code>STP-…</code>) 를 쓴다.</p>
 

@@ -50,7 +50,7 @@
 - **담는 것**: 세션 MCP가 떨어뜨린 큰 승인 응답, drop으로 주고받는 파일, 에이전트가 내보낼 파일
 - **지켜야 할 조건**: 두 컨테이너가 다른 파드에 있어 EmptyDir로는 안 된다. 게이트 타입(`minimax-code`)에만 만든다. 게이트 타입 아카이브에 함께 들어간다
 
-## 인증 슬롯 PVC · Lease
+## 인증 슬롯 (PVC·Lease)
 
 - **저장소**: 풀 PVC와 슬롯별 Lease (`control-plane/internal/adapter/k8s/auth_pool.go` `AuthSlotClaimName`, `AuthSlotLeaseName`, 풀 `CODEX_TASK_AUTH_SLOTS`·`CODEX_TASK_AUTH_STORAGE_CLASS`)
 - **소유 도메인**: 자격 증명·플러그인 사이드카 (control plane이 슬롯을 세션 하나에 빌려주고, 에이전트 `auth_slot.go`가 로그인 파일을 HOME과 복사로 맞춘다)
