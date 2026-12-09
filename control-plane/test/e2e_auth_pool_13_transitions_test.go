@@ -1,6 +1,6 @@
 //go:build e2e
 
-// 검증 시나리오: agent-auth-pool.md#시나리오 13
+// 검증 시나리오: work-ledger.md#시나리오 13
 package e2e_test
 
 import (
