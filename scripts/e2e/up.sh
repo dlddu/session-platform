@@ -35,6 +35,18 @@ require docker
 
 cd "$ROOT"
 
+# The fixture images (scripts/e2e/fixtures.sh) need no cluster. CI builds them
+# while kind starts and sets SKIP_FIXTURE_BUILD=1; otherwise they build here in
+# the background, alongside the cluster create and the image builds below.
+FIXTURES=(pocket-aide:e2e oidc-mock:e2e drop:e2e)
+fixtures_pid=""
+if [ "${SKIP_FIXTURE_BUILD:-0}" = 1 ]; then
+  docker image inspect "${FIXTURES[@]}" >/dev/null
+else
+  "$ROOT/scripts/e2e/fixtures.sh" &
+  fixtures_pid=$!
+fi
+
 if kind get clusters 2>/dev/null | grep -qx "$CLUSTER"; then
   echo "e2e: kind cluster '$CLUSTER' already exists — skipping create"
 else
@@ -43,8 +55,8 @@ else
 fi
 
 # SKIP_IMAGE_BUILD=1: both images are already in the local docker image store
-# (CI builds them with buildx and its layer cache, .github/workflows/e2e.yml),
-# so only check they exist and load them. Unset, this script builds them itself.
+# (CI pulls the ones image.yml published for this SHA, .github/workflows/e2e.yml),
+# so only check they exist. Unset, this script builds them itself.
 SKIP_BUILD="${SKIP_IMAGE_BUILD:-0}"
 
 if [ "$SKIP_BUILD" = 1 ]; then
@@ -54,9 +66,6 @@ else
   echo "e2e: building image $IMAGE"
   make docker
 fi
-
-echo "e2e: loading image into kind cluster '$CLUSTER'"
-kind load docker-image "$IMAGE" --name "$CLUSTER"
 
 if [ "$SKIP_BUILD" = 1 ]; then
   echo "e2e: SKIP_IMAGE_BUILD=1 — using prebuilt $DP_IMAGE"
@@ -69,60 +78,17 @@ else
   docker image inspect "$DP_IMAGE" >/dev/null 2>&1 || docker pull "$DP_IMAGE"
 fi
 
-echo "e2e: loading data plane image into kind cluster '$CLUSTER'"
-kind load docker-image "$DP_IMAGE" --name "$CLUSTER"
 docker build --build-arg BASE="$DP_IMAGE" -t session-platform/e2e-manager:dev scripts/e2e/lane-runner
-kind load docker-image session-platform/e2e-manager:dev --name "$CLUSTER"
 
-# The approval gateway is the real PocketAide (deploy/overlays/e2e/e2e-pocket-aide.yaml).
-# Its published image carries the server only, not the IdP the harness logs in
-# through, so both are built here from one commit. POCKET_AIDE_SHA is the only
-# pin of that dependency: move it when PocketAide's external approval API or
-# its user API changes.
-POCKET_AIDE_SHA="${POCKET_AIDE_SHA:-f50b2463aca6904ec861bd91adf3be304824e832}"
-require go
-require git
-PA_SRC="$(mktemp -d)"
-PA_CTX="$(mktemp -d)"
-trap 'rm -rf "$PA_SRC" "$PA_CTX"' EXIT
-echo "e2e: building PocketAide server + oidcmock at $POCKET_AIDE_SHA"
-git init -q "$PA_SRC"
-git -C "$PA_SRC" fetch -q --depth 1 https://github.com/dlddu/pocket-aide "$POCKET_AIDE_SHA"
-git -C "$PA_SRC" checkout -q FETCH_HEAD
-test "$(git -C "$PA_SRC" rev-parse HEAD)" = "$POCKET_AIDE_SHA"
-(
-  cd "$PA_SRC/backend"
-  CGO_ENABLED=0 go build -ldflags="-s -w" -o "$PA_CTX/pocket-aide" ./cmd/server
-  CGO_ENABLED=0 go build -ldflags="-s -w" -o "$PA_CTX/oidcmock" ./cmd/oidcmock
-)
-docker build -q -f scripts/e2e/pocket-aide.Dockerfile --build-arg BINARY=pocket-aide \
-  -t pocket-aide:e2e "$PA_CTX" >/dev/null
-docker build -q -f scripts/e2e/pocket-aide.Dockerfile --build-arg BINARY=oidcmock \
-  -t oidc-mock:e2e "$PA_CTX" >/dev/null
-kind load docker-image pocket-aide:e2e oidc-mock:e2e --name "$CLUSTER"
+if [ -n "$fixtures_pid" ]; then
+  wait "$fixtures_pid"
+fi
 
-# The file-share service a session MCP's drop_* tools reach is the real drop
-# (deploy/overlays/e2e/e2e-drop.yaml). Its published image is arm64 only, so an amd64 machine
-# cannot run it; it is built here from the pinned commit like PocketAide, on any arch. DROP_SHA is
-# the only pin: move it when drop's ServiceAccount exchange, upload or get API
-# changes. The distroless packer is the same one, since both are one static
-# binary run as nonroot.
-DROP_SHA="${DROP_SHA:-4360deffa833b3d06aec45330af864cb5e2d831f}"
-DROP_SRC="$(mktemp -d)"
-DROP_CTX="$(mktemp -d)"
-trap 'rm -rf "$PA_SRC" "$PA_CTX" "$DROP_SRC" "$DROP_CTX"' EXIT
-echo "e2e: building drop at $DROP_SHA"
-git init -q "$DROP_SRC"
-git -C "$DROP_SRC" fetch -q --depth 1 https://github.com/dlddu/drop "$DROP_SHA"
-git -C "$DROP_SRC" checkout -q FETCH_HEAD
-test "$(git -C "$DROP_SRC" rev-parse HEAD)" = "$DROP_SHA"
-(
-  cd "$DROP_SRC"
-  CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$DROP_CTX/drop" .
-)
-docker build -q -f scripts/e2e/pocket-aide.Dockerfile --build-arg BINARY=drop \
-  -t drop:e2e "$DROP_CTX" >/dev/null
-kind load docker-image drop:e2e --name "$CLUSTER"
+# One load for every image: kind saves them into one archive, so e2e-manager
+# (the data plane image plus one file) costs a layer, not a second full copy.
+echo "e2e: loading images into kind cluster '$CLUSTER'"
+kind load docker-image "$IMAGE" "$DP_IMAGE" session-platform/e2e-manager:dev \
+  "${FIXTURES[@]}" --name "$CLUSTER"
 
 echo "e2e: applying deploy/overlays/e2e/ overlay (kustomize: base deploy/base/ + kind patches)"
 kubectl apply -k deploy/overlays/e2e/

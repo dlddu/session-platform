@@ -320,7 +320,8 @@ path-scoped jobs apply:
   `docs/index.html`, `docs/doc-structure-state.md` or `tools/` — the
   user-journey ↔ mockup gate.
 - **e2e** — [`e2e.yml`](.github/workflows/e2e.yml) (kind SUT, Go API +
-  Playwright) after `image`, running the images it just published, on PRs
+  Playwright) running the images `image` publishes — it starts beside `image`,
+  brings kind up meanwhile and waits for the tags in the job — on PRs
   touching `control-plane/`, `data-plane/`, `web/`, `deploy/`, `scripts/e2e/`,
   `Makefile`, or the image/e2e/PR workflows; Playwright reports/traces upload
   as artifacts.
