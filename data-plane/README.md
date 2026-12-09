@@ -157,7 +157,9 @@ interactive shell and Claude Code workloads.
   job executes `codex-runner --model MODEL [--resume] -- PROMPT`
   (`CODEX_RUNNER_BIN`, default `/usr/local/bin/codex-runner`, a shim for
   `node /opt/codex-runner/runner.mjs`). `MODEL` is `CODEX_MODEL` or
-  `platform-default`, which lets codex pick its own default. The runner
+  `platform-default`, which lets codex pick its own default. A manager's
+  monitor lane never passes `--resume`: it starts every turn on a fresh
+  conversation (AC-N11 11). The runner
   (`codex-runner/`, the `@openai/codex` binary pinned to 0.166.0 by its
   lockfile) first checks `codex login status`. If the session is not signed in, it runs
   `codex login --device-auth` and forwards the ChatGPT verification URL and
