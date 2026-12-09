@@ -20,7 +20,7 @@
 - **실패 시 동작**: 업로드 실패 같은 준비 단계 실패는 그 세대만 abort하고 파드를 산 채로 둔다. 커밋 단계 회복은 수락을 닫은 채 Stop·마무리를 다시 시도한다(README). 권한 없는 호출자에게 S3는 없는 키에도 403을 줄 수 있어 따로 처리한다(`manifest.go` `isMissingObject`)
 - **버전·계약**: `aws-sdk-go-v2` (`service/s3`, `service/sts`). STS 역할 세션은 CloudTrail에 이름이 남는다
 
-### 모델 API (Claude 호환 업스트림 · MiniMax)
+### 모델 API (Claude 호환 업스트림·MiniMax)
 
 - **종류**: 외부 SaaS
 - **사용 도메인**: 자격 증명·플러그인 사이드카 (credential proxy가 대신 부른다), 워크로드 실행 (CLI가 프록시를 부른다)
