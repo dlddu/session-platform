@@ -336,7 +336,8 @@
 | 2026-12-04 | `data-plane/cmd/agent/session_work_round_test.go` | 4 | `9770c31e7956` | — | 통합 모니터 작업별 회차. 필요성 판정 대기. |
 | 2026-12-03 | `control-plane/internal/adapter/k8s/workload_pod.go` | 2 | `459cf7fb846c` | 완료 | UID와 resourceVersion의 역할 및 종속 리소스를 보존하는 삭제 전파 선택을 설명한다. |
 | 2026-12-03 | `control-plane/internal/service/workload_pod.go` | 3 | `7f83e09c7143` | 완료 | 공유 Lease의 보호 범위와 요청 시한을 Lease 기간보다 짧게 두는 이유를 설명한다. |
-| 2026-12-03 | `data-plane/cmd/agent/monitor_reclaim.go` | 5 | `b93413aa666c` | 완료 | 중복 전송을 막기 위한 intent 커밋과 과거 열린 요청의 소유·종료 증거 대조를 설명한다. |
+| 2026-12-03 | `data-plane/cmd/agent/monitor_reclaim.go` | 9 | `655be23e13d0` | 완료 | 중복 전송을 막기 위한 intent 커밋과 과거 열린 요청의 소유·종료 증거 대조를 설명한다. *2026-12-09 재판정(AC-N6 개정 — 원시 SQL 디버그 옵트인이 모니터 회수 도구를 거두지 않는다): 5→9줄. 더한 4줄은 `canReclaim` 이 raw SQL 스위치를 **보지 않는** 이유 — 부모가 슬롯의 관리자라 raw 로 쓴 행도 믿는다는 결정 — 로, 조건이 빠진 코드 모양만으로는 누락인지 결정인지 복원되지 않는다. 필요 — 판정 `완료` 유지.* |
+| 2026-12-09 | `data-plane/cmd/agent/monitor_reclaim_test.go` | 2 | `a6f5c97ca31e` | 완료 | 등록 — raw SQL 디버그 스위치를 켠 사이드카에서도 모니터가 회수 도구를 잃지 않음을 고정하는 단언의 이유. 테스트 이름(`TestReclaimMonitorProof`)만으로는 이 단언이 왜 증명 검사 사이에 있는지 보이지 않는다. 필요. |
 | 2026-12-03 | `data-plane/cmd/agent/session_work_direct.go` | 195 | `5f9c0f3c4f1f` | — | 등록 — 2026-12-03 신규 파일(AC-N17 부모 채팅 직접 진행(direct): 부모 레인이 직접 쓰는 한 작업). 필요성 기준 판정 대기. |
 | 2026-12-03 | `data-plane/cmd/agent/session_work_direct_test.go` | 91 | `63581d7abcc5` | — | 등록 — 2026-12-03 신규 파일(AC-N17 직접 진행 경계 회귀). 필요성 기준 판정 대기. |
 <!-- /판정-원장 -->

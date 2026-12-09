@@ -448,7 +448,9 @@ Creating a ConfigMap alone therefore grants no authority. Its slot PVC, current 
 pod and the individual target must all match. Keep live grant data out of the repository.
 
 The monitor checks the slot's associated work and observed finals before submission.
-Unverifiable legacy assignments stay pending review. An ambiguous transport outcome
+Unverifiable legacy assignments stay pending review. The tool stays available on a sidecar
+opted into `session-db-raw-sql: debug`: that switch opens raw SQL to the parent lane only,
+and the parent is the slot's administrator, so its rows count like any other write. An ambiguous transport outcome
 retains the intent under the UID. Subsequent calls return the stored receipt and
 the normal round verifies disappearance independently.
 
