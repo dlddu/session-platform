@@ -94,3 +94,34 @@ func TestRestoreOutlivesTheCallersContext(t *testing.T) {
 		t.Fatalf("stored session = %+v, want the restored active session", got)
 	}
 }
+
+// An on-demand snapshot is no different: a caller that gives up while the
+// agent drains its turns and streams a large archive must not cut the stream.
+// The session is still snapshotted, and the next call finds it so.
+func TestSnapshotOutlivesTheCallersContext(t *testing.T) {
+	orch := ctxHonouringOrchestrator{k8s.NewStubOrchestrator("sessions")}
+	store := configmap.NewStore(fake.NewSimpleClientset(), "sessions")
+	svc := service.New(orch, store, archive.NewStubCheckpointer(true), agent.NewStubClient())
+
+	created, err := svc.Create(context.Background(), session.CreateRequest{Name: "large"})
+	if err != nil {
+		t.Fatalf("Create: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	frozen, err := svc.Snapshot(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("Snapshot with a cancelled caller context: %v", err)
+	}
+	if frozen.State != session.StateSnapshot || frozen.SnapshotTransaction != nil {
+		t.Fatalf("session = %+v, want a committed snapshot", frozen)
+	}
+	got, err := svc.Get(context.Background(), created.ID)
+	if err != nil {
+		t.Fatalf("Get: %v", err)
+	}
+	if got.State != session.StateSnapshot || got.SnapshotTransaction != nil {
+		t.Fatalf("stored session = %+v, want the committed snapshot", got)
+	}
+}
