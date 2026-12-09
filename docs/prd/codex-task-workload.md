@@ -47,13 +47,22 @@
 - **구체화 대상**: AC-E8(세션 추론 수준)의 `codex-task` 값
 - **검증 방법**: `reasoningEffort=high`로 생성한 세션의 조회 응답과 파드 env에 그 값이 있고 러너 argv에 `--effort high`가 있음을 확인한다. `max`·`""`는 400이고 파드가 없음을 확인한다. `GET /config`의 `codex-task` 항목이 다섯 값을 내놓음을 확인한다.
 
+### AC-M5: GitHub 단명 토큰 설치 도구 — claude-code의 AC-E9와 같은 서버
+- **설명**: K3s MCP 사이드카가 토큰을 가진 파드에서 관리형 `config.toml`은 MCP 서버 `github`를 등록한다 — `command`는 에이전트 바이너리, `args`는 `github-credentials-mcp --k3s-mcp-url <사이드카 MCP 주소> --home <이 설정을 렌더한 HOME>`이고 다른 서버처럼 `default_tools_approval_mode = "approve"`, 시간 상한은 K3s MCP 서버와 같다. 도구·인자·쓰는 파일·결과는 `claude-code-workload.md` AC-E9 그대로다(인자는 K3s MCP `github_app_installation_token`에 그대로 전달, 토큰은 `~/.git-credentials`·`~/.config/gh/hosts.yml`에만(`~/.gitconfig` helper·gh `config.yml`의 `version`도 함께 맞춘다), 결과에는 없음). `--home`을 args로 주는 것은 Codex가 MCP 서버에 넘기는 환경 변수를 좁히기 때문이고, 레인마다 HOME이 다른 파드에서도 그 레인의 HOME에 쓰게 하려는 것이다. **`codex-manager`에는 등록하지 않는다** — 셸이 꺼져 있어 git·gh를 실행할 수 없다(AC-J5). args에는 비밀이 없으므로 HOME과 함께 아카이브되어도 된다.
+- **달성 가치**: V1
+- **구체화 대상**: AC-E9(claude-code)의 `codex-task` 배선, AC-J6의 토큰 배치
+- **검증 방법**: 사이드카가 configured인 `codex-task` 설정에 `[mcp_servers.github]`가 위 command·args로 있고, `codex-manager` 설정과 사이드카 unconfigured 설정에는 없음을 확인한다(에이전트 단위 테스트). 서버 자체의 동작은 AC-E9의 검증과 같다.
+
 ## 결정 사항 (2026-11-07, 사용자)
 - **이름**: 채팅용은 `codex-manager`, 작업용은 `codex-task`. 옛 이름 `codex`는 `codex-manager`의 별칭으로 계속 받는다(`codex-workload.md` AC-J1).
 - **권한 수준**: claude-code와 비슷하게 — 셸·파일·네트워크. 웹 검색은 claude-code의 허용 도구에 없으므로 끈다.
 - **로그인**: 세션이 아니라 풀 슬롯(PVC)에. 슬롯 파일은 세션 컨테이너가 읽을 수 있다(AC-N5의 대가).
 
+## 결정 사항 (2026-12-09, 사용자)
+- **GitHub 토큰 설치 도구** (AC-M5): claude-code와 같은 서버를 `codex-task`에만 붙인다. 발급 범위는 K3s MCP 도구 인자를 그대로 전달하고, 토큰 파일은 HOME에 그대로 둔다.
+
 ## 결정 사항 (2026-11-21, 사용자)
 - **추론 수준의 배포 기본값** (AC-M4): GPT-6.2 모델의 기본 추론 수준이 `low`라, 세션이 고르지 않으면 `codex-task-config`의 `reasoning-effort`(운영 `medium`)를 쓴다. 세션이 고른 값이 이긴다.
 
 ## 남은 일
-- 세션 MCP(파일·git push·drop)는 주지 않는다. 셸로 git을 쓰지만 push 자격 증명은 없다 — 필요하면 claude-code의 repo-access 배선을 옮기는 후속.
+- 세션 MCP(파일·git push·drop)는 주지 않는다. 셸로 git을 쓰고, push 자격 증명은 *2026-12-09*부터 AC-M5의 도구가 git·gh 설정 파일에 넣는다(repo-access 허용 목록을 거치지 않는다 — 범위는 K3s MCP 발급 도구의 판단).

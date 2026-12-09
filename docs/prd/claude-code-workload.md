@@ -246,3 +246,17 @@
 - **달성 가치**: V8
 - **구체화 대상**: AC-E1(타입 선택)과 같은 축 — 세션 생성 시 고르는 작업 환경에 추론 수준을 더한 것
 - **검증 방법**: `reasoningEffort=max`로 만든 `claude-code` 세션의 조회 응답·파드 env·실행 argv에 그 값이 있음을 확인한다. `shell`·`minimax-code`·`codex-manager`에 주면 400이고 파드가 없음을 확인한다. `GET /config`가 타입별 목록을 내놓고, 세션 생성 화면이 그 목록이 빈 타입에서는 선택지를 숨김을 확인한다.
+
+### AC-E9: GitHub 단명 토큰은 대화를 거치지 않고 git·gh 설정 파일로 들어간다
+- **설명**: K3s MCP 사이드카(AC-E6)가 토큰을 가진 파드에서 러너는 MCP 서버 `github`를 하나 더 등록한다 — 에이전트 바이너리를 stdio 서버로 띄운 것(`/agent github-credentials-mcp --k3s-mcp-url <사이드카 MCP 주소>`)이고, 러너 argv의 `--github-credentials-agent <경로>`는 `--k3s-mcp-url`과 함께일 때만 받는다. 도구는 `github_credentials_install` 하나다. 인자는 K3s MCP `github_app_installation_token`의 인자(`repositories`·`permissions`)이며 **바꾸지 않고 그대로** 넘긴다 — 무엇을 발급할지는 그 도구를 직접 부를 때와 같이 K3s MCP의 판단이다(2026-12-09 사용자 결정). 서버는 루프백 사이드카로 그 도구를 부르고(K3s MCP 토큰은 여전히 사이드카에만 있다), 받은 `ghs_` 토큰을 HOME의 git·gh 파일에 직접 쓴다:
+  - `~/.git-credentials` — `https://x-access-token:<토큰>@github.com` 한 줄. 다른 호스트 줄은 그대로 두고 `github.com` 줄만 바꾼다(0600).
+  - `~/.gitconfig` — `credential.https://github.com.helper = store`(`--replace-all`이라 거듭 불러도 한 항목).
+  - `~/.config/gh/hosts.yml` — `github.com` 블록만 바꾸고 다른 호스트 블록은 그대로 둔다(`user: x-access-token`, `git_protocol: https`, 0600).
+  - `~/.config/gh/config.yml` — 최상위 `version` 이 없을 때만 `version: "1"` 을 더한다. 없으면 gh가 첫 실행에 hosts.yml을 다계정 형식으로 옮기며 사용자 이름을 조회하는데, 설치 토큰은 그 조회를 할 수 없어 모든 gh 명령이 실패한다. 나머지 gh 설정은 그대로 둔다.
+
+  도구 결과는 만료 시각·레포 선택·권한(K3s MCP가 알려 준 그대로)과 쓴 파일 경로뿐이고 **토큰은 싣지 않는다**. 업스트림의 오류 문장도 토큰 모양(`gh?_…`·`github_pat_…`)을 가린 뒤에만 결과에 싣는다. 그래서 토큰은 대화·세션 출력·텔레메트리에 남지 않는다. 파일은 HOME에 그대로 두므로 동결 아카이브에 함께 실린다(2026-12-09 사용자 결정 — 수명이 약 1시간이라 복원된 세션에서는 이미 만료돼 있고, 필요하면 도구를 다시 부른다). K3s MCP의 `github_app_installation_token`은 그대로 열려 있다 — 이 도구는 토큰을 모델에 건네지 않는 길을 **더하는** 것이지 기존 길을 닫지 않는다. 사이드카가 토큰을 갖지 않으면 서버를 등록하지 않는다.
+- **달성 가치**: V1
+- **구체화 대상**: AC-E6(자격 증명 배치) — 사이드카에 둔 K3s MCP 토큰으로 얻는 2차 자격 증명도 모델 컨텍스트 밖에 둔 것
+- **검증 방법**: 사이드카가 configured인 세션의 러너 argv에 `--github-credentials-agent`가 `--k3s-mcp-url` 뒤에 있고 러너가 `github` stdio 서버를 등록·허용하는지, unconfigured면 둘 다 없는지 확인한다(에이전트·러너 단위 테스트). 가짜 K3s MCP로 도구를 부르면 인자가 그대로 전달되고, 세 파일에 토큰이 쓰이며, 도구 결과에 토큰이 없음을 확인한다(JSON·SSE 응답 둘 다). 다른 호스트의 자격 증명·hosts 블록이 보존되고 거듭 불러도 `github.com` 항목이 하나임을, 업스트림 오류에서는 아무 파일도 쓰지 않고 오류 문장의 토큰이 가려짐을 확인한다.
+
+> ✅ **구현 결정 (2026-12-09, 사용자 결정)**: 대상 파일은 git(`~/.git-credentials` + helper)과 gh(`hosts.yml`) 둘 다, 발급 범위는 K3s MCP 도구 인자를 그대로 전달, 토큰 파일은 HOME에 그대로 둔다(아카이브에서 따로 빼지 않는다). Codex 쪽은 셸이 있는 `codex-task`에만 같은 서버를 붙인다(`codex-task-workload.md` AC-M5) — `codex-manager`는 셸이 꺼져 있어 git·gh를 실행할 수 없다(AC-J5).

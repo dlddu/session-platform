@@ -138,11 +138,16 @@ type codexCLI struct {
 }
 
 func newCodexCLI(k3sProxyURL string, logger *slog.Logger) codexCLI {
-	agentBinary := defaultCodexAgentBinary
+	return codexCLI{k3sProxyURL: k3sProxyURL, agentBinary: agentExecutable(), logger: logger}
+}
+
+// agentExecutable is this binary's path, for the CLIs that spawn it back as a
+// stdio MCP server.
+func agentExecutable() string {
 	if exe, err := os.Executable(); err == nil && exe != "" {
-		agentBinary = exe
+		return exe
 	}
-	return codexCLI{k3sProxyURL: k3sProxyURL, agentBinary: agentBinary, logger: logger}
+	return defaultCodexAgentBinary
 }
 
 func (c codexCLI) workloadName() string {
@@ -213,6 +218,7 @@ func (c codexCLI) ensureHome(homeDir string, _ toolSurface) error {
 		monitorAuth:  c.monitorAuth,
 		task:         c.task,
 		agentBinary:  c.agentBinary,
+		home:         homeDir,
 		skillsDir:    skillsDir,
 		sessionDBURL: c.sessionDBURL,
 		schedulerURL: c.schedulerURL,
@@ -568,6 +574,8 @@ func runAgentSubcommand(args []string, stdin io.Reader, stdout, stderr io.Writer
 			return 1, true
 		}
 		return 0, true
+	case githubCredentialsMCPCommand:
+		return runGitHubCredentialsMCP(args[1:], stdin, stdout, stderr), true
 	case codexRenderConfigCommand:
 		if len(args) < 2 || len(args) > 3 || strings.TrimSpace(args[1]) == "" ||
 			(len(args) == 3 && args[2] != "chat" && args[2] != "task") {
@@ -605,7 +613,7 @@ func renderCodexConfigForHome(home string, task bool) error {
 	if exe, err := os.Executable(); err == nil && exe != "" {
 		agentBinary = exe
 	}
-	cfg := codexConfig{task: task, k3sMCPURL: mcpURL, agentBinary: agentBinary, skillsDir: skillsDir,
+	cfg := codexConfig{task: task, k3sMCPURL: mcpURL, agentBinary: agentBinary, home: home, skillsDir: skillsDir,
 		agentURL:     loopbackAgentURL(defaultAddr),
 		schedulerURL: "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(k3sMCPProxyPort)) + schedulerMCPPath}
 	if !task {
