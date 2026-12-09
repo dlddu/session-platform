@@ -99,6 +99,7 @@ func (a *API) Routes(mux *http.ServeMux) {
 
 	mux.HandleFunc("POST /api/v1/sessions/{id}/snapshot", a.snapshotSession)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/plugins/refresh", a.refreshPlugins)
+	mux.HandleFunc("POST /api/v1/sessions/{id}/github-credentials", a.installGitHubCredentials)
 	mux.HandleFunc("GET /api/v1/sessions/{id}/questions", a.listQuestions)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/questions/{questionId}/answer", a.answerQuestion)
 	mux.HandleFunc("GET /api/v1/sessions/{id}/tool-approvals", a.listToolApprovals)
@@ -656,6 +657,44 @@ func (a *API) refreshPlugins(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// githubCredentialsManager is the manager capability behind AC-E10. It is not
+// part of session.Manager, so a manager without it answers 501.
+type githubCredentialsManager interface {
+	InstallGitHubCredentials(ctx context.Context, id string, in session.GitHubCredentialsRequest) (*session.GitHubCredentialsResult, error)
+}
+
+type githubCredentialsResp struct {
+	Session *session.Session `json:"session"`
+	Path    string           `json:"path"`
+	session.GitHubCredentials
+}
+
+// installGitHubCredentials has a claude-code or codex-task session install a
+// short-lived GitHub token for its git and gh (AC-E10). The token is issued
+// and written inside that session's pod; neither this API nor its caller sees
+// it.
+func (a *API) installGitHubCredentials(w http.ResponseWriter, r *http.Request) {
+	if !a.authorizeSession(w, r) {
+		return
+	}
+	var in session.GitHubCredentialsRequest
+	if err := decodeRequestBody(r.Body, &in, false); err != nil {
+		writeErr(w, err)
+		return
+	}
+	installer, ok := a.mgr.(githubCredentialsManager)
+	if !ok {
+		writeErr(w, session.ErrWorkUnsupported)
+		return
+	}
+	res, err := installer.InstallGitHubCredentials(r.Context(), r.PathValue("id"), in)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, githubCredentialsResp{Session: res.Session, Path: res.Path, GitHubCredentials: res.Credentials})
+}
+
 // listQuestions lists what a claude-code session's running turn asked a
 // person (AC-E2).
 func (a *API) listQuestions(w http.ResponseWriter, r *http.Request) {
@@ -975,8 +1014,10 @@ func writeErr(w http.ResponseWriter, err error) {
 		status = http.StatusServiceUnavailable
 	case errors.Is(err, session.ErrWorkloadBusy):
 		status = http.StatusConflict
-	case errors.Is(err, session.ErrPluginRefreshFailed):
+	case errors.Is(err, session.ErrPluginRefreshFailed), errors.Is(err, session.ErrGitHubCredentialsFailed):
 		status = http.StatusBadGateway
+	case errors.Is(err, session.ErrGitHubCredentialsUnavailable):
+		status = http.StatusServiceUnavailable
 	case errors.Is(err, session.ErrWorkUnsupported):
 		status = http.StatusNotImplemented
 	case errors.Is(err, session.ErrLanesUnsupported):

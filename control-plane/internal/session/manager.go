@@ -138,6 +138,29 @@ const (
 	TurnPublicToolFailed   = "failed"
 )
 
+// GitHubCredentialsRequest is what to ask the session's K3s MCP for (AC-E10):
+// the arguments of its github_app_installation_token tool, passed on as given.
+type GitHubCredentialsRequest struct {
+	Repositories []string          `json:"repositories,omitempty"`
+	Permissions  map[string]string `json:"permissions,omitempty"`
+}
+
+// GitHubCredentials is what the session's pod installed: the issued token's
+// metadata as the K3s MCP reported it and the files it wrote. Never the token.
+type GitHubCredentials struct {
+	ExpiresAt           string   `json:"expiresAt,omitempty"`
+	RepositorySelection string   `json:"repositorySelection,omitempty"`
+	Permissions         string   `json:"permissions,omitempty"`
+	Files               []string `json:"files"`
+}
+
+// GitHubCredentialsResult is the state-branched result of an install.
+type GitHubCredentialsResult struct {
+	Session     *Session
+	Path        string
+	Credentials GitHubCredentials
+}
+
 // PluginChanges is what a plugin refresh did inside the session (AC-J7):
 // State is "ready", or "unconfigured" when the session has no marketplace;
 // the lists name managed skill directories.

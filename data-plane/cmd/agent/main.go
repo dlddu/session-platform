@@ -144,7 +144,7 @@ func main() {
 			Redact:         normaliseRedactionLiterals(append(credentialLiteralsFromEnv(), claudeOTelRedactionLiterals(otel)...)),
 			RunTimeout:     runTimeout,
 			Tools:          auth.tools,
-			CLI:            claudeCLI{effort: auth.effort, platform: platform, agentURL: loopbackAgentURL(addr)},
+			CLI:            claudeCLI{effort: auth.effort, platform: platform, agentURL: loopbackAgentURL(addr), agentBinary: agentExecutable()},
 			RunEnv:         otel.claudeRunEnv(os.Getenv(sessionIDEnv)),
 			ScrollbackFile: scrollbackMirrorPath(env("CLAUDE_CODE_STATE_DIR", defaultClaudeStateDir)),
 		})

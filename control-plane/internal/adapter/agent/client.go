@@ -6,6 +6,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -287,6 +288,58 @@ func (c *HTTPClient) RefreshPlugins(ctx context.Context, pod string) (session.Pl
 		return session.PluginChanges{}, fmt.Errorf("refresh plugins in session pod %s: decode: %w", pod, err)
 	}
 	return changes, nil
+}
+
+// githubCredentialsTimeout outlasts the agent's own wait on the K3s MCP,
+// which may hold the call for its own approval.
+const githubCredentialsTimeout = 16 * time.Minute
+
+// InstallGitHubCredentials asks the agent to issue a GitHub token through its
+// own K3s MCP sidecar and install it for the session's git and gh (AC-E10).
+// The answer carries the token's metadata, never the token. Like
+// PendingQuestions it is an optional capability, not part of Client.
+func (c *HTTPClient) InstallGitHubCredentials(ctx context.Context, pod string, in session.GitHubCredentialsRequest) (session.GitHubCredentials, error) {
+	ip, err := c.resolve(ctx, pod)
+	if err != nil {
+		return session.GitHubCredentials{}, err
+	}
+	body, err := json.Marshal(in)
+	if err != nil {
+		return session.GitHubCredentials{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, githubCredentialsTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL(ip)+"/github-credentials", bytes.NewReader(body))
+	if err != nil {
+		return session.GitHubCredentials{}, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.stream.Do(req)
+	if err != nil {
+		return session.GitHubCredentials{}, fmt.Errorf("install GitHub credentials in session pod %s: %w", pod, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		message := strings.TrimSpace(string(raw))
+		switch resp.StatusCode {
+		case http.StatusBadRequest:
+			return session.GitHubCredentials{}, fmt.Errorf("%w: %s", session.ErrInvalidInput, message)
+		case http.StatusNotFound:
+			return session.GitHubCredentials{}, fmt.Errorf("%w: %s", session.ErrInvalidState, message)
+		case http.StatusServiceUnavailable:
+			return session.GitHubCredentials{}, fmt.Errorf("%w: %s", session.ErrGitHubCredentialsUnavailable, message)
+		case http.StatusBadGateway:
+			return session.GitHubCredentials{}, fmt.Errorf("%w: %s", session.ErrGitHubCredentialsFailed, message)
+		default:
+			return session.GitHubCredentials{}, fmt.Errorf("install GitHub credentials in session pod %s: agent returned %d: %s", pod, resp.StatusCode, message)
+		}
+	}
+	var out session.GitHubCredentials
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&out); err != nil {
+		return session.GitHubCredentials{}, fmt.Errorf("install GitHub credentials in session pod %s: decode: %w", pod, err)
+	}
+	return out, nil
 }
 
 // ToolApprovalsParam is the agent's /write query parameter for a turn whose

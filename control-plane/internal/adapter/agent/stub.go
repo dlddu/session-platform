@@ -68,6 +68,13 @@ func (c *StubClient) Write(_ context.Context, pod, payload string) error {
 	return nil
 }
 
+// InstallGitHubCredentials reports a session whose K3s MCP sidecar holds no
+// token, as RefreshPlugins reports one with no marketplace: the stub has no
+// sidecar to issue one (AC-E10).
+func (c *StubClient) InstallGitHubCredentials(context.Context, string, session.GitHubCredentialsRequest) (session.GitHubCredentials, error) {
+	return session.GitHubCredentials{}, session.ErrGitHubCredentialsUnavailable
+}
+
 // RefreshPlugins reports a session with no marketplace: the stub has no
 // sidecar to clone one.
 func (c *StubClient) RefreshPlugins(context.Context, string) (session.PluginChanges, error) {

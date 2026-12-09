@@ -69,9 +69,13 @@ type codexConfig struct {
 	sessionDBURL string
 	// schedulerURL is the sidecar's scheduler MCP (AC-P1), or empty.
 	schedulerURL string
-	// agentBinary is this binary, which codex spawns as the skills MCP.
+	// agentBinary is this binary, which codex spawns as the skills MCP and,
+	// in codex-task, the GitHub credentials MCP (AC-M5).
 	agentBinary string
-	skillsDir   string
+	// home is the HOME this config is rendered for, where the GitHub
+	// credentials MCP writes git's and gh's files.
+	home      string
+	skillsDir string
 	// agentURL is the agent on loopback; set, the skills MCP offers
 	// refresh_skills (AC-J7).
 	agentURL string
@@ -146,6 +150,16 @@ func renderCodexConfig(cfg codexConfig) []byte {
 		doc.set("url", tomlString(cfg.schedulerURL))
 		doc.set("default_tools_approval_mode", tomlString("approve"))
 		doc.set("tool_timeout_sec", tomlInt(int64(codexSchedulerToolTimeout/time.Second)))
+	}
+	// codex-task alone: it has the shell that runs git and gh, and the
+	// server's tokens come only through the K3s MCP sidecar (AC-M5).
+	if cfg.task && cfg.k3sMCPURL != "" && cfg.home != "" {
+		doc.table("mcp_servers", githubCredentialsServerName)
+		doc.set("command", tomlString(cfg.agentBinary))
+		doc.set("args", tomlStringArray([]string{githubCredentialsMCPCommand,
+			"--k3s-mcp-url", cfg.k3sMCPURL, "--home", cfg.home}))
+		doc.set("default_tools_approval_mode", tomlString("approve"))
+		doc.set("tool_timeout_sec", tomlInt(int64(codexK3SToolTimeout/time.Second)))
 	}
 	doc.table("mcp_servers", codexSkillsServerName)
 	doc.set("command", tomlString(cfg.agentBinary))

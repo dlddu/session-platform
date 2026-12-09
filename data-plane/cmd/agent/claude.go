@@ -1087,7 +1087,11 @@ func (c *claudeWorkload) argv(prompt string, resume bool, toolApprovals bool) []
 // model's AskUserQuestion to a person instead of denying it. approvalsURL is
 // the same agent, and only the write that chose it gets one: with it every
 // tool call the runner's policy allows waits for the session owner's decision.
-func claudeRunnerArgv(binary, model, effort, k3sMCPURL, questionsURL, approvalsURL, prompt string, resume bool) []string {
+//
+// githubAgent is the agent binary the runner registers as the GitHub
+// credentials MCP (AC-E9). That server reaches GitHub tokens only through the
+// K3s MCP sidecar, so it rides on k3sMCPURL and is left out without one.
+func claudeRunnerArgv(binary, model, effort, k3sMCPURL, githubAgent, questionsURL, approvalsURL, prompt string, resume bool) []string {
 	argv := []string{binary}
 	if model != "" && model != platformDefaultModel {
 		argv = append(argv, "--model", model)
@@ -1097,6 +1101,9 @@ func claudeRunnerArgv(binary, model, effort, k3sMCPURL, questionsURL, approvalsU
 	}
 	if k3sMCPURL != "" {
 		argv = append(argv, "--k3s-mcp-url", k3sMCPURL)
+		if githubAgent != "" {
+			argv = append(argv, "--github-credentials-agent", githubAgent)
+		}
 	}
 	if questionsURL != "" {
 		argv = append(argv, "--questions-url", questionsURL)
@@ -2001,6 +2008,7 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 
 	registerQuestionRoutes(mux, c)
 	registerToolApprovalRoutes(mux, c)
+	registerGitHubCredentialsRoute(mux, c)
 
 	mux.HandleFunc("POST /checkpoint", func(w http.ResponseWriter, r *http.Request) {
 		archive, err := os.CreateTemp("", "claude-checkpoint-*.tar")

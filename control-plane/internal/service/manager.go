@@ -562,6 +562,39 @@ func (s *Service) RefreshPlugins(ctx context.Context, id string) (*session.Plugi
 	}, nil
 }
 
+// githubCredentialsAgent is the agent capability behind AC-E10.
+type githubCredentialsAgent interface {
+	InstallGitHubCredentials(ctx context.Context, pod string, in session.GitHubCredentialsRequest) (session.GitHubCredentials, error)
+}
+
+// InstallGitHubCredentials has a claude-code or codex-task session's pod issue
+// a GitHub token through its own K3s MCP sidecar and install it for git and
+// gh (AC-E10). Like a write it brings an idle session active and restores a
+// snapshotted one first, so the files land in the HOME the next turn uses.
+func (s *Service) InstallGitHubCredentials(ctx context.Context, id string, in session.GitHubCredentialsRequest) (*session.GitHubCredentialsResult, error) {
+	current, err := s.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if current.WorkloadType != session.WorkloadTypeClaudeCode && current.WorkloadType != session.WorkloadTypeCodexTask {
+		return nil, fmt.Errorf("%w: GitHub credentials are installed into claude-code and codex-task sessions only", session.ErrInvalidState)
+	}
+	installer, ok := s.agent.(githubCredentialsAgent)
+	if !ok {
+		return nil, fmt.Errorf("%w: this deployment's agent client cannot install GitHub credentials", session.ErrGitHubCredentialsUnavailable)
+	}
+	sess, branch, err := s.activate(ctx, id, session.RestoreOptions{})
+	if err != nil {
+		return nil, err
+	}
+	creds, err := installer.InstallGitHubCredentials(ctx, sess.Pod, in)
+	if err != nil {
+		return nil, err
+	}
+	s.touch(ctx, id)
+	return &session.GitHubCredentialsResult{Session: sess, Path: dispatchPath(branch, "github-credentials"), Credentials: creds}, nil
+}
+
 // questionAgent is the agent capability behind a claude-code turn's
 // AskUserQuestion (AC-E2).
 type questionAgent interface {
