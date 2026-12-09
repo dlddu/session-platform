@@ -65,6 +65,11 @@ const createRoundTimeout = 15 * time.Minute
 // bounds, the archive download and the agent's own restore work fit inside it.
 const restoreRoundTimeout = 15 * time.Minute
 
+// snapshotRoundTimeout backstops a Snapshot detached from its caller: the
+// agent's five-minute drain, building and streaming the archive, and the
+// upload fit inside it.
+const snapshotRoundTimeout = 15 * time.Minute
+
 type agentCheckpointAborter interface {
 	AbortCheckpoint(context.Context, string, string) error
 }
@@ -833,8 +838,24 @@ func (s *Service) Switch(ctx context.Context, id string, opts session.RestoreOpt
 
 // Snapshot checkpoints an active/idle session and reclaims its pod (AC-B1,
 // AC-A3). Explicit snapshots have no idle precondition.
+//
+// The round outlives the caller's connection, like Create and Restore. An
+// agent workload first lets its running turns finish (up to five minutes) and
+// then streams its whole state; a long-lived manager's is hundreds of MiB. A
+// client between the person and this API gives up well before that, and tied
+// to its request the stream was cut mid-transfer, leaving a preparing record
+// for the next access to undo — so a large session could never be archived on
+// demand. Detached, the caller that gives up finds the session snapshotted
+// with Get or List. A failed round is logged here because its caller may no
+// longer be there to hear the error.
 func (s *Service) Snapshot(ctx context.Context, id string) (*session.Session, error) {
-	return s.snapshot(ctx, id, nil, nil)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), snapshotRoundTimeout)
+	defer cancel()
+	sess, err := s.snapshot(ctx, id, nil, nil)
+	if err != nil {
+		slog.Warn("snapshot failed", "session", id, "err", err)
+	}
+	return sess, err
 }
 
 // SnapshotIfIdle is the reaper-safe variant. It acquires the same occupancy

@@ -519,7 +519,11 @@ paths:
         CLI state and output), moves the session to snapshot state, and
         reclaims its pod. A restored shell is a fresh shell started in its home
         directory. Calling this for
-        an already-snapshotted session is idempotent.
+        an already-snapshotted session is idempotent. The archive outlives the
+        caller's connection (bounded at 15 minutes): an agent first lets its
+        running turns finish and then streams its whole state, which can take
+        longer than a client keeps the request open. A caller that gives up
+        finds the session snapshotted with GET.
       parameters:
         - $ref: "#/components/parameters/SessionId"
       requestBody:
