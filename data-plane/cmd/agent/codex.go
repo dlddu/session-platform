@@ -170,7 +170,11 @@ func (c codexCLI) argv(binary, model, prompt string, resume bool) []string {
 	if c.effort != "" {
 		argv = append(argv, "--effort", c.effort)
 	}
-	if resume {
+	// The monitor lane starts every turn on a fresh conversation (AC-N11 11).
+	// Where it stands is in the slot's records, which every round reads again;
+	// carrying the run's earlier turns only grows the context each round pays
+	// for and lets a stale turn's account stand in for what the records say.
+	if resume && c.lane != laneMonitor {
 		argv = append(argv, "--resume")
 	}
 	return append(argv, "--", prompt)

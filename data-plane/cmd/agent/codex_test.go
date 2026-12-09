@@ -95,6 +95,34 @@ func TestCodexArgvAndResume(t *testing.T) {
 	}
 }
 
+// AC-N11 11: the monitor lane never resumes — every turn starts a fresh
+// conversation, however many succeeded before it — while the parent lane of the
+// same pair keeps AC-E4's continuity.
+func TestCodexMonitorLaneStartsEveryTurnFresh(t *testing.T) {
+	for _, tc := range []struct {
+		lane       string
+		wantResume []bool
+	}{
+		{laneMonitor, []bool{false, false, false}},
+		{laneParent, []bool{false, true, true}},
+	} {
+		t.Run(tc.lane, func(t *testing.T) {
+			runner := newFakeClaudeRunner()
+			cli := newCodexTestCLI(t, codexSidecar{}, nil)
+			cli.lane = tc.lane
+			c, srv := newCodexTestServer(t, runner, platformDefaultModel, false, filepath.Join(t.TempDir(), "state"), cli)
+			for i, resume := range tc.wantResume {
+				writeViaHTTP(t, srv, "round", http.StatusOK)
+				run := receiveClaudeRun(t, runner.started)
+				if got := slicesContain(run.argv, "--resume"); got != resume {
+					t.Fatalf("%s run %d argv = %q, want --resume %v", tc.lane, i, run.argv, resume)
+				}
+				waitClaudeIdle(t, c)
+			}
+		})
+	}
+}
+
 // tomlCheck is a small TOML reader for what renderCodexConfig emits: comments,
 // [dotted.tables], and key = value lines whose values are strings, booleans,
 // integers, string arrays and inline tables of strings. It fails on anything
