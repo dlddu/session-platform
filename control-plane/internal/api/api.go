@@ -739,10 +739,16 @@ func (a *API) steerSession(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	lane, err := session.NormalizeLane(strings.TrimSpace(req.Lane))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
 	steered, err := a.mgr.Steer(r.Context(), r.PathValue("id"), session.SteerRequest{
 		Text:   strings.TrimSpace(req.Text),
 		Ticket: strings.TrimSpace(req.Ticket),
 		Seq:    req.Seq,
+		Lane:   lane,
 	})
 	if err != nil {
 		writeErr(w, err)
@@ -824,6 +830,10 @@ type steerReq struct {
 	Text   string `json:"text"`
 	Ticket string `json:"ticket"`
 	Seq    int    `json:"seq"`
+	// Lane is which conversation of a manager pod this message is for (AC-N11),
+	// read with the same vocabulary as readReq.Lane. Omitted is the person's
+	// chat, which is what every caller that predates the pair sends.
+	Lane string `json:"lane"`
 }
 
 type answerQuestionResp struct {

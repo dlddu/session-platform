@@ -42,6 +42,17 @@ type SteerRequest struct {
 	// Seq is that receipt's turn number, when the caller kept it. Zero asks the
 	// agent not to check it.
 	Seq int
+	// Lane is which conversation of a manager pod the receipt belongs to
+	// (AC-N11), with the same vocabulary and the same default as the read's:
+	// empty is the person's chat, so every client that predates the pair keeps
+	// working byte for byte.
+	//
+	// It travels beside the ticket rather than being derived from it because a
+	// receipt is **a lane's** (turn_ticket.go): each lane issues its own
+	// numbers, so the same receipt string can name a turn in either one, and a
+	// lane guessed wrong would reach the other lane's request. Naming it is
+	// what makes "this request and no other" true across lanes.
+	Lane Lane
 }
 
 // Targeted reports whether this message names a request rather than whichever
