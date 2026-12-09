@@ -8,8 +8,8 @@
 #   scripts/e2e/up.sh                     # create cluster (if needed) + build + load + deploy
 #   SKIP_IMAGE_BUILD=1 scripts/e2e/up.sh  # same, but images are already built locally
 #
-# Idempotent: if the cluster already exists (e.g. created by helm/kind-action in
-# CI) the create step is skipped and only build/load/deploy/wait run. Pair with
+# Idempotent: if the cluster already exists (e.g. created earlier in the CI
+# job) the create step is skipped and only build/load/deploy/wait run. Pair with
 # scripts/e2e/down.sh to reclaim the cluster.
 set -euo pipefail
 
@@ -86,9 +86,13 @@ fi
 
 # One load for every image: kind saves them into one archive, so e2e-manager
 # (the data plane image plus one file) costs a layer, not a second full copy.
-echo "e2e: loading images into kind cluster '$CLUSTER'"
+# Only nodes that run these pods get them: with a worker present, kind keeps
+# the control-plane taint, and the one pod tolerating it (the shared-volume
+# provisioner) runs images baked into the node.
+nodes="$(kind get nodes --name "$CLUSTER" | grep -v -- '-control-plane$' | paste -sd, - || true)"
+echo "e2e: loading images into kind cluster '$CLUSTER' (${nodes:-all nodes})"
 kind load docker-image "$IMAGE" "$DP_IMAGE" session-platform/e2e-manager:dev \
-  "${FIXTURES[@]}" --name "$CLUSTER"
+  "${FIXTURES[@]}" --name "$CLUSTER" ${nodes:+--nodes "$nodes"}
 
 echo "e2e: applying deploy/overlays/e2e/ overlay (kustomize: base deploy/base/ + kind patches)"
 kubectl apply -k deploy/overlays/e2e/

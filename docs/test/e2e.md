@@ -343,7 +343,7 @@ Flux는 `deploy/overlays/prod/`(= base + namespace)를 적용한다.
 - 따라서 백그라운드 port-forward 없이 `http://localhost:8080`으로 SUT에 직결된다.
 - NodePort는 **overlay에 한정**된다. 프로덕션 base(`deploy/base/`)의 Service는 ClusterIP 그대로다.
 
-`scripts/e2e/up.sh`는 멱등하다 — 클러스터가 이미 있으면(CI의 `helm/kind-action`이 만든
+`scripts/e2e/up.sh`는 멱등하다 — 클러스터가 이미 있으면(CI 잡이 먼저 만든
 경우) 생성 단계를 건너뛰고 build/load/deploy/대기만 수행한다.
 
 ## CI
@@ -358,11 +358,11 @@ SHA로 발행하는 이미지 둘을 쓴다 — `needs`로 발행을 기다리�
 러너·자기 kind SUT**를 띄운다 — API 샤드 6개(`go test -list`로 얻은 최상위 테스트를
 `scripts/e2e/api_shard.py`가 `scripts/e2e/api-test-durations.tsv`의 실측 소요시간으로 긴 것부터
 가장 가벼운 샤드에 배정, 표에 없는 새 테스트는 기본값 15초로 배정)와 브라우저 스위트 1개. 같은 SUT를
-동시에 쓰지 않으므로 테스트 간 공유 상태가 생기지 않는다. 각 항목의 흐름: 발행된 arm64 이미지 둘을
-(발행되는 대로) 백그라운드로 pull해 로컬 태그(`session-platform/control-plane:dev` 등)로 붙이고
-fixture 이미지(`scripts/e2e/fixtures.sh` — PocketAide·oidc-mock·drop)를 백그라운드로 빌드하는 동안 kind
-생성(`helm/kind-action`) → `SKIP_IMAGE_BUILD=1 SKIP_FIXTURE_BUILD=1 make e2e-up`(빌드 없이 모든 이미지를
-`kind load` 한 번으로 싣고 배포) → 자기 몫의
+동시에 쓰지 않으므로 테스트 간 공유 상태가 생기지 않는다. 각 항목의 흐름: 체크아웃 직후 kind 생성을
+백그라운드로 시작하고(`helm/kind-action`은 설치만), 그 사이에 발행된 arm64 이미지 둘을 (발행되는 대로)
+pull해 로컬 태그(`session-platform/control-plane:dev` 등)로 붙이고 fixture 이미지(`scripts/e2e/fixtures.sh`
+— PocketAide·oidc-mock·drop)를 빌드 → 셋을 수거 → `SKIP_IMAGE_BUILD=1 SKIP_FIXTURE_BUILD=1 make e2e-up`(빌드
+없이 모든 이미지를 `kind load` 한 번으로 워커 노드에만 싣고 배포) → 자기 몫의
 `go test -tags=e2e -run …` 또는 Playwright. 그래서 e2e가 검증하는 바이트는 프리뷰·운영이 쓰는 그
 이미지다. 브라우저 항목은 Playwright 브라우저·시스템 의존성 설치를 체크아웃 직후 백그라운드로 시작해
 SUT 기동과 겹친다. 실패 시 Playwright 리포트/trace를 아티팩트로 올린다. 이미지가 필요 없는

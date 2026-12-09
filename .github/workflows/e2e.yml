@@ -67,6 +67,23 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.sha }}
+      # kind goes first, in the background: its minute (node image pull,
+      # control plane, worker join) needs nothing below, so setup-go, the image
+      # pull and the fixture build all run inside it. No --wait for Ready: the
+      # image load needs only the nodes' containerd, and `make e2e-up` waits on
+      # the rollouts. cluster_name comes from the config, so the idempotent
+      # `make e2e-up` below reuses the cluster instead of recreating it.
+      - uses: helm/kind-action@v1
+        with:
+          version: v0.24.0
+          install_only: true
+      - name: create kind cluster (background)
+        run: |
+          # shellcheck disable=SC2016 # expanded by the inner bash, on purpose
+          nohup bash -c 'kind create cluster --config deploy/overlays/e2e/kind-config.yaml \
+              > "$RUNNER_TEMP/kind.log" 2>&1
+            echo $? > "$RUNNER_TEMP/kind.rc"' >/dev/null 2>&1 &
+
       # Every entry needs Go: scripts/e2e/fixtures.sh builds the PocketAide and
       # drop fixtures from source, and the API entries run the suite.
       - uses: actions/setup-go@v5
@@ -145,19 +162,9 @@ jobs:
           nohup bash -c 'scripts/e2e/fixtures.sh > "$RUNNER_TEMP/fixtures.log" 2>&1
             echo $? > "$RUNNER_TEMP/fixtures.rc"' >/dev/null 2>&1 &
 
-      # Creates a kind cluster from deploy/overlays/e2e/kind-config.yaml.
-      # cluster_name matches the config so the idempotent make e2e-up below
-      # reuses it instead of recreating.
-      - name: create kind cluster
-        uses: helm/kind-action@v1
-        with:
-          version: v0.24.0
-          cluster_name: session-platform
-          config: deploy/overlays/e2e/kind-config.yaml
-
-      - name: collect image pull + fixture build
+      - name: collect kind, image pull and fixture build
         run: |
-          for task in pull fixtures; do
+          for task in kind pull fixtures; do
             until [ -f "$RUNNER_TEMP/$task.rc" ]; do sleep 2; done
             echo "::group::$task"; cat "$RUNNER_TEMP/$task.log"; echo "::endgroup::"
             if [ "$(cat "$RUNNER_TEMP/$task.rc")" != 0 ]; then
