@@ -432,6 +432,14 @@ func (c *HTTPClient) DecideToolApproval(ctx context.Context, pod, approvalID str
 // took (applied) from one that never reached it, so the caller can queue a
 // rejected message behind the turn instead of calling it delivered.
 func (c *HTTPClient) Steer(ctx context.Context, pod string, steer session.SteerRequest) (session.Steered, error) {
+	// Which lane's /steer to reach. The parent lane is the agent's own path, so
+	// a message that names no lane takes exactly the request it did before the
+	// pair existed; the monitor lane is the same route under its prefix, which
+	// the agent already serves (managerLanePaths).
+	prefix, err := lanePathPrefix(steer.Lane)
+	if err != nil {
+		return session.Steered{}, err
+	}
 	ip, err := c.resolve(ctx, pod)
 	if err != nil {
 		return session.Steered{}, err
@@ -450,7 +458,7 @@ func (c *HTTPClient) Steer(ctx context.Context, pod string, steer session.SteerR
 	if err != nil {
 		return session.Steered{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL(ip)+"/steer", strings.NewReader(string(body)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL(ip)+prefix+"/steer", strings.NewReader(string(body)))
 	if err != nil {
 		return session.Steered{}, err
 	}
