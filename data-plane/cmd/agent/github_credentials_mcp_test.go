@@ -306,3 +306,66 @@ func TestRenderCodexConfigGitHubCredentials(t *testing.T) {
 		}
 	}
 }
+
+func githubRoute(t *testing.T, cli agentCLI, body string) (*claudeWorkload, int, string) {
+	t.Helper()
+	c, _ := newClaudeTestServer(t, &fakeClaudeRunner{}, platformDefaultModel, false, nil)
+	c.cli = cli
+	handler := routes(testLogger(), &agent{claude: c})
+	req := httptest.NewRequest(http.MethodPost, githubCredentialsPath, strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return c, rec.Code, rec.Body.String()
+}
+
+// AC-E10: the agent route issues through this pod's sidecar, writes this pod's
+// HOME, and answers with the metadata alone.
+func TestGitHubCredentialsRouteInstallsInThisPod(t *testing.T) {
+	upstream, calls := fakeK3sGitHubMCP(t, false, tokenResult)
+	cli := claudeCLI{platform: &claudePlatform{k3sMCPURL: upstream.URL + "/mcp"}}
+	c, code, body := githubRoute(t, cli, `{"repositories":["session-platform"],"permissions":{"contents":"write"}}`)
+	if code != http.StatusOK || strings.Contains(body, testInstallToken) {
+		t.Fatalf("route = %d %s", code, body)
+	}
+	var result githubCredentialsResult
+	if err := json.Unmarshal([]byte(body), &result); err != nil || result.ExpiresAt == "" || len(result.Files) == 0 {
+		t.Fatalf("result = %s (%v)", body, err)
+	}
+	if len(*calls) != 1 || !jsonEqual(t, (*calls)[0], `{"repositories":["session-platform"],"permissions":{"contents":"write"}}`) {
+		t.Errorf("K3s MCP arguments = %s", *calls)
+	}
+	creds, err := os.ReadFile(filepath.Join(c.homeDir, ".git-credentials"))
+	if err != nil || !strings.Contains(string(creds), testInstallToken) {
+		t.Errorf(".git-credentials = %q, %v", creds, err)
+	}
+}
+
+func TestGitHubCredentialsRouteRefusals(t *testing.T) {
+	failing, _ := fakeK3sGitHubMCP(t, false, func(json.RawMessage) any {
+		return map[string]any{"isError": true, "content": []map[string]any{{"type": "text", "text": "no installation " + testInstallToken}}}
+	})
+	unconfigured := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "k3s mcp proxy has no token configured", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(unconfigured.Close)
+	for name, tc := range map[string]struct {
+		cli  agentCLI
+		body string
+		want int
+	}{
+		"codex-manager":       {codexCLI{k3sProxyURL: "http://127.0.0.1:8093"}, `{}`, http.StatusNotFound},
+		"no sidecar token":    {claudeCLI{}, `{}`, http.StatusServiceUnavailable},
+		"sidecar says no":     {claudeCLI{platform: &claudePlatform{k3sMCPURL: unconfigured.URL + "/mcp"}}, `{}`, http.StatusServiceUnavailable},
+		"not an object":       {claudeCLI{platform: &claudePlatform{k3sMCPURL: failing.URL + "/mcp"}}, `[1]`, http.StatusBadRequest},
+		"K3s MCP refuses":     {claudeCLI{platform: &claudePlatform{k3sMCPURL: failing.URL + "/mcp"}}, `{}`, http.StatusBadGateway},
+		"codex-task no proxy": {codexCLI{task: true}, `{}`, http.StatusServiceUnavailable},
+	} {
+		c, code, body := githubRoute(t, tc.cli, tc.body)
+		if code != tc.want || strings.Contains(body, testInstallToken) {
+			t.Errorf("%s: %d %q, want %d", name, code, body, tc.want)
+		}
+		if _, err := os.Stat(filepath.Join(c.homeDir, ".git-credentials")); !os.IsNotExist(err) {
+			t.Errorf("%s: credentials written", name)
+		}
+	}
+}

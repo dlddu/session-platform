@@ -259,33 +259,58 @@ type githubCredentialsResult struct {
 }
 
 func (s githubCredentialsServer) install(ctx context.Context, arguments json.RawMessage) (string, error) {
-	if len(bytes.TrimSpace(arguments)) == 0 || string(bytes.TrimSpace(arguments)) == "null" {
-		arguments = json.RawMessage("{}")
-	}
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(arguments, &object); err != nil {
-		return "", errors.New("arguments must be a JSON object")
-	}
-	issued, err := s.issue(ctx, arguments)
+	result, err := installGitHubCredentials(ctx, s.client, s.k3sMCPURL, s.home, arguments, s.git)
 	if err != nil {
 		return "", err
-	}
-	files, err := installGitHubToken(ctx, s.home, issued.token, s.git)
-	if err != nil {
-		return "", err
-	}
-	result := githubCredentialsResult{
-		ExpiresAt:           issued.expiresAt,
-		RepositorySelection: issued.repositorySelection,
-		Permissions:         issued.permissions,
-		Files:               files,
-		Note:                "git and gh now authenticate to github.com with this token until it expires; the token is not shown.",
 	}
 	encoded, err := json.Marshal(result)
 	if err != nil {
 		return "", err
 	}
 	return redactGitHubTokens(string(encoded)), nil
+}
+
+// The three ways an install fails, kept apart so the agent's HTTP route can
+// answer each with its own status (AC-E10).
+var (
+	// errGitHubCredentialsArgs: the arguments are not a JSON object.
+	errGitHubCredentialsArgs = errors.New("arguments must be a JSON object")
+	// errGitHubCredentialsUnavailable: no K3s MCP to ask — the sidecar holds
+	// no token or cannot be reached.
+	errGitHubCredentialsUnavailable = errors.New("the K3s MCP sidecar cannot issue GitHub tokens in this session")
+	// errGitHubCredentialsIssue: the K3s MCP was reached and did not issue.
+	errGitHubCredentialsIssue = errors.New("GitHub token was not issued")
+)
+
+// installGitHubCredentials is the whole install: ask the sidecar's K3s MCP for
+// a token with the arguments as given, write it into home, and report what was
+// issued. Both the in-session stdio server (AC-E9) and the agent route another
+// session calls through the control plane (AC-E10) run it, so the token is
+// issued and written in the pod that uses it and never leaves that pod.
+func installGitHubCredentials(ctx context.Context, client *http.Client, k3sMCPURL, home string, arguments json.RawMessage,
+	git func(context.Context, string, ...string) error) (githubCredentialsResult, error) {
+	if len(bytes.TrimSpace(arguments)) == 0 || string(bytes.TrimSpace(arguments)) == "null" {
+		arguments = json.RawMessage("{}")
+	}
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(arguments, &object); err != nil {
+		return githubCredentialsResult{}, errGitHubCredentialsArgs
+	}
+	issued, err := issueGitHubToken(ctx, client, k3sMCPURL, arguments)
+	if err != nil {
+		return githubCredentialsResult{}, err
+	}
+	files, err := installGitHubToken(ctx, home, issued.token, git)
+	if err != nil {
+		return githubCredentialsResult{}, err
+	}
+	return githubCredentialsResult{
+		ExpiresAt:           issued.expiresAt,
+		RepositorySelection: issued.repositorySelection,
+		Permissions:         issued.permissions,
+		Files:               files,
+		Note:                "git and gh now authenticate to github.com with this token until it expires; the token is not shown.",
+	}, nil
 }
 
 type issuedGitHubToken struct {
@@ -295,9 +320,9 @@ type issuedGitHubToken struct {
 	permissions         string
 }
 
-// issue calls github_app_installation_token on the sidecar. The sidecar adds
-// the K3s MCP bearer; this process never holds it.
-func (s githubCredentialsServer) issue(ctx context.Context, arguments json.RawMessage) (issuedGitHubToken, error) {
+// issueGitHubToken calls github_app_installation_token on the sidecar. The
+// sidecar adds the K3s MCP bearer; this process never holds it.
+func issueGitHubToken(ctx context.Context, client *http.Client, k3sMCPURL string, arguments json.RawMessage) (issuedGitHubToken, error) {
 	body, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
 		"params": map[string]any{"name": githubTokenTool, "arguments": arguments},
@@ -305,15 +330,15 @@ func (s githubCredentialsServer) issue(ctx context.Context, arguments json.RawMe
 	if err != nil {
 		return issuedGitHubToken{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.k3sMCPURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, k3sMCPURL, bytes.NewReader(body))
 	if err != nil {
 		return issuedGitHubToken{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	resp, err := s.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
-		return issuedGitHubToken{}, errors.New("K3s MCP is not reachable through the sidecar")
+		return issuedGitHubToken{}, fmt.Errorf("%w: K3s MCP is not reachable through the sidecar", errGitHubCredentialsUnavailable)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxGitHubCredentialsResponse+1))
@@ -323,8 +348,12 @@ func (s githubCredentialsServer) issue(ctx context.Context, arguments json.RawMe
 	if len(raw) > maxGitHubCredentialsResponse {
 		return issuedGitHubToken{}, errors.New("K3s MCP response is too large")
 	}
+	if resp.StatusCode == http.StatusServiceUnavailable {
+		// The sidecar's own answer when it holds no token (k3s_mcp_proxy.go).
+		return issuedGitHubToken{}, errGitHubCredentialsUnavailable
+	}
 	if resp.StatusCode != http.StatusOK {
-		return issuedGitHubToken{}, fmt.Errorf("K3s MCP returned status %d", resp.StatusCode)
+		return issuedGitHubToken{}, fmt.Errorf("%w: K3s MCP returned status %d", errGitHubCredentialsIssue, resp.StatusCode)
 	}
 	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
 		raw = lastSSEData(raw)
@@ -361,10 +390,10 @@ func parseIssuedGitHubToken(body []byte) (issuedGitHubToken, error) {
 		} `json:"result"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
-		return issuedGitHubToken{}, errors.New("K3s MCP response is not JSON-RPC")
+		return issuedGitHubToken{}, fmt.Errorf("%w: K3s MCP response is not JSON-RPC", errGitHubCredentialsIssue)
 	}
 	if resp.Error != nil {
-		return issuedGitHubToken{}, fmt.Errorf("K3s MCP refused the call: %s", resp.Error.Message)
+		return issuedGitHubToken{}, fmt.Errorf("%w: K3s MCP refused the call: %s", errGitHubCredentialsIssue, resp.Error.Message)
 	}
 	var texts []string
 	for _, item := range resp.Result.Content {
@@ -376,7 +405,7 @@ func parseIssuedGitHubToken(body []byte) (issuedGitHubToken, error) {
 		}
 	}
 	if resp.Result.IsError {
-		return issuedGitHubToken{}, fmt.Errorf("%s failed: %s", githubTokenTool, strings.TrimSpace(strings.Join(texts, "\n")))
+		return issuedGitHubToken{}, fmt.Errorf("%w: %s failed: %s", errGitHubCredentialsIssue, githubTokenTool, strings.TrimSpace(strings.Join(texts, "\n")))
 	}
 	var issued issuedGitHubToken
 	for _, text := range texts {
@@ -394,14 +423,14 @@ func parseIssuedGitHubToken(body []byte) (issuedGitHubToken, error) {
 		}
 	}
 	if issued.token == "" {
-		return issuedGitHubToken{}, errors.New("K3s MCP response omitted GITHUB_TOKEN")
+		return issuedGitHubToken{}, fmt.Errorf("%w: K3s MCP response omitted GITHUB_TOKEN", errGitHubCredentialsIssue)
 	}
 	// The token goes into a URL userinfo and a YAML scalar: anything outside
 	// the token alphabet would change what those files mean.
 	if strings.ContainsFunc(issued.token, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.')
 	}) {
-		return issuedGitHubToken{}, errors.New("K3s MCP returned a token with unexpected characters")
+		return issuedGitHubToken{}, fmt.Errorf("%w: K3s MCP returned a token with unexpected characters", errGitHubCredentialsIssue)
 	}
 	return issued, nil
 }

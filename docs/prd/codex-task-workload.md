@@ -60,6 +60,7 @@
 
 ## 결정 사항 (2026-12-09, 사용자)
 - **GitHub 토큰 설치 도구** (AC-M5): claude-code와 같은 서버를 `codex-task`에만 붙인다. 발급 범위는 K3s MCP 도구 인자를 그대로 전달하고, 토큰 파일은 HOME에 그대로 둔다.
+- **다른 세션이 지목하는 설치** (`claude-code-workload.md` AC-E10): `codex-task` 세션도 공개 API `POST /sessions/{id}/github-credentials`의 대상이다 — codex-chat 매니저가 지목하면 이 세션 파드가 자기 사이드카로 발급해 자기 HOME에 쓴다. `codex-manager`는 대상이 아니다(422).
 
 ## 결정 사항 (2026-11-21, 사용자)
 - **추론 수준의 배포 기본값** (AC-M4): GPT-6.2 모델의 기본 추론 수준이 `low`라, 세션이 고르지 않으면 `codex-task-config`의 `reasoning-effort`(운영 `medium`)를 쓴다. 세션이 고른 값이 이긴다.

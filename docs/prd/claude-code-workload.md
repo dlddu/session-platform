@@ -260,3 +260,15 @@
 - **검증 방법**: 사이드카가 configured인 세션의 러너 argv에 `--github-credentials-agent`가 `--k3s-mcp-url` 뒤에 있고 러너가 `github` stdio 서버를 등록·허용하는지, unconfigured면 둘 다 없는지 확인한다(에이전트·러너 단위 테스트). 가짜 K3s MCP로 도구를 부르면 인자가 그대로 전달되고, 세 파일에 토큰이 쓰이며, 도구 결과에 토큰이 없음을 확인한다(JSON·SSE 응답 둘 다). 다른 호스트의 자격 증명·hosts 블록이 보존되고 거듭 불러도 `github.com` 항목이 하나임을, 업스트림 오류에서는 아무 파일도 쓰지 않고 오류 문장의 토큰이 가려짐을 확인한다.
 
 > ✅ **구현 결정 (2026-12-09, 사용자 결정)**: 대상 파일은 git(`~/.git-credentials` + helper)과 gh(`hosts.yml`) 둘 다, 발급 범위는 K3s MCP 도구 인자를 그대로 전달, 토큰 파일은 HOME에 그대로 둔다(아카이브에서 따로 빼지 않는다). Codex 쪽은 셸이 있는 `codex-task`에만 같은 서버를 붙인다(`codex-task-workload.md` AC-M5) — `codex-manager`는 셸이 꺼져 있어 git·gh를 실행할 수 없다(AC-J5).
+
+### AC-E10: 다른 세션이 지목해 GitHub 토큰을 설치한다 — 토큰은 대상 세션 파드 밖으로 나가지 않는다
+- **설명**: 공개 API `POST /api/v1/sessions/{id}/github-credentials`는 `claude-code`·`codex-task` 세션 하나를 지목해, **그 세션의 파드**가 자기 K3s MCP 사이드카로 단명 GitHub 토큰을 발급받아 자기 HOME의 git·gh 설정에 설치하게 한다. 본문은 선택이고 `repositories`(문자열 배열)·`permissions`(이름 → 수준 문자열) 두 필드만 받으며 K3s MCP `github_app_installation_token`에 **그대로** 넘긴다(그 밖의 필드·`null`은 400). 주로 codex-chat(매니저) 세션이 K3s MCP의 `session_github_credentials_install`로 부른다 — 매니저가 `session_create`로 만들고 `session_write`로 일을 맡기는 작업 세션에, 일을 맡기기 전에 자격 증명을 넣는 경로다(2026-12-09 사용자 결정).
+  - **흐름**: 제어면은 세션 타입을 확인한 뒤(그 밖의 타입은 422, 파드에 닿기 전) write와 같이 유휴 세션을 깨우고 동결된 세션은 복원한 다음, 세션 파드 에이전트의 `POST /github-credentials`에 본문을 넘긴다. 에이전트는 AC-E9의 설치 로직을 그대로 돌린다 — 루프백 사이드카로 발급, `~/.git-credentials`·`~/.gitconfig` helper·`~/.config/gh/hosts.yml`·`config.yml`의 `version`. 같은 세션에 다시 부르면 github.com 자격 증명이 바뀐다(만료 뒤 갱신).
+  - **토큰은 대상 파드 밖으로 나가지 않는다**: 에이전트 응답·제어면 응답은 만료 시각·레포 선택·권한·쓴 파일 경로와 세션·분기(`path`)뿐이다. 그래서 부른 쪽의 대화에도, 제어면·K3s MCP의 응답에도 토큰이 없다.
+  - **거부의 구분**: 대상 타입 아님 422 · 인자 오류 400 · 대상 사이드카에 K3s MCP 토큰 없음 503 · K3s MCP가 발급하지 않음 502(어느 경우에도 파일을 쓰지 않는다) · 테넌트 밖의 세션 404(다른 세션 API와 같은 범위).
+  - **발급 범위**: 토큰을 발급하는 호출자는 대상 세션의 사이드카다. 그래서 K3s MCP의 호출자별 상한은 부른 매니저가 아니라 대상 세션 사이드카의 K3s 토큰에 걸린다 — 두 타입의 Secret이 같은 토큰을 가지면 범위도 같다.
+- **달성 가치**: V1
+- **구체화 대상**: AC-E9(같은 설치를 세션 자신이 부르는 경로)와 AC-E6의 토큰 배치 — 2차 자격 증명을 부른 쪽 컨텍스트 밖, 그것을 쓰는 파드 안에만 둔다
+- **검증 방법**: 에이전트 경로가 자기 사이드카로 발급해 자기 HOME에 쓰고 응답에 토큰이 없는지, codex-manager(404)·사이드카 토큰 없음(503)·발급 거부(502)·배열 본문(400)에서 아무것도 쓰지 않는지 확인한다(에이전트 단위 테스트). 제어면 클라이언트가 상태 코드를 세션 오류로 옮기는지, 서비스가 동결된 세션을 복원한 뒤 그 파드로 보내고 다른 타입은 파드에 닿기 전에 거절하는지, API가 테넌트 범위·422·400·503을 지키는지 확인한다(제어면 단위 테스트). K3s MCP 쪽 도구는 `dlddu/homelab-k3s-mcp`의 `prd-session-github-credentials-install`이 갖는다.
+
+> ✅ **구현 결정 (2026-12-09, 사용자 결정)**: 부르는 곳은 codex-chat 세션, 저장되는 곳은 지목한 작업 세션. 경로는 K3s MCP의 `session_` 도구 + 이 공개 API(`session_write`와 같은 길). 대상은 `claude-code`·`codex-task` 세션 전부. AC-E9(세션 자신이 부르는 도구)는 그대로 둔다 — 둘 다 쓴다.

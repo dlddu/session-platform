@@ -377,6 +377,12 @@ var (
 	// ErrPluginRefreshFailed reports a plugin marketplace the session could not
 	// fetch again; the skills it had are kept (AC-J7).
 	ErrPluginRefreshFailed = errors.New("plugin refresh failed")
+	// ErrGitHubCredentialsUnavailable reports a session whose K3s MCP sidecar
+	// cannot issue GitHub tokens — it holds no token (AC-E10).
+	ErrGitHubCredentialsUnavailable = errors.New("session cannot issue GitHub credentials")
+	// ErrGitHubCredentialsFailed reports a K3s MCP that was asked and did not
+	// issue a token; nothing was written (AC-E10).
+	ErrGitHubCredentialsFailed = errors.New("GitHub credentials were not issued")
 	// ErrAuthPoolExhausted reports that every login slot of the session type's
 	// auth pool is held, so no pod was made; a restore leaves the session
 	// frozen (AC-N2).

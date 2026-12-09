@@ -2008,6 +2008,7 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 
 	registerQuestionRoutes(mux, c)
 	registerToolApprovalRoutes(mux, c)
+	registerGitHubCredentialsRoute(mux, c)
 
 	mux.HandleFunc("POST /checkpoint", func(w http.ResponseWriter, r *http.Request) {
 		archive, err := os.CreateTemp("", "claude-checkpoint-*.tar")

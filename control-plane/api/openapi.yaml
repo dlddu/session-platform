@@ -718,6 +718,79 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "503": { $ref: "#/components/responses/AuthPoolExhausted" }
+  /sessions/{id}/github-credentials:
+    post:
+      summary: Install a short-lived GitHub token for a claude-code or codex-task session's git and gh (AC-E10)
+      operationId: installSessionGitHubCredentials
+      description: >
+        claude-code and codex-task sessions only. The session's own pod asks its
+        K3s MCP sidecar's github_app_installation_token for a token, with the
+        body's arguments passed on unchanged, and writes it into the session's
+        HOME — ~/.git-credentials (with a github.com credential helper in
+        ~/.gitconfig) and gh's hosts.yml. The token never leaves that pod: the
+        response carries what was issued and where, not the token. Like a
+        write, it brings an idle session active and restores a snapshotted one
+        first. Calling again replaces the session's github.com credentials.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                repositories:
+                  type: array
+                  items: { type: string }
+                  description: Repository names without the owner. Omitted, the K3s MCP issues for every repository the GitHub App is installed on.
+                permissions:
+                  type: object
+                  additionalProperties: { type: string }
+                  description: GitHub App permissions, name to level (for example `{"contents":"write","pull_requests":"write"}`).
+      responses:
+        "200":
+          description: What was installed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GitHubCredentialsResult" }
+        "400":
+          description: Malformed body, trailing JSON, an unknown field or a non-string permission level
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Not found, or another tenant's session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The session's state changed concurrently
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          $ref: "#/components/responses/RequestEntityTooLarge"
+        "422":
+          description: The session is neither claude-code nor codex-task
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: The K3s MCP was asked and issued no token; nothing was written
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: The session's K3s MCP sidecar holds no token, or no login slot is free to restore the session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
   /sessions/{id}/questions:
     get:
       summary: Questions a claude-code session's running turn waits on (AC-E2)
@@ -1760,6 +1833,27 @@ components:
         removed:
           type: array
           items: { type: string }
+    GitHubCredentialsResult:
+      type: object
+      required: [session, path, files]
+      properties:
+        session: { $ref: "#/components/schemas/Session" }
+        path:
+          type: string
+          description: Which state branch served the install, as for a write (e.g. `active`, `snapshot->restore->github-credentials`).
+        expiresAt:
+          type: string
+          description: When the token expires, as the K3s MCP reported it.
+        repositorySelection:
+          type: string
+          description: "`all` or `selected`, as the K3s MCP reported it."
+        permissions:
+          type: string
+          description: The granted permissions, as the K3s MCP reported them (e.g. `contents=write, metadata=read`).
+        files:
+          type: array
+          items: { type: string }
+          description: The files written in the session's HOME.
     PendingQuestion:
       type: object
       required: [id, questions, askedAt]
