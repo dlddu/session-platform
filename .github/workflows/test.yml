@@ -33,7 +33,7 @@ jobs:
     name: static gates (docs <-> code)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
-    # 툴체인 없이 python3 표준 라이브러리 / sh 만으로 도는 문서↔코드 게이트 넷을 한 잡에
+    # 툴체인 없이 python3 표준 라이브러리 / sh 만으로 도는 문서↔코드 게이트들을 한 잡에
     # 모았다. 각각 수 초짜리라 잡 넷을 띄우는 러너 기동 비용이 본 작업보다 컸다. 한 게이트가
     # 실패해도 나머지가 모두 판정을 내도록 뒤 스텝은 `!cancelled()` 로 돈다.
     steps:
@@ -69,6 +69,13 @@ jobs:
       - name: 시나리오 ↔ e2e 1:1 mapping
         if: ${{ !cancelled() }}
         run: ./scripts/e2e/check-scenario-mapping.sh
+
+      # 문서 포털 허브(docs/index.html) ↔ docs/ 마크다운: 허브 링크가 모두 실재하고, 모든 문서가
+      # 허브에서 직접 또는 묶음 입구(README.md·index.md)를 거쳐 보인다. 문서를 더한 PR 이 허브를
+      # 고치지 않아 포털에서 사라지는 일을 막는다.
+      - name: docs hub (index.html <-> docs/*.md)
+        if: ${{ !cancelled() }}
+        run: python3 scripts/check-docs-hub.py
 
   control-plane:
     name: control-plane (lint + unit)
