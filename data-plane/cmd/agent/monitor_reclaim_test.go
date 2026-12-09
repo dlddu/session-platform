@@ -27,6 +27,13 @@ func TestReclaimMonitorProof(t *testing.T) {
 	if !s.canReclaim(ctx, mon) {
 		t.Fatal("monitor denied")
 	}
+	// The raw SQL debug switch opens the parent's pair; it must not take the
+	// monitor's recovery tool away.
+	s.rawSQL = true
+	if !s.canReclaim(ctx, mon) {
+		t.Fatal("monitor denied on a raw SQL debug sidecar")
+	}
+	s.rawSQL = false
 	for _, caller := range []workCaller{{}, {lane: laneParent, incarnation: "other"}} {
 		if s.canReclaim(ctx, caller) {
 			t.Fatal("foreign lane allowed")

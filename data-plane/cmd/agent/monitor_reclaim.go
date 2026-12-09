@@ -53,8 +53,12 @@ func newMonitorProof(path string) (string, error) {
 	return proof, nil
 }
 
+// canReclaim does not look at the raw SQL debug switch. That pair is the
+// parent's alone, and the parent is the slot's administrator: rows it writes
+// with raw_exec are as trusted as the ones its typed tools write, so a debug
+// sidecar keeps its monitor's recovery tool rather than losing it.
 func (s *sessionDB) canReclaim(ctx context.Context, caller workCaller) bool {
-	if s.rawSQL || s.monitorLane == nil || caller.lane != laneMonitor || caller.incarnation == "" || s.reclaimURL == "" {
+	if s.monitorLane == nil || caller.lane != laneMonitor || caller.incarnation == "" || s.reclaimURL == "" {
 		return false
 	}
 	header, _ := ctx.Value(monitorProofKey{}).(string)
