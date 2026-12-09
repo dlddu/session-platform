@@ -14,7 +14,7 @@ name: e2e
 # `.github/workflows/e2e.yml`.
 #
 # Layout: one matrix job, every entry on its **own runner with its own kind
-# SUT** — five API shards and the browser suite. The API suite is serial
+# SUT** — six API shards and the browser suite. The API suite is serial
 # pod-per-test waiting (no t.Parallel, and it should not get any on a shared
 # SUT: several tests assert cluster-wide invariants such as one pod per session
 # or nothing scheduled beside the control plane, and the serial-queue tests
@@ -54,11 +54,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: "API e2e (shard 1/5)", suite: api, shard: 0, shards: 5 }
-          - { name: "API e2e (shard 2/5)", suite: api, shard: 1, shards: 5 }
-          - { name: "API e2e (shard 3/5)", suite: api, shard: 2, shards: 5 }
-          - { name: "API e2e (shard 4/5)", suite: api, shard: 3, shards: 5 }
-          - { name: "API e2e (shard 5/5)", suite: api, shard: 4, shards: 5 }
+          - { name: "API e2e (shard 1/6)", suite: api, shard: 0, shards: 6 }
+          - { name: "API e2e (shard 2/6)", suite: api, shard: 1, shards: 6 }
+          - { name: "API e2e (shard 3/6)", suite: api, shard: 2, shards: 6 }
+          - { name: "API e2e (shard 4/6)", suite: api, shard: 3, shards: 6 }
+          - { name: "API e2e (shard 5/6)", suite: api, shard: 4, shards: 6 }
+          - { name: "API e2e (shard 6/6)", suite: api, shard: 5, shards: 6 }
           - { name: "browser e2e (playwright)", suite: browser }
     env:
       SHA: ${{ inputs.sha }}

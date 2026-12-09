@@ -355,7 +355,7 @@ SHA로 발행하는 이미지 둘을 쓴다 — `needs`로 발행을 기다리�
 실패로 끝난다). `changes` 잡이 `control-plane/**`·`data-plane/**`·`web/**`·
 `deploy/**`·`scripts/e2e/**`·`Makefile`·워크플로(`e2e.yml`·`image.yml`·`pr.yml`) 변경을 감지한 PR에서만
 돈다(무관 PR에서는 skipped — `pr-gate`가 통과로 친다). e2e.yml은 매트릭스 잡 하나로, **항목마다 자기
-러너·자기 kind SUT**를 띄운다 — API 샤드 5개(`go test -list`로 얻은 최상위 테스트를
+러너·자기 kind SUT**를 띄운다 — API 샤드 6개(`go test -list`로 얻은 최상위 테스트를
 `scripts/e2e/api_shard.py`가 `scripts/e2e/api-test-durations.tsv`의 실측 소요시간으로 긴 것부터
 가장 가벼운 샤드에 배정, 표에 없는 새 테스트는 기본값 15초로 배정)와 브라우저 스위트 1개. 같은 SUT를
 동시에 쓰지 않으므로 테스트 간 공유 상태가 생기지 않는다. 각 항목의 흐름: 발행된 arm64 이미지 둘을
