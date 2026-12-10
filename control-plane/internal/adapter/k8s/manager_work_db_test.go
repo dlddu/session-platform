@@ -93,7 +93,6 @@ func TestManagerWorkDBSidecarCanWakeTheMonitorLane(t *testing.T) {
 	if _, leaked := env[ManagerMonitorStateDirEnvVar]; leaked {
 		t.Fatalf("the sidecar received %s", ManagerMonitorStateDirEnvVar)
 	}
-	// A type with no second lane gets no address to wake one.
 	c = corev1.Container{}
 	s = []corev1.Container{{Name: K3SMCPProxyContainerName}}
 	if _, err := attachManagerWorkDB(&c, s, session.WorkloadTypeCodexTask, "image", "codex-config", 8080); err != nil {

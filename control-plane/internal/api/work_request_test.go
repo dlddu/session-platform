@@ -18,7 +18,6 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
-// workServer is the API with a stub agent holding a slot's work records.
 func workServer(t *testing.T) (*httptest.Server, *agent.StubClient) {
 	t.Helper()
 	orch := k8s.NewStubOrchestrator("sessions")
@@ -33,8 +32,6 @@ func workServer(t *testing.T) (*httptest.Server, *agent.StubClient) {
 	return srv, stub
 }
 
-// workRow is one task as the slot holds it, for the tests about paging rather
-// than about the fields (workFixture covers those).
 func workRow(id, status string) session.WorkTaskRecord {
 	return session.WorkTaskRecord{
 		Task: session.WorkTask{
@@ -45,7 +42,6 @@ func workRow(id, status string) session.WorkTaskRecord {
 	}
 }
 
-// postWorkRequest stores one person's request the way an app's backend does.
 func postWorkRequest(
 	t *testing.T, srv *httptest.Server, sessionID, taskID string, body map[string]any,
 ) (int, session.WorkRequestStored) {
@@ -102,7 +98,6 @@ func TestWorkRequests_BecomeTheNextTurnOfTheTask(t *testing.T) {
 	if stored.Turn.Origin != "app_request" {
 		t.Fatalf("origin = %q, want app_request", stored.Turn.Origin)
 	}
-	// It is the task's newest turn when the app reads the task back.
 	code, page := getWorkTurns(t, srv, s.ID, "task-moved", "")
 	if code != http.StatusOK {
 		t.Fatalf("turns = %d", code)
@@ -122,7 +117,6 @@ func TestWorkRequests_BecomeTheNextTurnOfTheTask(t *testing.T) {
 			t.Fatalf("task tail = %+v, want the new turn counted and latest", record)
 		}
 	}
-	// The body cannot aim at a task other than the one in the URL.
 	if len(stub.WorkRequests) != 1 || stub.WorkRequests[0].TaskID != "task-moved" {
 		t.Fatalf("stored = %+v, want the task from the path", stub.WorkRequests)
 	}
@@ -153,7 +147,6 @@ func TestWorkRequests_RetryIsTheSameTurnAndNotASecondOne(t *testing.T) {
 	}); status != http.StatusConflict {
 		t.Fatalf("same id with different words = %d, want 409", status)
 	}
-	// One turn was added, not three.
 	_, page := getWorkTurns(t, srv, s.ID, "task-moved", "")
 	if len(page.Turns) != 3 {
 		t.Fatalf("turns = %d, want the fixture's two plus one", len(page.Turns))
@@ -168,13 +161,11 @@ func TestWorkRequests_RefuseAPickFromATurnTheTaskMovedPast(t *testing.T) {
 	workFixture(stub)
 	s := newCodexChat(t, srv, "pick")
 
-	// Turn 2 is the latest, and its choices are the ones being offered.
 	if status, _ := postWorkRequest(t, srv, s.ID, "task-moved", map[string]any{
 		"id": "pick-1", "text": "코멘트 전부 반영해 줘", "author": "user-1", "choice_turn_id": 2,
 	}); status != http.StatusCreated {
 		t.Fatalf("a pick from the latest turn = %d, want 201", status)
 	}
-	// That store made a newer turn, so the old screen is now old.
 	status, _ := postWorkRequest(t, srv, s.ID, "task-moved", map[string]any{
 		"id": "pick-2", "text": "코멘트 전부 반영해 줘", "author": "user-1", "choice_turn_id": 2,
 	})
@@ -450,7 +441,6 @@ func TestWorkTurns_PageOneTasksHistory(t *testing.T) {
 	if second.TaskID != "task-moved" || second.Task.ID != "task-moved" {
 		t.Fatalf("page = %+v, want the task beside its turns", second)
 	}
-	// open=true narrows it to what still needs the parent.
 	_, open := getWorkTurns(t, srv, s.ID, "task-moved", "open=true")
 	if len(open.Turns) == 0 {
 		t.Fatalf("open turns = %+v, want the one nobody has finished", open.Turns)

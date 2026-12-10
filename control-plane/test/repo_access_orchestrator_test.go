@@ -29,8 +29,6 @@ func startWithRepoAccess(t *testing.T, sessionID string, workloadType session.Wo
 	return newPodSet(t, listPods(t, cs), started)
 }
 
-// repoAccessTokenVolume returns the helper volume projecting the control
-// plane's audience, if any.
 func repoAccessTokenVolume(pod corev1.Pod) (string, *corev1.ServiceAccountTokenProjection) {
 	for _, v := range pod.Spec.Volumes {
 		if v.Projected == nil {

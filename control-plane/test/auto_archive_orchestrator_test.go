@@ -37,8 +37,6 @@ func assertAutoArchive(t *testing.T, pod corev1.Pod, wantBase, wantPath string) 
 	}
 }
 
-// AC-B5: a pod of a covered type is told its one upload destination and calls
-// its agent before it stops.
 func TestAutoArchive_WorkloadPodArchivesBeforeStopping(t *testing.T) {
 	bases := &autoArchiveBases{}
 	orch, cs := newReadyOrchestrator(t, k8s.WithAutoArchive(bases.base, session.WorkloadTypeShell))
@@ -54,7 +52,6 @@ func TestAutoArchive_WorkloadPodArchivesBeforeStopping(t *testing.T) {
 	assertAutoArchive(t, pods[0], "https://bucket.s3/sessions/"+id+"/checkpoint.tar", k8s.AutoArchiveRunPath)
 }
 
-// A type the option does not cover keeps the plain pod.
 func TestAutoArchive_UncoveredTypeIsUnchanged(t *testing.T) {
 	bases := &autoArchiveBases{}
 	orch, cs := newReadyOrchestrator(t, k8s.WithAutoArchive(bases.base, session.WorkloadTypeClaudeCode))
@@ -67,8 +64,6 @@ func TestAutoArchive_UncoveredTypeIsUnchanged(t *testing.T) {
 	}
 }
 
-// AC-B5: a gated session's helper relays its workload pod's upload, so it is
-// told the workload pod's destination and holds its own termination for it.
 func TestAutoArchive_GatedHelperHoldsForItsWorkloadPod(t *testing.T) {
 	bases := &autoArchiveBases{}
 	const id = "fedcba9876543210fedcba9876543210"

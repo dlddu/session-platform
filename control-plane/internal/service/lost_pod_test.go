@@ -34,7 +34,6 @@ func TestLostPodSessionIsReportedNotFound(t *testing.T) {
 			if err != nil {
 				t.Fatalf("create: %v", err)
 			}
-			// The pod disappears without the service being told.
 			if err := orch.Stop(ctx, k8s.PodRef{Name: sess.Pod}); err != nil {
 				t.Fatalf("lose pod: %v", err)
 			}
