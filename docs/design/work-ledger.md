@@ -1,4 +1,4 @@
-# 설계: 작업 원장 (work ledger)
+# 설계: 매니저 작업 체계 (manager work system)
 
 | 항목 | 내용 |
 |---|---|
@@ -9,13 +9,13 @@
 
 ## 한눈에 보기
 
-작업 원장은 `codex-manager` 슬롯의 매니저 작업 DB(SQLite) 안에 사람이 맡긴 일을 **작업(task)과 턴(turn)** 으로 남기고, 그 상태를 **사건(event)** 으로만 움직이는 장부다. 흐름은 셋이 맞물린다. 부모 레인이 사람의 말을 모니터 레인에 넘기고, 모니터 레인이 작업을 등록·배정·수거·완료하며, 사람은 앱에서 요청을 제출해 검토 중인 작업을 다시 움직인다. 데이터는 합의한 두 테이블(`sp_work_tasks`·`sp_work_turns`)이 중심이고, 그 옆에 전이 의도·멱등 영수증·턴 부기·부모 기장·결과 관측·직접 진행·깨우기 의도가 **같은 트랜잭션**으로 붙는다. 이 문서는 현재 코드(스키마 버전 5) 기준이고, 새로 만들 테이블은 없다.
+매니저 작업 체계는 `codex-manager` 슬롯의 매니저 작업 DB(SQLite) 안에 사람이 맡긴 일을 **작업(task)과 턴(turn)** 으로 남기고, 그 상태를 **사건(event)** 으로만 움직이는 체계다. 흐름은 셋이 맞물린다. 부모 레인이 사람의 말을 모니터 레인에 넘기고, 모니터 레인이 작업을 등록·배정·수거·완료하며, 사람은 앱에서 요청을 제출해 검토 중인 작업을 다시 움직인다. 데이터는 합의한 두 테이블(`sp_work_tasks`·`sp_work_turns`)이 중심이고, 그 옆에 전이 의도·멱등 영수증·턴 부기·부모 기장·결과 관측·직접 진행·깨우기 의도가 **같은 트랜잭션**으로 붙는다. 이 문서는 현재 코드(스키마 버전 5) 기준이고, 새로 만들 테이블은 없다.
 
 ---
 
 ## 1. 기준 PRD
 
-작업 원장 PRD는 대화가 아니라 슬롯의 기록에 일과 진행을 남겨 동결·복원·재시작을 건너 이어지게 하고(V3 장기 세션), 누가 무엇을 쓸 권리가 있는지를 플랫폼이 강제하게 한다(V1 세션 격리).
+매니저 작업 체계 PRD는 대화가 아니라 슬롯의 기록에 일과 진행을 남겨 동결·복원·재시작을 건너 이어지게 하고(V3 장기 세션), 누가 무엇을 쓸 권리가 있는지를 플랫폼이 강제하게 한다(V1 세션 격리).
 
 **적용 제약**: 해당 없음 — PRD에 적용 제약 절이 없고, 레포에 제약 문서가 없다.
 
@@ -833,7 +833,7 @@ erDiagram
 
 | 질문 | 영향 범위 | PRD 보완 필요 | 상태 |
 |---|---|---|---|
-| Q1. PRD 본문의 일부가 은퇴한 원장 경로를 설명한다. AC-N7 1~5번(`sp_ledger_user_requests`, `ledger_requests_claim`·`dispatch`·`ack`, `/session-db/ledger/requests`), AC-N8 5~7번(`sp_ledger_task_events`, `ledger_events_list`, `/ledger/events`), AC-N9 3·4·6·7번(`work_migrate`, `sp_work_migration`, `sp_work_*_legacy`)은 스키마 버전 3에서 테이블과 도구가 모두 제거됐다. 지금 같은 일은 턴과 출처(`app_request`), 턴 부기, `turn_dispatch`가 한다. 은퇴 사실은 [세션 원장 계약](../session-ledger.md)과 코드에만 있고 PRD에는 없다(AC-N10 본문도 없다). | AC-N7·N8·N9, 2.2·2.3·2.4, 턴 부기 엔티티 | 예 | 닫힘 — 2026-12-10 PRD 의 AC-N7·N8·N9 에 보완 단락 |
+| Q1. PRD 본문의 일부가 은퇴한 원장 경로를 설명한다. AC-N7 1~5번(`sp_ledger_user_requests`, `ledger_requests_claim`·`dispatch`·`ack`, `/session-db/ledger/requests`), AC-N8 5~7번(`sp_ledger_task_events`, `ledger_events_list`, `/ledger/events`), AC-N9 3·4·6·7번(`work_migrate`, `sp_work_migration`, `sp_work_*_legacy`)은 스키마 버전 3에서 테이블과 도구가 모두 제거됐다. 지금 같은 일은 턴과 출처(`app_request`), 턴 부기, `turn_dispatch`가 한다. 은퇴 사실은 [매니저 작업 체계 계약](../session-ledger.md)과 코드에만 있고 PRD에는 없다(AC-N10 본문도 없다). | AC-N7·N8·N9, 2.2·2.3·2.4, 턴 부기 엔티티 | 예 | 닫힘 — 2026-12-10 PRD 의 AC-N7·N8·N9 에 보완 단락 |
 | Q2. 작업 이력을 사람이 읽는 길이 바뀌었다. AC-N8은 작업별 이력 줄(`task_created`·`request_stored` 등)을 약속했지만 지금은 턴 목록과 출처가 그 역할을 하고, 전이 의도 테이블을 밖에서 읽는 도구가 없다(`workTransitionHistory`는 호출처가 없다). PRD 에는 지금의 상태를 적었다. 남은 것은 상태 이동 이력을 앱에 따로 보여 줄지의 결정이다. | AC-N8, AC-N15, `sp_work_transition_intent` | 반영함 — 노출 여부는 결정 필요 | 열림 |
 | Q3. 세션 밖 작업 경로 넷(`/work/tasks`·`turns`·`requests`·`monitor`)이 `control-plane/api/openapi.yaml`에 없다. 지금 모양의 정본은 `control-plane/internal/session/work.go`·`work_monitor.go` 타입이다. | 2.2·2.6·2.9 | 아니오 | 열림 |
 | Q4. AC-N13 9번은 `task_review_open`이 `completed`를 포함한 **어떤 출발 상태도** 받는다고 하지만, AC-N15 3번과 현재 코드는 `running`(그리고 같은 미적용 사안의 `planned`, 제출된 `correct` 결정 위의 `completed`)으로 좁혔다. 두 AC 중 어느 쪽이 현재 계약인지 PRD에 적어야 한다. | AC-N13·N15, 2.5 | 예 | 닫힘 — 2026-12-10 AC-N13 9번에 보완(AC-N15 가 대체) |

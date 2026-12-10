@@ -61,7 +61,7 @@ const (
 
 	// laneAskRequestMax bounds one request for the reason a task's text is
 	// bounded: a request is a request rather than a transcript, and long
-	// material belongs in the work ledger the monitor writes.
+	// material belongs in the work records the monitor writes.
 	laneAskRequestMax = 16384
 
 	// laneCallTimeout bounds one loopback call. Both calls are meant to return

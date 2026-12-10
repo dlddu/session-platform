@@ -1,7 +1,7 @@
 # 작업 레코드 전환 인계 — 부모 세션·스킬이 무엇을 어떻게 바꿔야 하는가
 
 > 대상: codex-chat 슬롯의 부모 세션과, 그 부모가 쓰는 관리 스킬
-> (`task-session-lifecycle` 계열). 근거 계약은 [세션 원장 계약](session-ledger.md)
+> (`task-session-lifecycle` 계열). 근거 계약은 [매니저 작업 체계 계약](session-ledger.md)
 > §「Work records (tasks and turns)」와 PRD `AC-N9`.
 >
 > **이 문서는 스킬 변경을 생략하지 않기 위해 있다.** 플랫폼이 도구를 바꿨는데
@@ -290,7 +290,7 @@ work_legacy_put({task_id, request_id,
   꾸미지 않았다** — 그러면 사람이 하지 않은 말이 사람의 말 자리에 들어간다.
 - **커토버 뒤에 생긴 작업**: 원장 이력이 없고 **만들어 내지 않는다**. 그
   작업의 이력은 `turn_list` 로 읽는 턴들이다(요청→지시→답→설명, 시각 포함).
-- 앱이 읽는 경로도 같게 갈린다(§세션 원장 계약 「Reading the work from
+- 앱이 읽는 경로도 같게 갈린다(§매니저 작업 체계 계약 「Reading the work from
   outside the session」).
 
 ## 6. 되돌릴 수 없다 — 그래서 무엇을 하는가
@@ -336,7 +336,7 @@ work_legacy_put({task_id, request_id,
 - 이 문서는 **플랫폼 쪽 계약과 실측**이다. marketplace 레포의 스킬 본문 수정은
   이 저장소 밖이며, 이 세션에서 하지 않았다.
 - 슬롯 저장소에서의 스냅샷 복원 리허설은 주장하지 않는다 — 격리 fixture DB
-  왕복만 검증했다(세션 원장 계약 §「Verification and rollout boundary」).
+  왕복만 검증했다(매니저 작업 체계 계약 §「Verification and rollout boundary」).
 
 ## 8-1. 사람이 판단하는 상태는 `review` 하나다 (AC-N13)
 

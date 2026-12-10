@@ -11,7 +11,7 @@
 - **바꿀 때 주의**: README가 알려진 틈 둘을 남겨 두었다 — ① 읽기·쓰기는 Lease를 잡지 않고 `Touch`가 best-effort라, 재확인과 체크포인트 사이에 끝난 접근은 놓칠 수 있다, ② `RestoreInto` 성공 뒤 마지막 CAS 전에 control plane이 죽으면 복원 대상 파드가 고아로 남는다. 이 둘을 막는다고 믿고 코드를 줄이면 안 된다. 실제 apiserver 충돌은 `make test-envtest`로만 검증된다.
 - **신호**: `service/manager.go` 1,822줄, 변경 57회(control plane 파일 중 1위). `TODO(policy: ...)`가 유예 시간·바쁜 셸 처리 같은 미정 정책을 표시한다
 
-## 작업 원장
+## 매니저 작업 체계
 
 - **위치**: `data-plane/cmd/agent/session_work*.go`(비테스트 26개 파일), `manager_work_db_mcp.go`, control plane `internal/session/work.go`, `internal/service/manager.go`의 `Work*`, `internal/adapter/agent/work.go`
 - **왜 복잡한가**:

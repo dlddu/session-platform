@@ -54,7 +54,7 @@
 
 - **저장소**: 풀 PVC와 슬롯별 Lease (`control-plane/internal/adapter/k8s/auth_pool.go` `AuthSlotClaimName`, `AuthSlotLeaseName`, 풀 `CODEX_TASK_AUTH_SLOTS`·`CODEX_TASK_AUTH_STORAGE_CLASS`)
 - **소유 도메인**: 자격 증명·플러그인 사이드카 (control plane이 슬롯을 세션 하나에 빌려주고, 에이전트 `auth_slot.go`가 로그인 파일을 HOME과 복사로 맞춘다)
-- **읽는 도메인**: 진입점·테넌시 (`api/monitor_reclaim.go`가 슬롯 PVC와 Lease 보유자를 직접 확인한다), 작업 원장·레인 (같은 PVC의 DB 디렉터리)
+- **읽는 도메인**: 진입점·테넌시 (`api/monitor_reclaim.go`가 슬롯 PVC와 Lease 보유자를 직접 확인한다), 매니저 작업 체계 (같은 PVC의 DB 디렉터리)
 - **담는 것**: [인증 슬롯](glossary.md#인증-슬롯-auth-slot)의 로그인 파일 하나, codex-manager 슬롯은 매니저 작업 DB 디렉터리(`ManagerWorkDBMountPath`, `codexChatSlotDBDir`)
 - **지켜야 할 조건**: 한 번에 한 세션만 빌린다. 풀이 다 차면 `session.ErrAuthPoolExhausted`
 
@@ -66,7 +66,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 - **옛 파일 이름**: 2026-12-10 전 이미지는 같은 자리에 `session.db`로 썼다. 새 파일이 없고 옛 파일만 있으면 처음 열 때 저널(`-journal`)부터 새 이름으로 옮긴다(`adoptPreviousManagerWorkDBFile`). 옮긴 뒤 옛 이미지로 되돌리면 그 이미지는 빈 `session.db`를 새로 만든다
 - **연결**: 드라이버 `modernc.org/sqlite`. `busy_timeout(5000)`, `journal_mode(DELETE)`(NFS에서는 WAL 공유 메모리를 쓸 수 없다), `foreign_keys(1)`, 연결 1개(`data-plane/cmd/agent/manager_work_db_mcp.go` `managerWorkDB.handle`). 처음 쓸 때 열고, 열기에 실패하면 다음 호출에서 다시 연다. 열기 실패가 사이드카 시작을 막지 않는다
 - **스키마 위치**: `session_work.go` `workSchemaLive`. 기본 테이블에 다음 DDL을 더한 것이다 — `workRoundDDL`(`session_work_round.go`), `workTransitionIntentDDL`(`session_work_transitions.go`), `workObservationDDL`(`session_work_terminal.go`), `workCompletionDDL`(`session_work_completion.go`), `workReviewDecisionDDL`(`session_work_open_decision.go`), `workDirectDDL`(`session_work_direct.go`)
-- **소유 도메인**: 작업 원장·레인. 파일을 여는 것은 사이드카 프로세스뿐이고, 워크로드 컨테이너는 마운트하지 않는다
+- **소유 도메인**: 매니저 작업 체계. 파일을 여는 것은 사이드카 프로세스뿐이고, 워크로드 컨테이너는 마운트하지 않는다
 - **읽는 도메인**: 워크로드 실행은 [db MCP](interfaces/work.md#db-mcp)로만, 세션 수명주기·진입점은 [작업 기록 조회·요청 API](interfaces/work.md#작업-기록-조회요청-api)로만 닿는다
 - **담는 것**: 채팅 슬롯의 [작업 기록](glossary.md#작업-기록-work-records)(task·turn)과 그 옆의 부기 — 전이 의도, 멱등 영수증, 턴 claim·발송 기록, [부모 기장](glossary.md#부모-기장-task-book), 결과 관측, [직접 진행](glossary.md#직접-진행-direct-hold), [모니터 루프](glossary.md#모니터-루프-monitor-row), [모니터 회차](glossary.md#모니터-회차-monitor-round), [깨우기](glossary.md#깨우기-request-wake) 의도
 - **지켜야 할 조건**:
@@ -104,7 +104,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
   - `sp_work_tasks (id, session_id, title, description, completion_criteria, status, version, created_at, updated_at)`
   - `sp_work_turns (id AUTOINCREMENT, task_id → sp_work_tasks, session_seq, request, instruction, response, explanation, question, choices JSON, artifacts JSON, requested_at, started_at, ended_at)`, 색인 `sp_work_turns_task (task_id, id)`
 - **스키마 위치**: `session_work.go` `workSchemaLive`. Go 모양은 `workTask`·`workTurn`, control plane 모양은 `control-plane/internal/session/work.go` `WorkTask`·`WorkTurn`
-- **소유 도메인**: 작업 원장·레인. 쓰는 길은 셋이다.
+- **소유 도메인**: 매니저 작업 체계. 쓰는 길은 셋이다.
   - 모니터 레인(또는 레인 하나인 매니저)의 도구
   - [직접 진행](glossary.md#직접-진행-direct-hold) 중인 부모 레인
   - 사람 요청 경로 — 턴 추가와 `review → planned`
@@ -124,7 +124,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 
 - **테이블**: `sp_work_transition_intent (task_id, from_status, to_status, to_version, event, evidence, recorded_at)`, 기본 키 `(task_id, to_version)`. 트리거 `sp_work_tasks_insert_is_planned`, `sp_work_tasks_status_needs_an_event`
 - **스키마 위치**: `session_work_transitions.go` `workTransitionIntentDDL`, 쓰기 `recordWorkTransition`
-- **소유 도메인**: 작업 원장·레인. 상태를 바꾸는 쪽이 같은 트랜잭션 안에서 쓴다
+- **소유 도메인**: 매니저 작업 체계. 상태를 바꾸는 쪽이 같은 트랜잭션 안에서 쓴다
 - **담는 것**: 상태 이동 하나마다 사건 이름과 증거 한 줄
 - **지켜야 할 조건**:
   - 삽입은 `planned`이고 맞는 의도 행이 있어야 한다.
@@ -137,7 +137,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 
 - **테이블**: `sp_work_receipts (id, fingerprint, response)`, `sp_work_retired (id)`
 - **스키마 위치**: `session_work.go` `workReceipt`, `storeWorkReceipt`
-- **소유 도메인**: 작업 원장·레인
+- **소유 도메인**: 매니저 작업 체계
 - **담는 것**:
   - 쓰기 도구의 `request_id`별 첫 응답과 인자 지문
   - 모니터의 파드 회수 요청 `monitor-pod/<uid>` — 네트워크 호출 전에 `pending`으로 쓰고, 끝나면 결과로 바꾸고, 거절되면 지운다(`monitor_reclaim.go`)
@@ -153,7 +153,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
   - `sp_work_turn_admin (turn_id, operation_key, operation_target, dispatch_state, dispatched_at)` — 발송 기록
   - `sp_work_turn_origin (turn_id, origin, source_id, author)`, 유니크 `(origin, source_id)` — 턴의 출처. `app_request`는 요청 경로, `user_request`는 옛 원장 요청에서 온 턴이다. 출처 행이 없으면 세션이 쓴 턴이다
   - `sp_work_request_decision (turn_id, choice_turn_id, choice_index, action, target, recorded_at)` — 사람이 고른 선택지가 뜻하는 결정
-- **소유 도메인**: 작업 원장·레인
+- **소유 도메인**: 매니저 작업 체계
 - **지켜야 할 조건**:
   - 토큰·키·발송 상태는 어떤 읽기 보기에도 나가지 않는다.
   - 결정 행은 `action`이 선언된 선택지를 골랐을 때만 생긴다. 자유 입력이나 `action` 없는 선택지는 아무것도 결정하지 않는다.
@@ -163,7 +163,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 
 - **테이블**: `sp_work_task_book (task_id, stage, owner, sessions JSON, details JSON)`, `sp_work_task_origin (task_id, origin)`, `sp_work_task_title_original (task_id, title, recorded_at)`
 - **스키마 위치**: `session_work_parent.go` `readWorkLegacy`, `putWorkLegacy`. 키 상수는 `session_work_review.go`(`review`, `review_history`, `technical_wait`)와 `session_work_cancel.go`(`cancelled`, `cancellation`)
-- **소유 도메인**: 작업 원장·레인
+- **소유 도메인**: 매니저 작업 체계
 - **담는 것**:
   - 합의된 작업에 없는 부모의 부기: 승인 범위, 보존 상태, 세션 관계(`workBookSession`: `id`, `ownership`, `purpose`, `nextOffset`, `seq`, `end_seq`, `cleanup`, `reason`, `next_action`).
   - `details`에서 코드가 읽는 키:
@@ -190,7 +190,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
   - `sp_work_result_check`·`sp_work_check_source` — 검증자의 완료 확인과 그 근거 턴
   - 트리거 `sp_work_capture_result_criteria` — 관측 행이 생길 때 그 시점의 `completion_criteria`를 복사한다
 - **스키마 위치**: `session_work_terminal.go` `workObservationDDL`, `observeWorkIntake`, `observeDirectWorkAnswer`, `bindSubmittedResult`, `rememberResultOffer`, `rememberCompletedResult` · `session_work_completion.go` `workCompletionDDL`, `recordCompletionCheck`
-- **소유 도메인**: 작업 원장·레인. 관측 증거는 사이드카가 같은 파드 에이전트의 `/turn`에서 가져온다(`session_work_remote_receipt.go`, `session_work_parent_reply.go`). 모델이 적은 값을 그대로 믿지 않는다
+- **소유 도메인**: 매니저 작업 체계. 관측 증거는 사이드카가 같은 파드 에이전트의 `/turn`에서 가져온다(`session_work_remote_receipt.go`, `session_work_parent_reply.go`). 모델이 적은 값을 그대로 믿지 않는다
 - **담는 것**: "이 결과는 실제로 이 배정에서 나왔고, 이 기준으로 판정됐다"는 사슬
 - **지켜야 할 조건**: 기준은 결과를 수거한 시점의 것으로 고정된다. 나중에 작업 설명을 고쳐도 그 결과가 답하던 질문은 바뀌지 않는다.
 - **보존·삭제**: `task_delete`가 함께 지운다. `result_check`·`check_source`는 관측 행이 지워지면 연쇄로 지워진다
@@ -199,7 +199,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 
 - **테이블**: `sp_work_direct (task_id, generation, selection_id, holder_lane, holder_incarnation, basis, version, state, opened_at, released_at, release_reason, release_next_action)`, 기본 키 `(task_id, generation)`, 부분 유니크 색인 `sp_work_direct_one_held (state) WHERE state='held'`
 - **스키마 위치**: `session_work_direct.go` `workDirectDDL`
-- **소유 도메인**: 작업 원장·레인. 부모 레인의 `task_direct_claim`·`release`만 쓴다
+- **소유 도메인**: 매니저 작업 체계. 부모 레인의 `task_direct_claim`·`release`만 쓴다
 - **담는 것**: 작업마다 누가 언제부터 언제까지 쥐었고 왜 놓았는지를 세대별로 담는다
 - **지켜야 할 조건**: `held`는 슬롯 전체에서 하나뿐이다. 놓아도 행은 남고, 다음 claim은 세대를 올려 새 행을 덧붙인다.
 - **보존·삭제**: 지우는 코드가 없다
@@ -215,7 +215,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
   - `sp_work_round_retry (operation_key, proof_id, book_version)` — 비수락 증거를 한 번만 쓰게 하는 기록
   - `sp_work_round_scope (id=1, scope)` — 실행 키에 섞는 슬롯별 난수(`hex(randomblob(16))`)
 - **스키마 위치**: `session_work_round.go` `workRoundDDL`
-- **소유 도메인**: 작업 원장·레인 (모니터 레인)
+- **소유 도메인**: 매니저 작업 체계 (모니터 레인)
 - **지켜야 할 조건**:
   - 회차 행은 내부 관측이다. 작업·턴·검토 선택지를 만들지 않는다.
   - 같은 `(monitor, generation, run)`은 한 번만 색인한다.
@@ -226,7 +226,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 
 - **테이블**: `sp_work_request_wake (turn_id, task_id, source_id, state, attempts, ticket, recorded_at, claimed_at)`
 - **스키마 위치**: `session_work_relay_wake.go`
-- **소유 도메인**: 작업 원장·레인. 요청 경로가 쓰고, 사이드카의 전달 단계가 갱신한다
+- **소유 도메인**: 매니저 작업 체계. 요청 경로가 쓰고, 사이드카의 전달 단계가 갱신한다
 - **담는 것**: 사람의 판단을 기다리던 작업에 요청이 왔다는 것을 모니터 레인에 알릴 일.
   - `state`: `pending` → `delivering`(전달 중, 20초 임대 — `2 × laneCallTimeout`) → `delivered`
   - `ticket`: 그 프롬프트를 받은 레인 실행의 영수증
@@ -319,7 +319,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
   - 스케줄: `data-plane/cmd/agent/scheduler.go`의 `schedules` 맵(사이드카)
   - 레인 인계 기억: `session_work_lane.go` `monitorLaneClient`의 `request_id` → 영수증 표(사이드카, 최대 256개)
   - 승인 알림: `session_mcp_notices.go`의 순번 피드
-- **소유 도메인**: 스케줄과 레인 인계는 작업 원장·레인, 승인 알림은 승인 게이트·세션 MCP
+- **소유 도메인**: 스케줄과 레인 인계는 매니저 작업 체계, 승인 알림은 승인 게이트·세션 MCP
 - **지켜야 할 조건**:
   - 알림이 메모리에만 있는 이유는 `docs/doc-tracker`의 AC-F3·F5 항목에 있다.
   - 인계 기억이 메모리에만 있는 이유는 영수증이 그것을 발급한 레인 실행 안에서만 뜻이 있기 때문이다(`laneAskIdempotencyKept` 주석).

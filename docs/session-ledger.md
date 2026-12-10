@@ -1,4 +1,4 @@
-# Session task ledger
+# Manager work system contract
 
 The `db` MCP on the codex-manager loopback sidecar offers `ledger_get`,
 `ledger_list`, `ledger_put`, and `ledger_delete`. These four are the whole
