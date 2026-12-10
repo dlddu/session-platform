@@ -17,8 +17,8 @@
 #   plugin-marketplace-url  Git remote of the plugin marketplace whose skills
 #                           sessions get (default the dlddu plugin-marketplace).
 #                           Which plugins is each session's own `plugins` choice.
-#   session-db-raw-sql      Debug opt-in for the codex-manager session DB MCP,
-#                           projected into the sidecar as SESSION_DB_RAW_SQL.
+#   manager-work-db-raw-sql      Debug opt-in for the codex-manager work DB MCP,
+#                           projected into the sidecar as MANAGER_WORK_DB_RAW_SQL.
 #                           Omit it and the MCP offers the task ledger alone;
 #                           the only accepted value is `debug`, which adds
 #                           raw_query/raw_exec on the parent lane only — a
@@ -35,7 +35,7 @@
 #                           Omit it or set `0` and a manager runs the single
 #                           lane it always did. It is a deployment key rather
 #                           than a session choice for the reason
-#                           session-db-raw-sql is: it changes what a manager pod
+#                           manager-work-db-raw-sql is: it changes what a manager pod
 #                           is, and a chat cannot ask for a second lane of
 #                           itself. Any other value fails the pod's start
 #                           rather than reading as off, so a misspelling cannot

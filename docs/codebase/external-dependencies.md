@@ -96,7 +96,7 @@
 |---|---|---|
 | `k8s.io/client-go` 0.30.3 | Kubernetes 클라이언트 | control plane 상태 저장·오케스트레이션 전체. controller-runtime은 `envtest` 모듈에만 둔다 |
 | `aws-sdk-go-v2` (s3, sts) | 아카이브 저장 | `adapter/checkpointstore/` |
-| `modernc.org/sqlite` 1.46 | cgo 없는 SQLite | control plane 레포 접근 DB, data plane 세션 DB |
+| `modernc.org/sqlite` 1.46 | cgo 없는 SQLite | control plane 레포 접근 DB, data plane 매니저 작업 DB |
 | `creack/pty` 1.1, `gorilla/websocket` 1.5 | PTY와 준비 확인용 attach | 워크로드 실행(`main.go`의 셸, 에이전트의 `/attach`) |
 | `@anthropic-ai/claude-agent-sdk` 0.3.220 | Claude Code 턴 실행 | `data-plane/claude-runner/` — 턴·도구 승인(`canUseTool`)·질문의 모양이 이 SDK를 따른다 |
 | `@openai/codex` 0.166.0 | Codex app server | `data-plane/codex-runner/` — 스킬을 stdio MCP로 받는 구조가 여기서 나온다 |

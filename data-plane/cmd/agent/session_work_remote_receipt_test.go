@@ -105,7 +105,7 @@ printf '%%s\n' '{"type":"item.completed","item":{"type":"agent_message","phase":
 	srv := httptest.NewServer(routes(testLogger(), &agent{claude: worker}))
 	t.Cleanup(srv.Close)
 	k3s := workerGateway(t, map[string]string{target: srv.URL, "other-worker": srv.URL})
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	caller := workCaller{}
 	newWorkTask(t, s, id, "seed", map[string]any{"session_id": target})
 	turn := mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": "instruction", "turn": map[string]any{"instruction": prompt}})["turn"].(map[string]any)
@@ -144,8 +144,8 @@ printf '%%s\n' '{"type":"item.completed","item":{"type":"agent_message","phase":
 		emit("item.started")
 		params := map[string]any{"name": tool, "arguments": args}
 		var result any
-		if server == codexSessionDBServerName {
-			rpc := sessionDBCall(t, sessionDBLaneHandler(s, caller), "tools/call", params)
+		if server == codexManagerWorkDBServerName {
+			rpc := managerWorkDBCall(t, managerWorkDBLaneHandler(s, caller), "tools/call", params)
 			if rpc.Error != nil {
 				t.Fatal(rpc.Error)
 			}

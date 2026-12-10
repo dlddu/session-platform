@@ -172,7 +172,7 @@ func observeWorkIntake(ctx context.Context, tx *sql.Tx, assignment workAssignmen
 	return err
 }
 
-func (s *sessionDB) captureLaneAssignment(ctx context.Context, taskID string, turnID int64, key, prompt string) (*workAssignment, error) {
+func (s *managerWorkDB) captureLaneAssignment(ctx context.Context, taskID string, turnID int64, key, prompt string) (*workAssignment, error) {
 	db, err := s.handle(ctx)
 	if err != nil {
 		return nil, err

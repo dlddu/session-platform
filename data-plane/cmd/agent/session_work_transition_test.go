@@ -11,7 +11,7 @@ import (
 // behind: the tools that wrote the ledger and the move's own bookkeeping are
 // not in this image, so raw SQL is the only way to build the state this one has
 // to deal with.
-func workRow(t *testing.T, s *sessionDB, query string, args ...any) map[string]any {
+func workRow(t *testing.T, s *managerWorkDB, query string, args ...any) map[string]any {
 	t.Helper()
 	ctx := context.Background()
 	db, err := s.handle(ctx)
@@ -45,7 +45,7 @@ func workRow(t *testing.T, s *sessionDB, query string, args ...any) map[string]a
 	return out
 }
 
-func workExec(t *testing.T, s *sessionDB, query string, args ...any) {
+func workExec(t *testing.T, s *managerWorkDB, query string, args ...any) {
 	t.Helper()
 	ctx := context.Background()
 	db, err := s.handle(ctx)
@@ -67,7 +67,7 @@ func asWorkError(err error, into *workError) bool {
 
 // mustWorkView reads the work records the way a reader outside the session
 // does.
-func mustWorkView(t *testing.T, s *sessionDB, a workArgs) map[string]any {
+func mustWorkView(t *testing.T, s *managerWorkDB, a workArgs) map[string]any {
 	t.Helper()
 	out, err := s.workTasksView(context.Background(), a)
 	if err != nil {
@@ -76,12 +76,12 @@ func mustWorkView(t *testing.T, s *sessionDB, a workArgs) map[string]any {
 	return out.(map[string]any)
 }
 
-func workTableIsThere(t *testing.T, s *sessionDB, name string) bool {
+func workTableIsThere(t *testing.T, s *managerWorkDB, name string) bool {
 	t.Helper()
 	return workRow(t, s, "SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name=?", name)["n"].(int64) != 0
 }
 
-func workColumnIsThere(t *testing.T, s *sessionDB, table, column string) bool {
+func workColumnIsThere(t *testing.T, s *managerWorkDB, table, column string) bool {
 	t.Helper()
 	return workRow(t, s,
 		"SELECT count(*) AS n FROM pragma_table_info(?) WHERE name=?", table, column)["n"].(int64) != 0
@@ -92,7 +92,7 @@ func workColumnIsThere(t *testing.T, s *sessionDB, table, column string) bool {
 // shape with a transition state in it, and beside them sit the move's own
 // bookkeeping — the step logs and the verbatim copies it kept. This image's job
 // is to drop exactly those and to stop keeping a state at all.
-func seedRetiredSlot(t *testing.T, s *sessionDB) {
+func seedRetiredSlot(t *testing.T, s *managerWorkDB) {
 	t.Helper()
 	newWorkTask(t, s, "task-a", "seed-a", map[string]any{"title": "옮겨온 작업"})
 	workExec(t, s, "ALTER TABLE sp_work_meta ADD COLUMN state TEXT NOT NULL DEFAULT 'retired'")
@@ -117,7 +117,7 @@ func seedRetiredSlot(t *testing.T, s *sessionDB) {
 // taken on open, so a parent never has to call anything to reach it, and there
 // is no management tool left to call.
 func TestOpeningAPastSlotEndsTheTransitionRecords(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	seedRetiredSlot(t, s)
 	for _, table := range workTransitionTables {
 		if !workTableIsThere(t, s, table) {
@@ -166,7 +166,7 @@ func TestOpeningAPastSlotEndsTheTransitionRecords(t *testing.T) {
 // A new slot is born past the move: the final version, no transition tables,
 // no state column.
 func TestANewSlotIsBornPastTheMove(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "seed-a", map[string]any{"title": "작업"})
 
 	if version := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); version != workSchemaVersionEnforced {
@@ -186,7 +186,7 @@ func TestANewSlotIsBornPastTheMove(t *testing.T) {
 // the honest answer is a refusal that names the upgrade path — not the empty
 // page it would otherwise serve about rows that are sitting right there.
 func TestASlotStillHoldingTheLedgerIsRefusedRatherThanServedEmpty(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "seed-a", map[string]any{"title": "작업"})
 	workExec(t, s, "CREATE TABLE sp_ledger_tasks (id TEXT PRIMARY KEY, document TEXT NOT NULL)")
 	workExec(t, s, "INSERT INTO sp_ledger_tasks VALUES (?,?)", "ledger-1", `{"title":"아직 안 옮긴 작업"}`)
@@ -225,7 +225,7 @@ func TestASlotStillHoldingTheLedgerIsRefusedRatherThanServedEmpty(t *testing.T) 
 // did not finish. This image cannot reconstruct what was adopted, so it refuses
 // rather than inventing a state — and names the image that can.
 func TestASlotLeftMidMoveIsRefusedWithAnUpgradePath(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "seed-a", map[string]any{"title": "작업"})
 	workExec(t, s, "UPDATE sp_work_meta SET version=?", workSchemaVersion)
 
@@ -242,7 +242,7 @@ func TestASlotLeftMidMoveIsRefusedWithAnUpgradePath(t *testing.T) {
 // columns of this one — the same gate, in the other direction, that makes an
 // older image refuse a database this one has stepped forward.
 func TestAnUnknownSchemaVersionIsRefused(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "seed-a", map[string]any{"title": "작업"})
 	workExec(t, s, "UPDATE sp_work_meta SET version=?", workSchemaVersionEnforced+1)
 
@@ -253,7 +253,7 @@ func TestAnUnknownSchemaVersionIsRefused(t *testing.T) {
 // another name**: the surface is the agreed records plus the parent's own
 // bookkeeping and its monitoring loops, and nothing else.
 func TestNoTransitionToolSurvivesUnderAnyName(t *testing.T) {
-	_, h := newTestSessionDB(t)
+	_, h := newTestManagerWorkDB(t)
 	gone := []string{workRetireTool, workStateTool, workBackupsTool, workBackupsPruneTool,
 		"work_migrate", "work_migration_report", "work_rollback_export"}
 
@@ -267,12 +267,12 @@ func TestNoTransitionToolSurvivesUnderAnyName(t *testing.T) {
 	}
 	// The names are the whole surface, so a renamed replacement would show up
 	// here.
-	if names := strings.Join(sessionDBToolNames(t, h), ","); names != workToolNames {
+	if names := strings.Join(managerWorkDBToolNames(t, h), ","); names != workToolNames {
 		t.Fatalf("tools = %s, want exactly %s", names, workToolNames)
 	}
 	// And no surviving tool advertises itself as the way to reach one of the
 	// removed calls, which is how a replacement would arrive under a new name.
-	for _, definition := range sessionDBToolDefinitions(false, workCaller{}) {
+	for _, definition := range managerWorkDBToolDefinitions(false, workCaller{}) {
 		name, _ := definition["name"].(string)
 		text, _ := definition["description"].(string)
 		for _, dead := range gone {
@@ -287,11 +287,11 @@ func TestNoTransitionToolSurvivesUnderAnyName(t *testing.T) {
 // refusal has to survive that path, must not be the generic "unknown tool", and
 // must not point at a management call — there is none left to point at.
 func TestCallingARemovedToolIsAnsweredWithoutANewTool(t *testing.T) {
-	_, h := newTestSessionDB(t)
+	_, h := newTestManagerWorkDB(t)
 	gone := []string{workRetireTool, workStateTool, workBackupsTool, workBackupsPruneTool,
 		"work_migrate", "work_migration_report", "work_rollback_export"}
 	for _, name := range gone {
-		resp := sessionDBCall(t, h, "tools/call", map[string]any{
+		resp := managerWorkDBCall(t, h, "tools/call", map[string]any{
 			"name": name, "arguments": map[string]any{},
 		})
 		if resp.Error == nil {

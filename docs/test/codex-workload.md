@@ -9,7 +9,7 @@
 - AC-J2: write = Codex 턴 1회, read = 에이전트 메시지 텍스트 (PRD: Codex 워크로드)
 - AC-J3: ChatGPT 로그인(device code), 로그인은 슬롯에 남는다 (PRD: Codex 워크로드)
 - AC-J4: 파일시스템 아카이브, 전용 게이트 (PRD: Codex 워크로드)
-- AC-J5: 도구 표면 — 대화, 플랫폼 플러그인 스킬, K3s MCP, 세션 DB뿐 (PRD: Codex 워크로드)
+- AC-J5: 도구 표면 — 대화, 플랫폼 플러그인 스킬, K3s MCP, 매니저 작업 DB뿐 (PRD: Codex 워크로드)
 - AC-J6: K3s MCP 토큰은 loopback 사이드카에만 (PRD: Codex 워크로드)
 - AC-J7: 수동 플러그인 새로고침 — 대화를 유지한 채 스킬을 다시 받는다 (PRD: Codex 워크로드)
 - AC-J8: 턴이 띄운 하위 에이전트는 답 뒤에도 마저 돌고, 결과는 같은 대화로 돌아온다 (PRD: Codex 워크로드)

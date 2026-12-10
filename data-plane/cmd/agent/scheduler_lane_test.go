@@ -12,7 +12,7 @@ import (
 // The scheduler's destination on a pod that runs both lanes (AC-P4), on the
 // normal path with nothing mocked between the pieces: two real lane workloads
 // behind one agent port, the real sidecar serving the real scheduler MCP and
-// the real slot database at the real lane addresses, and the real loopback hop
+// the real manager work database at the real lane addresses, and the real loopback hop
 // the sidecar makes to put a round on a lane's own queue.
 //
 // What these tests are for is the thing a count of writes cannot show: that a
@@ -23,7 +23,7 @@ import (
 type schedulerPairFixture struct {
 	sched   *scheduler
 	clock   *testClock
-	db      *sessionDB
+	db      *managerWorkDB
 	parent  *claudeWorkload
 	monitor *claudeWorkload
 	srv     *httptest.Server
@@ -44,7 +44,7 @@ func newSchedulerPairFixture(t *testing.T, onMonitorTurn func(prompt string)) *s
 		parentTurns:  make(chan string, 4),
 		clock:        &testClock{t: time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)},
 	}
-	db, err := newSessionDB(t.TempDir(), false, testLogger())
+	db, err := newManagerWorkDB(t.TempDir(), false, testLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,10 +74,10 @@ func newSchedulerPairFixture(t *testing.T, onMonitorTurn func(prompt string)) *s
 	fixture.sched = newScheduler(agent, testLogger())
 	fixture.sched.now = fixture.clock.now
 
-	// The sidecar as it really is: the scheduler in front of the slot database,
+	// The sidecar as it really is: the scheduler in front of the manager work database,
 	// with the handover wired to the monitor lane. The handover being available
 	// is the point — these tests assert it was never used.
-	sidecar := httptest.NewServer(withScheduler(withSessionDBMCP(http.NotFoundHandler(), db), fixture.sched))
+	sidecar := httptest.NewServer(withScheduler(withManagerWorkDBMCP(http.NotFoundHandler(), db), fixture.sched))
 	t.Cleanup(sidecar.Close)
 	db.monitorLane = newMonitorLaneClient("http://127.0.0.1:1" + managerLanePathPrefix + "/write")
 	db.monitorLane.writeURL = srv.URL + managerLanePathPrefix + "/write"

@@ -30,14 +30,14 @@ type reviewExitFixture struct {
 	// shown is the status the read path answers for it, which is what the guard
 	// asks — not the byte on disk.
 	shown string
-	build func(t *testing.T, s *sessionDB, h http.Handler, id string)
+	build func(t *testing.T, s *managerWorkDB, h http.Handler, id string)
 }
 
 // everyExitFromShownReviewIsRefused is the status set a writer could try. It is
 // the whole write domain, so a status added to the domain is covered here the
 // day it lands; `cancelled` (dlddu/session-platform#274) joins it that way
 // without this file naming it.
-func everyExitFromShownReviewIsRefused(t *testing.T, s *sessionDB, id string) {
+func everyExitFromShownReviewIsRefused(t *testing.T, s *managerWorkDB, id string) {
 	t.Helper()
 	for _, want := range workStatuses {
 		if want == workStatusReview {
@@ -86,7 +86,7 @@ func TestNoWriterLeavesShownReviewWithoutASubmission(t *testing.T) {
 	for _, fixture := range []reviewExitFixture{
 		{
 			id: "task-with-record", shown: workStatusReview,
-			build: func(t *testing.T, s *sessionDB, _ http.Handler, id string) {
+			build: func(t *testing.T, s *managerWorkDB, _ http.Handler, id string) {
 				newWorkTask(t, s, id, "c-"+id, map[string]any{"status": workStatusRunning})
 				openOneReview(t, s, id, id, repoApproval())
 			},
@@ -95,7 +95,7 @@ func TestNoWriterLeavesShownReviewWithoutASubmission(t *testing.T) {
 			// No formal review recorded — the alias is the one door into review
 			// that records nothing. The guard must not depend on the record.
 			id: "task-no-record", shown: workStatusReview,
-			build: func(t *testing.T, s *sessionDB, _ http.Handler, id string) {
+			build: func(t *testing.T, s *managerWorkDB, _ http.Handler, id string) {
 				seedStoredStatus(t, s, id, workStatusReview)
 			},
 		},
@@ -103,7 +103,7 @@ func TestNoWriterLeavesShownReviewWithoutASubmission(t *testing.T) {
 			// The byte on disk is the old word, written by an image this one
 			// replaced. It is shown as review because nothing explains it.
 			id: "task-raw-blocked", shown: workStatusReview,
-			build: func(t *testing.T, s *sessionDB, _ http.Handler, id string) {
+			build: func(t *testing.T, s *managerWorkDB, _ http.Handler, id string) {
 				// A live task first: the work tables are created on the first
 				// work call, and raw SQL is how a row an older image left is
 				// built — there is no tool in this image that writes that word.
@@ -113,7 +113,7 @@ func TestNoWriterLeavesShownReviewWithoutASubmission(t *testing.T) {
 		},
 	} {
 		t.Run(fixture.id, func(t *testing.T) {
-			s, _ := newTestSessionDB(t)
+			s, _ := newTestManagerWorkDB(t)
 			h := workViewHandler(t, s)
 			fixture.build(t, s, h, fixture.id)
 			if got := taskStatusOf(t, s, fixture.id); got != fixture.shown {
@@ -165,7 +165,7 @@ func TestNoWriterLeavesShownReviewWithoutASubmission(t *testing.T) {
 // legacy alias, which resolves to `review` and must never be refused by a raw
 // string comparison against the shown word.
 func TestShownReviewMetaUpdatesAreNotRefused(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": workStatusRunning})
 	openOneReview(t, s, "task-a", "a", repoApproval())
 	for i, status := range []string{workStatusReview, workStatusBlockedLegacy, workStatusReview} {
@@ -238,7 +238,7 @@ func TestLegacyTechnicalWaitIsNotFencedAsReview(t *testing.T) {
 			t.Errorf("parent context %v %s", binding, err)
 			return
 		}
-		event := map[string]any{"type": "item.completed", "item": map[string]any{"type": "mcp_tool_call", "server": "db", "tool": parentReplyTool, "status": "completed", "result": sessionDBToolResult(binding, false)}}
+		event := map[string]any{"type": "item.completed", "item": map[string]any{"type": "mcp_tool_call", "server": "db", "tool": parentReplyTool, "status": "completed", "result": managerWorkDBToolResult(binding, false)}}
 		enc := json.NewEncoder(opts.Stdout)
 		if err := enc.Encode(event); err != nil {
 			t.Error(err)
@@ -285,7 +285,7 @@ func TestLegacyTechnicalWaitIsNotFencedAsReview(t *testing.T) {
 func TestASubmittedRequestIsTheOneExitFromReview(t *testing.T) {
 	for _, mode := range []string{"pick", "free"} {
 		t.Run(mode, func(t *testing.T) {
-			s, _ := newTestSessionDB(t)
+			s, _ := newTestManagerWorkDB(t)
 			h := workViewHandler(t, s)
 			newWorkTask(t, s, "task-a", "c1", map[string]any{"status": workStatusRunning})
 			openOneReview(t, s, "task-a", "a", repoApproval())
@@ -363,7 +363,7 @@ func TestASubmittedRequestIsTheOneExitFromReview(t *testing.T) {
 }
 
 // taskOpenRequests counts the turns that carry a person's words on this task.
-func taskOpenRequests(t *testing.T, s *sessionDB, id string) int {
+func taskOpenRequests(t *testing.T, s *managerWorkDB, id string) int {
 	t.Helper()
 	stored := 0
 	for _, raw := range mustWork(t, s, "turn_list", map[string]any{"task_id": id})["turns"].([]any) {

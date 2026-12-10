@@ -57,7 +57,7 @@ func newMonitorProof(path string) (string, error) {
 // parent's alone, and the parent is the slot's administrator: rows it writes
 // with raw_exec are as trusted as the ones its typed tools write, so a debug
 // sidecar keeps its monitor's recovery tool rather than losing it.
-func (s *sessionDB) canReclaim(ctx context.Context, caller workCaller) bool {
+func (s *managerWorkDB) canReclaim(ctx context.Context, caller workCaller) bool {
 	if s.monitorLane == nil || caller.lane != laneMonitor || caller.incarnation == "" || s.reclaimURL == "" {
 		return false
 	}
@@ -79,7 +79,7 @@ func monitorReclaimDefinition() map[string]any {
 	return map[string]any{"name": monitorReclaimTool, "description": "Reclaim one explicitly authorized leftover pod of a snapshotted worker after checking this slot's stored results. Verify absence separately.", "inputSchema": map[string]any{"type": "object", "properties": props, "additionalProperties": false, "required": []string{"session_id", "name", "uid", "node"}}}
 }
 
-func (s *sessionDB) callMonitorReclaim(ctx context.Context, caller workCaller, raw json.RawMessage) (any, *jsonRPCError) {
+func (s *managerWorkDB) callMonitorReclaim(ctx context.Context, caller workCaller, raw json.RawMessage) (any, *jsonRPCError) {
 	if !s.canReclaim(ctx, caller) {
 		return nil, &jsonRPCError{Code: jsonRPCInvalidParams, Message: "authenticated monitor required"}
 	}
@@ -93,12 +93,12 @@ func (s *sessionDB) callMonitorReclaim(ctx context.Context, caller workCaller, r
 	defer cancel()
 	outcome, err := s.reclaimStoredWorker(ctx, target)
 	if err != nil {
-		return sessionDBToolResult(map[string]string{"error": err.Error()}, true), nil
+		return managerWorkDBToolResult(map[string]string{"error": err.Error()}, true), nil
 	}
-	return sessionDBToolResult(map[string]any{"target": target, "outcome": outcome}, false), nil
+	return managerWorkDBToolResult(map[string]any{"target": target, "outcome": outcome}, false), nil
 }
 
-func (s *sessionDB) reclaimStoredWorker(ctx context.Context, target monitorPodTarget) (string, error) {
+func (s *managerWorkDB) reclaimStoredWorker(ctx context.Context, target monitorPodTarget) (string, error) {
 	db, err := s.handle(ctx)
 	if err != nil {
 		return "", err
@@ -232,7 +232,7 @@ func verifyTaskWorkerTurns(ctx context.Context, tx *sql.Tx, id, sid string) erro
 	return nil
 }
 
-func (s *sessionDB) submitMonitorReclaim(ctx context.Context, target monitorPodTarget) (string, error) {
+func (s *managerWorkDB) submitMonitorReclaim(ctx context.Context, target monitorPodTarget) (string, error) {
 	token, err := os.ReadFile(s.reclaimTokenFile)
 	if err != nil {
 		return "", err

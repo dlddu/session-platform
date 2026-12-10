@@ -21,7 +21,7 @@ func TestReclaimMonitorProof(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &sessionDB{monitorLane: &monitorLaneClient{}, reclaimURL: "http://control"}
+	s := &managerWorkDB{monitorLane: &monitorLaneClient{}, reclaimURL: "http://control"}
 	ctx := context.WithValue(context.Background(), monitorProofKey{}, "Bearer "+proof)
 	mon := workCaller{lane: laneMonitor, incarnation: "run"}
 	if !s.canReclaim(ctx, mon) {
@@ -75,8 +75,8 @@ func TestMonitorVerifierAcrossContainerUIDs(t *testing.T) {
 	if !slices.Equal(data, digest[:]) {
 		t.Fatal("shared file must contain only the binary verifier")
 	}
-	db := &sessionDB{monitorLane: &monitorLaneClient{}, reclaimURL: "http://control"}
-	handler := withSessionDBMCP(http.NotFoundHandler(), db)
+	db := &managerWorkDB{monitorLane: &monitorLaneClient{}, reclaimURL: "http://control"}
+	handler := withManagerWorkDBMCP(http.NotFoundHandler(), db)
 	for _, tc := range []struct {
 		lane, bearer string
 		visible      bool
@@ -87,13 +87,13 @@ func TestMonitorVerifierAcrossContainerUIDs(t *testing.T) {
 		{laneMonitor, hex.EncodeToString(data), false},
 	} {
 		client := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			r.URL.Path = sessionDBLaneMCPPath(tc.lane, "test-instance")
+			r.URL.Path = managerWorkDBLaneMCPPath(tc.lane, "test-instance")
 			if tc.bearer != "" {
 				r.Header.Set("Authorization", "Bearer "+tc.bearer)
 			}
 			handler.ServeHTTP(w, r)
 		})
-		if got := slices.Contains(sessionDBToolNames(t, client), monitorReclaimTool); got != tc.visible {
+		if got := slices.Contains(managerWorkDBToolNames(t, client), monitorReclaimTool); got != tc.visible {
 			t.Fatalf("%s reclaim listed=%v, want %v", tc.lane, got, tc.visible)
 		}
 	}
@@ -102,7 +102,7 @@ func TestMonitorVerifierAcrossContainerUIDs(t *testing.T) {
 func TestMonitorReclaimPreservesReceipts(t *testing.T) {
 	for _, mode := range []string{"success", "lost response", "unpreserved", "foreign worker", "open preserved", "open assignment", "refused"} {
 		t.Run(mode, func(t *testing.T) {
-			s, _ := newTestSessionDB(t)
+			s, _ := newTestManagerWorkDB(t)
 			ctx := context.Background()
 			terminalFixture(t, s, workViewHandler(t, s), "task")
 			db, err := s.handle(ctx)

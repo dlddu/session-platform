@@ -62,14 +62,14 @@ func (l *stubLane) set(mutate func(*stubLane)) {
 // stub monitor lane wired to the real hop. The returned server is the sidecar:
 // every request in these tests goes through it rather than calling the store
 // path directly, because the route is what the control plane actually talks to.
-func newWakeTestSlot(t *testing.T) (*sessionDB, *httptest.Server, *stubLane) {
+func newWakeTestSlot(t *testing.T) (*managerWorkDB, *httptest.Server, *stubLane) {
 	t.Helper()
-	db, err := newSessionDB(t.TempDir(), false, testLogger())
+	db, err := newManagerWorkDB(t.TempDir(), false, testLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	sidecar := httptest.NewServer(withSessionDBMCP(http.NotFoundHandler(), db))
+	sidecar := httptest.NewServer(withManagerWorkDBMCP(http.NotFoundHandler(), db))
 	t.Cleanup(sidecar.Close)
 
 	lane := &stubLane{ticketState: turnTicketQueued, epoch: "run1", idle: true}
@@ -152,7 +152,7 @@ func newWakeTestSlot(t *testing.T) (*sessionDB, *httptest.Server, *stubLane) {
 // this slot is the paired-lane manager, the records are the monitor's to write,
 // and a fixture that reached around that would be setting up a state the lane
 // it tests could not have produced.
-func wakeTestTask(t *testing.T, db *sessionDB, id, status string) {
+func wakeTestTask(t *testing.T, db *managerWorkDB, id, status string) {
 	t.Helper()
 	monitor := laneCaller(laneMonitor, "monitor-run-1")
 	fields := func(want string) map[string]any {
@@ -281,7 +281,7 @@ func wakeTestTask(t *testing.T, db *sessionDB, id, status string) {
 // wakeCursors reads the cursors a lane writer has to hold. Fixtures read them
 // rather than naming numbers: the task got where it is by walking real events,
 // so its version and turn counter are whatever that walk produced.
-func wakeCursors(t *testing.T, db *sessionDB, id string) (int64, int64, int64) {
+func wakeCursors(t *testing.T, db *managerWorkDB, id string) (int64, int64, int64) {
 	t.Helper()
 	got, refusal := laneTool(t, db, laneCaller(laneMonitor, "monitor-run-1"), "task_get",
 		map[string]any{"id": id})
@@ -301,7 +301,7 @@ func storeRequestOverHTTP(
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := http.Post(sidecar.URL+sessionDBWorkRequestsPath, "application/json", bytes.NewReader(encoded))
+	resp, err := http.Post(sidecar.URL+managerWorkDBWorkRequestsPath, "application/json", bytes.NewReader(encoded))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,7 +339,7 @@ func wakeStoredTurnID(t *testing.T, answer map[string]any) int64 {
 // wakeIntentRow reads one handover row straight out of the slot, which is how
 // these tests assert on durability rather than on what a call happened to
 // return.
-func wakeIntentRow(t *testing.T, db *sessionDB, turnID int64) (workWakeIntent, bool) {
+func wakeIntentRow(t *testing.T, db *managerWorkDB, turnID int64) (workWakeIntent, bool) {
 	t.Helper()
 	handle, err := db.handle(context.Background())
 	if err != nil {
@@ -360,7 +360,7 @@ func wakeIntentRow(t *testing.T, db *sessionDB, turnID int64) (workWakeIntent, b
 // wakeForceRow rewrites one handover row, standing in for the states a crash
 // leaves behind. It writes the row directly on purpose: the point of each of
 // these tests is what happens to a row the normal path did not finish writing.
-func wakeForceRow(t *testing.T, db *sessionDB, turnID int64, state, ticket, claimedAt string) {
+func wakeForceRow(t *testing.T, db *managerWorkDB, turnID int64, state, ticket, claimedAt string) {
 	t.Helper()
 	handle, err := db.handle(context.Background())
 	if err != nil {
@@ -380,7 +380,7 @@ func wakeForceRow(t *testing.T, db *sessionDB, turnID int64, state, ticket, clai
 // read the counters the task carries, then write started_at against them. It
 // asserts the write landed, because a silently refused one would make a test
 // about "the monitor already has this" prove nothing.
-func wakeTakeTurn(t *testing.T, db *sessionDB, taskID string, turnID int64, requestID string) {
+func wakeTakeTurn(t *testing.T, db *managerWorkDB, taskID string, turnID int64, requestID string) {
 	t.Helper()
 	monitor := laneCaller(laneMonitor, "monitor-run-1")
 	task, refusal := laneTool(t, db, monitor, "task_get", map[string]any{"id": taskID})
@@ -405,7 +405,7 @@ func wakeTakeTurn(t *testing.T, db *sessionDB, taskID string, turnID int64, requ
 
 // TestARequestOnATaskWaitingForAPersonReachesTheMonitorLaneAtOnce is the normal
 // path end to end with nothing mocked between the pieces: a real lane pair
-// behind one agent port, the real session database behind the real sidecar, and
+// behind one agent port, the real manager work database behind the real sidecar, and
 // the real app request route.
 //
 // The monitor lane had stopped looking at this task because it was waiting on
@@ -413,15 +413,15 @@ func wakeTakeTurn(t *testing.T, db *sessionDB, taskID string, turnID int64, requ
 // it is told is the two ids — which is enough for it to read the words and take
 // the turn.
 func TestARequestOnATaskWaitingForAPersonReachesTheMonitorLaneAtOnce(t *testing.T) {
-	db, err := newSessionDB(t.TempDir(), false, testLogger())
+	db, err := newManagerWorkDB(t.TempDir(), false, testLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	sidecar := httptest.NewServer(withSessionDBMCP(http.NotFoundHandler(), db))
+	sidecar := httptest.NewServer(withManagerWorkDBMCP(http.NotFoundHandler(), db))
 	t.Cleanup(sidecar.Close)
 
-	monitorMCP, err := sessionDBLaneMCPURL(sidecar.URL+sessionDBMCPPath, laneMonitor, "monitor-run-1")
+	monitorMCP, err := managerWorkDBLaneMCPURL(sidecar.URL+managerWorkDBMCPPath, laneMonitor, "monitor-run-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -984,7 +984,7 @@ func TestConcurrentRequestsOnOneTaskAreNeverLostAndNeverHandedOverTwice(t *testi
 				return
 			}
 			resp, err := http.Post(
-				sidecar.URL+sessionDBWorkRequestsPath, "application/json", bytes.NewReader(encoded))
+				sidecar.URL+managerWorkDBWorkRequestsPath, "application/json", bytes.NewReader(encoded))
 			if err != nil {
 				results[i] = outcome{code: -1}
 				return

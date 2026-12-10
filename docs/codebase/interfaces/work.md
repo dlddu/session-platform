@@ -4,7 +4,7 @@
 
 서버가 도는 곳은 두 군데다.
 
-- **루프백 사이드카**: codex-manager 파드의 `k3s-mcp-proxy` 컨테이너. `withSessionDBMCP`(`data-plane/cmd/agent/session_db_mcp.go`)가 K3s MCP proxy 앞에 세션 DB MCP와 작업 보기 경로를 끼우고, `withScheduler`(`scheduler.go`)가 스케줄러를 끼운다. 세션 DB 파일은 이 컨테이너만 마운트한다(`control-plane/internal/adapter/k8s/auth_pool.go` `attachSessionDB`).
+- **루프백 사이드카**: codex-manager 파드의 `k3s-mcp-proxy` 컨테이너. `withManagerWorkDBMCP`(`data-plane/cmd/agent/manager_work_db_mcp.go`)가 K3s MCP proxy 앞에 매니저 작업 DB MCP와 작업 보기 경로를 끼우고, `withScheduler`(`scheduler.go`)가 스케줄러를 끼운다. 매니저 작업 DB 파일은 이 컨테이너만 마운트한다(`control-plane/internal/adapter/k8s/auth_pool.go` `attachManagerWorkDB`).
 - **워크로드 에이전트**: 파드 네트워크에 열린 유일한 컨테이너. 사이드카의 작업 보기를 control plane에 중계하고(`session_work_agent.go`), 매니저의 두 레인을 경로 접두어로 나눈다(`manager_lane.go`).
 
 ## 흐름으로 보기
@@ -44,18 +44,18 @@
 
 ## db MCP
 
-- **방식**: MCP(JSON-RPC 2.0 over HTTP POST) 루프백. 서버 이름 `session-platform-session-db`(`sessionDBMCPServerName`)
-- **주소**: 워크로드 컨테이너가 받는 `SESSION_DB_MCP_URL`(= `http://127.0.0.1:<proxy>/session-db/mcp`, `k8s.CodexChatSessionDBMCPURL`). 레인 짝이 켜진 파드는 레인마다 `/session-db/mcp/lane/<role>/<incarnation>`을 따로 등록한다(`manager_lane.go` `sessionDBLaneMCPURL`, `codex.go`). 루프백이 아닌 URL은 에이전트가 거부한다(`sessionDBMCPURLFromEnv`)
-- **코드 위치**: 서버 `session_db_mcp.go` `sessionDB.serveMCP`·`callTool`, 도구 목록 `session_work_tools.go` `workToolDefinitions`·`workSurfaceTail`, 실행 `session_work.go` `sessionDB.work`
+- **방식**: MCP(JSON-RPC 2.0 over HTTP POST) 루프백. 서버 이름 `session-platform-manager-work-db`(`managerWorkDBMCPServerName`)
+- **주소**: 워크로드 컨테이너가 받는 `MANAGER_WORK_DB_MCP_URL`(= `http://127.0.0.1:<proxy>/manager-work-db/mcp`, `k8s.CodexChatManagerWorkDBMCPURL`). 레인 짝이 켜진 파드는 레인마다 `/manager-work-db/mcp/lane/<role>/<incarnation>`을 따로 등록한다(`manager_lane.go` `managerWorkDBLaneMCPURL`, `codex.go`). 루프백이 아닌 URL은 에이전트가 거부한다(`managerWorkDBMCPURLFromEnv`)
+- **코드 위치**: 서버 `manager_work_db_mcp.go` `managerWorkDB.serveMCP`·`callTool`, 도구 목록 `session_work_tools.go` `workToolDefinitions`·`workSurfaceTail`, 실행 `session_work.go` `managerWorkDB.work`
 - **소비 도메인**: 워크로드 실행 — codex-manager 레인의 모델이 관리 설정(`config.toml`)에 `db` MCP로 등록된 주소로 부른다(`codex.go`)
-- **호출자 신원**: 어느 레인이 부르는지는 인자가 아니라 **요청이 들어온 경로**가 정한다(`sessionDBLaneCaller` → `workCaller{lane, incarnation}`). 경로는 플랫폼이 부팅 때마다 다시 쓰는 관리 설정 안에 있어 모델이 바꿀 수 없다. 접두어 아래의 잘못된 경로는 K3s MCP로 흘러가지 않고 404로 거절된다
-- **레인별 표면** (`sessionDBToolDefinitions`, `laneToolDefinitions`, `sessionDB.toolDefinitions`):
+- **호출자 신원**: 어느 레인이 부르는지는 인자가 아니라 **요청이 들어온 경로**가 정한다(`managerWorkDBLaneCaller` → `workCaller{lane, incarnation}`). 경로는 플랫폼이 부팅 때마다 다시 쓰는 관리 설정 안에 있어 모델이 바꿀 수 없다. 접두어 아래의 잘못된 경로는 K3s MCP로 흘러가지 않고 404로 거절된다
+- **레인별 표면** (`managerWorkDBToolDefinitions`, `laneToolDefinitions`, `managerWorkDB.toolDefinitions`):
 
 | 주소 | 호출자 | 받는 도구 |
 |---|---|---|
-| `/session-db/mcp` | 레인 하나인 매니저 (`lane=""`) | 작업 기록 도구 전부 — 읽기·쓰기·기장·모니터 행·검토 3종·취소 백필. 회차·직접 진행·인계 도구는 없다. 부모 에이전트 주소가 있으면 `task_direct_reply_context`, 디버그 사이드카면 `raw_query`·`raw_exec` |
-| `/session-db/mcp/lane/parent/<run>` | 부모 레인 | 읽기, 직접 진행 3종, 직접 진행이 여는 쓰기 5종(목록에는 보이지만 직접 진행 중인 작업에만 통과), `lane_ask`·`lane_answer`, 기장·모니터 행 읽기. 부모 에이전트 주소가 있으면 `task_direct_reply_context`. 디버그 사이드카면 `raw_query`·`raw_exec` |
-| `/session-db/mcp/lane/monitor/<run>` | 모니터 레인 | 작업 기록 도구 전부, 회차 5종, `task_direct_get`. 인증된 모니터에만 `reclaim_snapshot_workload_pod` |
+| `/manager-work-db/mcp` | 레인 하나인 매니저 (`lane=""`) | 작업 기록 도구 전부 — 읽기·쓰기·기장·모니터 행·검토 3종·취소 백필. 회차·직접 진행·인계 도구는 없다. 부모 에이전트 주소가 있으면 `task_direct_reply_context`, 디버그 사이드카면 `raw_query`·`raw_exec` |
+| `/manager-work-db/mcp/lane/parent/<run>` | 부모 레인 | 읽기, 직접 진행 3종, 직접 진행이 여는 쓰기 5종(목록에는 보이지만 직접 진행 중인 작업에만 통과), `lane_ask`·`lane_answer`, 기장·모니터 행 읽기. 부모 에이전트 주소가 있으면 `task_direct_reply_context`. 디버그 사이드카면 `raw_query`·`raw_exec` |
+| `/manager-work-db/mcp/lane/monitor/<run>` | 모니터 레인 | 작업 기록 도구 전부, 회차 5종, `task_direct_get`. 인증된 모니터에만 `reclaim_snapshot_workload_pod` |
 
 - **지켜야 할 조건**:
   - 이 DB는 채팅 **슬롯**의 장부이지 플랫폼 세션 목록이 아니다.
@@ -68,7 +68,7 @@
 
 아래 도구 모두에 적용된다.
 
-- **트랜잭션**: 도구 호출 하나가 SQLite 트랜잭션 하나다(`sessionDB.work`). 순서는 인자 검증(`validateWork`) → 스키마 게이트(`migrateWork`) → 멱등 영수증 조회 → 직접 진행 검사(`checkDirectWrite`) → 본 작업 → 영수증 저장 → 커밋. 호출마다 30초 한도(`sessionDBCallTimeout`)
+- **트랜잭션**: 도구 호출 하나가 SQLite 트랜잭션 하나다(`managerWorkDB.work`). 순서는 인자 검증(`validateWork`) → 스키마 게이트(`migrateWork`) → 멱등 영수증 조회 → 직접 진행 검사(`checkDirectWrite`) → 본 작업 → 영수증 저장 → 커밋. 호출마다 30초 한도(`managerWorkDBCallTimeout`)
 - **인자**: 모르는 필드와 `null` 값은 실행 전에 거절한다(`callWork`, `checkWorkFields`). 턴 필드는 "이름을 댔는가"와 "`null`로 지웠는가"를 따로 기록해 patch가 언급하지 않은 필드를 건드리지 않는다(`readWorkTurnFields`)
 - **id 모양**: 작업 id·`request_id`·선택 id 모두 1~128자 `[A-Za-z0-9_-]`(`session_work_records.go` `workID`). 버전·턴 id·seq는 `9007199254740991`(`requestSafeInt`) 이하
 - **멱등**: 쓰기 도구(`isWorkMutation`)는 `request_id`를 받는다. 같은 id·같은 인자면 처음 커밋된 응답을 그대로 돌려주고, 같은 id·다른 인자면 `conflict`다. 지문은 `sha256(도구 이름 + 인자 JSON)`(`workReceipt`). 실패한 호출은 id를 예약하지 않는다. 읽기 도구는 영수증이 없다
@@ -180,7 +180,7 @@ stateDiagram-v2
   - 턴 id는 DB 전체에서 증가하므로(`AUTOINCREMENT`) 일어난 순서와 같다.
   - `turn_list {open: true}`는 요청이 있고 `ended_at`이 없는 턴, 곧 처리할 큐다. 읽는다고 소비되지 않는다. 턴은 `response`와 `ended_at`을 써야 소비된다.
   - `response`는 작업 세션의 최종 답 원문이다. 부모의 요약은 `explanation`에 쓴다.
-  - `turn_patch {session_seq}`·`{response}`·`{ended_at}`이 오면 사이드카가 같은 파드 에이전트의 `/turn?assignment=…`에서 접수·결과 증거를 가져와 `sp_work_observed_turn`에 남긴다(`session_work_remote_receipt.go` `sessionDB.remoteEvidence`). 모델이 넘긴 값만으로는 증거가 되지 않는다.
+  - `turn_patch {session_seq}`·`{response}`·`{ended_at}`이 오면 사이드카가 같은 파드 에이전트의 `/turn?assignment=…`에서 접수·결과 증거를 가져와 `sp_work_observed_turn`에 남긴다(`session_work_remote_receipt.go` `managerWorkDB.remoteEvidence`). 모델이 넘긴 값만으로는 증거가 되지 않는다.
 - **사용 용어**: [claim 토큰](../glossary.md#claim-토큰-claim-token), [선택지](../glossary.md#선택지-choice)
 
 ## turn_dispatch
@@ -252,7 +252,7 @@ stateDiagram-v2
 ## task_direct_claim·task_direct_release·task_direct_get
 
 - **방식**: MCP 도구
-- **코드 위치**: `session_work_direct.go` `claimDirect`, `releaseDirect`, `readDirect`, 쓰기 판정 `checkDirectWrite`, 인계 거절 `sessionDB.directRefusesHandover`
+- **코드 위치**: `session_work_direct.go` `claimDirect`, `releaseDirect`, `readDirect`, 쓰기 판정 `checkDirectWrite`, 인계 거절 `managerWorkDB.directRefusesHandover`
 - **소비**: `claim`·`release`는 부모 레인만, `get`은 부모·모니터 레인이 부른다. 레인 하나인 매니저는 셋 다 받지 못한다
 - **입력**: `claim {task_id, request_id, selection_id, expected_version, basis}` · `release {task_id, request_id, expected_direct_version, reason, next_action}` · `get {task_id?}`
 - **출력**:
@@ -272,7 +272,7 @@ stateDiagram-v2
 ## task_direct_reply_context
 
 - **방식**: MCP 도구
-- **코드 위치**: `session_work_parent_reply.go` `sessionDB.directReplyContext`, 증거 수집 `sessionDB.parentEvidence`, `codexStreamProjector.readParentContext`
+- **코드 위치**: `session_work_parent_reply.go` `managerWorkDB.directReplyContext`, 증거 수집 `managerWorkDB.parentEvidence`, `codexStreamProjector.readParentContext`
 - **소비**: 부모 레인 또는 레인 하나인 매니저. 사이드카에 부모 에이전트 주소(`SESSION_SCHEDULER_AGENT_URL`)가 있을 때만 목록에 오른다
 - **입력·출력**: `{task_id, turn_id}` → `{task_id, turn_id, task_version}`
 - **지켜야 할 조건**:
@@ -317,7 +317,7 @@ stateDiagram-v2
 ## lane_ask·lane_answer
 
 - **방식**: MCP 도구. 사이드카가 루프백 HTTP로 모니터 레인 큐에 쓴다(`MANAGER_MONITOR_WRITE_URL` = `http://127.0.0.1:<agent>/monitor/write`)
-- **코드 위치**: `data-plane/cmd/agent/session_work_lane.go` `monitorLaneClient.askQueued`, `answer`, `sessionDB.callLaneHandover`
+- **코드 위치**: `data-plane/cmd/agent/session_work_lane.go` `monitorLaneClient.askQueued`, `answer`, `managerWorkDB.callLaneHandover`
 - **소비**: 부모 레인만. 모니터와 레인 하나인 매니저에게는 목록에도 없고, 불러도 거절된다
 - **입력**:
   - `lane_ask {request(1~16,384자), request_id, task_id?, turn_id?}` — `task_id`·`turn_id`를 주면 `request_id`가 그 턴의 `operation_key`여야 한다. 그 배정은 이후 접수 관측에 쓰인다(`captureLaneAssignment`).
@@ -335,7 +335,7 @@ stateDiagram-v2
 ## reclaim_snapshot_workload_pod
 
 - **방식**: MCP 도구 → control plane 내부 HTTP `POST /api/v1/internal/monitor/sessions/{id}/reclaim-workload-pod`
-- **코드 위치**: `data-plane/cmd/agent/monitor_reclaim.go` `sessionDB.callMonitorReclaim`, `reclaimStoredWorker`, `verifyWorkerResults`, `submitMonitorReclaim`
+- **코드 위치**: `data-plane/cmd/agent/monitor_reclaim.go` `managerWorkDB.callMonitorReclaim`, `reclaimStoredWorker`, `verifyWorkerResults`, `submitMonitorReclaim`
 - **소비**: 모니터 레인만. 넷이 모두 맞아야 목록에 오른다(`canReclaim`).
   - 레인 짝이 켜져 있다.
   - incarnation이 있는 모니터 레인이다.
@@ -351,8 +351,8 @@ stateDiagram-v2
 ## raw_query·raw_exec
 
 - **방식**: MCP 도구 (디버그)
-- **코드 위치**: `session_db_mcp.go` `sessionDB.query`, `exec`, `rawSQLOffered`
-- **소비**: 부모 레인 또는 레인 하나인 매니저. 사이드카가 `SESSION_DB_RAW_SQL=debug`(codex ConfigMap 키 `session-db-raw-sql`)로 열려 있을 때만 받는다. 다른 값을 주면 시작 오류이고, 모니터 레인은 받지 않는다
+- **코드 위치**: `manager_work_db_mcp.go` `managerWorkDB.query`, `exec`, `rawSQLOffered`
+- **소비**: 부모 레인 또는 레인 하나인 매니저. 사이드카가 `MANAGER_WORK_DB_RAW_SQL=debug`(codex ConfigMap 키 `manager-work-db-raw-sql`)로 열려 있을 때만 받는다. 다른 값을 주면 시작 오류이고, 모니터 레인은 받지 않는다
 - **지켜야 할 조건**:
   - 결과는 1,000행·1MiB에서 자른다.
   - 호출이 끝나면 열린 트랜잭션을 되돌린다. 트랜잭션은 `raw_exec` 한 번 안에서 열고 닫는다.
@@ -377,7 +377,7 @@ stateDiagram-v2
 |---|---|
 | control plane `/api/v1/sessions/{id}/work/...` | `control-plane/internal/api/work.go` → `service/manager.go` `WorkTasks`·`WorkTurns`·`CreateWorkRequest`·`WorkMonitor` → `adapter/agent/work.go` |
 | 에이전트 `/work/tasks`·`/work/turns`·`/work/requests`·`/work/monitor` | `data-plane/cmd/agent/session_work_agent.go` `relayWorkView`, `serveAgentWorkRequests` (mux는 `claude.go`) |
-| 사이드카 `/session-db/work/tasks`·`turns`·`requests`·`monitor` (루프백 전용) | `session_work_http.go`, `session_work_monitor_view.go` |
+| 사이드카 `/manager-work-db/work/tasks`·`turns`·`requests`·`monitor` (루프백 전용) | `session_work_http.go`, `session_work_monitor_view.go` |
 
 - **소비 도메인**: 세션 수명주기(`adapter/agent/work.go`)와 그 위의 진입점·테넌시. 실제로 부르는 쪽은 레포 밖 채팅 앱의 작업 패널이다(이 레포의 `web/`은 이 경로를 부르지 않는다)
 - **공통 조건**:
@@ -415,7 +415,7 @@ stateDiagram-v2
 ### POST /work/requests
 
 - **control plane**: `POST /api/v1/sessions/{id}/work/tasks/{taskID}/requests` `{id, text, author, choice_turn_id?}`. 작업 id는 경로에만 있어서, 본문으로 다른 작업을 가리킬 수 없다
-- **코드 위치**: 사이드카 `session_work_http.go` `sessionDB.storeWorkRequest` → `session_work_views.go` `storeRequestAsTurn`, 깨우기 `session_work_relay_wake.go` `noteRequestWake`, `relayRequestWake`
+- **코드 위치**: 사이드카 `session_work_http.go` `managerWorkDB.storeWorkRequest` → `session_work_views.go` `storeRequestAsTurn`, 깨우기 `session_work_relay_wake.go` `noteRequestWake`, `relayRequestWake`
 - **출력**: 처음 저장이면 201, 같은 id·같은 문장의 재시도면 200이다. 본문은 `{turn, replayed, relay?}`. `relay {state: accepted|pending, attempts}`는 모니터 레인에 알릴 일이 있었을 때만 온다
 - **실패**:
   - 400: id·author 모양이 틀렸거나, 문장이 1~8,192바이트 밖이다(control plane `session.WorkRequestTextMax`, 사이드카 자체 한도는 65,536)
@@ -439,7 +439,7 @@ stateDiagram-v2
 ### GET /work/monitor
 
 - **control plane**: `GET /api/v1/sessions/{id}/work/monitor` — 매개변수 없음
-- **코드 위치**: 사이드카 `session_work_monitor_view.go` `sessionDB.workMonitorView`, control plane 형태 `control-plane/internal/session/work_monitor.go` `WorkMonitorView`
+- **코드 위치**: 사이드카 `session_work_monitor_view.go` `managerWorkDB.workMonitorView`, control plane 형태 `control-plane/internal/session/work_monitor.go` `WorkMonitorView`
 - **출력**:
   - `paired` — 레인 하나인 매니저는 `false`이고 큐가 없다.
   - `lane` — 모니터 레인 자신의 `/queue` 답. 답하지 않으면 `observed: false`와 그 이유가 온다.

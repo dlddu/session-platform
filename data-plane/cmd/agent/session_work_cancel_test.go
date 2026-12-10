@@ -8,7 +8,7 @@ import (
 // bookWithDetails writes one task's bookkeeping with the details JSON a test
 // wants on it. The rest of the record is the parent's ordinary notes: what is
 // under test is the details, so the fields beside it are the same every time.
-func bookWithDetails(t *testing.T, s *sessionDB, taskID, requestID string, details map[string]any) {
+func bookWithDetails(t *testing.T, s *managerWorkDB, taskID, requestID string, details map[string]any) {
 	t.Helper()
 	mustWork(t, s, taskBookPutTool, map[string]any{
 		"task_id": taskID, "request_id": requestID, "record": map[string]any{
@@ -19,7 +19,7 @@ func bookWithDetails(t *testing.T, s *sessionDB, taskID, requestID string, detai
 
 // A running task can offer cancellation on the actual result without an
 // open review. That choice records the decision but does not change running.
-func prepareRunningCancellation(t *testing.T, s *sessionDB, id, tag string) {
+func prepareRunningCancellation(t *testing.T, s *managerWorkDB, id, tag string) {
 	t.Helper()
 	turn, answer := takeWorkTurn(t, s, id, tag+"-stop")
 	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turn, "request_id": tag + "-offer-stop", "turn": map[string]any{
@@ -55,7 +55,7 @@ func backfilled(t *testing.T, answer map[string]any, key string) map[string]map[
 // already held still reads as itself, and the new one is selectable the same
 // way the others are.
 func TestCancelledIsItsOwnSelectableStatus(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": "cancelled"})
 	newWorkTask(t, s, "task-b", "c2", map[string]any{"status": "completed"})
 	page := mustWork(t, s, "task_list", map[string]any{"status": "cancelled"})
@@ -83,7 +83,7 @@ func TestCancelledIsItsOwnSelectableStatus(t *testing.T) {
 // cancellation, a title prefix, two fields that disagree — is left alone, and
 // the ones that are a decision rather than silence are reported.
 func TestCancelBackfillWritesOnlyStructuredStatements(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	seedStoredStatus(t, s, "t4-prose", "blocked")
 	// Recorded as a boolean, on a task that had been written as delivered and
 	// decorated so a person could see it anyway. This is the case the one-off
@@ -236,7 +236,7 @@ func TestCancelBackfillWritesOnlyStructuredStatements(t *testing.T) {
 // an open turn stays open, and what the parent already handed to another system
 // stays recorded.
 func TestCancelBackfillLeavesTurnsAndDispatchAlone(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	// Stopped, because that is the only kind the one-off writes — what this
 	// case is about is what cancelling does not touch.
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": "completed"})
@@ -276,7 +276,7 @@ func TestCancelBackfillLeavesTurnsAndDispatchAlone(t *testing.T) {
 // A dry run writes nothing, a second real run has nothing left to write, and a
 // page is resumed with the cursor it was given.
 func TestCancelBackfillDryRunsPagesAndRepeats(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	versions := map[string]float64{}
 	for _, id := range []string{"task-a", "task-b", "task-c"} {
 		newWorkTask(t, s, id, "c-"+id, map[string]any{
@@ -357,7 +357,7 @@ func TestCancelBackfillDryRunsPagesAndRepeats(t *testing.T) {
 // A task with no bookkeeping at all is silence rather than a decision, so it is
 // scanned and passed over without being reported as refused.
 func TestCancelBackfillSaysNothingAboutTasksWithNoBookkeeping(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	answer := mustWork(t, s, taskCancelBackfillTool, map[string]any{"request_id": "run-1"})
 	if answer["scanned"].(float64) != 1 {
@@ -379,7 +379,7 @@ func TestCancelBackfillSaysNothingAboutTasksWithNoBookkeeping(t *testing.T) {
 // moves, and the one row that had really stopped is still migrated in the same
 // run: narrowing the rule must not cost the rule its purpose.
 func TestCancelBackfillRefusesLiveTasksAndChangesNothingAboutThem(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	for _, status := range []string{workStatusBlockedLegacy, "unknown"} {
 		id := "live-" + status
 		seedStoredStatus(t, s, id, status)
@@ -481,7 +481,7 @@ func TestCancelBackfillRefusesLiveTasksAndChangesNothingAboutThem(t *testing.T) 
 // half of the rule above: the one-off is narrow, and the deliberate write is
 // not blocked by its narrowness.
 func TestCancelledIsReachedFromLiveWorkByTheOrdinaryWriteOnly(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	// planned is where a stored request leaves a task that had been in review
 	// (session_work_views.go, workRequestReceiptStatus).
 	newWorkTask(t, s, "task-live", "seed-1", map[string]any{"status": workStatusRunning})

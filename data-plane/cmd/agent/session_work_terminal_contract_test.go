@@ -6,14 +6,14 @@ import (
 	"testing"
 )
 
-func terminalTaskPut(t *testing.T, s *sessionDB, id, key, status string) map[string]any {
+func terminalTaskPut(t *testing.T, s *managerWorkDB, id, key, status string) map[string]any {
 	t.Helper()
 	return map[string]any{"id": id, "request_id": key, "expected_version": taskVersionOf(t, s, id), "task": map[string]any{
 		"session_id": "worker-1", "title": "result", "description": "report", "completion_criteria": "PR 이 머지되면 끝", "status": status}}
 }
 
 func TestTerminalCancelAndMetadataAmend(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	const id = "cancel-result"
 	question := terminalFixture(t, s, workViewHandler(t, s), id)
 	if status := submitRequest(t, workViewHandler(t, s), "cancel-receipt", id, "이 결과의 작업을 취소합니다", &question); status != http.StatusCreated {
@@ -36,7 +36,7 @@ func TestTerminalCancelAndMetadataAmend(t *testing.T) {
 }
 
 func TestTerminalCorrectNamesCompletedResult(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	const id = "correct-result"
 	newWorkTask(t, s, id, "create", nil)
 	answer := claimAndDispatch(t, s, id)
@@ -66,7 +66,7 @@ func TestTerminalCorrectNamesCompletedResult(t *testing.T) {
 }
 
 func TestAmbiguousTerminalChoiceRollsBackSubmission(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	const id = "ambiguous"
 	newWorkTask(t, s, id, "seed", nil)
 	mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": "offer", "turn": map[string]any{
@@ -89,7 +89,7 @@ func TestAmbiguousTerminalChoiceRollsBackSubmission(t *testing.T) {
 }
 
 func TestUnappliedReviewReopensOnlyItsSubmittedSubject(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	const id = "pending-access"
 	newWorkTask(t, s, id, "seed", nil)
 	claimAndDispatch(t, s, id)
@@ -119,7 +119,7 @@ func TestUnappliedReviewReopensOnlyItsSubmittedSubject(t *testing.T) {
 }
 
 func TestSubmittedAcceptanceCannotCloseALaterResult(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	const id = "later-result"
 	const words = "이대로 마무리해 주세요"
 	h := workViewHandler(t, s)
@@ -144,7 +144,7 @@ func TestSubmittedAcceptanceCannotCloseALaterResult(t *testing.T) {
 }
 
 func TestAnotherTurnsExplanationCannotFinishCollectedWork(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	const id = "separate-explanation"
 	newWorkTask(t, s, id, "seed", nil)
 	answer := claimAndDispatch(t, s, id)

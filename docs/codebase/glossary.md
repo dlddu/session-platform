@@ -20,7 +20,7 @@
 - **정의**: 홈랩 클러스터를 다루는 MCP 서버. GitHub App 토큰 발급(`github_app_installation_token`) 같은 도구를 준다. 세션은 토큰을 직접 갖지 않고 사이드카를 거쳐 쓴다.
 - **도메인**: 자격 증명·플러그인 사이드카
 - **코드 이름**: `k3s-mcp-proxy` 컨테이너 (`data-plane/cmd/agent/k3s_mcp_proxy.go`), `K3S_MCP_URL`, `K3S_MCP_TOKEN`
-- **혼동 주의**: codex 매니저 파드에서는 같은 `k3s-mcp-proxy` 사이드카가 [세션 DB](data.md#세션-db-sqlite)와 [스케줄](#스케줄-schedule)도 함께 서빙한다. 컨테이너 이름만 보고 K3s MCP 일만 한다고 보면 안 된다.
+- **혼동 주의**: codex 매니저 파드에서는 같은 `k3s-mcp-proxy` 사이드카가 [매니저 작업 DB](data.md#매니저-작업-db-sqlite)와 [스케줄](#스케줄-schedule)도 함께 서빙한다. 컨테이너 이름만 보고 K3s MCP 일만 한다고 보면 안 된다.
 
 ## GitHub 토큰 설치 (GitHub credentials)
 
@@ -69,6 +69,13 @@
 - **도메인**: 작업 원장·레인
 - **코드 이름**: `session.Lane` (`LaneParent = "parent"`, `LaneMonitor = "monitor"`, `control-plane/internal/session/lane.go`), `data-plane/cmd/agent/manager_lane.go` `managerLane`, API `/api/v1/sessions/{id}/lanes`
 - **혼동 주의**: 레인은 세션이 아니다. 세션·파드는 하나이고 그 안에 대화가 둘이다. 모니터 레인은 회차마다 새 대화로 시작한다(AC-N11 개정). 레인이 없는 타입에는 `session.ErrLanesUnsupported`.
+
+## 매니저 작업 DB (Manager work DB)
+
+- **정의**: codex-manager 슬롯 PVC의 `db/` 아래 있는 SQLite 파일 `manager-work.db`. [작업 기록](#작업-기록-work-records)과 그 옆의 부기를 담는다. 세션이 아니라 슬롯에 속해, 채팅 세션을 지우고 다시 만들어도 같은 슬롯이면 이어 쓴다(AC-N6).
+- **도메인**: 작업 원장·레인
+- **코드 이름**: `managerWorkDB` (`data-plane/cmd/agent/manager_work_db_mcp.go`), `MANAGER_WORK_DB_DIR`·`MANAGER_WORK_DB_MCP_URL`·`MANAGER_WORK_DB_RAW_SQL`, ConfigMap 키 `manager-work-db-raw-sql`, 사이드카 경로 `/manager-work-db/...`
+- **혼동 주의**: 2026-12-10 전에는 "세션 DB"(`session.db`, `SESSION_DB_*`, `/session-db/...`)라고 불렀다. 옛 파일 `session.db`만 있는 슬롯은 처음 열 때 새 이름으로 옮긴다(`adoptPreviousManagerWorkDBFile`). "작업 원장"은 이 파일에 기록하고 진행시키는 체계 전체이고, [원장](#원장-ledger)은 퇴역한 옛 `ledger_*` 모양, [인증 슬롯](#인증-슬롯-auth-slot)은 이 파일이 놓인 PVC 칸, [db MCP](interfaces/work.md#db-mcp)는 이 파일에 닿는 도구다.
 
 ## 매니페스트 (Manifest)
 
@@ -170,13 +177,13 @@
 - **정의**: codex 세션의 모델이 등록한 "나중에·반복해서" 도는 프롬프트. 실행은 등록한 레인의 큐에 프롬프트로 들어간다.
 - **도메인**: 작업 원장·레인
 - **코드 이름**: `schedule` (`data-plane/cmd/agent/scheduler.go`), `scheduler` MCP, `SESSION_SCHEDULER_MCP_URL`
-- **혼동 주의**: 세션 DB가 아니라 사이드카 메모리에 있어 사이드카 재시작·동결·복원·삭제에서 사라진다. 작업 기록의 [모니터 루프](#모니터-루프-monitor-row)는 루프가 돌았다는 기록일 뿐이고 실행 시계는 이 스케줄이다.
+- **혼동 주의**: 매니저 작업 DB가 아니라 사이드카 메모리에 있어 사이드카 재시작·동결·복원·삭제에서 사라진다. 작업 기록의 [모니터 루프](#모니터-루프-monitor-row)는 루프가 돌았다는 기록일 뿐이고 실행 시계는 이 스케줄이다.
 
 ## 스키마 게이트 (Schema gate)
 
-- **정의**: 세션 DB에 닿는 모든 호출이 먼저 지나는 판정. 이 이미지가 이 DB 모양을 서빙할 수 있는지 보고, 필요하면 한 번 올린다. 못 하면 `schema_version`으로 거절하며 이유와 갈 길을 적는다.
+- **정의**: 매니저 작업 DB에 닿는 모든 호출이 먼저 지나는 판정. 이 이미지가 이 DB 모양을 서빙할 수 있는지 보고, 필요하면 한 번 올린다. 못 하면 `schema_version`으로 거절하며 이유와 갈 길을 적는다.
 - **도메인**: 작업 원장·레인
-- **코드 이름**: `migrateWork`, `sessionDB.workTx` (`data-plane/cmd/agent/session_work.go`), 테이블 `sp_work_meta`
+- **코드 이름**: `migrateWork`, `managerWorkDB.workTx` (`data-plane/cmd/agent/session_work.go`), 테이블 `sp_work_meta`
 - **혼동 주의**: 이름에 `migrate`가 있지만 원장을 옮기는 일은 하지 않는다. 옛 원장 테이블이 남은 슬롯은 거절만 한다. 이동 상태 보고 도구(`work_state`)는 없어졌고, 호출이 받아들여지는 것 자체가 "서빙 가능"이라는 답이다.
 
 ## 스티어 (Steer)

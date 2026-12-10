@@ -417,7 +417,7 @@ its pool (`CODEX_CHAT_AUTH_SLOTS`, with `CODEX_CHAT_AUTH_STORAGE_CLASS` /
 `_STORAGE_SIZE`, default `1Gi`): each slot PVC holds the ChatGPT login and the
 session's SQLite database, which the sidecar serves as the `db` MCP server
 (`ledger_get`, `ledger_list`, `ledger_put`, `ledger_delete`; the `raw_query`
-and `raw_exec` debug pair only where `session-db-raw-sql: debug` opts that
+and `raw_exec` debug pair only where `manager-work-db-raw-sql: debug` opts that
 deployment in, and then only on the parent lane — never the monitor).
 See [session ledger contracts and storage migration](docs/session-ledger.md). Tenancy needs the
 `session-platform-tenants` ConfigMap
@@ -430,7 +430,7 @@ integration harness; `deploy/base/` is the deployed-cluster source of truth.
 
 ### Monitor-scoped recovery of a leftover workload pod
 
-A paired manager serves `reclaim_snapshot_workload_pod` on its monitor's session DB MCP.
+A paired manager serves `reclaim_snapshot_workload_pod` on its monitor's manager work DB MCP.
 The manager runner authenticates that lane to its slot sidecar. The shared
 memory volume carries a SHA-256 verifier readable by the sidecar UID. The
 runner retains the random bearer value in its own process environment. A separate pod-bound
@@ -450,7 +450,7 @@ pod and the individual target must all match. Keep live grant data out of the re
 
 The monitor checks the slot's associated work and observed finals before submission.
 Unverifiable legacy assignments stay pending review. The tool stays available on a sidecar
-opted into `session-db-raw-sql: debug`: that switch opens raw SQL to the parent lane only,
+opted into `manager-work-db-raw-sql: debug`: that switch opens raw SQL to the parent lane only,
 and the parent is the slot's administrator, so its rows count like any other write. An ambiguous transport outcome
 retains the intent under the UID. Subsequent calls return the stored receipt and
 the normal round verifies disappearance independently.

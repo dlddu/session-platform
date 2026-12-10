@@ -230,7 +230,7 @@ func TestWorkRequests_RefusalsAreClassified(t *testing.T) {
 	}
 }
 
-// A workload with no session database keeps no work records. That is 501 — not
+// A workload with no manager work database keeps no work records. That is 501 — not
 // an empty page, which would claim the session has no work.
 func TestWorkRoutes_UnsupportedWorkloadIsNotEmptyWork(t *testing.T) {
 	srv, _ := workServer(t)

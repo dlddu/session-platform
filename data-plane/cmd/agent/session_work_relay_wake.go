@@ -136,7 +136,7 @@ type workRequestRelay struct {
 // mode: the single lane is the one that reads the records, so there is nobody to
 // notify. Handing the request to the parent instead would be answering a
 // question nobody asked, so nothing is recorded and nothing is reported.
-func (s *sessionDB) wakesMonitorLane() bool { return s.monitorLane != nil }
+func (s *managerWorkDB) wakesMonitorLane() bool { return s.monitorLane != nil }
 
 // taskAwaitsPersonsJudgement reports whether a task was waiting on the person
 // who just wrote. Only then is there a monitor to unblock: a request on a task
@@ -264,7 +264,7 @@ func noteRequestWake(
 // wake a lane nobody asked for. A row left behind by a sidecar that died has to
 // wait for the next request or for the monitor's own standing round, which reads
 // the ledger and finds the open turn regardless.
-func (s *sessionDB) relayRequestWake(ctx context.Context, turnID int64) *workRequestRelay {
+func (s *managerWorkDB) relayRequestWake(ctx context.Context, turnID int64) *workRequestRelay {
 	db, err := s.handle(ctx)
 	if err != nil {
 		s.logger.Info("the monitor lane handover could not reach the work records", "err", err)
@@ -308,7 +308,7 @@ func (s *sessionDB) relayRequestWake(ctx context.Context, turnID int64) *workReq
 
 // deliverWakeIntent carries one handover: narrow re-read, claim, hop,
 // acknowledge. Each step is its own transaction, so the hop is never inside one.
-func (s *sessionDB) deliverWakeIntent(ctx context.Context, db *sql.DB, intent workWakeIntent) (string, int64) {
+func (s *managerWorkDB) deliverWakeIntent(ctx context.Context, db *sql.DB, intent workWakeIntent) (string, int64) {
 	attempt := intent.Attempts
 	pruned := false
 	if err := s.workTx(ctx, db, func(tx *sql.Tx) error {
@@ -555,7 +555,7 @@ func readWakeIntent(ctx context.Context, tx *sql.Tx, turnID int64) (workWakeInte
 // interpret — is treated as "still there". Being wrong in that direction costs
 // the monitor's standing round finding the turn a little later; being wrong the
 // other way queues a second turn about work in hand.
-func (s *sessionDB) wakeIntentLaneIsGone(ctx context.Context, intent workWakeIntent) bool {
+func (s *managerWorkDB) wakeIntentLaneIsGone(ctx context.Context, intent workWakeIntent) bool {
 	if intent.State != workWakeDelivered || intent.Ticket == "" {
 		return false
 	}

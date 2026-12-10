@@ -1,4 +1,4 @@
-// Session DB MCP (docs/prd/agent-auth-pool.md AC-N6): a codex-manager session's
+// Manager work DB MCP (docs/prd/agent-auth-pool.md AC-N6): a codex-manager session's
 // SQLite database, served by the loopback k3s-mcp-proxy sidecar from the
 // database directory of the session's slot PVC. The workload container never
 // mounts that directory; it reaches the database only through this endpoint,
@@ -6,7 +6,7 @@
 //
 // The versioned work records are the whole surface a chat session gets. Raw SQL
 // is a debug tool: it is neither listed nor callable unless the deployment
-// opts the sidecar in with SESSION_DB_RAW_SQL=debug, and even then only by the
+// opts the sidecar in with MANAGER_WORK_DB_RAW_SQL=debug, and even then only by the
 // lane a person talks to — never a paired manager's monitor lane.
 package main
 
@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -30,42 +31,46 @@ import (
 )
 
 const (
-	// Keep in sync with control-plane/internal/adapter/k8s (SessionDBDirEnvVar,
-	// SessionDBMCPURLEnvVar, sessionDBMCPPath).
-	sessionDBDirEnv    = "SESSION_DB_DIR"
-	sessionDBMCPURLEnv = "SESSION_DB_MCP_URL"
-	sessionDBRawSQLEnv = "SESSION_DB_RAW_SQL"
-	sessionDBMCPPath   = "/session-db/mcp"
-	// sessionDBLanePathPrefix is where a manager's two lanes reach the same
+	// Keep in sync with control-plane/internal/adapter/k8s (ManagerWorkDBDirEnvVar,
+	// ManagerWorkDBMCPURLEnvVar, managerWorkDBMCPPath).
+	managerWorkDBDirEnv    = "MANAGER_WORK_DB_DIR"
+	managerWorkDBMCPURLEnv = "MANAGER_WORK_DB_MCP_URL"
+	managerWorkDBRawSQLEnv = "MANAGER_WORK_DB_RAW_SQL"
+	managerWorkDBMCPPath   = "/manager-work-db/mcp"
+	// managerWorkDBLanePathPrefix is where a manager's two lanes reach the same
 	// database as themselves: <prefix>/<role>/<incarnation> (AC-N11). The role
 	// is in the address rather than in an argument because the address is in the
 	// lane's own managed config.toml, which the platform rewrites on every boot
 	// and the model can neither read nor change — and because the only way the
 	// model reaches this sidecar at all is a server that config registered.
 	// So a parent lane cannot call as the monitor: it has no address to call.
-	sessionDBLanePathPrefix = sessionDBMCPPath + "/lane"
+	managerWorkDBLanePathPrefix = managerWorkDBMCPPath + "/lane"
 
-	// sessionDBRawSQLDebug is the only value that turns raw SQL on. A spelling
+	// managerWorkDBRawSQLDebug is the only value that turns raw SQL on. A spelling
 	// the operator meant as "on" (true, 1, yes) is refused rather than read as
 	// off, so a debug session never starts without the tools it was given.
-	sessionDBRawSQLDebug = "debug"
+	managerWorkDBRawSQLDebug = "debug"
 
-	sessionDBFileName      = "session.db"
-	sessionDBMCPServerName = "session-platform-session-db"
+	managerWorkDBFileName      = "manager-work.db"
+	managerWorkDBMCPServerName = "session-platform-manager-work-db"
+	// previousManagerWorkDBFileName is the name a slot's database had before
+	// the manager work DB rename. Slots written by an earlier image still hold
+	// it; without adopting it a recreated chat would open an empty database.
+	previousManagerWorkDBFileName = "session.db"
 
-	// sessionDBMaxRows bounds one raw_query result; a larger result says it
+	// managerWorkDBMaxRows bounds one raw_query result; a larger result says it
 	// was truncated rather than flooding the conversation.
-	sessionDBMaxRows = 1000
-	// sessionDBMaxResultBytes bounds the encoded rows for the same reason.
-	sessionDBMaxResultBytes = 1 << 20
-	// sessionDBCallTimeout bounds one statement, busy waits included.
-	sessionDBCallTimeout = 30 * time.Second
+	managerWorkDBMaxRows = 1000
+	// managerWorkDBMaxResultBytes bounds the encoded rows for the same reason.
+	managerWorkDBMaxResultBytes = 1 << 20
+	// managerWorkDBCallTimeout bounds one statement, busy waits included.
+	managerWorkDBCallTimeout = 30 * time.Second
 )
 
-// sessionDB opens the database on first use and again after a failed open, so
+// managerWorkDB opens the database on first use and again after a failed open, so
 // a directory that was not ready when the sidecar started costs a tool error,
 // not the sidecar (which also carries the K3s MCP).
-type sessionDB struct {
+type managerWorkDB struct {
 	reclaimURL       string
 	reclaimTokenFile string
 	path             string
@@ -85,16 +90,16 @@ type sessionDB struct {
 	db *sql.DB
 }
 
-func newSessionDB(dir string, rawSQL bool, logger *slog.Logger) (*sessionDB, error) {
+func newManagerWorkDB(dir string, rawSQL bool, logger *slog.Logger) (*managerWorkDB, error) {
 	dir = strings.TrimSpace(dir)
 	if dir == "" || !filepath.IsAbs(dir) {
-		return nil, fmt.Errorf("%s must be an absolute path", sessionDBDirEnv)
+		return nil, fmt.Errorf("%s must be an absolute path", managerWorkDBDirEnv)
 	}
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &sessionDB{
-		path:   filepath.Join(filepath.Clean(dir), sessionDBFileName),
+	return &managerWorkDB{
+		path:   filepath.Join(filepath.Clean(dir), managerWorkDBFileName),
 		rawSQL: rawSQL,
 		logger: logger,
 	}, nil
@@ -103,16 +108,19 @@ func newSessionDB(dir string, rawSQL bool, logger *slog.Logger) (*sessionDB, err
 // handle returns the open database. journal_mode stays DELETE: the slot lives
 // on NFS (EFS) in production, where WAL's shared memory does not work, and the
 // sidecar is the only process that opens the file.
-func (s *sessionDB) handle(ctx context.Context) (*sql.DB, error) {
+func (s *managerWorkDB) handle(ctx context.Context) (*sql.DB, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.db != nil {
 		return s.db, nil
 	}
 	if info, err := os.Stat(filepath.Dir(s.path)); err != nil {
-		return nil, fmt.Errorf("session database directory: %w", err)
+		return nil, fmt.Errorf("manager work database directory: %w", err)
 	} else if !info.IsDir() {
-		return nil, fmt.Errorf("session database directory %s is not a directory", filepath.Dir(s.path))
+		return nil, fmt.Errorf("manager work database directory %s is not a directory", filepath.Dir(s.path))
+	}
+	if err := adoptPreviousManagerWorkDBFile(s.path, s.logger); err != nil {
+		return nil, err
 	}
 	db, err := sql.Open("sqlite", "file:"+s.path+
 		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(DELETE)&_pragma=foreign_keys(1)")
@@ -122,14 +130,41 @@ func (s *sessionDB) handle(ctx context.Context) (*sql.DB, error) {
 	db.SetMaxOpenConns(1)
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("open session database: %w", err)
+		return nil, fmt.Errorf("open manager work database: %w", err)
 	}
 	s.db = db
-	s.logger.Info("session database open", "path", s.path)
+	s.logger.Info("manager work database open", "path", s.path)
 	return db, nil
 }
 
-func (s *sessionDB) Close() error {
+// adoptPreviousManagerWorkDBFile renames a slot's database from its previous
+// file name to path when only the previous one exists. The hot journal moves
+// first: SQLite finds it by the database's name, and a database renamed without
+// its journal would lose the rollback of an interrupted transaction. A crash
+// between the two renames is finished by the next open.
+func adoptPreviousManagerWorkDBFile(path string, logger *slog.Logger) error {
+	if _, err := os.Stat(path); err == nil {
+		return nil
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("manager work database: %w", err)
+	}
+	previous := filepath.Join(filepath.Dir(path), previousManagerWorkDBFileName)
+	if _, err := os.Stat(previous); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return fmt.Errorf("previous manager work database: %w", err)
+	}
+	if err := os.Rename(previous+"-journal", path+"-journal"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("adopt previous manager work database journal: %w", err)
+	}
+	if err := os.Rename(previous, path); err != nil {
+		return fmt.Errorf("adopt previous manager work database: %w", err)
+	}
+	logger.Info("manager work database adopted from previous file name", "from", previous, "to", path)
+	return nil
+}
+
+func (s *managerWorkDB) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.db == nil {
@@ -140,46 +175,46 @@ func (s *sessionDB) Close() error {
 	return err
 }
 
-type sessionDBStatement struct {
+type managerWorkDBStatement struct {
 	SQL    string `json:"sql"`
 	Params []any  `json:"params"`
 }
 
-type sessionDBQueryResult struct {
+type managerWorkDBQueryResult struct {
 	Columns   []string `json:"columns"`
 	Rows      [][]any  `json:"rows"`
 	Truncated bool     `json:"truncated,omitempty"`
 }
 
-type sessionDBExecResult struct {
+type managerWorkDBExecResult struct {
 	RowsAffected int64 `json:"rowsAffected"`
 	LastInsertID int64 `json:"lastInsertId"`
 }
 
-func (s *sessionDB) query(ctx context.Context, stmt sessionDBStatement) (sessionDBQueryResult, error) {
+func (s *managerWorkDB) query(ctx context.Context, stmt managerWorkDBStatement) (managerWorkDBQueryResult, error) {
 	db, err := s.handle(ctx)
 	if err != nil {
-		return sessionDBQueryResult{}, err
+		return managerWorkDBQueryResult{}, err
 	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return sessionDBQueryResult{}, err
+		return managerWorkDBQueryResult{}, err
 	}
 	defer conn.Close()
 	defer conn.ExecContext(context.Background(), "ROLLBACK")
 	rows, err := conn.QueryContext(ctx, stmt.SQL, stmt.Params...)
 	if err != nil {
-		return sessionDBQueryResult{}, err
+		return managerWorkDBQueryResult{}, err
 	}
 	defer rows.Close()
 	columns, err := rows.Columns()
 	if err != nil {
-		return sessionDBQueryResult{}, err
+		return managerWorkDBQueryResult{}, err
 	}
-	result := sessionDBQueryResult{Columns: columns, Rows: [][]any{}}
+	result := managerWorkDBQueryResult{Columns: columns, Rows: [][]any{}}
 	size := 0
 	for rows.Next() {
-		if len(result.Rows) == sessionDBMaxRows || size > sessionDBMaxResultBytes {
+		if len(result.Rows) == managerWorkDBMaxRows || size > managerWorkDBMaxResultBytes {
 			result.Truncated = true
 			break
 		}
@@ -189,10 +224,10 @@ func (s *sessionDB) query(ctx context.Context, stmt sessionDBStatement) (session
 			targets[i] = &values[i]
 		}
 		if err := rows.Scan(targets...); err != nil {
-			return sessionDBQueryResult{}, err
+			return managerWorkDBQueryResult{}, err
 		}
 		for i, v := range values {
-			values[i] = sessionDBValue(v)
+			values[i] = managerWorkDBValue(v)
 		}
 		if encoded, err := json.Marshal(values); err == nil {
 			size += len(encoded)
@@ -202,31 +237,31 @@ func (s *sessionDB) query(ctx context.Context, stmt sessionDBStatement) (session
 	return result, rows.Err()
 }
 
-func (s *sessionDB) exec(ctx context.Context, stmt sessionDBStatement) (sessionDBExecResult, error) {
+func (s *managerWorkDB) exec(ctx context.Context, stmt managerWorkDBStatement) (managerWorkDBExecResult, error) {
 	db, err := s.handle(ctx)
 	if err != nil {
-		return sessionDBExecResult{}, err
+		return managerWorkDBExecResult{}, err
 	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
-		return sessionDBExecResult{}, err
+		return managerWorkDBExecResult{}, err
 	}
 	defer conn.Close()
 	defer conn.ExecContext(context.Background(), "ROLLBACK")
 	res, err := conn.ExecContext(ctx, stmt.SQL, stmt.Params...)
 	if err != nil {
-		return sessionDBExecResult{}, err
+		return managerWorkDBExecResult{}, err
 	}
 	// SQLite answers both; an error here would only mean a driver that does
 	// not, which is reported as zero rather than failing a statement that ran.
 	affected, _ := res.RowsAffected()
 	lastID, _ := res.LastInsertId()
-	return sessionDBExecResult{RowsAffected: affected, LastInsertID: lastID}, nil
+	return managerWorkDBExecResult{RowsAffected: affected, LastInsertID: lastID}, nil
 }
 
-// sessionDBValue makes a scanned value JSON-safe: text stays text, a blob
+// managerWorkDBValue makes a scanned value JSON-safe: text stays text, a blob
 // that is not UTF-8 becomes {"base64": ...}, and a time is RFC 3339.
-func sessionDBValue(v any) any {
+func managerWorkDBValue(v any) any {
 	switch t := v.(type) {
 	case []byte:
 		if utf8.Valid(t) {
@@ -240,7 +275,7 @@ func sessionDBValue(v any) any {
 	}
 }
 
-// sessionDBToolDefinitions lists the work records, and the raw SQL pair only
+// managerWorkDBToolDefinitions lists the work records, and the raw SQL pair only
 // for a sidecar opted into debug: a tool the model cannot see is one it cannot
 // be talked into using.
 //
@@ -249,7 +284,7 @@ func sessionDBValue(v any) any {
 // its list at all — being told "that is not yours" on every attempt would be a
 // worse way to learn a rule than never being offered it. The guard behind the
 // list stays, for a client holding an older one.
-func sessionDBToolDefinitions(rawSQL bool, caller workCaller) []map[string]any {
+func managerWorkDBToolDefinitions(rawSQL bool, caller workCaller) []map[string]any {
 	if !rawSQLOffered(rawSQL, caller) {
 		return laneToolDefinitions(caller.lane)
 	}
@@ -273,7 +308,7 @@ func sessionDBToolDefinitions(rawSQL bool, caller workCaller) []map[string]any {
 			"name": "raw_query",
 			"description": fmt.Sprintf("Debug tool (this sidecar is opted in with %s=%s). Run one SQL statement on this session's SQLite database "+
 				"and return its columns and rows (at most %d rows): SELECT and other statements that return rows.",
-				sessionDBRawSQLEnv, sessionDBRawSQLDebug, sessionDBMaxRows),
+				managerWorkDBRawSQLEnv, managerWorkDBRawSQLDebug, managerWorkDBMaxRows),
 			"inputSchema": statement("The SQLite statement to run."),
 		},
 		{
@@ -340,8 +375,8 @@ func laneToolDefinitions(lane string) []map[string]any {
 // The refusals stay in place for a client holding an older list: it is told what
 // to call instead (session_work.go), because a list is a hint and a guard is a
 // guarantee.
-func (s *sessionDB) toolDefinitions(ctx context.Context, caller workCaller) []map[string]any {
-	defs := sessionDBToolDefinitions(s.rawSQL, caller)
+func (s *managerWorkDB) toolDefinitions(ctx context.Context, caller workCaller) []map[string]any {
+	defs := managerWorkDBToolDefinitions(s.rawSQL, caller)
 	if s.canReclaim(ctx, caller) {
 		defs = append(defs, monitorReclaimDefinition())
 	}
@@ -354,7 +389,7 @@ func (s *sessionDB) toolDefinitions(ctx context.Context, caller workCaller) []ma
 // callTool runs one tool. A statement that fails is a tool result with
 // isError, so the model sees SQLite's message; only a malformed call is a
 // JSON-RPC error.
-func (s *sessionDB) callTool(ctx context.Context, caller workCaller, params json.RawMessage) (any, *jsonRPCError) {
+func (s *managerWorkDB) callTool(ctx context.Context, caller workCaller, params json.RawMessage) (any, *jsonRPCError) {
 	var call struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
@@ -394,7 +429,7 @@ func (s *sessionDB) callTool(ctx context.Context, caller workCaller, params json
 	// manager does not have (directToolDefinitions offers it nothing either).
 	if isDirectTool(call.Name) && caller.lane == "" {
 		return nil, &jsonRPCError{Code: jsonRPCInvalidParams, Message: call.Name +
-			" moves one task's records from a monitor lane to a parent lane; this session database is serving a single lane, " +
+			" moves one task's records from a monitor lane to a parent lane; this manager work database is serving a single lane, " +
 			"which already writes every record, so there is nothing for a selection to move"}
 	}
 	if directMutates(call.Name) && caller.lane != laneParent {
@@ -437,15 +472,15 @@ func (s *sessionDB) callTool(ctx context.Context, caller workCaller, params json
 	}
 	if !s.rawSQL {
 		return nil, &jsonRPCError{Code: jsonRPCInvalidParams, Message: call.Name +
-			" is off: this session database offers the work record tools, and raw SQL only where the sidecar has " +
-			sessionDBRawSQLEnv + "=" + sessionDBRawSQLDebug}
+			" is off: this manager work database offers the work record tools, and raw SQL only where the sidecar has " +
+			managerWorkDBRawSQLEnv + "=" + managerWorkDBRawSQLDebug}
 	}
 	if !rawSQLOffered(s.rawSQL, caller) {
 		return nil, &jsonRPCError{Code: jsonRPCInvalidParams, Message: call.Name +
 			" is the parent lane's debug tool: raw SQL is offered only to the lane a person talks to, never to the monitor. " +
 			"Read and write the work records with their own tools"}
 	}
-	var stmt sessionDBStatement
+	var stmt managerWorkDBStatement
 	if len(call.Arguments) > 0 {
 		decoder := json.NewDecoder(strings.NewReader(string(call.Arguments)))
 		decoder.DisallowUnknownFields()
@@ -457,8 +492,8 @@ func (s *sessionDB) callTool(ctx context.Context, caller workCaller, params json
 	if strings.TrimSpace(stmt.SQL) == "" {
 		return nil, &jsonRPCError{Code: jsonRPCInvalidParams, Message: "sql must not be empty"}
 	}
-	stmt.Params = sessionDBParams(stmt.Params)
-	ctx, cancel := context.WithTimeout(ctx, sessionDBCallTimeout)
+	stmt.Params = managerWorkDBParams(stmt.Params)
+	ctx, cancel := context.WithTimeout(ctx, managerWorkDBCallTimeout)
 	defer cancel()
 	var (
 		result any
@@ -470,15 +505,15 @@ func (s *sessionDB) callTool(ctx context.Context, caller workCaller, params json
 		result, err = s.exec(ctx, stmt)
 	}
 	if err != nil {
-		s.logger.Info("session database statement failed", "tool", call.Name, "err", err)
-		return sessionDBToolResult(map[string]string{"error": err.Error()}, true), nil
+		s.logger.Info("manager work database statement failed", "tool", call.Name, "err", err)
+		return managerWorkDBToolResult(map[string]string{"error": err.Error()}, true), nil
 	}
-	return sessionDBToolResult(result, false), nil
+	return managerWorkDBToolResult(result, false), nil
 }
 
-// sessionDBParams turns decoded JSON numbers into int64 where they are whole,
+// managerWorkDBParams turns decoded JSON numbers into int64 where they are whole,
 // so an integer parameter binds as an INTEGER rather than a REAL.
-func sessionDBParams(params []any) []any {
+func managerWorkDBParams(params []any) []any {
 	out := make([]any, len(params))
 	for i, p := range params {
 		switch v := p.(type) {
@@ -502,7 +537,7 @@ func sessionDBParams(params []any) []any {
 	return out
 }
 
-func sessionDBToolResult(payload any, isError bool) map[string]any {
+func managerWorkDBToolResult(payload any, isError bool) map[string]any {
 	encoded, err := json.Marshal(payload)
 	if err != nil {
 		encoded = []byte(`{"error":"result could not be encoded"}`)
@@ -517,10 +552,10 @@ func sessionDBToolResult(payload any, isError bool) map[string]any {
 // serveMCP is the MCP endpoint: the same JSON-RPC-over-POST shape as
 // the session MCP (session_mcp.go). caller is which lane of the manager this
 // address belongs to, decided by the path and not by anything in the request.
-func (s *sessionDB) serveMCP(w http.ResponseWriter, r *http.Request, caller workCaller) {
+func (s *managerWorkDB) serveMCP(w http.ResponseWriter, r *http.Request, caller workCaller) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		http.Error(w, "session DB MCP accepts POST", http.StatusMethodNotAllowed)
+		http.Error(w, "manager work DB MCP accepts POST", http.StatusMethodNotAllowed)
 		return
 	}
 	var req jsonRPCRequest
@@ -544,7 +579,7 @@ func (s *sessionDB) serveMCP(w http.ResponseWriter, r *http.Request, caller work
 		writeJSONRPCResult(w, req.ID, map[string]any{
 			"protocolVersion": sessionMCPProtocolVersion,
 			"capabilities":    map[string]any{"tools": map[string]any{}},
-			"serverInfo":      map[string]any{"name": sessionDBMCPServerName, "version": sessionMCPServerVersion},
+			"serverInfo":      map[string]any{"name": managerWorkDBMCPServerName, "version": sessionMCPServerVersion},
 		})
 	case "tools/list":
 		writeJSONRPCResult(w, req.ID, map[string]any{"tools": s.toolDefinitions(r.Context(), caller)})
@@ -558,18 +593,18 @@ func (s *sessionDB) serveMCP(w http.ResponseWriter, r *http.Request, caller work
 	case "ping":
 		writeJSONRPCResult(w, req.ID, map[string]any{})
 	default:
-		writeJSONRPCError(w, req.ID, jsonRPCMethodNotFound, "session DB MCP does not implement "+req.Method)
+		writeJSONRPCError(w, req.ID, jsonRPCMethodNotFound, "manager work DB MCP does not implement "+req.Method)
 	}
 }
 
-// withSessionDBMCP puts the database endpoints in front of the K3s MCP proxy:
+// withManagerWorkDBMCP puts the database endpoints in front of the K3s MCP proxy:
 // the session's own `db` MCP, and the work record views the control plane reads
 // (session_work_http.go). Every path is matched exactly and none is the K3s
 // MCP's, so every other request still reaches the proxy and its deny filter
 // unchanged.
-func withSessionDBMCP(proxy http.Handler, db *sessionDB) http.Handler {
+func withManagerWorkDBMCP(proxy http.Handler, db *managerWorkDB) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if caller, ok, bad := sessionDBLaneCaller(r.URL.Path); ok {
+		if caller, ok, bad := managerWorkDBLaneCaller(r.URL.Path); ok {
 			if bad != "" {
 				http.Error(w, bad, http.StatusNotFound)
 				return
@@ -578,18 +613,18 @@ func withSessionDBMCP(proxy http.Handler, db *sessionDB) http.Handler {
 			return
 		}
 		switch r.URL.Path {
-		case sessionDBMCPPath:
+		case managerWorkDBMCPPath:
 			// The address a manager with one lane registers. It keeps the whole
 			// surface: there is no other lane for the records to belong to, so
 			// narrowing it would take writes away from the only caller there is.
 			db.serveMCP(w, r, workCaller{})
-		case sessionDBWorkRequestsPath:
+		case managerWorkDBWorkRequestsPath:
 			db.serveWorkRequests(w, r)
-		case sessionDBWorkTasksPath:
+		case managerWorkDBWorkTasksPath:
 			db.serveWorkTasks(w, r)
-		case sessionDBWorkTurnsPath:
+		case managerWorkDBWorkTurnsPath:
 			db.serveWorkTurns(w, r)
-		case sessionDBWorkMonitorPath:
+		case managerWorkDBWorkMonitorPath:
 			db.serveWorkMonitor(w, r)
 		default:
 			proxy.ServeHTTP(w, r)
@@ -597,7 +632,7 @@ func withSessionDBMCP(proxy http.Handler, db *sessionDB) http.Handler {
 	})
 }
 
-// sessionDBLaneCaller reads a lane address under this prefix
+// managerWorkDBLaneCaller reads a lane address under this prefix
 // (laneCallerFromPath, manager_lane.go), so a path that is not one of this
 // prefix's is left to the routes beside it and a malformed one under it is
 // refused by name rather than falling through to the K3s MCP proxy.
@@ -606,40 +641,40 @@ func withSessionDBMCP(proxy http.Handler, db *sessionDB) http.Handler {
 // secret: what it proves is only that a caller presenting a different one is a
 // different run of that lane, which is what makes a claim left behind by a lane
 // that is gone recoverable exactly once.
-func sessionDBLaneCaller(path string) (caller workCaller, underPrefix bool, refusal string) {
-	return laneCallerFromPath(sessionDBLanePathPrefix, path)
+func managerWorkDBLaneCaller(path string) (caller workCaller, underPrefix bool, refusal string) {
+	return laneCallerFromPath(managerWorkDBLanePathPrefix, path)
 }
 
-// sessionDBLaneMCPPath is the address one lane registers.
-func sessionDBLaneMCPPath(lane, incarnation string) string {
-	return laneMCPPath(sessionDBLanePathPrefix, lane, incarnation)
+// managerWorkDBLaneMCPPath is the address one lane registers.
+func managerWorkDBLaneMCPPath(lane, incarnation string) string {
+	return laneMCPPath(managerWorkDBLanePathPrefix, lane, incarnation)
 }
 
-// errSessionDBMCPURL is a SESSION_DB_MCP_URL the workload agent will not
+// errManagerWorkDBMCPURL is a MANAGER_WORK_DB_MCP_URL the workload agent will not
 // register: the database is the sidecar's, so only a loopback address is one.
-var errSessionDBMCPURL = errors.New(sessionDBMCPURLEnv + " must be an http URL on 127.0.0.1")
+var errManagerWorkDBMCPURL = errors.New(managerWorkDBMCPURLEnv + " must be an http URL on 127.0.0.1")
 
-func sessionDBMCPURLFromEnv() (string, error) {
-	raw := strings.TrimSpace(os.Getenv(sessionDBMCPURLEnv))
+func managerWorkDBMCPURLFromEnv() (string, error) {
+	raw := strings.TrimSpace(os.Getenv(managerWorkDBMCPURLEnv))
 	if raw == "" {
 		return "", nil
 	}
 	if !strings.HasPrefix(raw, "http://127.0.0.1:") {
-		return "", errSessionDBMCPURL
+		return "", errManagerWorkDBMCPURL
 	}
 	return raw, nil
 }
 
-// sessionDBRawSQLFromEnv reads the debug opt-in. Unset is off; any value other
+// managerWorkDBRawSQLFromEnv reads the debug opt-in. Unset is off; any value other
 // than the one that means debug is an error, because a typo that silently
 // served the record tools alone would look like raw SQL had been removed.
-func sessionDBRawSQLFromEnv() (bool, error) {
-	switch raw := strings.TrimSpace(os.Getenv(sessionDBRawSQLEnv)); raw {
+func managerWorkDBRawSQLFromEnv() (bool, error) {
+	switch raw := strings.TrimSpace(os.Getenv(managerWorkDBRawSQLEnv)); raw {
 	case "":
 		return false, nil
-	case sessionDBRawSQLDebug:
+	case managerWorkDBRawSQLDebug:
 		return true, nil
 	default:
-		return false, fmt.Errorf("%s must be unset or %q, not %q", sessionDBRawSQLEnv, sessionDBRawSQLDebug, raw)
+		return false, fmt.Errorf("%s must be unset or %q, not %q", managerWorkDBRawSQLEnv, managerWorkDBRawSQLDebug, raw)
 	}
 }

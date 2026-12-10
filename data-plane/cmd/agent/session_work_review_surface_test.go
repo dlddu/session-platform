@@ -27,7 +27,7 @@ import (
 // in the source and dropped on the way to the wire is still a wrong surface.
 func exposedWorkTools(t *testing.T, h http.Handler) map[string]map[string]any {
 	t.Helper()
-	list := sessionDBCall(t, h, "tools/list", map[string]any{})
+	list := managerWorkDBCall(t, h, "tools/list", map[string]any{})
 	tools := map[string]map[string]any{}
 	for _, raw := range list.Result.(map[string]any)["tools"].([]any) {
 		tool := raw.(map[string]any)
@@ -52,7 +52,7 @@ func schemaText(t *testing.T, tool map[string]any) string {
 // exposed tool may claim to take a task out of review, and the two that used to
 // are checked against the handler in the same breath.
 func TestTheReviewSurfaceDoesNotPromiseADirectExitFromReview(t *testing.T) {
-	s, h := newTestSessionDB(t)
+	s, h := newTestManagerWorkDB(t)
 	tools := exposedWorkTools(t, h)
 	if len(tools) == 0 {
 		t.Fatal("tools/list offered nothing")
@@ -169,7 +169,7 @@ func TestTheReviewSurfaceDoesNotPromiseADirectExitFromReview(t *testing.T) {
 // to say the basis read it "as review" — the opposite of the classification it
 // was explaining.
 func TestALegacyTechnicalWaitIsRefusedUnderTheStatusItIsShownAt(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	seedStoredStatus(t, s, "wait", workStatusBlockedLegacy)
 	seedStoredStatus(t, s, "silent", workStatusBlockedLegacy)
 	newWorkTask(t, s, "anchor", "seed-anchor", map[string]any{"status": workStatusRunning})
@@ -214,7 +214,7 @@ func TestALegacyTechnicalWaitIsRefusedUnderTheStatusItIsShownAt(t *testing.T) {
 
 // closingArgs is one well-formed call to either closing tool, so a refusal under
 // test is the rule being checked and not a missing argument.
-func closingArgs(t *testing.T, s *sessionDB, tool, id, tag string, receipt ...workTurnView) map[string]any {
+func closingArgs(t *testing.T, s *managerWorkDB, tool, id, tag string, receipt ...workTurnView) map[string]any {
 	t.Helper()
 	args := map[string]any{
 		"task_id": id, "request_id": tag,
@@ -238,7 +238,7 @@ func closingArgs(t *testing.T, s *sessionDB, tool, id, tag string, receipt ...wo
 	return args
 }
 
-func bookVersionOf(t *testing.T, s *sessionDB, id string) float64 {
+func bookVersionOf(t *testing.T, s *managerWorkDB, id string) float64 {
 	t.Helper()
 	_, book := taskGuardsOf(t, s, id)
 	return book

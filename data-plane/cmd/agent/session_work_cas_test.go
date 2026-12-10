@@ -12,7 +12,7 @@ import (
 // write and a bookkeeping write only *compared* the version and then touched
 // updated_at — so both writers won and the second silently overwrote the first.
 func TestWorkTurnWritesExcludeASecondParentAtTheSameVersion(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", nil)
 
 	// Both parents read the task and see the same version.
@@ -49,7 +49,7 @@ func TestWorkTurnWritesExcludeASecondParentAtTheSameVersion(t *testing.T) {
 // the approval scope cannot both replace it, because a full replacement by the
 // loser would drop whatever the winner had just recorded.
 func TestWorkBookkeepingWritesExcludeASecondParentAtTheSameVersion(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	read := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": "task-a"})
 	book := int64(read["book_version"].(float64))
@@ -77,7 +77,7 @@ func TestWorkBookkeepingWritesExcludeASecondParentAtTheSameVersion(t *testing.T)
 
 // turnCursor reads what a parent must hold to write a turn: the task's own
 // version and the turn lane's counter.
-func turnCursor(t *testing.T, s *sessionDB, taskID string) (int64, int64) {
+func turnCursor(t *testing.T, s *managerWorkDB, taskID string) (int64, int64) {
 	t.Helper()
 	got := mustWork(t, s, "task_get", map[string]any{"id": taskID})
 	return int64(got["task"].(map[string]any)["version"].(float64)), int64(got["turn_version"].(float64))
@@ -88,7 +88,7 @@ func turnCursor(t *testing.T, s *sessionDB, taskID string) (int64, int64) {
 // it; taking a turn somebody is already doing has to be refused on its own
 // terms.
 func TestWorkTurnCannotBeClaimedTwiceEvenAfterReReading(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	version, seq := turnCursor(t, s, "task-a")
 	appended := mustWork(t, s, "turn_append", map[string]any{
@@ -139,7 +139,7 @@ func TestWorkTurnCannotBeClaimedTwiceEvenAfterReReading(t *testing.T) {
 // refused without evidence the first never landed; and a turn that has ended
 // cannot dispatch anything further.
 func TestWorkTurnDispatchIsOwnedBoundedAndIdempotent(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	version, seq := turnCursor(t, s, "task-a")
 	turnID := int64(mustWork(t, s, "turn_append", map[string]any{
@@ -232,7 +232,7 @@ func TestWorkTurnDispatchIsOwnedBoundedAndIdempotent(t *testing.T) {
 // turn it was offered on still being the task's latest, which neither the
 // parent's bookkeeping nor a patch to that same turn changes.
 func TestWorkBookkeepingAndTurnWritesKeepChoicesValid(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	ctx := context.Background()
 	newWorkTask(t, s, "task-a", "c1", nil)
 	version, seq := turnCursor(t, s, "task-a")
@@ -306,7 +306,7 @@ func TestWorkBookkeepingAndTurnWritesKeepChoicesValid(t *testing.T) {
 // storeWorkRequest is the one write a reader outside the session has: a
 // person's words become the next turn of a task.
 func storeWorkRequest(
-	t *testing.T, s *sessionDB, id, taskID, text string, choiceTurn *int64,
+	t *testing.T, s *managerWorkDB, id, taskID, text string, choiceTurn *int64,
 ) (workTurnView, bool, error) {
 	t.Helper()
 	ctx := context.Background()
@@ -336,7 +336,7 @@ func storeWorkRequest(
 // it read cannot be excluded from anything, so the call is refused rather than
 // admitted with a guess.
 func TestWorkWritesRequireTheirCASCounter(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	version, seq := turnCursor(t, s, "task-a")
 	turnID := int64(mustWork(t, s, "turn_append", map[string]any{
@@ -385,7 +385,7 @@ func TestWorkWritesRequireTheirCASCounter(t *testing.T) {
 
 // takeTurn claims a turn and returns its id and the claim token that holding it
 // means. Dispatch needs the token, not just the timestamp.
-func takeTurn(t *testing.T, s *sessionDB, taskID, requestID string, version int64) (int64, string) {
+func takeTurn(t *testing.T, s *managerWorkDB, taskID, requestID string, version int64) (int64, string) {
 	t.Helper()
 	_, seq := turnCursor(t, s, taskID)
 	appended := mustWork(t, s, "turn_append", map[string]any{
@@ -414,7 +414,7 @@ func takeTurn(t *testing.T, s *sessionDB, taskID, requestID string, version int6
 // admitted it. The claim token is what makes "only the parent that took it may
 // act" true.
 func TestWorkTurnDispatchNeedsTheClaimThatHoldsTheTurn(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	version, _ := turnCursor(t, s, "task-a")
 	id, token := takeTurn(t, s, "task-a", "r1", version)
@@ -480,7 +480,7 @@ func TestWorkTurnDispatchNeedsTheClaimThatHoldsTheTurn(t *testing.T) {
 // outside system deduplicates on, so it has to keep naming the same action, and
 // "handed over" cannot be unsaid.
 func TestWorkTurnDispatchKeyAndStateAreNotRewritten(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	version, _ := turnCursor(t, s, "task-a")
 	id, token := takeTurn(t, s, "task-a", "r1", version)

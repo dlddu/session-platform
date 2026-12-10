@@ -18,9 +18,9 @@ func laneCaller(lane, incarnation string) workCaller {
 }
 
 // newLaneTestDB is a slot's database with both lanes' callers available.
-func newLaneTestDB(t *testing.T) (*sessionDB, workCaller, workCaller) {
+func newLaneTestDB(t *testing.T) (*managerWorkDB, workCaller, workCaller) {
 	t.Helper()
-	db, err := newSessionDB(t.TempDir(), false, testLogger())
+	db, err := newManagerWorkDB(t.TempDir(), false, testLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,16 +28,16 @@ func newLaneTestDB(t *testing.T) (*sessionDB, workCaller, workCaller) {
 	return db, laneCaller(laneParent, "parent-run-1"), laneCaller(laneMonitor, "monitor-run-1")
 }
 
-func laneNames(t *testing.T, db *sessionDB, caller workCaller) []string {
+func laneNames(t *testing.T, db *managerWorkDB, caller workCaller) []string {
 	t.Helper()
-	return sessionDBToolNames(t, sessionDBLaneHandler(db, caller))
+	return managerWorkDBToolNames(t, managerWorkDBLaneHandler(db, caller))
 }
 
 // laneTool calls one tool as one lane and returns the tool's own payload, plus
 // the JSON-RPC refusal if the call never reached the tool.
-func laneTool(t *testing.T, db *sessionDB, caller workCaller, name string, args map[string]any) (map[string]any, string) {
+func laneTool(t *testing.T, db *managerWorkDB, caller workCaller, name string, args map[string]any) (map[string]any, string) {
 	t.Helper()
-	resp := sessionDBCall(t, sessionDBLaneHandler(db, caller), "tools/call",
+	resp := managerWorkDBCall(t, managerWorkDBLaneHandler(db, caller), "tools/call",
 		map[string]any{"name": name, "arguments": args})
 	if resp.Error != nil {
 		return nil, resp.Error.Message
@@ -292,7 +292,7 @@ func TestLaneAskChecksItsArguments(t *testing.T) {
 
 // TestTheParentKeepsTalkingWhileTheMonitorAnswers is the design's whole point,
 // end to end on the normal path with nothing mocked between the pieces: two real
-// lane workloads behind one agent port, the real session database behind the
+// lane workloads behind one agent port, the real manager work database behind the
 // real sidecar MCP handler at the real lane addresses, and the real loopback hop
 // the sidecar makes to hand the request over.
 //
@@ -301,16 +301,16 @@ func TestLaneAskChecksItsArguments(t *testing.T) {
 // runs beside it. What the monitor then does is the thing the parent is not
 // allowed to do, which is write the records.
 func TestTheParentKeepsTalkingWhileTheMonitorAnswers(t *testing.T) {
-	db, err := newSessionDB(t.TempDir(), false, testLogger())
+	db, err := newManagerWorkDB(t.TempDir(), false, testLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	sidecar := httptest.NewServer(withSessionDBMCP(http.NotFoundHandler(), db))
+	sidecar := httptest.NewServer(withManagerWorkDBMCP(http.NotFoundHandler(), db))
 	t.Cleanup(sidecar.Close)
 
 	laneURL := func(lane, incarnation string) string {
-		url, err := sessionDBLaneMCPURL(sidecar.URL+sessionDBMCPPath, lane, incarnation)
+		url, err := managerWorkDBLaneMCPURL(sidecar.URL+managerWorkDBMCPPath, lane, incarnation)
 		if err != nil {
 			t.Fatal(err)
 		}

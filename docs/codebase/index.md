@@ -16,11 +16,11 @@
 
 - 문서화되지 않은 의존 — 진입점 `control-plane/internal/api/monitor_reclaim.go`가 `session.Manager`를 거치지 않고 client-go로 파드·ConfigMap·Lease를 직접 읽고, 수명주기·사이드카의 `adapter/k8s` 라벨·이름 규칙(`LabelSessionID`, `AuthSlotClaimName`, `AuthSlotLeaseName`)에 기댄다.
 - 문서화되지 않은 의존 (2건) — `control-plane/internal/adapter/k8s/`는 Go 패키지 하나인데 세 도메인에 걸쳐 있다. 수명주기의 파드 스펙 코드(`client_orchestrator.go`)가 같은 패키지 안의 다른 도메인 함수를 직접 불러 파드를 조립한다: 사이드카(`auth_pool.go`의 슬롯 볼륨), 승인 게이트(`shared_volume.go`, `network_policy.go`, `repo_access.go`). 인터페이스 문서는 데이터 흐름(환경 변수)만 적었다.
-- 문서화되지 않은 의존 — 워크로드 실행의 `data-plane/cmd/agent/main.go`가 data plane의 모든 역할(credential proxy, 세션 MCP, K3s MCP proxy, 세션 DB·스케줄러 사이드카)을 `DATA_PLANE_WORKLOAD`로 골라 시작한다. 워크로드 → 각 도메인의 시작 함수 호출이 관계도에 없다.
+- 문서화되지 않은 의존 — 워크로드 실행의 `data-plane/cmd/agent/main.go`가 data plane의 모든 역할(credential proxy, 세션 MCP, K3s MCP proxy, 매니저 작업 DB·스케줄러 사이드카)을 `DATA_PLANE_WORKLOAD`로 골라 시작한다. 워크로드 → 각 도메인의 시작 함수 호출이 관계도에 없다.
 - 문서화되지 않은 의존 — 워크로드 실행의 `codex_stream.go`가 작업 원장 파일에 정의된 투영기 메서드 `workerToolEvent`(`session_work_remote_receipt.go`)·`readParentContext`(`session_work_parent_reply.go`)를 직접 부르고, `codex.go`가 `newMonitorProof`(`monitor_reclaim.go`)를 부른다. 결과 수거 증거와 모니터 증명이 이 함수 호출로 만들어지는데, 관계도의 워크로드 → 작업 원장은 MCP·HTTP 루프백뿐이다.
 
 ### 수용된 위험
 
 - 소유가 불분명한 데이터 — [세션 아카이브](data.md#세션-아카이브-s3): 수명주기(스냅샷)와 워크로드(자동 아카이브)가 같은 키에 쓴다 — control plane 없이도 파드 종료 때 아카이브를 남기려는 설계(AC-B5) — 2026-12-10
 - 소유가 불분명한 데이터 — [공유 볼륨](data.md#공유-볼륨-rwx-pvc): 승인 게이트(세션 MCP)와 워크로드가 함께 쓴다 — 두 파드가 파일을 주고받는 자리라는 설계(AC-F5) — 2026-12-10
-- 소유가 불분명한 데이터 — [인증 슬롯 PVC](data.md#인증-슬롯-pvclease): 사이드카(로그인 파일)와 작업 원장(세션 DB 디렉터리)이 같은 PVC에 쓴다 — 로그인과 원장을 파드 교체 뒤에도 함께 잇는 설계(AC-N4·N9) — 2026-12-10
+- 소유가 불분명한 데이터 — [인증 슬롯 PVC](data.md#인증-슬롯-pvclease): 사이드카(로그인 파일)와 작업 원장(매니저 작업 DB 디렉터리)이 같은 PVC에 쓴다 — 로그인과 원장을 파드 교체 뒤에도 함께 잇는 설계(AC-N4·N9) — 2026-12-10

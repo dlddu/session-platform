@@ -33,7 +33,7 @@ import (
 // claimed, dispatched, answered, asked about. It stops at the point where the
 // person has been asked something, with the review open, so each test can make
 // them answer differently.
-func terminalFixture(t *testing.T, s *sessionDB, h http.Handler, id string) (questionTurn int64) {
+func terminalFixture(t *testing.T, s *managerWorkDB, h http.Handler, id string) (questionTurn int64) {
 	t.Helper()
 	// Built here rather than through the shared helper, because this file is
 	// about what the evidence has to be: the task is recorded, the turn is
@@ -82,7 +82,7 @@ func terminalFixture(t *testing.T, s *sessionDB, h http.Handler, id string) (que
 // somebody takes the turn (which mints the ownership token), and the work is
 // handed out with an operation key and a target. Every one of those is a record
 // the writer could not have produced on its own, which is the point.
-func claimAndDispatch(t *testing.T, s *sessionDB, id string) map[string]any {
+func claimAndDispatch(t *testing.T, s *managerWorkDB, id string) map[string]any {
 	t.Helper()
 	turnVersion, _ := taskGuardsOf(t, s, id)
 	turn := mustWork(t, s, "turn_append", map[string]any{
@@ -93,7 +93,7 @@ func claimAndDispatch(t *testing.T, s *sessionDB, id string) map[string]any {
 	return collectAssignedTurn(t, s, id, int64(turn["id"].(float64)))
 }
 
-func collectAssignedTurn(t *testing.T, s *sessionDB, id string, turnID int64) map[string]any {
+func collectAssignedTurn(t *testing.T, s *managerWorkDB, id string, turnID int64) map[string]any {
 	t.Helper()
 	tag := fmt.Sprintf("%s-%d", id, turnID)
 	const instruction = "이 작업을 세션에 맡긴다"
@@ -136,7 +136,7 @@ func collectAssignedTurn(t *testing.T, s *sessionDB, id string, turnID int64) ma
 	return answer
 }
 
-func closeCollected(t *testing.T, s *sessionDB, id string, turnID int64, answer map[string]any) {
+func closeCollected(t *testing.T, s *managerWorkDB, id string, turnID int64, answer map[string]any) {
 	t.Helper()
 	tag := fmt.Sprintf("%s-close-%d", id, turnID)
 	book := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id})
@@ -149,7 +149,7 @@ func closeCollected(t *testing.T, s *sessionDB, id string, turnID int64, answer 
 	}
 }
 
-func completeArgs(t *testing.T, s *sessionDB, id string, turnID int64, request string) map[string]any {
+func completeArgs(t *testing.T, s *managerWorkDB, id string, turnID int64, request string) map[string]any {
 	t.Helper()
 	_, bookVersion := taskGuardsOf(t, s, id)
 	return map[string]any{
@@ -165,7 +165,7 @@ func completeArgs(t *testing.T, s *sessionDB, id string, turnID int64, request s
 // TestACompletionReadsTheDecisionRatherThanTheWords is the first half: the
 // person rejected, the writer copies the rejection and claims acceptance.
 func TestACompletionReadsTheDecisionRatherThanTheWords(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	question := terminalFixture(t, s, h, "rejected")
 
@@ -207,7 +207,7 @@ func TestACompletionReadsTheDecisionRatherThanTheWords(t *testing.T) {
 // TestACompletionFollowsTheAcceptanceTheyPicked is the other half: the same
 // shape, the other choice, and it has to work.
 func TestACompletionFollowsTheAcceptanceTheyPicked(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	question := terminalFixture(t, s, h, "accepted")
 	mustWork(t, s, taskBookPutTool, resultCheckArgs(t, s, "accepted", question, "check-before-acceptance"))
@@ -245,7 +245,7 @@ func TestACompletionFollowsTheAcceptanceTheyPicked(t *testing.T) {
 // request, so it is received as `planned`; it is not a pick, so it settles
 // nothing.
 func TestFreeTextIsReceivedButIsNotADecision(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	terminalFixture(t, s, h, "freetext")
 
@@ -268,7 +268,7 @@ func TestFreeTextIsReceivedButIsNotADecision(t *testing.T) {
 // TestAClaimNeedsTheWorkToHaveGoneOut is the dispatch half. An intention to
 // dispatch is a row; a dispatch is a state.
 func TestAClaimNeedsTheWorkToHaveGoneOut(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "intended", "seed-intended", map[string]any{"status": workStatusPlanned})
 	turnVersion, _ := taskGuardsOf(t, s, "intended")
 	turn := mustWork(t, s, "turn_append", map[string]any{
@@ -323,7 +323,7 @@ func TestAClaimNeedsTheWorkToHaveGoneOut(t *testing.T) {
 
 // latestRequestTurn reads the id of the person's newest submitted request the
 // way the server does — by origin, not by guessing from the shape.
-func latestRequestTurn(t *testing.T, s *sessionDB, id string) int64 {
+func latestRequestTurn(t *testing.T, s *managerWorkDB, id string) int64 {
 	t.Helper()
 	row := workRow(t, s,
 		`SELECT t.id FROM sp_work_turns t JOIN sp_work_turn_origin o ON o.turn_id = t.id
