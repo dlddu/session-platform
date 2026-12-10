@@ -10,16 +10,7 @@ import (
 )
 
 // The scheduler's destination on a pod that runs both lanes (AC-P4), on the
-// normal path with nothing mocked between the pieces: two real lane workloads
-// behind one agent port, the real sidecar serving the real scheduler MCP and
-// the real slot database at the real lane addresses, and the real loopback hop
-// the sidecar makes to put a round on a lane's own queue.
-//
-// What these tests are for is the thing a count of writes cannot show: that a
-// monitor's watching reaches the monitor *and nothing else* — no turn in the
-// person's chat, and not by way of the parent being asked to pass it on.
 
-// schedulerPairFixture is one such pod.
 type schedulerPairFixture struct {
 	sched   *scheduler
 	clock   *testClock
@@ -30,11 +21,8 @@ type schedulerPairFixture struct {
 	// parentMCP and monitorMCP are the scheduler addresses the two lanes have
 	// in their managed config — derived the way the platform derives them.
 	parentMCP, monitorMCP string
-	// monitorTurns carries each prompt the monitor's conversation was given.
-	monitorTurns chan string
-	// parentTurns carries the same for the person's chat, which these tests
-	// expect to stay empty.
-	parentTurns chan string
+	monitorTurns          chan string
+	parentTurns           chan string
 }
 
 func newSchedulerPairFixture(t *testing.T, onMonitorTurn func(prompt string)) *schedulerPairFixture {
@@ -103,11 +91,6 @@ func (f *schedulerPairFixture) handoversUsed() int {
 	return len(f.db.monitorLane.asked)
 }
 
-// TestAMonitorsScheduleRunsInTheMonitorAndNowhereElse is the whole destination
-// rule end to end: a thirty-minute schedule registered through the monitor
-// lane's own address fires on the clock, arrives as a turn of the monitor's
-// conversation with the prompt as registered, and leaves the person's chat
-// untouched — no input, no turn, and no handover asked of the parent (AC-P4).
 func TestAMonitorsScheduleRunsInTheMonitorAndNowhereElse(t *testing.T) {
 	fixture := newSchedulerPairFixture(t, nil)
 	ctx := context.Background()
@@ -124,7 +107,6 @@ func TestAMonitorsScheduleRunsInTheMonitorAndNowhereElse(t *testing.T) {
 		t.Fatalf("next run = %q, want the half hour the registration asked for", got)
 	}
 
-	// Nothing is due yet, and a tick while nothing is due delivers nothing.
 	fixture.sched.tick(ctx)
 	if got := fixture.monitor.queueState(); got.Finished != 0 || !got.Idle {
 		t.Fatalf("the monitor ran something before the schedule was due: %+v", got)
@@ -143,7 +125,6 @@ func TestAMonitorsScheduleRunsInTheMonitorAndNowhereElse(t *testing.T) {
 		t.Fatalf("the monitor's turn was given %q, want the prompt as registered", delivered)
 	}
 
-	// Exactly one round reached the monitor, and the schedule is spent.
 	eventually(t, "the round settles", func() bool {
 		fixture.sched.tick(ctx)
 		return len(fixture.sched.list(laneCaller(laneMonitor, "monitor-run-1"))) == 0
@@ -168,13 +149,10 @@ func TestAMonitorsScheduleRunsInTheMonitorAndNowhereElse(t *testing.T) {
 	if got := fixture.monitor.queueState(); got.Finished != 1 {
 		t.Fatalf("the monitor ran %d turns, want exactly the one round", got.Finished)
 	}
-	// The round is in the monitor's own conversation, which is where its answer
-	// belongs — and the only place it is.
 	if payload, _ := laneRead(t, fixture.srv, managerLanePathPrefix, 0); !strings.Contains(payload, theRound) {
 		t.Fatalf("the monitor's conversation does not hold the round: %q", payload)
 	}
 
-	// The person's chat: no input, no turn, nothing in its buffer.
 	select {
 	case what := <-fixture.parentTurns:
 		t.Fatalf("%s, which was never given one", what)
@@ -186,18 +164,11 @@ func TestAMonitorsScheduleRunsInTheMonitorAndNowhereElse(t *testing.T) {
 	if payload, _ := laneRead(t, fixture.srv, "", 0); payload != "" {
 		t.Fatalf("the person's chat holds %q", payload)
 	}
-	// And the round did not arrive by asking the parent to pass it on: the
-	// handover was available and untouched.
 	if got := fixture.handoversUsed(); got != 0 {
 		t.Fatalf("%d handovers were used for a scheduled round; the scheduler reaches the lane itself", got)
 	}
 }
 
-// TestTheMonitorsRoundSetsItsOwnNextRoundAndEndsIt is the self-paced loop from
-// inside the round, through the real addresses: the round that is running paces
-// its own schedule by the id it was registered under, a leftover of an earlier
-// run of that lane cannot, and the same id is how the lane ends the loop
-// (AC-P2, AC-P4).
 func TestTheMonitorsRoundSetsItsOwnNextRoundAndEndsIt(t *testing.T) {
 	var fixture *schedulerPairFixture
 	loopID := make(chan string, 1)
@@ -207,8 +178,6 @@ func TestTheMonitorsRoundSetsItsOwnNextRoundAndEndsIt(t *testing.T) {
 	fixture = newSchedulerPairFixture(t, func(string) {
 		id := <-loopID
 		loopID <- id
-		// A run of the lane that is gone must not move a live loop: the round
-		// belongs to the run that holds it.
 		stale, err := schedulerLaneMCPURL(strings.TrimSuffix(fixture.monitorMCP,
 			laneMCPPath(schedulerLanePathPrefix, laneMonitor, "monitor-run-1"))+schedulerMCPPath,
 			laneMonitor, "monitor-run-0")
@@ -232,7 +201,7 @@ func TestTheMonitorsRoundSetsItsOwnNextRoundAndEndsIt(t *testing.T) {
 	}
 	loopID <- id
 
-	fixture.sched.tick(ctx) // a loop's first round is due at once
+	fixture.sched.tick(ctx)
 	select {
 	case <-fixture.monitorTurns:
 	case <-time.After(20 * time.Second):
@@ -245,8 +214,6 @@ func TestTheMonitorsRoundSetsItsOwnNextRoundAndEndsIt(t *testing.T) {
 		t.Fatalf("the round set its next run to %q", got)
 	}
 
-	// The round's own time stands: the fallback does not overwrite it when the
-	// turn ends, and the loop keeps the id it was registered under.
 	eventually(t, "the round settles", func() bool {
 		fixture.sched.tick(ctx)
 		schedules := fixture.sched.list(laneCaller(laneMonitor, "monitor-run-1"))
@@ -257,7 +224,6 @@ func TestTheMonitorsRoundSetsItsOwnNextRoundAndEndsIt(t *testing.T) {
 		t.Fatalf("the loop after its round = %+v", listed[0])
 	}
 
-	// The parent cannot end the monitor's loop; the monitor can, by that id.
 	if refusal := mcpCallRefusal(t, fixture.parentMCP, "schedule_cancel", map[string]any{"id": id}); !strings.Contains(refusal, laneMonitor) {
 		t.Fatalf("the parent's cancel = %q, want a refusal naming the lane that owns it", refusal)
 	}

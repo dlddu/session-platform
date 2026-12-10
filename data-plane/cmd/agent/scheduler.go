@@ -1,31 +1,4 @@
 // Session scheduler (docs/prd/session-scheduler.md, AC-P1~P4): prompts a
-// codex session's model asks to run later or repeatedly. The loopback
-// k3s-mcp-proxy sidecar keeps the schedules and the clock and serves the
-// `scheduler` MCP; a run is a prompt it puts on the workload agent's own
-// queue through loopback POST /write (AC-P2), never through the control plane.
-//
-// A manager pod runs two conversations (AC-N11), and a run has to land in one
-// of them. It lands in the one that registered the schedule, and that is not an
-// argument: the lane's address carries its role (<prefix>/lane/<role>/<run>,
-// manager_lane.go), the address is in the managed config the platform rewrites
-// every boot, and the lane that has no monitor address cannot ask for a run
-// there. So the monitor's own watching never appears in the person's chat, and
-// a session with one conversation — every codex-task, every manager that never
-// turned the pair on — keeps the single destination it always had (AC-P4).
-//
-// What follows from two destinations is that everything about a run in flight
-// is per lane: the idle gate is that lane's queue, the one-run-at-a-time rule
-// is per lane (the parent spending a minute on a person cannot hold the
-// monitor's clock), and so is the retry after a refusal. The run itself is
-// owned by the receipt the lane issued for it (turn_ticket.go) — which is what
-// makes "this round was delivered once" a fact rather than a count, and what
-// lets a round's loop_next be told from a stale one's (AC-P4).
-//
-// Schedules live only in this process. A sidecar restart or a new pod (freeze
-// and restore, delete) drops them, which the tool descriptions say. A lane
-// restarting does not: the pod's monitor is still its monitor, so the schedule
-// keeps its id and its next run, and only the round that was in flight is lost
-// — with the receipt saying so rather than a number meaning a different turn.
 package main
 
 import (
@@ -59,8 +32,6 @@ const (
 	// schedulerLanePathPrefix is where a manager's lane registers the
 	// scheduler: <prefix>/<role>/<incarnation>, the same shape the slot's
 	// database uses (session_db_mcp.go). The role is in the address because
-	// the address is in the lane's managed config, so a lane cannot register a
-	// schedule that runs in the other lane's conversation (AC-P4).
 	schedulerLanePathPrefix = schedulerMCPPath + "/lane"
 
 	schedulerMCPServerName = "session-platform-scheduler"
@@ -100,38 +71,21 @@ type schedule struct {
 	// registration arrived on said (AC-P4). Its role is where the runs go and
 	// who may pace or cancel it; its incarnation is the run of that lane that
 	// registered it, which only the round's own loop_next is checked against —
-	// a lane that restarted is still this pod's parent or monitor, so its
-	// schedules keep their ids and their next runs. The zero owner is a
 	// session with one conversation, which is the destination it always had.
 	owner workCaller
 }
 
-// dest is the lane a schedule's runs go to: the role of the lane that
-// registered it. Empty is the agent's own conversation.
 func (s *schedule) dest() string { return s.owner.lane }
 
-// schedulerRun is the one run the scheduler has in flight on one lane. It is
-// owned by the receipt that lane issued when the prompt was queued
-// (turn_ticket.go): the run is over when that receipt is done, or when the
-// receipt no longer names a turn of this run of the lane (unknown_run after a
-// restart, expired, absent). A lane too old to issue receipts is settled the
-// way this always did — idle with more finished turns, or a new epoch.
 type schedulerRun struct {
-	id      string
-	lane    string
-	planned time.Time
-	// ticket is the receipt the lane issued for this round, empty if it issued
-	// none. It is also what "delivered exactly once" means here: a round holds
-	// one receipt, and a round that holds one is never written again.
+	id       string
+	lane     string
+	planned  time.Time
 	ticket   string
 	finished uint64
 	epoch    string
-	// owner is the lane run that owns this round — the schedule's owner at the
-	// moment the round was started. A loop_next from a different incarnation is
-	// a stale run speaking about a round it no longer holds (AC-P4).
-	owner workCaller
-	// nextSet records a loop_next during this run (AC-P2).
-	nextSet bool
+	owner    workCaller
+	nextSet  bool
 }
 
 // agentQueueState is the workload agent's GET /queue (scheduler_agent.go).
@@ -146,15 +100,10 @@ type agentQueueState struct {
 // would be one the scheduler could get wrong exactly once per round.
 type schedulerAgent interface {
 	queueState(ctx context.Context, lane string) (agentQueueState, error)
-	// write queues one prompt and returns the receipt the lane issued for it.
-	// An error means the lane did not take it and issued no receipt, so there
-	// is nothing in flight to settle and the round can be tried again.
 	write(ctx context.Context, lane, prompt string) (ticket string, err error)
 	// turnState resolves a receipt against the lane that issued it, as one of
 	// turn_ticket.go's states.
 	turnState(ctx context.Context, lane, ticket string) (string, error)
-	// reaches reports whether this pod has that lane to run anything in. A
-	// pod without the pair cannot be asked for a monitor's schedule.
 	reaches(lane string) bool
 }
 
@@ -166,11 +115,8 @@ type scheduler struct {
 
 	mu        sync.Mutex
 	schedules map[string]*schedule
-	// running and retryAt are per destination lane: one round at a time in
-	// each conversation, and a refusal by one lane does not pause the other
-	// (AC-P4). Keyed by lane role, empty for a single-conversation session.
-	running map[string]*schedulerRun
-	retryAt map[string]time.Time
+	running   map[string]*schedulerRun
+	retryAt   map[string]time.Time
 }
 
 func newScheduler(agent schedulerAgent, logger *slog.Logger) *scheduler {
@@ -207,10 +153,6 @@ func (s *scheduler) run(ctx context.Context) {
 	}
 }
 
-// tick services every lane that has something to do: settling the round it has
-// in flight, or starting the earliest due schedule of that lane when that lane
-// is idle (AC-P2, AC-P4). The lanes are serviced independently — a parent in
-// the middle of a person's turn leaves the monitor's round due now, not later.
 // Agent calls happen outside the lock, so a tool call never waits on a lane.
 func (s *scheduler) tick(ctx context.Context) {
 	s.mu.Lock()
@@ -261,12 +203,6 @@ func (s *scheduler) destinationsLocked() []string {
 	return lanes
 }
 
-// settle asks whether the round in flight on one lane is over. The receipt is
-// the answer when there is one: done means the turn ran and ended, and the
-// three refusals (unknown_run after the lane restarted, expired, absent) mean
-// the turn this round was is no longer one this lane can account for — either
-// way there is nothing more to wait for, and the schedule may have its next
-// run. Only queued and running keep the round open.
 func (s *scheduler) settle(ctx context.Context, run *schedulerRun) {
 	callCtx, cancel := context.WithTimeout(ctx, schedulerAgentCall)
 	defer cancel()
@@ -289,8 +225,6 @@ func (s *scheduler) settle(ctx context.Context, run *schedulerRun) {
 			}
 		}
 	} else {
-		// A lane that issued no receipt: idle again with a turn more finished,
-		// or a run of the lane that is not the one the round was queued on.
 		state, err := s.agent.queueState(callCtx, run.lane)
 		if err != nil {
 			s.logger.Debug("scheduler: lane queue unreadable", "lane", run.lane, "err", err)
@@ -308,10 +242,6 @@ func (s *scheduler) settle(ctx context.Context, run *schedulerRun) {
 	s.mu.Unlock()
 }
 
-// start puts one due schedule's round on its own lane, once that lane is idle
-// — nothing running, nothing queued (AC-P2). The round is claimed before the
-// write and released if the lane refuses it, so two ticks cannot both deliver
-// it and a refusal leaves no round behind.
 func (s *scheduler) start(ctx context.Context, lane string, due *schedule) {
 	callCtx, cancel := context.WithTimeout(ctx, schedulerAgentCall)
 	defer cancel()
@@ -341,9 +271,6 @@ func (s *scheduler) start(ctx context.Context, lane string, due *schedule) {
 
 	ticket, err := s.agent.write(callCtx, lane, prompt)
 	if err != nil {
-		// The lane issues no receipt for a prompt it did not queue (AC-N11), so
-		// a refusal leaves nothing in flight: the round is given back and tried
-		// again after the delay — on this lane only.
 		s.logger.Warn("scheduler: could not queue a run; retrying later",
 			"lane", lane, "schedule", sched.id, "err", err)
 		s.mu.Lock()
@@ -366,7 +293,6 @@ func (s *scheduler) start(ctx context.Context, lane string, due *schedule) {
 		"kind", string(sched.kind), "run", sched.runs, "ticket", ticket)
 }
 
-// expireLocked drops loops past their expiry that are not running.
 func (s *scheduler) expireLocked(now time.Time) {
 	for id, sched := range s.schedules {
 		if sched.kind == scheduleOnce || now.Before(sched.expiresAt) {
@@ -380,7 +306,6 @@ func (s *scheduler) expireLocked(now time.Time) {
 	}
 }
 
-// earliestLocked is the schedule of one lane that is due soonest.
 func (s *scheduler) earliestLocked(now time.Time, lane string) *schedule {
 	var due *schedule
 	for _, sched := range s.schedules {
@@ -395,9 +320,6 @@ func (s *scheduler) earliestLocked(now time.Time, lane string) *schedule {
 	return due
 }
 
-// finishRunLocked sets the schedule's next run (AC-P2): a once schedule is
-// gone, a fixed loop skips the slots its run overran, and a self-paced loop
-// keeps the time loop_next gave or falls back to its interval.
 func (s *scheduler) finishRunLocked(run *schedulerRun, now time.Time) {
 	delete(s.running, run.lane)
 	sched, ok := s.schedules[run.id]
@@ -440,8 +362,6 @@ func (s *scheduler) state() (int, *time.Time) {
 	return len(s.schedules), next
 }
 
-// --- tools (AC-P1) ---
-
 type scheduleView struct {
 	ID        string `json:"id"`
 	Kind      string `json:"kind"`
@@ -454,9 +374,6 @@ type scheduleView struct {
 	Running   bool   `json:"running"`
 }
 
-// runLocked is this schedule's round if it has one in flight. A lane runs one
-// round at a time, so that is the round on its destination when the round is
-// this schedule's.
 func (s *scheduler) runLocked(sched *schedule) *schedulerRun {
 	if run := s.running[sched.dest()]; run != nil && run.id == sched.id {
 		return run
@@ -513,10 +430,6 @@ type scheduleIDArgs struct {
 	ID string `json:"id"`
 }
 
-// errLaneNotHere refuses a registration aimed at a conversation this pod does
-// not run. It is named rather than quietly falling back to the one lane there
-// is: a schedule that ran in the person's chat because the monitor was not
-// there is exactly the mix-up the address is meant to prevent (AC-P4).
 func (s *scheduler) reachable(caller workCaller) error {
 	if s.agent.reaches(caller.lane) {
 		return nil
@@ -605,9 +518,6 @@ func (s *scheduler) loopCreate(caller workCaller, a loopCreateArgs) (scheduleVie
 func (s *scheduler) add(sched *schedule) (scheduleView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// The limit is the session's, not the lane's (AC-P1), so a pod running two
-	// conversations shares it — and says so, because a lane that lists only
-	// its own schedules would otherwise be told to cancel one it cannot see.
 	if len(s.schedules) >= schedulerMaxSchedules {
 		return scheduleView{}, fmt.Errorf("this session already has %d schedules across its conversations; cancel one first",
 			schedulerMaxSchedules)
@@ -624,12 +534,6 @@ func (s *scheduler) add(sched *schedule) (scheduleView, error) {
 	return s.viewLocked(sched), nil
 }
 
-// ownedLocked finds one of the caller's own schedules. A schedule belongs to
-// the lane that registered it, so for the other lane it is refused by name: a
-// lane that could pace or cancel the other's schedules would be acting as that
-// lane, which is the one thing the lane address exists to prevent. The role
-// alone decides, not the incarnation — a restarted monitor is still this pod's
-// monitor and has to be able to end the loops it left running (AC-P4).
 func (s *scheduler) ownedLocked(caller workCaller, id string) (*schedule, error) {
 	sched, ok := s.schedules[id]
 	if !ok {
@@ -642,7 +546,6 @@ func (s *scheduler) ownedLocked(caller workCaller, id string) (*schedule, error)
 	return sched, nil
 }
 
-// laneDescription names a lane for a refusal a model reads.
 func laneDescription(lane string) string {
 	if lane == "" {
 		return "chat"
@@ -664,10 +567,6 @@ func (s *scheduler) loopNext(caller workCaller, a loopNextArgs) (scheduleView, e
 	if sched.kind != scheduleSelfPaced {
 		return scheduleView{}, fmt.Errorf("%s is a %s; loop_next is only for self-paced loops", a.ID, sched.kind)
 	}
-	// Who owns the round decides this round's next time. A call from a run of
-	// the lane that is not the run the round was started for is a leftover of
-	// a conversation that is gone, and letting it move the next run would let
-	// a dead round pace a live loop.
 	run := s.runLocked(sched)
 	if run != nil && run.owner.incarnation != caller.incarnation {
 		return scheduleView{}, fmt.Errorf("%s is running in an earlier run of this lane; that round sets its own next time", a.ID)
@@ -684,9 +583,6 @@ func (s *scheduler) loopNext(caller workCaller, a loopNextArgs) (scheduleView, e
 	return s.viewLocked(sched), nil
 }
 
-// list is the caller's own schedules. The other lane's are not in it for the
-// reason its conversation is not readable: a schedule is a prompt that becomes
-// a turn of that conversation (AC-N11, AC-P4).
 func (s *scheduler) list(caller workCaller) []scheduleView {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -746,7 +642,6 @@ var isoDurationPattern = regexp.MustCompile(`^P(?:(\d{1,6})D)?(?:T(?:(\d{1,6})H)
 
 // parseISODuration takes the days-and-time subset of ISO 8601 durations
 // (PnDTnHnMnS, whole numbers). Anything else — natural language included — is
-// refused rather than interpreted (AC-P1).
 func parseISODuration(raw string) (time.Duration, error) {
 	m := isoDurationPattern.FindStringSubmatch(raw)
 	if m == nil || raw == "P" || strings.HasSuffix(raw, "T") {
@@ -854,7 +749,6 @@ func schedulerToolDefinitions() []map[string]any {
 	}
 }
 
-// callTool runs one tool. Arguments the tool refuses are a result with
 // isError, so the model reads why; only a malformed call is a JSON-RPC error.
 func (s *scheduler) callTool(caller workCaller, params json.RawMessage) (any, *jsonRPCError) {
 	var call struct {
@@ -923,7 +817,6 @@ func (s *scheduler) callTool(caller workCaller, params json.RawMessage) (any, *j
 }
 
 // serveMCP has the session DB MCP's JSON-RPC-over-POST shape. The caller is
-// the lane whose address this arrived on, never an argument (AC-P4).
 func (s *scheduler) serveMCP(w http.ResponseWriter, r *http.Request, caller workCaller) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
@@ -998,8 +891,6 @@ func withScheduler(next http.Handler, s *scheduler) http.Handler {
 		}
 		switch r.URL.Path {
 		case schedulerMCPPath:
-			// The address a session with one conversation registers: its
-			// schedules run there, which is where they always ran.
 			s.serveMCP(w, r, workCaller{})
 		case schedulerStatePath:
 			s.serveState(w, r)
@@ -1009,15 +900,11 @@ func withScheduler(next http.Handler, s *scheduler) http.Handler {
 	})
 }
 
-// httpSchedulerAgent is this pod's lanes on loopback. One base address serves
 // both, because the lanes are one listener and a path prefix (manager_lane.go)
 // — so there is no second port to get wrong and nothing new reachable from
 // outside the pod.
 type httpSchedulerAgent struct {
-	base string
-	// monitor is whether this pod runs the pair. Without it there is one
-	// conversation to reach, and a monitor's schedule is refused rather than
-	// quietly run in the person's chat.
+	base    string
 	monitor bool
 	client  *http.Client
 }
@@ -1043,9 +930,6 @@ func (a *httpSchedulerAgent) reaches(lane string) bool {
 	}
 }
 
-// laneBase is where one lane answers. The parent lane keeps the agent's own
-// paths, so a schedule of a session that never heard of lanes reaches exactly
-// what it reached before.
 func (a *httpSchedulerAgent) laneBase(lane string) string {
 	if lane == laneMonitor {
 		return a.base + managerLanePathPrefix
@@ -1088,9 +972,6 @@ func (a *httpSchedulerAgent) write(ctx context.Context, lane, prompt string) (st
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return "", fmt.Errorf("agent write: %d %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
-	// The receipt the lane issued for this prompt (turn_ticket.go). A lane too
-	// old to issue one answers without it, and the round is then settled from
-	// the queue state the way it always was.
 	var queued struct {
 		Ticket string `json:"ticket"`
 	}

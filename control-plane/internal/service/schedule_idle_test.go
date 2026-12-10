@@ -118,8 +118,6 @@ func TestNonCodexTypesAreNotAskedAboutSchedules(t *testing.T) {
 	}
 }
 
-// The exception belongs to the idle trigger only, and an unreadable answer
-// cannot pin a pod.
 func TestScheduleHoldIsReaperOnlyAndFailsOpen(t *testing.T) {
 	clock := &testClock{now: time.Date(2026, 11, 9, 9, 0, 0, 0, time.UTC)}
 	ag := newScheduleReportingAgent()

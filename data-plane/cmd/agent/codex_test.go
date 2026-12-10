@@ -53,9 +53,6 @@ func newCodexTestServer(t *testing.T, runner commandRunner, model string, restor
 	return c, srv
 }
 
-// AC-J2: each write is one runner invocation in the session workspace with
-// the session HOME; the model is always named, --resume follows AC-E4, and a
-// prompt that looks like a flag stays a prompt.
 func TestCodexArgvAndResume(t *testing.T) {
 	runner := newFakeClaudeRunner()
 	runner.runErr = func(index int) error {
@@ -95,9 +92,6 @@ func TestCodexArgvAndResume(t *testing.T) {
 	}
 }
 
-// AC-N11 11: the monitor lane never resumes — every turn starts a fresh
-// conversation, however many succeeded before it — while the parent lane of the
-// same pair keeps AC-E4's continuity.
 func TestCodexMonitorLaneStartsEveryTurnFresh(t *testing.T) {
 	for _, tc := range []struct {
 		lane       string
@@ -289,9 +283,6 @@ func tomlUnquote(t *testing.T, s string) string {
 	return b.String()
 }
 
-// AC-J5: the managed config pins the approval, sandbox, web, login and update
-// settings, turns every listed feature and the bundled skills off, and
-// registers the skills MCP always and the K3s MCP only when asked to.
 func TestRenderCodexConfig(t *testing.T) {
 	withK3S := tomlCheck(t, string(renderCodexConfig(codexConfig{
 		k3sMCPURL:   "http://127.0.0.1:8093/mcp",
@@ -355,8 +346,6 @@ func TestRenderCodexConfig(t *testing.T) {
 	}
 }
 
-// AC-N6: a codex-manager pod with a session DB registers the sidecar's endpoint
-// as the `db` server, run without asking like the others.
 func TestRenderCodexConfigRegistersSessionDB(t *testing.T) {
 	doc := tomlCheck(t, string(renderCodexConfig(codexConfig{
 		agentBinary: "/agent", skillsDir: "/s", sessionDBURL: "http://127.0.0.1:8093/session-db/mcp",
@@ -595,9 +584,6 @@ func TestNewCodexWorkloadFromEnv(t *testing.T) {
 	}
 }
 
-// AC-J1: a pod written by a control plane older than the 2026-11-17 rename
-// carries codex-manager's previous name in DATA_PLANE_WORKLOAD. It must start
-// the same manager workload — not codex-task — and report the current name.
 func TestNewCodexWorkloadFromEnvAcceptsPreviousName(t *testing.T) {
 	for _, name := range codexCredentialEnv {
 		t.Setenv(name, "")
@@ -620,9 +606,6 @@ func TestNewCodexWorkloadFromEnvAcceptsPreviousName(t *testing.T) {
 	if got := cli.workloadName(); got != workloadCodexManager {
 		t.Errorf("workloadName() = %q, want %q", got, workloadCodexManager)
 	}
-	// The rules do not loosen under the old name either: the effort is the
-	// deployment's (AC-J1, from the codex-config ConfigMap), and a value
-	// outside AC-M4's list still refuses to start.
 	t.Setenv(codexReasoningEffortEnv, "xhigh")
 	if _, err := newCodexWorkloadFromEnv(legacyWorkloadCodexChat, testLogger(), true, managerLane{}); err != nil {
 		t.Fatalf("the previous name refused the deployment's effort: %v", err)
@@ -633,8 +616,6 @@ func TestNewCodexWorkloadFromEnvAcceptsPreviousName(t *testing.T) {
 	}
 }
 
-// TestNewCodexTaskWorkloadFromEnv is AC-M2/M4's start rules: codex-task needs
-// its auth slot and takes only AC-M4's efforts.
 func TestNewCodexTaskWorkloadFromEnv(t *testing.T) {
 	for _, name := range codexCredentialEnv {
 		t.Setenv(name, "")
@@ -802,9 +783,6 @@ func TestSyncCodexSkills(t *testing.T) {
 	}
 }
 
-// AC-J5/AC-J6: ensureHome installs the seeded skills and the managed config,
-// registers the K3s MCP only for a configured sidecar, and degrades to no K3s
-// MCP and no skills rather than failing when the sidecar does not deliver.
 func TestCodexEnsureHome(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "home")
 	configPath := filepath.Join(home, ".codex", "config.toml")
@@ -915,8 +893,6 @@ func projectCodex(t *testing.T, chunks ...string) string {
 	return out.String()
 }
 
-// AC-J2: the projection shows notices, finished assistant messages, one line
-// per MCP call and its failure, and failed turns; it drops everything else.
 func TestCodexStreamProjector(t *testing.T) {
 	stream := strings.Join([]string{
 		`{"type":"session_platform.notice","text":"Open https://auth.openai.com/codex/device"}`,
@@ -1019,9 +995,6 @@ func TestRunAgentSubcommandRendersConfig(t *testing.T) {
 	}
 }
 
-// AC-J3/AC-J4: the archive carries HOME including the ChatGPT login and the
-// thread record, drops codex's stale helper links, and a restored pod rewrites
-// the managed config and resumes.
 func TestCodexArchiveRestoreRoundTrip(t *testing.T) {
 	runner := newFakeClaudeRunner()
 	runner.output = func(_ int, opts runnerOptions) {
