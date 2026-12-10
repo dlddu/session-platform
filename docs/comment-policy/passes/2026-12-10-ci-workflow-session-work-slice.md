@@ -1,4 +1,4 @@
-# CI 워크플로·세션 작업 기록 슬라이스 — CI 워크플로 4파일 + 세션 작업 모델 1파일 + e2e 3파일 (2026-12-10)
+# 세션 작업 기록 슬라이스 — 세션 작업 모델 1파일 + e2e 3파일 (2026-12-10)
 
 이번 패스는 정의 「판정 슬라이스」의 규칙대로 **400줄**을 가져왔다 —
 `.github/workflows/e2e.yml` · `.github/workflows/image.yml` · `.github/workflows/pr.yml` ·
@@ -7,14 +7,14 @@
 `control-plane/test/e2e_drop_1_round_trip_test.go` ·
 `data-plane/cmd/agent/archive_mtime_test.go`.
 
-**400줄 판정 — 제거 36 · 유지 364.**
+**198줄 판정 — 제거 9 · 유지 189.**
 
 원장 **L 표 8개 행**이 이 슬라이스다. 같은 파일이 **E 표**에도 올라온다
 (`e2e.yml` · `pr.yml` 의 E 행) — 이번에 손댄 줄은 전부 L 표면의 줄머리 주석이라
 E 행의 줄 수와 지문은 그대로 두고 **판정 칸도 `—` 로 남겼다**. 이번 패스가 E 표면을
 판정했다는 뜻이 아니며, E 표면 잔여는 다른 슬라이스의 몫이다.
 
-## 걷은 것 — 36줄
+## 걷은 것 — 9줄
 
 | 자리 | 원래 주석 | 판정 |
 | --- | --- | --- |
@@ -242,7 +242,7 @@ E 행의 줄 수와 지문은 그대로 두고 **판정 칸도 `—` 로 남겼�
 
 ### `control-plane/test/e2e_drop_1_round_trip_test.go`
 
-- **파일 헤더** — `docs/prd/drop-file-share.md` **AC-I1~I3** 을 배포된 SUT 에서: 공유 볼륨에 둔
+- **파일 헤더** — `docs/prd/drop-file-share.md` **AC-I1`I3** 을 배포된 SUT 에서: 공유 볼륨에 둔
   파일이 **실물 drop**(`deploy/overlays/e2e/e2e-drop.yaml`)으로 올라가고 같은 보관함이 다시
   공유 볼륨으로 내려온다. 도구 호출은 **공급자 대역의 e2e-tool 지시자**로 실 CLI 가 세션 MCP 에
   낸다(f3 과 같은 진입).
@@ -264,11 +264,25 @@ E 행의 줄 수와 지문은 그대로 두고 **판정 칸도 `—` 로 남겼�
 
 ## 코드 동작은 변하지 않았다
 
-- **비-주석 줄은 한 줄도 바뀌지 않았다** — 이 PR 의 diff 는 **주석 줄 36줄 삭제뿐**이고
+- **비-주석 줄은 한 줄도 바뀌지 않았다** — 이 PR 의 diff 는 **주석 줄 9줄 삭제뿐**이고
   나머지 변경은 0이다(`gofmt` 가 지운 것 역시 주석 구분선 한 줄이다).
 - `gofmt -l control-plane/` `data-plane/` 은 **빈 출력**이다.
 - `go build ./...` 은 rc=0 이고 `go test` 는 건드린 패키지에서 ok 다.
 - 워크플로 네 파일은 YAML 로 **파싱된다**.
+
+## 남는 것
+
+## 적용하지 않은 판정 — CI 워크플로 4파일 202줄
+
+`.github/workflows/e2e.yml` · `.github/workflows/image.yml` · `.github/workflows/pr.yml` ·
+`.github/workflows/test.yml` 의 202줄은 **필요성 시험을 거쳤지만 이 PR 에 올리지 못했다** —
+이 작업의 GitHub App 자격증명(`contents: write` · `pull_requests: write` · `metadata: read`)에
+**`workflows` 권한이 없어** GitHub 가 push 를 **거부**한다(실측: refusing to allow a GitHub App
+to create or update workflow without workflows permission).
+**선행 조건 — 저장소 소유자(dlddu)가 이 GitHub App 설치에 `workflows` 권한을 부여해야 한다.**
+그 권한이 생기면 같은 규칙으로 202줄을 다시 판정해 올린다 — 판정 근거는 이 문서에 남기지 않았으므로
+**재판정이 필요하다**. 그래도 원장 행은 `—` 로 **되돌렸다**(제거가 적용되지 않았는데 `완료` 로 두면
+게이트가 줄 수와 지문을 어긋난 것으로 본다).
 
 ## 남는 것
 

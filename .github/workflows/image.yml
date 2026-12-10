@@ -1,7 +1,11 @@
+# 이미지 발행(ghcr) → 운영 매니페스트 pin(`deploy` 브랜치로 발행).
 #
 # 이미지는 **커밋 SHA 태그 하나로만** 발행한다. `latest` 도 브랜치 롤링 태그도 없다 — 운영이
 # 어느 커밋을 돌리는지는 deploy 브랜치의 deploy/ (와 끝 커밋의 Source-Commit 트레일러)만
 # 보면 되고, 태그가 불변이라 imagePullPolicy 기본값(IfNotPresent)이 그대로 옳다.
+#
+#   ghcr.io/dlddu/session-platform:<sha>             control-plane (Go API + 내장 SPA, control-plane/Dockerfile)
+#   ghcr.io/dlddu/session-platform-data-plane:<sha>  data plane agent (data-plane/Dockerfile)
 #
 # 트리거:
 #   - main push: 단독 실행. 테스트는 PR(pr.yml)에서 이미 통과했다는 전제로 발행 + pin.
@@ -102,11 +106,15 @@ jobs:
 
   pin:
     name: pin deploy images (main only)
+    # matrix 의 모든 leg 를 기다린다: 모든 이미지가 존재해야 어느 하나라도 고정한다.
     needs: [publish]
+    # main 푸시에서만. PR 은 이미지를 <head sha> 로 올려두기만 하고(e2e·프리뷰가 그 태그를
+    # 쓴다) 운영 매니페스트는 건드리지 않는다.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     permissions:
+      # 이 job 만 `deploy` 브랜치에 push 한다. 워크플로 기본값은 contents: read 유지.
       contents: write
     steps:
       # main 의 HEAD 가 아니라 방금 빌드한 커밋 그대로를 deploy 의 부모로 삼는다.
