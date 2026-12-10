@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 |---|---|
-| 상태 | 초안 (v0.1) |
+| 상태 | 초안 (v0.2) |
 | 작성자 | Claude |
 | 최종 수정 | 2026-12-10 |
 | 기준 PRD | [prd/work-ledger.md](../prd/work-ledger.md) (AC-N7~N17) |
@@ -21,9 +21,9 @@
 
 | AC | 이름 | 다루는 흐름 |
 |---|---|---|
-| AC-N7 | 사용자 요청 — 앱이 원장에 남기고, 부모가 접수해 처리한다 | 2.2 (6번). 1~5번은 은퇴한 원장 경로 — 4장 Q1 |
-| AC-N8 | 보낼 선택지는 세션이 쓰고, 작업에는 이력이 남는다 | 2.2 (낡은 선택 거절), 2.5 (선택지 게시). 5~7번 작업 이력은 은퇴 — 4장 Q1 |
-| AC-N9 | 작업 기록 — 합의한 `task`·`turn` 두 레코드로 옮긴다 | 2.3, 2.4, 2.9. 3·4·6·7번 이관은 끝나고 도구가 은퇴 — 4장 Q1 |
+| AC-N7 | 사용자 요청 — 앱이 원장에 남기고, 부모가 접수해 처리한다 | 2.2 (6번). 1~5번은 퇴역 — PRD 보완 단락 |
+| AC-N8 | 보낼 선택지는 세션이 쓰고, 작업에는 이력이 남는다 | 2.2 (낡은 선택 거절), 2.5 (선택지 게시). 1·2·5~7번은 퇴역 — PRD 보완 단락, 4장 Q2 |
+| AC-N9 | 작업 기록 — 합의한 `task`·`turn` 두 레코드로 옮긴다 | 2.3, 2.4, 2.9. 3·5~7번은 이관이 끝나 퇴역 — PRD 보완 단락 |
 | AC-N11 | 매니저 파드의 두 레인 — 사람과 말하는 부모, 작업을 움직이는 모니터 | 2.3 |
 | AC-N12 | 취소 — 끝난 작업의 둘째 이름이고, 근거는 구조화된 것만 쓴다 | 2.8 |
 | AC-N13 | 사람이 판단하는 상태는 `review` 하나다 | 2.5, 2.9 |
@@ -833,14 +833,16 @@ erDiagram
 
 | 질문 | 영향 범위 | PRD 보완 필요 | 상태 |
 |---|---|---|---|
-| Q1. PRD 본문의 일부가 은퇴한 원장 경로를 설명한다. AC-N7 1~5번(`sp_ledger_user_requests`, `ledger_requests_claim`·`dispatch`·`ack`, `/session-db/ledger/requests`), AC-N8 5~7번(`sp_ledger_task_events`, `ledger_events_list`, `/ledger/events`), AC-N9 3·4·6·7번(`work_migrate`, `sp_work_migration`, `sp_work_*_legacy`)은 스키마 버전 3에서 테이블과 도구가 모두 제거됐다. 지금 같은 일은 턴과 출처(`app_request`), 턴 부기, `turn_dispatch`가 한다. 은퇴 사실은 [세션 원장 계약](../session-ledger.md)과 코드에만 있고 PRD에는 없다(AC-N10 본문도 없다). | AC-N7·N8·N9, 2.2·2.3·2.4, 턴 부기 엔티티 | 예 | 열림 |
-| Q2. 작업 이력을 사람이 읽는 길이 바뀌었다. AC-N8은 작업별 이력 줄(`task_created`·`request_stored` 등)을 약속하지만, 지금은 턴 목록과 출처가 그 역할을 하고 전이 의도 테이블을 밖에서 읽는 도구가 없다(`workTransitionHistory`는 호출처가 없다). 상태 이동의 이력을 앱에 보여 줄지 정해야 한다. | AC-N8, AC-N15, `sp_work_transition_intent` | 예 | 열림 |
+| Q1. PRD 본문의 일부가 은퇴한 원장 경로를 설명한다. AC-N7 1~5번(`sp_ledger_user_requests`, `ledger_requests_claim`·`dispatch`·`ack`, `/session-db/ledger/requests`), AC-N8 5~7번(`sp_ledger_task_events`, `ledger_events_list`, `/ledger/events`), AC-N9 3·4·6·7번(`work_migrate`, `sp_work_migration`, `sp_work_*_legacy`)은 스키마 버전 3에서 테이블과 도구가 모두 제거됐다. 지금 같은 일은 턴과 출처(`app_request`), 턴 부기, `turn_dispatch`가 한다. 은퇴 사실은 [세션 원장 계약](../session-ledger.md)과 코드에만 있고 PRD에는 없다(AC-N10 본문도 없다). | AC-N7·N8·N9, 2.2·2.3·2.4, 턴 부기 엔티티 | 예 | 닫힘 — 2026-12-10 PRD 의 AC-N7·N8·N9 에 보완 단락 |
+| Q2. 작업 이력을 사람이 읽는 길이 바뀌었다. AC-N8은 작업별 이력 줄(`task_created`·`request_stored` 등)을 약속했지만 지금은 턴 목록과 출처가 그 역할을 하고, 전이 의도 테이블을 밖에서 읽는 도구가 없다(`workTransitionHistory`는 호출처가 없다). PRD 에는 지금의 상태를 적었다. 남은 것은 상태 이동 이력을 앱에 따로 보여 줄지의 결정이다. | AC-N8, AC-N15, `sp_work_transition_intent` | 반영함 — 노출 여부는 결정 필요 | 열림 |
 | Q3. 세션 밖 작업 경로 넷(`/work/tasks`·`turns`·`requests`·`monitor`)이 `control-plane/api/openapi.yaml`에 없다. 지금 모양의 정본은 `control-plane/internal/session/work.go`·`work_monitor.go` 타입이다. | 2.2·2.6·2.9 | 아니오 | 열림 |
-| Q4. AC-N13 9번은 `task_review_open`이 `completed`를 포함한 **어떤 출발 상태도** 받는다고 하지만, AC-N15 3번과 현재 코드는 `running`(그리고 같은 미적용 사안의 `planned`, 제출된 `correct` 결정 위의 `completed`)으로 좁혔다. 두 AC 중 어느 쪽이 현재 계약인지 PRD에 적어야 한다. | AC-N13·N15, 2.5 | 예 | 열림 |
+| Q4. AC-N13 9번은 `task_review_open`이 `completed`를 포함한 **어떤 출발 상태도** 받는다고 하지만, AC-N15 3번과 현재 코드는 `running`(그리고 같은 미적용 사안의 `planned`, 제출된 `correct` 결정 위의 `completed`)으로 좁혔다. 두 AC 중 어느 쪽이 현재 계약인지 PRD에 적어야 한다. | AC-N13·N15, 2.5 | 예 | 닫힘 — 2026-12-10 AC-N13 9번에 보완(AC-N15 가 대체) |
 | Q5. 멱등 영수증·은퇴 id·남은 부기에 TTL과 정리 코드가 없어 슬롯 저장 예산을 계속 쓴다. 보존 기간과 정리 주체를 정해야 한다. | `sp_work_receipts`, `sp_work_retired`, 턴 부기 | 아니오 | 열림 |
+| Q6. 테스트 문서 [`test/work-ledger.md`](../test/work-ledger.md)의 시나리오 6~8이 퇴역한 경로(`/ledger/tasks/.../requests`, `ledger_choices_put`, `work_migrate`)로 적혀 있다. 지금 경로로 다시 쓰거나 퇴역을 표시해야 하고, 시나리오 ↔ e2e 1:1 매핑(`scripts/e2e/check-scenario-mapping.sh`)도 함께 맞춰야 한다. | 테스트 시나리오 6~8 | 아니오 (테스트 문서 보완) | 열림 |
 
 ## 변경 이력
 
 | 버전 | 날짜 | 내용 |
 |---|---|---|
 | v0.1 | 2026-12-10 | 초안 작성 — PRD AC-N7~N17 기준, 스키마 버전 5 코드 기준 |
+| v0.2 | 2026-12-10 | PRD 보완 반영 — Q1·Q4 닫힘, Q2 를 노출 여부 결정으로 좁힘, Q6(테스트 시나리오 6~8 퇴역 경로) 추가 |
