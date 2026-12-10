@@ -20,11 +20,11 @@
   - 같은 레코드를 쓰는 쪽이 넷이다 — 모니터 레인의 도구, 직접 진행 중인 부모 레인, 사람 요청 경로, 디버그 원시 SQL.
   - 계약이 PR마다 덧붙여졌다(AC-N9~N17, #274·#284·#291·#294·#303·#306). 그래서 한 판단이 여러 파일에 흩어져 있다. 예를 들어 "이 작업을 완료할 수 있는가"는 `session_work_transitions.go`, `session_work_review.go`, `session_work_completion.go`, `session_work_terminal.go`를 함께 읽어야 한다.
 - **종류**: 본질적 — 사람의 요청과 여러 에이전트 턴 사이에서 "한 번만", "증거 위에서만"을 지킨다 / 우연적 — 계약 변경이 쌓이며 테이블·파일·주석이 늘었다
-- **이해하려면**: [작업 기록](glossary.md#작업-기록-work-records), [db MCP 공통 계약](interfaces/work.md#db-mcp-공통-계약), [상태 전이 이벤트](interfaces/work.md#상태-전이-이벤트), [매니저 작업 DB](data.md#매니저-작업-db-sqlite), `docs/session-ledger.md`, `docs/monitor-task-round.md`
+- **이해하려면**: [작업 기록](glossary.md#작업-기록-work-records), [db MCP 공통 계약](interfaces/work.md#db-mcp-공통-계약), [상태 전이 이벤트](interfaces/work.md#상태-전이-이벤트), [매니저 작업 DB](data.md#매니저-작업-db-sqlite), `docs/manager-work-system-contract.md`, `docs/monitor-task-round.md`
 - **바꿀 때 주의**:
   - 부모 세션이 쓰는 스킬(`plugin-marketplace`의 `task-session-lifecycle`·`task-monitoring-lifecycle` 계열)이 도구 이름·인자·거절 문장에 기댄다. 깨우기 프롬프트는 그쪽 `review-request-wake.md`가 인용한다(`wakeDeliveryPrompt` 주석). 바꾸면 그쪽도 바꿔야 한다.
   - 원장 이동 시절의 흔적이 코드에 남아 있다. 호출처가 없는 함수 `recordWorkMigrationStep`·`adoptMonitorRow`·`monitorAdoptionRefusals`·`legacyLedgerTaskWrite`·`legacyLedgerOwnedWrite`·`workTransitionHistory`가 있고, `workArgs`의 `Paths`·`AllEligible`은 없어진 백업 도구의 인자다. 없는 파일(`session_work_retire.go`, `session_work_adopt.go`, `session_work_state.go`, `session_work_backups.go`)을 가리키는 주석도 있다. 주석만 믿고 이 흔적이 살아 있다고 보면 안 된다.
-  - `docs/session-ledger.md`는 스키마 버전 4를 "이 이미지가 쓰는 버전"이라고 적지만, 코드는 5를 쓴다(#294).
+  - `docs/manager-work-system-contract.md`는 스키마 버전 4를 "이 이미지가 쓰는 버전"이라고 적지만, 코드는 5를 쓴다(#294).
 - **신호**: 비테스트 11,622줄(도메인 전체 14,245줄), 최근 400개 커밋에서 변경 130회(파일 합계). 가장 긴 파일은 `session_work_review.go` 1,261줄, `session_work.go` 1,050줄
 
 ## 작업 상태 전이 펜스
@@ -88,7 +88,7 @@
   - 같은 사슬을 잔류 파드 회수 전 확인(`verifyTaskWorkerTurns`)이 SQL 한 문장으로 다시 검사한다.
 - **종류**: 본질적 — "작업자가 실제로 그렇게 답했다"를 모델의 말이 아니라 관측으로 세운다
 - **이해하려면**: [완료 확인](glossary.md#완료-확인-completion-check), [발송 기록](glossary.md#발송-기록-dispatch), [결과 관측과 완료 확인](data.md#결과-관측과-완료-확인), [turn_dispatch](interfaces/work.md#turn_dispatch), [턴](glossary.md#턴-turn)
-- **바꿀 때 주의**: 관리자 MCP 공급자(세션 MCP의 `session_write`·`session_read`)가 기본 응답에서 `ticket`·`accepted_seq`·`turn`을 빼면 증거 사슬이 끊긴다. 그러면 작업이 `running`·`completed`로 갈 수 없다. 이 의존은 컴파일로 드러나지 않는다(`docs/session-ledger.md` §Provider handoff). 증거 색인은 메모리에 있어 에이전트가 재시작하면 사라진다.
+- **바꿀 때 주의**: 관리자 MCP 공급자(세션 MCP의 `session_write`·`session_read`)가 기본 응답에서 `ticket`·`accepted_seq`·`turn`을 빼면 증거 사슬이 끊긴다. 그러면 작업이 `running`·`completed`로 갈 수 없다. 이 의존은 컴파일로 드러나지 않는다(`docs/manager-work-system-contract.md` §Provider handoff). 증거 색인은 메모리에 있어 에이전트가 재시작하면 사라진다.
 
 ## 매니저 파드의 두 레인
 

@@ -7,9 +7,9 @@
 > 📌 **분리 (2026-12-10, 사용자 결정)**: 이 AC 들은 `agent-auth-pool.md` 에 AC-N7~N17 로 쌓여 왔다. 인증 풀(슬롯·임대·반납·로그인)과
 > 따로 읽히도록 이 문서로 옮겼고, **내용은 바꾸지 않았다**. 코드·테스트·주석·`doc-tracker/` 가 이미 이 번호로 가리키므로 **AC 번호
 > (AC-N7~N17)와 테스트 시나리오 번호(6~14)를 그대로 둔다**. AC-N10(옛 원장 퇴역)은 옮기기 전부터 본문에 없었다 — 퇴역 경위는
-> [매니저 작업 체계 계약](../session-ledger.md)에 있다. 이 문서 안에서 AC-N1~N6 은 [`agent-auth-pool.md`](agent-auth-pool.md) 의 AC 다.
+> [매니저 작업 체계 계약](../manager-work-system-contract.md)에 있다. 이 문서 안에서 AC-N1~N6 은 [`agent-auth-pool.md`](agent-auth-pool.md) 의 AC 다.
 >
-> 📌 **보완 (2026-12-10)**: [설계 문서](../design/work-ledger.md)를 그리며 본문과 코드를 대조하자 두 가지가 어긋나 있었다.
+> 📌 **보완 (2026-12-10)**: [설계 문서](../design/manager-work-system.md)를 그리며 본문과 코드를 대조하자 두 가지가 어긋나 있었다.
 > ① AC-N7 1~5번·AC-N8 1·2·5~7번·AC-N9 3·5~7번은 스키마 버전 3에서 원장과 함께 **제거된** 테이블·도구·라우트를 설명한다.
 > ② AC-N13 9번(검토는 어떤 출발 상태에서도 연다)은 AC-N15 3번이 좁힌 뒤로 참이 아니다. 각 AC 에 **보완** 단락을 붙여
 > 지금의 계약을 적었다. 옛 조항은 그 시점의 기록으로 남기고 지우지 않는다 — 코드·테스트·추적이 이 번호와 문장을 가리킨다.
@@ -21,14 +21,14 @@
 > 📌 **가치 연결 규칙**: 다른 PRD와 같이 각 AC는 자신이 구체화하는 상위 AC의 가치를 상속한다.
 
 > 저장소·마운트·매니저 작업 DB MCP 의 기본 표면(원장 도구와 디버그 전용 raw SQL)은 `agent-auth-pool.md` AC-N6 이 정한다. 도구·스키마의
-> 계약 원문은 [매니저 작업 체계 계약](../session-ledger.md), 코드 기준의 구조는 [코드베이스 문서 — 매니저 작업 체계](../codebase/interfaces/work.md)이다.
+> 계약 원문은 [매니저 작업 체계 계약](../manager-work-system-contract.md), 코드 기준의 구조는 [코드베이스 문서 — 매니저 작업 체계](../codebase/interfaces/work.md)이다.
 
 ## Acceptance Criteria
 
 ### AC-N7: 사용자 요청 — 앱이 원장에 남기고, 부모가 접수해 처리한다
 > 📌 **보완 (2026-12-10) — 1~5번은 퇴역했다.** 1~5번이 말하는 `sp_ledger_user_requests`, `ledger_requests_list`·`claim`·`dispatch`·`ack`,
 > 사이드카 `/session-db/ledger/requests` 와 control plane `/ledger/tasks/{taskID}/requests` 는 스키마 버전 3에서 원장과 함께 제거됐다
-> ([매니저 작업 체계 계약](../session-ledger.md) 「The ledger, and the move that is over」). **지금 요청을 저장하는 길은 6번 하나다**:
+> ([매니저 작업 체계 계약](../manager-work-system-contract.md) 「The ledger, and the move that is over」). **지금 요청을 저장하는 길은 6번 하나다**:
 > control plane `POST /api/v1/sessions/{id}/work/tasks/{taskID}/requests`(`{id, text, author, choice_turn_id?}`) → 에이전트
 > `/work/requests` → 사이드카 `POST /manager-work-db/work/requests`(루프백 전용). 요청은 그 작업의 **다음 턴**과 그 출처
 > (`sp_work_turn_origin`, `origin = app_request`, `source_id = id`)로 한 커밋에 남고, `(origin, source_id)` 유니크가 재전송을
@@ -43,7 +43,7 @@
   2. **경로는 POST 세 단**이다: 사이드카 `/session-db/ledger/requests`(루프백 전용) → 주 컨테이너 `/ledger/requests` 중계 → control plane `POST /api/v1/sessions/{id}/ledger/tasks/{taskID}/requests`(`{id, text, author}`). 작업 id는 경로에 있으므로 본문이 다른 작업을 겨눌 수 없다. 저장도 읽기처럼 **수동적**이다 — 접근으로 세지 않고 스냅샷을 복원하지 않으며 턴을 만들지 않는다. 201 저장 · 200 같은 id·같은 말의 재전송(한 건) · 404 없는 세션/작업 · 409 id 재사용·지워진 작업·파드 없음 · 501 매니저 작업 DB 없는 타입 · 400 형식. 범위 규칙은 AC-K2와 같다(남의 테넌트는 없는 세션과 동일). `author`는 사람을 인증한 경계에서 호출자가 **스스로 도출한** 값이고, 작업의 `owner`처럼 **기장(bookkeeping)**이다 — 원장은 그것을 근거로 도구·승인·머지를 주지 않는다. 요청 본문은 사람의 입력이며 세션이 할 수 있는 일의 범위를 넓히지 않는다.
   3. **부모의 소비는 조회가 아니라 접수다.** `ledger_requests_list`는 아무것도 바꾸지 않고, `ledger_requests_claim`이 `expected_version` CAS로 하나를 가져가며(여러 부모가 다퉈도 한 쪽만 이긴다) `claim_token`을 준다. `ledger_requests_dispatch`가 **외부 행동 전에** 실행 의도(`operation_key`·`operation_target`·`dispatch_state` `intended`→`dispatched`)를 적고, `ledger_requests_ack`만 `processed`/`failed`에 이르며 결과와 `related_seq`를 남긴다 — 보기만 하고 버린 요청은 미처리로 남는다.
   4. **만료된 claim은 재실행 허가가 아니다.** 적힌 dispatch가 없으면 외부에서 아무 일도 일어날 수 없었으므로 다시 claim되고, 적혀 있으면 요청은 `reconciling`이 되어 claim 응답이 `reconcile: true`와 앞선 `operation_key`를 함께 준다. 그 상태에서 **다른** operation key는 `observed=not_accepted`(앞 시도가 닿지 않았음을 확인했다는 진술) 없이는 거절되고, 적힌 key로의 재전송은 허용된다 — 외부가 그 key로 중복을 걸러내기 때문이다. 만료된 보유자의 토큰은 dispatch·ack 모두에서 거절되므로 늦게 돌아온 부모가 새 보유자 위에 결과를 덮어쓰지 못한다.
-  5. **발견은 평소 조회로 된다** — `ledger_get`·`ledger_list`의 작업 레코드가 `requests`(`pending`·`claimed`·`reconciling`·`last_seq`)를 함께 싣는다. 작업 목록만 읽는 부모도 요청이 왔음을 보고, 같은 작업의 여러 요청은 도착 순(`seq`)으로 처리한다. 요청이 왔다는 것만으로 작업 상태·승인이 바뀌지는 않지만, `blocked`·`review` 작업도 **새 사용자 입력이 있으므로 재평가 대상**이다 — 무관한 차단이 자동으로 풀리지는 않는다. 부모가 적용하는 순서는 [매니저 작업 체계 계약](../session-ledger.md)의 「User requests」가 정한다.
+  5. **발견은 평소 조회로 된다** — `ledger_get`·`ledger_list`의 작업 레코드가 `requests`(`pending`·`claimed`·`reconciling`·`last_seq`)를 함께 싣는다. 작업 목록만 읽는 부모도 요청이 왔음을 보고, 같은 작업의 여러 요청은 도착 순(`seq`)으로 처리한다. 요청이 왔다는 것만으로 작업 상태·승인이 바뀌지는 않지만, `blocked`·`review` 작업도 **새 사용자 입력이 있으므로 재평가 대상**이다 — 무관한 차단이 자동으로 풀리지는 않는다. 부모가 적용하는 순서는 [매니저 작업 체계 계약](../manager-work-system-contract.md)의 「User requests」가 정한다.
   6. **검토를 기다리던 작업에 요청이 닿으면 그것이 접수다** (*2026-11-28 신설, 사용자 결정*). 작업 레코드(AC-N9)에서 요청은 그 작업의 **다음 턴**이 되는데, 그 작업이 **보이던 상태가** `review`였다면 **같은 트랜잭션**에서 `planned`로 옮긴다. 저장된 낱말이 아니라 **읽기 경로가 그 작업에 답하는 값**(`readWorkTask`)으로 판정하며, 그 판정은 이 저장이 턴을 더하기 **전에** 한다 — 옛 이미지가 이 이미지가 쓰지 않는 낱말로 남긴 행도 그 답을 따른다(사람이 결정할 일로 읽히면 접수되고, 기승인 기술 대기로 읽히면 요청만 저장되고 running 에 남는다). 어느 쪽인지는 **여기서 정하지 않는다** — 읽기 경로에 묻고 그 분류의 사본을 두지 않는다. 여기서 `planned`는 **「들어왔고 아직 아무도 인수하지 않았다」**는 접수 대기이고 승인도 착수도 아니다 — 요청은 열린 턴으로 남아 있고, 모니터가 내용과 그 사람이 실제로 가진 권한을 대조한 뒤 **실제 후속 배정이 있을 때만** `running`을 쓴다. 수락·보류·설명·적용되지 않은 승인은 그 자체로 아무 상태도 옮기지 않고 개발자 시작·권한 부여·자동 완료의 근거가 되지 않는다.
      - **새 turn id와 `planned`는 같은 커밋**이다. 접수됐는데 요청이 저장되지 않은 상태는 존재할 수 없고, 저장 중 어느 단계가 거절·실패하면 작업은 있던 자리에 그대로 남는다. 앱의 별도 PUT이나 낙관적 상태변경이 이 전이를 대신하지 않는다 — 앱은 다음 조회로 서버의 값을 읽는다.
      - **그 밖의 상태는 움직이지 않는다.** `planned`·`running`·`completed`·`unknown`, 그리고 자기 경로만이 해석하는 `blocked`는 그대로다 — 이미 도는 일·끝난 일에 저장된 요청이 작업을 뒤로 되돌리지 못한다. 같은 id의 재전송은 이미 있는 턴으로 답하고 상태를 **다시 옮기지 않는다**(앱이 응답을 못 받아 다시 보낸 늦은 재시도가 모니터가 가져간 작업을 큐로 끌어내리지 않는다).
@@ -63,7 +63,7 @@
 > (AC-N7 6번 경로). 4번(선택지는 권한이 아니라 보낼 문장)은 그대로다.
 > **사람이 읽는 작업 이력은 지금 그 작업의 턴들이다**(AC-N9 4-2번) — 무엇을 요청받고, 무엇을 지시하고, 무엇이 돌아왔는지가
 > 원문으로 남는다. 상태 이동의 기록(`sp_work_transition_intent`, AC-N15)은 세션 밖으로 읽히지 않는다. 상태 이동의 이력을
-> 앱에 따로 보여 줄지는 **아직 정하지 않았다** — [설계 문서](../design/work-ledger.md) 4장의 열린 질문이다.
+> 앱에 따로 보여 줄지는 **아직 정하지 않았다** — [설계 문서](../design/manager-work-system.md) 4장의 열린 질문이다.
 > 검증 방법의 파일(`session_ledger_task_choices_test.go`, `control-plane/internal/api/ledger_test.go`)은 원장과 함께 지워졌다.
 
 - **설명**: 앱이 작업 상세에서 보여 주는 「보낼 수 있는 선택지」는 **세션이 쓴다** — 앱이 상태별로 들고 있던 고정 목록은 상태를 되풀이할 수밖에 없었고(「막혀 있으니 왜 막혔는지 물어보기」), 이 작업이 실제로 무엇을 기다리는지는 세션만 안다.
@@ -86,7 +86,7 @@
 > `migrated`·`origin` 은 그대로 답한다. 옛 원장 테이블이 하나라도 남은 슬롯은 서빙하지 않고 `schema_version` 으로 거절한다 —
 > 1번의 상태 영역에 있던 `blocked` 는 AC-N13 의 판정으로 읽힌다. 2번의 도구 표면은 그 뒤 AC-N11~N17 이 더한 호출(검토 세 호출·
 > `task_book_put`·`task_cancel_backfill`·직접 진행 세 호출)을 포함한다. 검증 방법의 `session_work_migrate_test.go` 는 지워졌다.
-> 지금의 스키마는 [코드베이스 문서 — 데이터](../codebase/data.md)와 [설계 문서](../design/work-ledger.md) 3장에 있다.
+> 지금의 스키마는 [코드베이스 문서 — 데이터](../codebase/data.md)와 [설계 문서](../design/manager-work-system.md) 3장에 있다.
 
 - **설명**: 새 작업은 레포 소유자와 합의한 **작업 레코드**(`task` 한 행과 `turn` 한 행)에 쓴다. 원장은 그대로 남는다 — 부모의 기장(승인 범위·세션 커서와 seq·보존 상태·모니터 행)은 작업과 턴에 들어가지 않으므로, 합의한 모양에 맞추려고 그것을 버리면 부모가 아직 쓰는 레코드가 사라진다.
   1. **합의한 모양이 전부다.** `sp_work_tasks`는 `id`·`session_id`(null이면 미배정)·`title`·`description`·`completion_criteria`·`status`·`version`·`created_at`·`updated_at`(null이면 기록 없음)이고, `sp_work_turns`는 `id`·`task_id`·`session_seq`·`request`(사람의 원문)·`instruction`(부모가 세션에 넘긴 원문)·`response`(그 세션의 최종 답 원문)·`explanation`(부모가 사람에게 쓴 설명)·`question`·`choices`·`artifacts`·`requested_at`·`started_at`·`ended_at`이다. 두 엔터티에 **그 밖의 것은 더하지 않는다** — `sp_work_tasks`를 읽는 쪽은 합의한 컬럼만 본다. turn의 `id`는 DB 전체에서 증가하므로 그것이 곧 일어난 순서이고, `(task_id, id)`로 색인된다. 상태 영역은 원장의 것을 그대로 쓴다(`planned`·`running`·`blocked`·`review`·`completed`·`unknown`) — 이름을 바꾸면 사람이 이미 「막혔다」·「끝났다」로 본 작업이 움직인다. *(2026-11-26 개정: 영역에 `cancelled`가 **가산**됐다 — 이름을 바꾸지 않는다는 이 조항은 그대로이고, 더하는 것은 같은 이유로 안전하다. AC-N12 참고.)* `response`는 부모의 요약이 아니다(그것은 `explanation`이다).
@@ -216,5 +216,5 @@
 ## 관련 문서
 - [`agent-auth-pool.md`](agent-auth-pool.md) — 슬롯·임대·반납·로그인(AC-N1~N5)과 슬롯의 매니저 작업 DB(AC-N6)
 - [`codex-workload.md`](codex-workload.md) — `codex-manager` 타입과 도구 표면(AC-J5)
-- [매니저 작업 체계 계약](../session-ledger.md) · [모니터 회차](../monitor-task-round.md) · [모니터 분리 조사](../monitor-separation.md) · [부모 인계](../work-records-parent-handover.md)
-- 테스트: [`test/work-ledger.md`](../test/work-ledger.md)
+- [매니저 작업 체계 계약](../manager-work-system-contract.md) · [모니터 회차](../monitor-task-round.md) · [모니터 분리 조사](../monitor-separation.md) · [부모 인계](../work-records-parent-handover.md)
+- 테스트: [`test/manager-work-system.md`](../test/manager-work-system.md)

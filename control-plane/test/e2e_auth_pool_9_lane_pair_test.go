@@ -1,6 +1,6 @@
 //go:build e2e
 
-// 검증 시나리오: work-ledger.md#시나리오 9
+// 검증 시나리오: manager-work-system.md#시나리오 9
 //
 // The manager pair on a real pod (AC-N11): one pod that the ordinary create
 // path built, its workload container and the manager-work-DB sidecar that was

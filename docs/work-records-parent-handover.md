@@ -1,7 +1,7 @@
 # 작업 레코드 전환 인계 — 부모 세션·스킬이 무엇을 어떻게 바꿔야 하는가
 
 > 대상: codex-chat 슬롯의 부모 세션과, 그 부모가 쓰는 관리 스킬
-> (`task-session-lifecycle` 계열). 근거 계약은 [매니저 작업 체계 계약](session-ledger.md)
+> (`task-session-lifecycle` 계열). 근거 계약은 [매니저 작업 체계 계약](manager-work-system-contract.md)
 > §「Work records (tasks and turns)」와 PRD `AC-N9`.
 >
 > **이 문서는 스킬 변경을 생략하지 않기 위해 있다.** 플랫폼이 도구를 바꿨는데
