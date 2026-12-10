@@ -27,7 +27,6 @@ const (
 // in-memory queue; a run the sidecar was waiting on is then over.
 var agentEpoch = strconv.FormatInt(time.Now().UnixNano(), 36)
 
-// schedulerReporter is the agentCLI that has a scheduler beside it.
 type schedulerReporter interface {
 	schedulerStateURL() string
 }
@@ -51,8 +50,6 @@ func serveAgentQueue(w http.ResponseWriter, r *http.Request, c *claudeWorkload) 
 	_ = json.NewEncoder(w).Encode(c.queueState())
 }
 
-// serveAgentScheduler answers {"active": n}. An agent without a scheduler
-// answers 0, so the reaper applies the ordinary idle rule.
 func serveAgentScheduler(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
 	stateURL := ""
 	if reporter, ok := c.cli.(schedulerReporter); ok {
@@ -114,10 +111,6 @@ func schedulerMCPURLFromEnv(getenv func(string) string) (string, error) {
 // trimming its path, because a lane's address carries the lane and the run
 // after the MCP path (AC-P4) and trimming a suffix that is no longer at the
 // end would produce an address with the lane still in it.
-//
-// The count the reaper reads is the pod's, not the lane's (AC-P3): what it
-// decides is whether to reclaim this pod, and either conversation having a
-// schedule is a reason not to.
 func schedulerStateURLFor(mcpURL string) string {
 	if mcpURL == "" {
 		return ""
