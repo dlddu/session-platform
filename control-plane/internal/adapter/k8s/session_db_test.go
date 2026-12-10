@@ -27,8 +27,6 @@ func TestSessionDBMountIsSlotScoped(t *testing.T) {
 	}
 }
 
-// AC-N6: the raw SQL debug opt-in reaches the sidecar from the deployment's
-// ConfigMap, optionally, and never from the session or the workload container.
 func TestSessionDBRawSQLComesFromTheDeployment(t *testing.T) {
 	c := corev1.Container{}
 	s := []corev1.Container{{Name: K3SMCPProxyContainerName}}
@@ -93,7 +91,6 @@ func TestSessionDBSidecarCanWakeTheMonitorLane(t *testing.T) {
 	if _, leaked := env[ManagerMonitorStateDirEnvVar]; leaked {
 		t.Fatalf("the sidecar received %s", ManagerMonitorStateDirEnvVar)
 	}
-	// A type with no second lane gets no address to wake one.
 	c = corev1.Container{}
 	s = []corev1.Container{{Name: K3SMCPProxyContainerName}}
 	if _, err := attachSessionDB(&c, s, session.WorkloadTypeCodexTask, "image", "codex-config", 8080); err != nil {

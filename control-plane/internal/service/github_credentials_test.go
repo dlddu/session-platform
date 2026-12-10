@@ -27,8 +27,6 @@ func (a *githubAgent) InstallGitHubCredentials(_ context.Context, pod string, in
 	return session.GitHubCredentials{ExpiresAt: "soon", Files: []string{"~/.git-credentials"}}, nil
 }
 
-// AC-E10: an install reaches the session's own pod — restoring a frozen
-// session first — and refuses every other workload type before any pod.
 func TestInstallGitHubCredentials(t *testing.T) {
 	ctx := context.Background()
 	ckpt := archive.NewStubCheckpointer(true)

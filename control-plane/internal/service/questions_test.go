@@ -16,7 +16,6 @@ import (
 	"github.com/dlddu/session-platform/control-plane/internal/session"
 )
 
-// questioningAgent is a stub agent whose running turn asked one question.
 type questioningAgent struct {
 	*agent.StubClient
 	listedPod   string
@@ -38,9 +37,6 @@ func (a *questioningAgent) AnswerQuestion(_ context.Context, pod, id string, ans
 	return nil
 }
 
-// AC-E2: a claude-code session's waiting questions are listed and answered
-// through its pod's agent; other types and frozen sessions have none, and
-// listing never wakes a frozen session.
 func TestQuestions(t *testing.T) {
 	ctx := context.Background()
 	ckpt := archive.NewStubCheckpointer(true)

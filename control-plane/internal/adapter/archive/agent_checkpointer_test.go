@@ -126,8 +126,6 @@ func TestAgentCheckpointer_UsesControlPlaneGeneration(t *testing.T) {
 	if cp.AbortToken != testGeneration {
 		t.Fatalf("checkpoint abort token = %q, want %q", cp.AbortToken, testGeneration)
 	}
-	// Every snapshot of a session overwrites its one archive key, recording
-	// its generation as the writer (AC-B5).
 	if want := "sessions/" + testSessionID + "/checkpoint.tar"; store.gotKey != want {
 		t.Fatalf("archive key = %q, want %q", store.gotKey, want)
 	}
@@ -236,8 +234,6 @@ func TestAgentCheckpointer_RestoreRejectsEmpty(t *testing.T) {
 	}
 }
 
-// AC-B5: an archive another writer overwrote is still the session's own, so
-// the restore goes ahead.
 func TestAgentCheckpointer_RestoresAnOverwrittenArchive(t *testing.T) {
 	store := &fakeStore{gotBytes: []byte("NEWER"), gotWriter: "pod:sess-abcd-r2"}
 	client := &fakeAgentClient{}

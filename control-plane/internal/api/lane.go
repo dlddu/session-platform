@@ -25,9 +25,6 @@ import (
 // its cursor — not a path segment, because a lane is not a resource of its own.
 const laneParam = "lane"
 
-// requestLane reads the lane from a query string. An absent lane is the
-// person's chat; a lane that is not one of a manager's is refused rather than
-// defaulted (session.NormalizeLane).
 func requestLane(r *http.Request) (session.Lane, error) {
 	return session.NormalizeLane(strings.TrimSpace(r.URL.Query().Get(laneParam)))
 }

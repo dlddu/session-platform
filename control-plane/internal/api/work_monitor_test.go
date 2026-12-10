@@ -187,9 +187,6 @@ func TestWorkMonitor_AnUnreachableLaneIsNotARestingOne(t *testing.T) {
 	}
 }
 
-// The route is scoped and classified like every other session-id read: a type
-// that keeps no work records cannot be asked, an absent session is not found,
-// and a session with no live pod is unavailable rather than unpaired.
 func TestWorkMonitor_RefusalsAndScope(t *testing.T) {
 	srv, stub := workServer(t)
 	stub.LanePaired(true)
@@ -202,7 +199,6 @@ func TestWorkMonitor_RefusalsAndScope(t *testing.T) {
 		t.Fatalf("an absent session = %d, want 404", status)
 	}
 
-	// A read is a GET. A POST to the same path is not this route.
 	_, s := createRaw(t, srv.URL, map[string]any{"name": "written", "workloadType": "codex-chat"})
 	resp, err := http.Post(srv.URL+"/api/v1/sessions/"+s.ID+"/work/monitor", "application/json", nil)
 	if err != nil {

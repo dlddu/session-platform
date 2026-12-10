@@ -30,7 +30,6 @@ func TestOpenRepoAccess(t *testing.T) {
 		t.Error("REPO_ACCESS_ENABLED=true did not turn the feature on")
 	}
 
-	// No sign-in settings are needed any more: the ingress is the door (AC-H2).
 	cfg := repoAccessConfig{enabled: true, dbPath: filepath.Join(t.TempDir(), "a.db")}
 	on, err := openRepoAccess(ctx, cfg)
 	if err != nil || on.store == nil {
