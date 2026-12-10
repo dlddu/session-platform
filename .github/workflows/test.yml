@@ -1,4 +1,3 @@
-# pr.yml 에서만 호출된다(단독 트리거 없음). 트리거와 단일 필수 체크(`pr-gate`)는 pr.yml 에 있다.
 #
 # 이미지가 필요 없는 검사 전부 — 문서↔코드 게이트, lint·unit, in-process 통합 하네스,
 # envtest, 여정 프로토타입. 이미지를 쓰는 kind e2e 는 e2e.yml 이다(그 경로를 충실도 스크립트와
@@ -239,7 +238,6 @@ jobs:
       - name: install harness deps
         working-directory: tools
         run: npm ci
-      # node:test 러너. 실패 시 어느 규칙의 어느 단계인지 메시지에 나온다.
       - name: journey prototype fidelity
         working-directory: tools
         run: node --test journey-prototype.test.mjs
