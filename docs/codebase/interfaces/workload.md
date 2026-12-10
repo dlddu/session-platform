@@ -10,7 +10,7 @@ control plane은 `control-plane/internal/adapter/agent/client.go` `HTTPClient`�
 - **코드 위치**: 에이전트 `data-plane/cmd/agent/claude.go`의 mux, 셸 `main.go` `main`의 mux (`POST /write`, `GET /read`, `GET /stream`, `GET /attach`, `GET /turn`, `GET /turns`, `GET /queue`, `GET /lanes`)
 - **소비 도메인**:
   - 세션 수명주기 (`control-plane/internal/adapter/agent/client.go` `HTTPClient.Write`, `WriteQueued`, `Read`, `ReadPage`, `Stream`; `service/manager.go` `Service.Read`, `Write`, `WriteTurn`, `Stream`)
-  - 작업 원장·레인 — 모두 같은 파드의 루프백이다.
+  - 매니저 작업 체계 — 모두 같은 파드의 루프백이다.
     - `scheduler.go`: `POST /write`로 예약 실행을 넣고, `GET /queue`로 레인이 쉬는지 본다.
     - `session_work_lane.go`·`session_work_relay_wake.go`: 사이드카가 `MANAGER_MONITOR_WRITE_URL`(`/monitor/write`)로 인계·깨우기 프롬프트를 넣고, `GET /monitor/turn`으로 영수증을 푼다.
     - `session_work_monitor_view.go`: `GET /monitor/queue`·`/monitor/turns`를 읽는다.

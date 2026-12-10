@@ -44,4 +44,4 @@
 - **기대 결과**: (a) PVC 볼륨은 슬롯 `<네임스페이스>-codex-chat-auth-<i>` 하나다. 주 컨테이너는 subPath `auth`를 `/var/run/session-platform/auth-slot`에, `k3s-mcp-proxy`는 subPath `db`를 `/var/run/session-platform/manager-work-db`에 마운트하고, 슬롯 전체를 마운트하는 것은 초기화 컨테이너 `slot-init`뿐이다. 주 컨테이너는 `MANAGER_WORK_DB_MCP_URL=http://127.0.0.1:8093/manager-work-db/mcp`를 받고 `MANAGER_WORK_DB_DIR`·`MANAGER_WORK_DB_RAW_SQL`은 받지 않는다 — 그 스위치는 사이드카에만 ConfigMap 키 참조로 붙는다. (b) 도구 목록은 `ledger_get`·`ledger_list`·`ledger_put`·`ledger_delete` 넷뿐이고, `raw_exec` 호출은 `MANAGER_WORK_DB_RAW_SQL`을 가리키는 오류로 거절된다. (c) `rowsAffected`가 1이고 넣은 행이 돌아온다. (d) `isError` 도구 결과에 SQLite의 메시지가 있다. (e) 앞 세션이 넣은 행이 그대로 있다
 - **검증 AC**: AC-N6
 
-> 📌 작업 원장 시나리오(6~14)는 2026-12-10 PRD 분리와 함께 [`work-ledger.md`](work-ledger.md) 로 옮겼다. 번호는 그대로다.
+> 📌 매니저 작업 체계 시나리오(6~14)는 2026-12-10 PRD 분리와 함께 [`work-ledger.md`](work-ledger.md) 로 옮겼다. 번호는 그대로다.

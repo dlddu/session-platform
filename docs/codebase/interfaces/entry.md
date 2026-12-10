@@ -6,7 +6,7 @@
 
 - **방식**: HTTP
 - **코드 위치**: `control-plane/internal/api/monitor_reclaim.go` `RegisterMonitorReclaim` (`POST /api/v1/internal/monitor/sessions/{id}/reclaim-workload-pod`)
-- **소비 도메인**: 작업 원장·레인 (`data-plane/cmd/agent/monitor_reclaim.go` — 매니저 파드 모니터 레인의 `reclaim_snapshot_workload_pod` 도구가 사이드카를 거쳐 `MONITOR_RECLAIM_URL`로 부른다, README §Monitor-scoped recovery)
+- **소비 도메인**: 매니저 작업 체계 (`data-plane/cmd/agent/monitor_reclaim.go` — 매니저 파드 모니터 레인의 `reclaim_snapshot_workload_pod` 도구가 사이드카를 거쳐 `MONITOR_RECLAIM_URL`로 부른다, README §Monitor-scoped recovery)
 - **입력**: 대상 작업자 세션 id와 회수할 파드(이름·UID·노드). 호출 파드는 `MonitorReclaimAudience`용 파드 바인딩 ServiceAccount 토큰을 보이고, [`helperauth`](#helperauthverifier)가 TokenReview로 그 토큰이 묶인 파드와 세션을 확인한다.
 - **출력**: `session.Manager.ReclaimMonitorWorkloadPod`의 결과
 - **실패**: 호출 파드가 살아 있는 codex-manager 워크로드 파드가 아니면 거절한다(라벨 `LabelWorkloadType`, `app.kubernetes.io/managed-by`). 부모 참조가 없는 옛 작업자는 운영자가 만든 불변 ConfigMap `monitor-reclaim-<pod UID>`의 UID가 `MONITOR_RECLAIM_GRANT_UID`와 같고 `owner`·`session`·`uid`·`pod`·`node`가 모두 맞아야 하며, 아니면 `ErrForbidden`이다. 인증 슬롯 PVC·Lease 보유자도 맞아야 한다.
