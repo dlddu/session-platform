@@ -38,8 +38,6 @@ func WithRepoAccess(controlPlaneURL string) Option {
 
 func (o *ClientOrchestrator) repoAccessEnabled() bool { return o.repoAccessURL != "" }
 
-// addRepoAccess gives the session MCP container its control-plane caller
-// identity and the loopback address of the K3s MCP proxy in its own pod.
 func (o *ClientOrchestrator) addRepoAccess(mcp *corev1.Container, volumes []corev1.Volume) []corev1.Volume {
 	if !o.repoAccessEnabled() {
 		return volumes

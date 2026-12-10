@@ -20,8 +20,6 @@ import (
 	"github.com/dlddu/session-platform/control-plane/internal/session"
 )
 
-// autoAgent fails workload I/O for the pods in dead and records the
-// automatic-archive URLs pushed to and withdrawn from each pod.
 type autoAgent struct {
 	mu      sync.Mutex
 	dead    map[string]bool
@@ -88,8 +86,6 @@ func (a *autoAgent) pushes(pod string) []string {
 	return append([]string(nil), a.pushed[pod]...)
 }
 
-// memAutoArchives signs numbered URLs and keeps the writer of each
-// session's one archive key.
 type memAutoArchives struct {
 	mu      sync.Mutex
 	now     func() time.Time
@@ -116,7 +112,6 @@ func (m *memAutoArchives) ArchiveWriter(_ context.Context, ref string) (string, 
 	return writer, ok, nil
 }
 
-// write overwrites the session's archive key as writer would.
 func (m *memAutoArchives) write(id, writer string) string {
 	ref, _ := m.ArchiveRef(id)
 	m.mu.Lock()
@@ -133,7 +128,6 @@ func (m *memAutoArchives) signatures() int {
 	return m.signed
 }
 
-// restoreRecorder is an enabled checkpointer that remembers what it restored.
 type restoreRecorder struct {
 	*archive.StubCheckpointer
 	mu       sync.Mutex
@@ -219,7 +213,6 @@ func (f *autoFixture) losePod(t *testing.T, sess *session.Session, uploaded bool
 	}
 }
 
-// AC-B5: a created pod is handed its upload URL at once.
 func TestAutoArchiveURLIsDeliveredOnCreate(t *testing.T) {
 	f := newAutoFixture()
 	sess := f.create(t, "armed")
@@ -229,8 +222,6 @@ func TestAutoArchiveURLIsDeliveredOnCreate(t *testing.T) {
 	}
 }
 
-// AC-B5: the URL is re-sent while valid and replaced once an hour or less of
-// it remains.
 func TestAutoArchiveURLIsRenewedBeforeItExpires(t *testing.T) {
 	ctx := context.Background()
 	f := newAutoFixture()
@@ -264,9 +255,6 @@ func TestAutoArchiveURLIsRenewedBeforeItExpires(t *testing.T) {
 	}
 }
 
-// AC-B5 + AC-C5: a session whose pod was lost after writing its automatic
-// archive is frozen onto that archive and the read is served from a restored
-// pod instead of a 404.
 func TestLostPodWithAutomaticArchiveIsRestored(t *testing.T) {
 	for _, op := range []string{"read", "write"} {
 		t.Run(op, func(t *testing.T) {
@@ -303,7 +291,6 @@ func TestLostPodWithAutomaticArchiveIsRestored(t *testing.T) {
 	}
 }
 
-// AC-C5 still holds when the pod left no archive.
 func TestLostPodWithoutAutomaticArchiveIsNotFound(t *testing.T) {
 	ctx := context.Background()
 	f := newAutoFixture()
@@ -317,7 +304,6 @@ func TestLostPodWithoutAutomaticArchiveIsNotFound(t *testing.T) {
 	}
 }
 
-// AC-B5: the idle reaper resolves a lost pod without waiting for a client.
 func TestReaperAdoptsALostPodsAutomaticArchive(t *testing.T) {
 	ctx := context.Background()
 	f := newAutoFixture()
@@ -342,8 +328,6 @@ func TestReaperAdoptsALostPodsAutomaticArchive(t *testing.T) {
 	}
 }
 
-// AC-B5: a committed snapshot takes the URL back before reclaiming the pod, so
-// the pod does not archive the same state a second time.
 func TestSnapshotWithdrawsTheAutomaticArchiveURL(t *testing.T) {
 	f := newAutoFixture()
 	sess := f.create(t, "frozen")
@@ -358,9 +342,6 @@ func TestSnapshotWithdrawsTheAutomaticArchiveURL(t *testing.T) {
 	}
 }
 
-// AC-B4 + AC-B5: a deleted session's manifest names its pod's automatic
-// archive and keeps the last snapshot as the fallback; recover prefers the
-// automatic archive when it was written.
 func TestDeletedSessionRecoversFromItsAutomaticArchive(t *testing.T) {
 	ctx := context.Background()
 	f := newAutoFixture()
@@ -432,8 +413,6 @@ func TestDeletedSessionRecoversFromItsAutomaticArchive(t *testing.T) {
 	})
 }
 
-// AC-B4 + AC-B5: a session deleted before it was ever frozen is recoverable
-// only when its pod uploaded.
 func TestNeverFrozenDeletedSessionNeedsItsUpload(t *testing.T) {
 	ctx := context.Background()
 	f := newAutoFixture()
@@ -454,8 +433,6 @@ func TestNeverFrozenDeletedSessionNeedsItsUpload(t *testing.T) {
 	}
 }
 
-// AC-B5: the key still holding the last snapshot (the pod's upload never
-// landed) is not taken for the lost pod's archive; AC-C5 applies.
 func TestLostPodIsNotAdoptedFromAnOlderWrite(t *testing.T) {
 	ctx := context.Background()
 	f := newAutoFixture()

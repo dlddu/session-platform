@@ -14,9 +14,6 @@ import (
 	"github.com/dlddu/session-platform/control-plane/internal/session"
 )
 
-// listWorkTasks reads one keyset page of the slot's work tasks: the agreed task
-// columns, how many turns each has, its latest turn, and whether it came from
-// the ledger.
 func (a *API) listWorkTasks(w http.ResponseWriter, r *http.Request) {
 	if !a.authorizeSession(w, r) {
 		return

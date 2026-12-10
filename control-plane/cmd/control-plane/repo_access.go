@@ -27,10 +27,8 @@ const repoAccessDBPath = "/var/lib/session-platform/repo-access/repo-access.db"
 // deployment's ingress (Authelia forward-auth) is its door, as for every other
 // screen (AC-H2).
 type repoAccessConfig struct {
-	enabled bool
-	// dbPath is repoAccessDBPath outside tests.
-	dbPath string
-	// internalURL is how helper pods reach this control plane (AC-H3).
+	enabled     bool
+	dbPath      string
 	internalURL string
 }
 

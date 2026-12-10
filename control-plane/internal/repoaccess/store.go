@@ -150,8 +150,6 @@ func (s *Store) Allowed(ctx context.Context, rawRepo string) (bool, error) {
 	return err == nil, err
 }
 
-// Add puts repo on the list directly. created is false when it was already
-// there; the existing entry is returned unchanged.
 func (s *Store) Add(ctx context.Context, rawRepo string) (Entry, bool, error) {
 	repo, err := NormalizeRepo(rawRepo)
 	if err != nil {
@@ -182,7 +180,6 @@ func (s *Store) Remove(ctx context.Context, rawRepo string) (bool, error) {
 	return n > 0, err
 }
 
-// Requests lists the pending requests, oldest first.
 func (s *Store) Requests(ctx context.Context) ([]Request, error) {
 	rows, err := s.db.QueryContext(ctx, `
 SELECT r.id, r.repo, r.session_id, r.reason, r.requested_at, a.repo IS NOT NULL

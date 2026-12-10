@@ -8,7 +8,6 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 )
 
-// scaledMemory is base times the memory tier; a tier below 1 counts as 1.
 func scaledMemory(base string, multiplier int) resource.Quantity {
 	q := resource.MustParse(base)
 	if multiplier > 1 {

@@ -20,13 +20,10 @@ type AutoArchives interface {
 	ArchiveWriter(ctx context.Context, ref string) (writer string, exists bool, err error)
 }
 
-// WithAutoArchives turns on AC-B5 for every type whose archive gate is on.
 func WithAutoArchives(a AutoArchives) Option {
 	return func(s *Service) { s.autoArchives = a }
 }
 
-// autoArchiveRenewBefore is the remaining URL lifetime at or below which a new
-// URL replaces it.
 const autoArchiveRenewBefore = time.Hour
 
 // autoArchiveRepushAfter re-sends a still valid URL, for an agent that lost it
@@ -92,8 +89,6 @@ func (s *Service) autoArchiveFor(workload session.WorkloadType) bool {
 	return err == nil
 }
 
-// armAutoArchive gives the session's pod an upload URL, signing a new one when
-// the one it holds has autoArchiveRenewBefore or less left.
 func (s *Service) armAutoArchive(ctx context.Context, sess *session.Session) error {
 	if sess.Pod == "" || sess.State == session.StateSnapshot || !s.autoArchiveFor(sess.WorkloadType) {
 		return nil
@@ -149,8 +144,6 @@ func (s *Service) disarmAutoArchiveBestEffort(sess *session.Session, pod string)
 	}
 }
 
-// RefreshAutoArchiveTargets keeps every live pod holding a valid URL. The idle
-// reaper calls it on each scan.
 func (s *Service) RefreshAutoArchiveTargets(ctx context.Context, sessions []*session.Session) {
 	live := map[string]bool{}
 	for _, sess := range sessions {
@@ -201,9 +194,6 @@ const (
 	lostPodTerminated
 )
 
-// handleLostPod resolves a session whose workload pod no longer exists (AC-C5):
-// it becomes a snapshot of the pod's automatic archive when one was written
-// (AC-B5), and is terminated otherwise.
 func (s *Service) handleLostPod(ctx context.Context, sess *session.Session) (lostPodOutcome, error) {
 	if sess.Pod == "" || sess.State == session.StateSnapshot {
 		return podNotLost, nil
@@ -225,8 +215,6 @@ func (s *Service) handleLostPod(ctx context.Context, sess *session.Session) (los
 	return lostPodTerminated, nil
 }
 
-// ReconcileLostPod applies handleLostPod to one session for the idle reaper,
-// reporting whether the session's pod was gone.
 func (s *Service) ReconcileLostPod(ctx context.Context, sess *session.Session) (bool, error) {
 	outcome, err := s.handleLostPod(ctx, sess)
 	return outcome != podNotLost, err

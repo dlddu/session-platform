@@ -13,9 +13,6 @@ import (
 
 func str(s string) *string { return &s }
 
-// workFixture is the state the review asked to see end to end: a task created
-// after the cutover with no turns, and a migrated task with two turns — the
-// first finished, the second asking a question with choices.
 func workFixture(stub *agent.StubClient) {
 	stub.WorkRows = []session.WorkTaskRecord{
 		{
@@ -28,9 +25,6 @@ func workFixture(stub *agent.StubClient) {
 			TurnsTotal: 0,
 		},
 		{
-			// A task a slot running an older image wrote as `blocked`. The slot
-			// resolved it, and what it holds plus what decided travel with it so
-			// that a reader out here can check the reading (AC-N13).
 			Task: session.WorkTask{
 				ID: "task-moved", SessionID: str("worker-now"), Title: "옮겨 온 작업",
 				Status: "review", Version: 3,
@@ -121,7 +115,6 @@ func TestWorkTasks_CarryTheAgreedModel(t *testing.T) {
 	if fresh.Task.CompletionCriteria == nil || *fresh.Task.CompletionCriteria != "머지되면 끝" {
 		t.Fatalf("completion_criteria lost: %+v", fresh.Task)
 	}
-	// A task with no turns is the ordinary case and is served, not an error.
 	if fresh.TurnsTotal != 0 || fresh.LatestTurn != nil || fresh.Migrated {
 		t.Fatalf("a fresh task is not plain: %+v", fresh)
 	}
@@ -142,7 +135,6 @@ func TestWorkTasks_CarryTheAgreedModel(t *testing.T) {
 	}
 }
 
-// Every field of a turn reaches the app, in the order the turns happened.
 func TestWorkTurns_CarryEveryAgreedField(t *testing.T) {
 	srv, stub := workServer(t)
 	workFixture(stub)
@@ -178,13 +170,11 @@ func TestWorkTurns_CarryEveryAgreedField(t *testing.T) {
 		t.Fatalf("turn 2 lost its question or choices: %+v", two)
 	}
 
-	// open=true is the parent's queue: the finished turn drops out.
 	status, open := getWorkTurns(t, srv, s.ID, "task-moved", "open=true")
 	if status != http.StatusOK || len(open.Turns) != 1 || open.Turns[0].ID != 2 {
 		t.Fatalf("open turns = %d %+v", status, open)
 	}
 
-	// The keyset cursor pages without repeating or skipping a turn.
 	status, first := getWorkTurns(t, srv, s.ID, "task-moved", "limit=1")
 	if status != http.StatusOK || len(first.Turns) != 1 || first.NextCursor != 1 {
 		t.Fatalf("first page = %d %+v", status, first)
@@ -235,9 +225,6 @@ func TestWorkRoutes_RefusalsAndScope(t *testing.T) {
 	if status, _ := getWorkTurns(t, srv, s.ID, "task-moved", "open=maybe"); status != http.StatusBadRequest {
 		t.Fatalf("open=maybe was accepted")
 	}
-	// status filters that are in the domain are answered, and the one status a
-	// person's judgement puts a task in carries what the slot holds and what
-	// read it that way.
 	if status, page := getWorkTasks(t, srv, s.ID, "status=review"); status != http.StatusOK ||
 		len(page.Tasks) != 1 || page.Tasks[0].Task.ID != "task-moved" {
 		t.Fatalf("status filter = %d %+v", status, page)
@@ -261,7 +248,6 @@ func TestWorkRoutes_RefusalsAndScope(t *testing.T) {
 		t.Fatalf("session filter = %d %+v", status, page)
 	}
 
-	// A session of a type that keeps no work records.
 	_, shell := createRaw(t, srv.URL, map[string]any{"name": "shell", "workloadType": "shell"})
 	if status, _ := getWorkTasks(t, srv, shell.ID, ""); status != http.StatusNotImplemented {
 		t.Fatalf("a shell session = %d, want 501", status)
@@ -328,7 +314,6 @@ func TestWorkTurns_NewestFirstPagesBackwardsWithoutWalkingTheRecord(t *testing.T
 		t.Fatalf("the oldest-first default moved: %d %+v", status, oldest)
 	}
 
-	// open=true still narrows a newest-first page to the parent's queue.
 	status, open := getWorkTurns(t, srv, s.ID, "task-moved", "before_turn_id=&open=true")
 	if status != http.StatusOK || len(open.Turns) != 1 || open.Turns[0].ID != 2 {
 		t.Fatalf("open newest-first page = %d %+v", status, open)
