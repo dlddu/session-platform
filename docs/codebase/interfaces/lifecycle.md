@@ -28,6 +28,6 @@
   - 매니저 작업 체계 — `MANAGER_WORK_DB_DIR`, `MANAGER_WORK_DB_MCP_URL`, `MANAGER_WORK_DB_RAW_SQL`, `MANAGER_MONITOR_LANE`, `MANAGER_MONITOR_STATE_DIR`, `MANAGER_MONITOR_WRITE_URL`, `MONITOR_RECLAIM_URL`, `SESSION_SCHEDULER_AGENT_URL`, `SESSION_SCHEDULER_MCP_URL`
 - **지켜야 할 조건**:
   - 이름과 포트는 양쪽 코드에 따로 적혀 있고, 서로 "Keep in sync" 주석으로만 묶여 있다(예: `main.go`의 `helperProxyPort = 8091`, `sessionMCPPort = 8092`, `defaultAddr = ":8090"`). 한쪽만 바꾸면 컴파일은 되고 파드가 실패한다.
-  - 자격 증명(`*_TOKEN`, `auth-token`)은 사이드카 컨테이너에만 들어가고, 도구를 실행하는 컨테이너에는 자리표시자만 간다(AC-E6, README).
+  - 자격 증명(`*_TOKEN`, `auth-token`)은 사이드카 컨테이너에만 들어가고, 도구를 실행하는 컨테이너에는 자리표시자만 간다(AC-E6, README). 단, `claude-code` 의 `subscription` 모드만 예외다 — Secret의 `oauth-token` 이 주 컨테이너에 `CLAUDE_CODE_OAUTH_TOKEN` 으로 들어간다(AC-E7).
   - 라벨 `session-id`, `app.kubernetes.io/managed-by=control-plane`과 파드 역할 라벨은 회수·인증 판단에 쓰인다(`k8s.LabelSessionID`, `LabelPodRole`, `LabelWorkloadType`).
 - **사용 용어**: [워크로드 파드](../glossary.md#워크로드-파드-workload-pod), [헬퍼 파드](../glossary.md#헬퍼-파드-helper-pod), [사이드카](../glossary.md#사이드카-sidecar)
