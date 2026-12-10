@@ -8,6 +8,11 @@
 > 따로 읽히도록 이 문서로 옮겼고, **내용은 바꾸지 않았다**. 코드·테스트·주석·`doc-tracker/` 가 이미 이 번호로 가리키므로 **AC 번호
 > (AC-N7~N17)와 테스트 시나리오 번호(6~14)를 그대로 둔다**. AC-N10(옛 원장 퇴역)은 옮기기 전부터 본문에 없었다 — 퇴역 경위는
 > [세션 원장 계약](../session-ledger.md)에 있다. 이 문서 안에서 AC-N1~N6 은 [`agent-auth-pool.md`](agent-auth-pool.md) 의 AC 다.
+>
+> 📌 **보완 (2026-12-10)**: [설계 문서](../design/work-ledger.md)를 그리며 본문과 코드를 대조하자 두 가지가 어긋나 있었다.
+> ① AC-N7 1~5번·AC-N8 1·2·5~7번·AC-N9 3·5~7번은 스키마 버전 3에서 원장과 함께 **제거된** 테이블·도구·라우트를 설명한다.
+> ② AC-N13 9번(검토는 어떤 출발 상태에서도 연다)은 AC-N15 3번이 좁힌 뒤로 참이 아니다. 각 AC 에 **보완** 단락을 붙여
+> 지금의 계약을 적었다. 옛 조항은 그 시점의 기록으로 남기고 지우지 않는다 — 코드·테스트·추적이 이 번호와 문장을 가리킨다.
 
 ## 달성 가치
 - **V3 끊김 없는 세션 연속성(장기 세션)** — 사람이 맡긴 일과 그 진행이 대화가 아니라 슬롯의 기록에 남아, 동결·복원·파드 재시작·레인 재시작을 건너 이어진다 (AC-N7·N9·N11·N14)
@@ -21,6 +26,18 @@
 ## Acceptance Criteria
 
 ### AC-N7: 사용자 요청 — 앱이 원장에 남기고, 부모가 접수해 처리한다
+> 📌 **보완 (2026-12-10) — 1~5번은 퇴역했다.** 1~5번이 말하는 `sp_ledger_user_requests`, `ledger_requests_list`·`claim`·`dispatch`·`ack`,
+> 사이드카 `/session-db/ledger/requests` 와 control plane `/ledger/tasks/{taskID}/requests` 는 스키마 버전 3에서 원장과 함께 제거됐다
+> ([세션 원장 계약](../session-ledger.md) 「The ledger, and the move that is over」). **지금 요청을 저장하는 길은 6번 하나다**:
+> control plane `POST /api/v1/sessions/{id}/work/tasks/{taskID}/requests`(`{id, text, author, choice_turn_id?}`) → 에이전트
+> `/work/requests` → 사이드카 `POST /session-db/work/requests`(루프백 전용). 요청은 그 작업의 **다음 턴**과 그 출처
+> (`sp_work_turn_origin`, `origin = app_request`, `source_id = id`)로 한 커밋에 남고, `(origin, source_id)` 유니크가 재전송을
+> 둘째 턴으로 만들지 않는다. 2번의 수동성·응답 코드·`author` 가 기장이라는 규칙, 6번의 접수는 그대로다. 3·4번의 접수와 발송
+> 대조는 턴 부기로 옮겨 갔다 — 턴을 잡는 `turn_patch`(claim token)와 `turn_dispatch`(`intended` → `dispatched`, 다른 key 에는
+> `observed = not_accepted`)가 같은 규칙을 지킨다(AC-N9 2번). 5번의 「요청이 왔다」는 작업 레코드의 열린 턴(`turn_list({open: true})`)과
+> 모니터 깨우기(AC-N14)가 대신한다. 검증 방법의 1~5번 파일(`session_ledger_user_requests_test.go`, `control-plane/internal/api/ledger_test.go`)은
+> 원장과 함께 지워졌다.
+
 - **설명**: 사람이 작업 하나를 두고 쓴 요청을 세션 밖에서 **그 슬롯의 원장에 영속 저장**한다. 대화 메시지로 보내지 않고 턴을 시작하지도 않으므로, 답이 쓰이는 중에도 저장되고 재시작·동결을 건너 남는다.
   1. **저장 위치는 작업 문서가 아니라 제 테이블**(`sp_ledger_user_requests`, `task_id`로 작업에 연결)이다. 요청이 도착하는 동안 부모가 같은 작업을 `ledger_put`으로 쓰더라도 서로의 쓰기를 잃지 않는다 — 요청은 작업 행을 건드리지 않는 INSERT 하나이므로 `details`·승인·커서가 부모가 쓴 그대로 남는다. 테이블은 **가산적**이고 `sp_ledger_meta`는 버전 1에 머문다 — 롤백한 옛 사이드카 이미지도 이 DB를 계속 연다. 작업을 지워도 그 작업에 대해 사람이 물어본 말은 지워지지 않는다(은퇴한 id로 새 요청은 거절).
   2. **경로는 POST 세 단**이다: 사이드카 `/session-db/ledger/requests`(루프백 전용) → 주 컨테이너 `/ledger/requests` 중계 → control plane `POST /api/v1/sessions/{id}/ledger/tasks/{taskID}/requests`(`{id, text, author}`). 작업 id는 경로에 있으므로 본문이 다른 작업을 겨눌 수 없다. 저장도 읽기처럼 **수동적**이다 — 접근으로 세지 않고 스냅샷을 복원하지 않으며 턴을 만들지 않는다. 201 저장 · 200 같은 id·같은 말의 재전송(한 건) · 404 없는 세션/작업 · 409 id 재사용·지워진 작업·파드 없음 · 501 세션 DB 없는 타입 · 400 형식. 범위 규칙은 AC-K2와 같다(남의 테넌트는 없는 세션과 동일). `author`는 사람을 인증한 경계에서 호출자가 **스스로 도출한** 값이고, 작업의 `owner`처럼 **기장(bookkeeping)**이다 — 원장은 그것을 근거로 도구·승인·머지를 주지 않는다. 요청 본문은 사람의 입력이며 세션이 할 수 있는 일의 범위를 넓히지 않는다.
@@ -38,6 +55,17 @@
 - **검증 방법**: 6번은 데이터 플레인 단위 테스트로 `review` 작업에 저장된 요청이 턴과 `planned`를 한 커밋에 남기고(열린 턴 1건·version +1·턴 레인 카운터 +1·부모 기장 book_version 불변) 그 밖의 다섯 상태는 상태·version이 그대로인 것, 모니터가 `running`으로 가져간 뒤의 같은 id 재전송이 `running`을 유지하고 턴을 늘리지 않는 것, 접수된 작업의 둘째 요청이 상태를 다시 옮기지 않는 것, `stale_choice`·id 재사용 충돌이 작업을 `review`에 그대로 두는 것, 트랜잭션 중간 실패가 접수까지 롤백하는 것, 다른 작업·없는 작업에 번지지 않는 것, 질문·선택지·설명·완료 기준과 질문이 적힌 턴이 보존되고 그 턴이 닫히지 않는 것, 같은 요청의 경합에서 턴 1개·전이 1회인 것, 세션 밖 뷰의 `status=review`·`status=planned` 페이지가 그 전이를 다음 조회에서 보이는 것, 그리고 **실제 제출 라우트**(루프백 `POST /session-db/work/requests`)로 본문부터 통과시켜 201 이 열린 턴을 돌려주며 접수되고, 같은 본문의 재전송이 200·`replayed`로 답하며 상태·version·턴 수를 **다시 움직이지 않고**, 같은 id·다른 본문의 409 가 접수된 자리를 그대로 두는 것을 확인한다(`data-plane/cmd/agent/session_work_request_receipt_test.go`). 1~5번은 데이터 플레인 단위 테스트로 작업에 연결되지 않은 요청 거절(404)·지워진 작업 거절(409)·같은 id 재전송 1건·id 재사용 충돌·형식 거절, 요청 저장이 작업 버전을 움직이지 않아 부모가 준비한 `ledger_put`이 그대로 착지하는 것, 도착 순 처리와 작업별 필터, 두 부모의 claim 경합에서 한 쪽만 이기는 것, 조회만으로는 상태가 바뀌지 않는 것, 보유하지 않은 토큰의 ack 거절, **dispatch 뒤 ack 전에 죽은 뒤** 만료 claim이 `reconciling`으로 열리고 다른 operation key가 근거 없이 거절되는 것, 작업 삭제 뒤에도 요청이 남는 것, 변이의 replay를 확인한다(`data-plane/cmd/agent/session_ledger_user_requests_test.go`). 사이드카 뷰는 루프백 아닌 POST 403·GET 405·201/200/404/409/400을 확인한다(같은 파일). control plane 경로는 201/200 재전송·없는 작업 404·남의 테넌트 404·세션 DB 없는 타입 501·형식 400과, 저장이 원장을 읽지도 세션을 깨우지도 않는 것을 확인한다(`control-plane/internal/api/ledger_test.go`).
 
 ### AC-N8: 보낼 선택지는 세션이 쓰고, 작업에는 이력이 남는다
+> 📌 **보완 (2026-12-10) — 1·2·5~7번은 퇴역했다.** `ledger_choices_put`·`ledger_choices_clear`, 작업 이력 `sp_ledger_task_events`,
+> `ledger_events_list` 와 `/ledger/events` 라우트는 스키마 버전 3에서 원장과 함께 제거됐다. **선택지는 지금 턴의 `choices`**
+> (최대 6개, `{choice_id, label ≤ 80자, request_text ≤ 1000자, action?}`)로 쓰이고, 검토를 여는 `task_review_open` 이 질문과 함께
+> 그 턴에 싣는다(AC-N13). 낡은 선택지를 거절하는 3번의 규칙은 그대로이고, 판정 기준이 basis version 에서 **선택지를 내놓은 턴**으로
+> 바뀌었다 — 요청이 실은 `choice_turn_id` 가 지금 검토가 내놓은 선택지가 아니면 `stale_choice`(409)로 거절되고 턴은 남지 않는다
+> (AC-N7 6번 경로). 4번(선택지는 권한이 아니라 보낼 문장)은 그대로다.
+> **사람이 읽는 작업 이력은 지금 그 작업의 턴들이다**(AC-N9 4-2번) — 무엇을 요청받고, 무엇을 지시하고, 무엇이 돌아왔는지가
+> 원문으로 남는다. 상태 이동의 기록(`sp_work_transition_intent`, AC-N15)은 세션 밖으로 읽히지 않는다. 상태 이동의 이력을
+> 앱에 따로 보여 줄지는 **아직 정하지 않았다** — [설계 문서](../design/work-ledger.md) 4장의 열린 질문이다.
+> 검증 방법의 파일(`session_ledger_task_choices_test.go`, `control-plane/internal/api/ledger_test.go`)은 원장과 함께 지워졌다.
+
 - **설명**: 앱이 작업 상세에서 보여 주는 「보낼 수 있는 선택지」는 **세션이 쓴다** — 앱이 상태별로 들고 있던 고정 목록은 상태를 되풀이할 수밖에 없었고(「막혀 있으니 왜 막혔는지 물어보기」), 이 작업이 실제로 무엇을 기다리는지는 세션만 안다.
   1. `ledger_choices_put({id, request_id, expected_version, choices})`가 한 작업의 선택지 집합을 **전체 교체**한다(최대 6개, `{choice_id, label(≤80자), request_text(≤1000자)}`). `expected_version`은 그 작업의 **현재 version**이어야 하고, 그 값이 각 항목의 `basis_version`이 된다. `ledger_choices_clear`는 집합을 비운다.
   2. **읽기는 `basis_version`이 작업의 현재 version과 같은 항목만 내놓는다.** 작업이 바뀌면(version 상승) 그 선택지는 자동으로 더 이상 서빙되지 않는다 — 지우는 호출이 필요 없고, 낡은 문장이 화면에 남거나 그 문장으로 요청이 저장되는 일이 없다. 낡은 version 기준으로 쓰려 하면 **conflict**다(작업을 다시 읽고 지금 version 기준으로 쓴다).
@@ -51,6 +79,15 @@
 - **검증 방법**: 데이터 플레인 단위 테스트로 선택지가 기준 version에서만 서빙되고 작업이 움직이면 사라지는 것·낡은 기준 put 의 conflict·경계값과 중복 id 거절·변이 replay 가 이력을 늘리지 않는 것, 이력이 실제 일어난 순서(생성→전환→요청 저장→접수→dispatch→종료)대로 적히고 전환 줄이 무엇이 움직였는지 담는 것·요청 줄이 사람의 원문을 담는 것·claim token 이 이력에 없는 것·작업별로 섞이지 않는 것·seq 커서 페이지 경계·동시 put 의 단일 집합·**낡은/없는 선택지를 실은 저장이 `stale_choice`로 거부되고(작업이 움직인 뒤, 같은 id 재발행 뒤, 호출자 기준 불일치) 자유 입력은 그대로 저장되며 거부가 이력 줄을 남기지 않는 것**, 그리고 이력 뷰의 루프백 아닌 요청 403·GET 아닌 요청 405·범위 밖 limit/after_seq 400 을 확인한다(`data-plane/cmd/agent/session_ledger_task_choices_test.go`). control plane 경로로 이력 페이지·커서·작업 범위·남의 테넌트 404·형식 400 과, 작업 페이지가 선택지와 `basis_version`을 싣는 것·낡은 선택지를 실은 저장이 409 로 거부되고 선택지 없는 `choice_basis_version`이 400 인 것을 확인한다(`control-plane/internal/api/ledger_test.go`).
 
 ### AC-N9: 작업 기록 — 합의한 `task`·`turn` 두 레코드로 옮긴다
+> 📌 **보완 (2026-12-10) — 이관은 끝났고 3·5~7번은 퇴역했다.** 모든 슬롯의 이관이 끝난 뒤, 이관 도구(`work_migrate`·
+> `work_migration_report`·`work_rollback_export`)와 전환 기록(`sp_work_migration`·`sp_work_task_legacy`·`sp_work_turn_legacy`·
+> `sp_work_meta.state`), 그리고 5번의 원장 모양 투영과 원장 읽기가 스키마 버전 3에서 함께 제거됐다. `sp_work_meta` 는 버전 컬럼
+> 하나만 남는다. 4번의 원칙으로 옮겨진 레코드와 **출처**(`sp_work_task_origin`·`sp_work_turn_origin`)는 남으므로 4-2번의
+> `migrated`·`origin` 은 그대로 답한다. 옛 원장 테이블이 하나라도 남은 슬롯은 서빙하지 않고 `schema_version` 으로 거절한다 —
+> 1번의 상태 영역에 있던 `blocked` 는 AC-N13 의 판정으로 읽힌다. 2번의 도구 표면은 그 뒤 AC-N11~N17 이 더한 호출(검토 세 호출·
+> `task_book_put`·`task_cancel_backfill`·직접 진행 세 호출)을 포함한다. 검증 방법의 `session_work_migrate_test.go` 는 지워졌다.
+> 지금의 스키마는 [코드베이스 문서 — 데이터](../codebase/data.md)와 [설계 문서](../design/work-ledger.md) 3장에 있다.
+
 - **설명**: 새 작업은 레포 소유자와 합의한 **작업 레코드**(`task` 한 행과 `turn` 한 행)에 쓴다. 원장은 그대로 남는다 — 부모의 기장(승인 범위·세션 커서와 seq·보존 상태·모니터 행)은 작업과 턴에 들어가지 않으므로, 합의한 모양에 맞추려고 그것을 버리면 부모가 아직 쓰는 레코드가 사라진다.
   1. **합의한 모양이 전부다.** `sp_work_tasks`는 `id`·`session_id`(null이면 미배정)·`title`·`description`·`completion_criteria`·`status`·`version`·`created_at`·`updated_at`(null이면 기록 없음)이고, `sp_work_turns`는 `id`·`task_id`·`session_seq`·`request`(사람의 원문)·`instruction`(부모가 세션에 넘긴 원문)·`response`(그 세션의 최종 답 원문)·`explanation`(부모가 사람에게 쓴 설명)·`question`·`choices`·`artifacts`·`requested_at`·`started_at`·`ended_at`이다. 두 엔터티에 **그 밖의 것은 더하지 않는다** — `sp_work_tasks`를 읽는 쪽은 합의한 컬럼만 본다. turn의 `id`는 DB 전체에서 증가하므로 그것이 곧 일어난 순서이고, `(task_id, id)`로 색인된다. 상태 영역은 원장의 것을 그대로 쓴다(`planned`·`running`·`blocked`·`review`·`completed`·`unknown`) — 이름을 바꾸면 사람이 이미 「막혔다」·「끝났다」로 본 작업이 움직인다. *(2026-11-26 개정: 영역에 `cancelled`가 **가산**됐다 — 이름을 바꾸지 않는다는 이 조항은 그대로이고, 더하는 것은 같은 이유로 안전하다. AC-N12 참고.)* `response`는 부모의 요약이 아니다(그것은 `explanation`이다).
   2. **도구는 `task_get`·`task_list`·`task_put`·`task_delete`·`turn_append`·`turn_patch`·`turn_list`·`turn_dispatch`**이고, 모든 변이가 `request_id`와 `expected_version`을 받는다(같은 id·같은 인자는 **그때 커밋된 답**을 돌려주고, 같은 id·다른 인자는 conflict). `expected_version`은 그 작업의 **현재** version이어야 하므로 같은 작업을 읽은 두 부모가 다음 턴을 둘 다 쓸 수 없다. 턴 쓰기는 version을 올리지 않지만(턴은 작업의 새 상태가 아니라 작업에 일어난 사건) `updated_at`을 움직인다. `task_put`은 **전체 교체**이고, 지운 id는 영구 은퇴한다. `turn_list({open: true})`는 아직 부모가 할 일이 남은 턴(요청이 왔고 `ended_at`이 없는 것)만 고르며, 턴은 읽기가 아니라 **응답과 `ended_at`을 쓰는 것으로** 소비된다. `turn_dispatch`는 턴 옆의 기장이며 AC-N7 4번의 대조 규칙을 그대로 따른다.
@@ -103,6 +140,10 @@
   7. **기술 대기는 running 에 머문다.** CI 가 진행 중이거나 정책상 자동 재시도가 허용된 대기는 **아무에게도 질문이 아니다** — 그것을 review 에 두면 없는 결정을 사람 앞에 만든다. 그 근거(owner·due·재시도 조건)는 `task_book_put` 의 `details.technical_wait` 에 유지되고, 그 레인은 작업 version 을 움직이지 않으므로 대기를 적는 것이 화면을 무효화하지 않는다. `task_review_open` 은 `route` 와 `question` 을 요구하므로 기술 대기로는 모양 자체가 통과하지 않는다.
   8. **보존.** 과거 `blocked` 의 원인·근거, 이력·턴·선택, 승인 대기, owner/CAS, cursor 와 dispatch receipt 는 전부 그대로다. 어느 호출도 턴의 `request`·`instruction`·`response`·`explanation` 과 `ended_at` 을 바꾸지 않는다(원천 이력 비변경). 덮어쓰는 승인 기록은 `details.review_history` 로 **누적**되고, 레거시 행을 resume/complete 할 때는 **저장된 낱말과 그것을 읽은 근거**가 그 항목에 들어간다 — 그러지 않으면 왜 붙잡혀 있었는지의 유일한 기록이 지워진다. 읽을 수 없는 JSON 기장은 **덮지 않는다**(유일한 사본일 수 있다).
   9. **상태 값에 전이 제약을 두지 않는다 — 그것이 합의한 계약이다.** 작업 레코드는 **전체 교체 + version CAS** 로 쓰이고, 목표 상태 문서가 이름 붙인 **정정**이 그 성질에 기대고 있다: 사용자가 결정한 적이 없는데 `completed` 로 적힌 작업을, 사용자가 정정을 명시하고 모니터가 턴 기록을 대조하면 `review` 로 **바로잡는다**. 다이어그램에 화살표가 없는 이유가 그것이고(정상 흐름이 아니다), 여기에 게이트를 두면 그 정정이 **없던 상태를 한 번 거쳐야만** 닿는 길이 된다. 그래서 `task_put` 은 주어진 상태를 쓰고, `task_review_open` 은 **`completed` 를 포함한 어떤 출발 상태도 받는다** — 정정이야말로 사람의 진술과 모니터의 대조를 함께 실어야 하는 이동이므로, 증거를 나르는 호출을 거부하면 증거가 사라진 바에서만 정정할 수 있게 된다. 전이의 규율은 모니터의 몫이고(운영 구성), 플랫폼의 몫은 그 기록이 함께 착지하게 하는 것이다.
+     *(2026-12-10 보완: 이 조항은 AC-N15 가 대체했다. 지금 상태는 서버가 확인하는 **사건**으로만 바뀌고, `task_put` 도 사건 표를 지난다.
+     `task_review_open` 은 `running` 에서 열고(`ask`), `planned` 에서는 제출 영수증에 남은 같은 미적용 사안에 한하며, `completed` 에서는
+     검증된 완료 결과를 가리키는 사람의 정식 `correct` 결정 위에서만 연다(AC-N15 2·3번). 「정정은 사람의 진술과 모니터의 대조를 함께
+     실은 호출로 일어난다」는 취지는 그대로이고, 그 진술이 이제 서버가 확인하는 결정이 됐다.)*
   10. **등록은 아무것도 합성하지 않는다.** `task_put` 한 번이 쓰는 것은 **작업 행과 그 영수증 둘뿐**이다 — 기장·카운터·출처·턴·claim·dispatch·모니터 행은 전부 0건이고, 실행을 금지하는 플래그 같은 레코드는 **존재하지도 합성되지도 않는다**(합의한 컬럼만 있는 테이블이므로 들어갈 자리가 없다). `planned → running` 과 `running → completed` 는 `task_put` 하나로 되고 추가 착수 승인·토큰·두 번째 호출을 요구하지 않는다. 일반 기능 추가에 `execution_authorized:false` 류의 값을 만들지 않는다는 뜻이고, 도구 표면에도 그런 인자가 없다.
   11. **리뷰를 떠나는 판정은 상태 낱말이 아니라 열린 기록이다.** 앱 요청이 저장되면 검토를 기다리던 작업은 같은 트랜잭션에서 `planned` 로 접수된다(AC-N7 6번) — 사람이 문장을 보낸 것으로 결정이 정리되지는 않으므로 **기록된 리뷰는 열린 채** 남고 상태 바이트만 움직인다. 그래서 `task_review_resume`·`task_review_complete` 는 **열린 리뷰를 든, 그러나 표시상 `review` 가 아닌** 작업에서 돈다 — 접수된 그 상태다: 낱말만 보던 동안에는 접수 뒤 둘 다 거절돼 **모니터가 자기 리뷰를 근거와 함께 닫을 길이 없었다**(결합 트리 실측). **at review 는 이 조건이 아니다** — 12번대로 거절된다. `planned` 에 대한 규칙이 아니다 — 표시상 `review` 가 아닌 어떤 상태든 열린 기록이 있으면 닫을 수 있고, 기록이 없으면 닫을 수 없다. 이력 항목의 `from_status` 가 큐에서 닫혔다는 사실을 남긴다. 반대로 **열린 리뷰를 버려두고 지나갈 수는 없다**: 열린 리뷰가 있는 작업에 `task_put` 으로 `running`·`completed` 를 쓰면 거절된다(「도는 중」으로 읽히는데 사람이 기다린다는 기록은 읽기 경로에 없는 곳에만 남는다). 9번의 전이 제약과 다른 것이다 — 「어느 상태에서 어디로」가 아니라 「이 쓰기가 **버려두고 갈 기록**이 있는가」를 묻는 정합성 검사이고, 그래서 기록이 없는 작업은 전과 같이 어디로든 가며 `planned`·`review`·`unknown` 은 거절되지 않고, 지나갈 길이 둘 있다(근거를 실은 두 호출로 닫기, 또는 `task_book_put` 으로 기장 교체). **완료는 그 리뷰를 닫는다** — 사용자가 결과를 수락하는 것이 곧 그 결정의 정리이므로, 열린 리뷰를 거절하면 formally 열린 리뷰는 한 바퀴 돌지 않고는 완료될 수 없다. 대신 resume 과 대칭으로 `outcome.evidence` 가 **그 수락을 무엇으로 관측했는지** 말해야 한다: 제출만·보류·설명·적용되지 않은 승인은 이름 붙일 수 없고, 답하지 않은 요청 턴이 남아 있으면 여전히 거절된다.
   12. **`review` 를 떠나는 길은 사용자 요청 제출 하나다 — 이 두 호출도 그 길이 아니다.** AC-N7 7번이 계약이고, 이 AC 의 두 출구가 맞출 쪽이다. 표시상 `review` 인 작업에서는 **일반 `task_put` 과 `task_review_resume`·`task_review_complete` 가 모두 거절**된다 — 일반 writer 는 `planned`·`unknown` 을 포함해 `review` 를 벗어나는 **어떤 목적 상태도** 쓸 수 없고(요청 없이 옮긴 `planned` 는 비어 있는 큐 자리를 답으로 만든다), 열린 정식 리뷰 기록·질문의 유무와 **무관**하다. 과거 신청·보내지 않은 선택 초안·다른 곳의 승인·누군가의 결과 수락·요청 도착 전에 읽은 version 은 그 제출을 대신하지 않는다. 판정은 persisted row 에서 계산한 **표시상** 상태와 별칭을 해석한 **목적** 상태를 비교하므로, 옛 낱말을 그 작업에 다시 쓰는 것은 이탈이 아니라 메타 갱신이고(원시 문자열 비교로 구버전 클라이언트를 거절하지 않는다) 기술 대기로 `running` 으로 읽히는 옛 행은 이 규칙 대상이 아니다. 생성·정정 정책은 그대로 — 보류, 다른 곳에서 받은 승인, 누군가 수락한 결과는 그 요청이 아니고, 질문 옆에 적을 **근거**다(`task_book_put`·`turn_patch`). 사람이 **선택지 중 하나를 고르거나 자기 말로 써서 제출**하면 그 요청이 저장되는 같은 트랜잭션에서 작업이 `planned` 로 접수되고(AC-N7 6번), **그때부터** 모니터가 기존 권한과 실제 잔여 업무로 판단해 resume·complete 한다. 판정은 접수·일반 writer 와 **같은 읽기 경로**(`workStatusAsShown`)에 묻는다 — 세 writer 가 「어느 작업이 검토 중인가」를 두고 어긋날 수 없다. 접수 뒤의 출구는 **제출이 실제로 저장돼 있을 것**을 적극적으로 확인한다(열린 리뷰의 턴 이후에 `app_request`·`user_request` 기원 턴이 있을 것) — 상태만 `review` 를 벗어난 다른 쓰기로는 열리지 않는다. **묻는 질문은 보낼 문장을 적어도 하나 올린다**: 이탈이 그 사람의 제출에 달렸으므로 아무것도 올리지 않은 질문은 자유 입력만 남긴다. 자유 입력은 선택지 유무와 무관하게 늘 열려 있다.
