@@ -1,6 +1,6 @@
 # 매니저 작업 체계 도메인 인터페이스
 
-이 도메인이 다른 도메인에 내주는 것을 적는다. 계약의 배경과 이유는 `docs/session-ledger.md`(영문 설계 계약)와 `docs/monitor-task-round.md`에 있고, 여기는 코드에서 확인한 모양만 옮긴다.
+이 도메인이 다른 도메인에 내주는 것을 적는다. 계약의 배경과 이유는 `docs/manager-work-system-contract.md`(영문 설계 계약)와 `docs/monitor-task-round.md`에 있고, 여기는 코드에서 확인한 모양만 옮긴다.
 
 서버가 도는 곳은 두 군데다.
 
@@ -208,7 +208,7 @@ stateDiagram-v2
   - 쓰기는 전체 교체다. 다만 열린 검토(`details.review`)와 그 이력은 쓰기에서 빠져도 보존된다(`preserveOpenDecision`).
   - JSON으로 읽을 수 없는 기장은 그대로 두고, 그 위에 쓰는 것을 거절한다.
   - `completion_check {result_turn_id, completion_criteria, evidence}`는 검증자의 판정이다. 완료 호출이 받아들이려면 `details.criteria_met=true`와 `details.remaining=[]`를 함께 써야 한다.
-  - 녹취·자격 증명·로그인 코드는 넣지 않는다(`docs/session-ledger.md`).
+  - 녹취·자격 증명·로그인 코드는 넣지 않는다(`docs/manager-work-system-contract.md`).
 - **사용 용어**: [부모 기장](../glossary.md#부모-기장-task-book), [완료 확인](../glossary.md#완료-확인-completion-check)
 
 ## task_review_open·task_review_resume·task_review_complete

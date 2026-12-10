@@ -45,7 +45,7 @@
 // the cancellation backfill follows, for the same reason: this runs over work a
 // person already has.
 //
-// Review submission, claim and completion have distinct evidence requirements (docs/session-ledger.md, AC-N15).
+// Review submission, claim and completion have distinct evidence requirements (docs/manager-work-system-contract.md, AC-N15).
 //
 // None of the three touches a turn's `request`, `instruction`, `response` or
 // `explanation`, and none closes a turn: the exchanges are what happened, and a

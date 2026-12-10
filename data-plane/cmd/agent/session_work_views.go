@@ -183,7 +183,7 @@ func storeRequestAsTurn(
 // receiveRequestOnReviewTask writes the receipt its caller already decided on:
 // a task that was waiting on a person leaves review for `planned` — "received,
 // nobody has picked it up yet". Whether it applies is requestReceivesTheTask's
-// question; this is only the write. The contract is docs/session-ledger.md,
+// question; this is only the write. The contract is docs/manager-work-system-contract.md,
 // "The one write, and the receipt it records"; what is here is why it is in
 // this transaction and what it leaves alone.
 //

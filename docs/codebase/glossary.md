@@ -81,8 +81,8 @@
 
 - **정의**: codex-manager 세션에서 사람이 맡긴 일을 [매니저 작업 DB](#매니저-작업-db-manager-work-db)에 작업(task)·턴(turn)으로 기록하고, 부모·모니터 두 [레인](#레인-lane)이 그 기록을 나눠 쓰며 [전이 이벤트](#전이-이벤트-work-event)로만 진행시키는 체계 전체. 레인 인계, [모니터 회차](#모니터-회차-monitor-round), 잔류 파드 회수, [스케줄](#스케줄-schedule)까지 포함한다. 이 코드베이스 문서의 도메인 이름이기도 하다.
 - **도메인**: 매니저 작업 체계
-- **코드 이름**: 하나로 묶는 식별자는 없다. data plane `session_work*.go`·`manager_work_db_mcp.go`·`manager_lane.go`·`monitor_reclaim.go`·`scheduler*.go`, control plane `session/work.go`·`work_monitor.go`·`lane.go`. 문서는 `docs/prd/work-ledger.md`·`docs/test/work-ledger.md`·`docs/design/work-ledger.md`·`docs/session-ledger.md`(매니저 작업 체계 계약)
-- **혼동 주의**: 2026-12-10 전에는 "작업 원장"(work ledger), 도메인은 "작업 원장·레인", 계약 문서는 "세션 원장 계약"이라고 불렀다. 문서 파일 이름의 `ledger`는 링크 때문에 그대로 둔다. [매니저 작업 DB](#매니저-작업-db-manager-work-db)는 이 체계가 기록을 두는 파일이고, [작업 기록](#작업-기록-work-records)은 이 체계 안에서 밖으로 보이는 task·turn 두 개체, [원장](#원장-ledger)은 퇴역한 옛 `ledger_*` 모양이다. "보여 준다"·"적혀 있다"처럼 기록을 말하는 자리에는 작업 기록을 쓴다.
+- **코드 이름**: 하나로 묶는 식별자는 없다. data plane `session_work*.go`·`manager_work_db_mcp.go`·`manager_lane.go`·`monitor_reclaim.go`·`scheduler*.go`, control plane `session/work.go`·`work_monitor.go`·`lane.go`. 문서는 `docs/prd/manager-work-system.md`·`docs/test/manager-work-system.md`·`docs/design/manager-work-system.md`·`docs/manager-work-system-contract.md`(매니저 작업 체계 계약)
+- **혼동 주의**: 2026-12-10 전에는 "작업 원장"(work ledger), 도메인은 "작업 원장·레인", 계약 문서는 "세션 원장 계약"이라고 불렀다. 문서 파일도 같은 날 `work-ledger.md`→`manager-work-system.md`, `session-ledger.md`→`manager-work-system-contract.md`로 바꿨다. [매니저 작업 DB](#매니저-작업-db-manager-work-db)는 이 체계가 기록을 두는 파일이고, [작업 기록](#작업-기록-work-records)은 이 체계 안에서 밖으로 보이는 task·turn 두 개체, [원장](#원장-ledger)은 퇴역한 옛 `ledger_*` 모양이다. "보여 준다"·"적혀 있다"처럼 기록을 말하는 자리에는 작업 기록을 쓴다.
 
 ## 매니페스트 (Manifest)
 
@@ -244,7 +244,7 @@
 - **정의**: 작업 기록 이전에 채팅 슬롯의 일을 담던 모양. 작업 문서 하나에 부모의 부기까지 넣었다(`sp_ledger_tasks` 등, 도구 `ledger_*`). 지금 이미지에는 없다.
 - **도메인**: 매니저 작업 체계
 - **코드 이름**: `workLedgerTables`, `workRemovedTools` (`data-plane/cmd/agent/session_work.go`)
-- **혼동 주의**: [매니저 작업 체계](#매니저-작업-체계-manager-work-system)(옛 이름 "작업 원장")와 다르다. 문서 파일 `docs/session-ledger.md`·`prd/work-ledger.md`는 이름에 `ledger`가 남아 있지만 지금의 매니저 작업 체계를 다룬다. 코드 주석의 "the ledger"는 대개 이 옛 모양을 뜻한다. 옛 원장 테이블이 남은 슬롯은 서빙하지 않는다.
+- **혼동 주의**: [매니저 작업 체계](#매니저-작업-체계-manager-work-system)(옛 이름 "작업 원장")와 다르다. 코드 주석의 "the ledger"는 대개 이 옛 모양을 뜻한다. 옛 원장 테이블이 남은 슬롯은 서빙하지 않는다.
 
 ## 유휴 회수 (Idle reaper)
 
@@ -277,7 +277,7 @@
 - **정의**: 매니저 세션의 채팅 슬롯이 맡은 일. 작업(task) 행과 그 작업을 나른 턴(turn) 행 두 개체만 밖으로 보인다.
 - **도메인**: 매니저 작업 체계
 - **코드 이름**: `session.WorkTask`, `WorkTurn` (`control-plane/internal/session/work.go`), 테이블 `sp_work_tasks`, `sp_work_turns` (`data-plane/cmd/agent/session_work.go`)
-- **혼동 주의**: 문서와 코드에 "원장(ledger)"도 남아 있다. 작업 기록이 옛 [원장](#원장-ledger) 모양을 대체했고(`sp_ledger_tasks` → `sp_work_*`), `docs/session-ledger.md`는 지금 작업 기록 계약을 담는다. 작업 기록의 turn 행은 사람이 읽는 교환 기록이고, 그 턴을 잡은 증명([claim 토큰](#claim-토큰-claim-token))·바깥 행동([발송 기록](#발송-기록-dispatch))·부모의 부기([부모 기장](#부모-기장-task-book))는 옆 레코드에 따로 있다.
+- **혼동 주의**: 문서와 코드에 "원장(ledger)"도 남아 있다. 작업 기록이 옛 [원장](#원장-ledger) 모양을 대체했고(`sp_ledger_tasks` → `sp_work_*`), `docs/manager-work-system-contract.md`는 지금 작업 기록 계약을 담는다. 작업 기록의 turn 행은 사람이 읽는 교환 기록이고, 그 턴을 잡은 증명([claim 토큰](#claim-토큰-claim-token))·바깥 행동([발송 기록](#발송-기록-dispatch))·부모의 부기([부모 기장](#부모-기장-task-book))는 옆 레코드에 따로 있다.
 
 ## 작업 상태 (Work status)
 
