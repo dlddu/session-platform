@@ -3,7 +3,7 @@
 // 검증 시나리오: work-ledger.md#시나리오 9
 //
 // The manager pair on a real pod (AC-N11): one pod that the ordinary create
-// path built, its workload container and the session-DB sidecar that was
+// path built, its workload container and the manager-work-DB sidecar that was
 // already there, and the parent handing the person's request straight to the
 // monitor lane across them.
 //
@@ -358,8 +358,8 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 		t.Fatalf("both lanes call the records from %s; the role is supposed to be in the address", parentMCP)
 	}
 	for lane, url := range map[string]string{"parent": parentMCP, "monitor": monitorMCP} {
-		if !strings.Contains(url, "/session-db/mcp/lane/"+lane+"/") {
-			t.Errorf("the %s lane's address is %q, want /session-db/mcp/lane/%s/<incarnation>", lane, url, lane)
+		if !strings.Contains(url, "/manager-work-db/mcp/lane/"+lane+"/") {
+			t.Errorf("the %s lane's address is %q, want /manager-work-db/mcp/lane/%s/<incarnation>", lane, url, lane)
 		}
 	}
 

@@ -16,7 +16,7 @@ import (
 // callWork rather than the MCP handler, so what comes back is the tool's own
 // answer or its own refusal; the refusals that happen in front of the arguments
 // are reached through laneTool instead (session_work_lane_test.go).
-func directWork(t *testing.T, s *sessionDB, caller workCaller, name string,
+func directWork(t *testing.T, s *managerWorkDB, caller workCaller, name string,
 	args map[string]any) (map[string]any, string) {
 	t.Helper()
 	fillWorkCASArgs(t, s, name, args)
@@ -40,7 +40,7 @@ func directWork(t *testing.T, s *sessionDB, caller workCaller, name string,
 	return decoded, ""
 }
 
-func mustDirectWork(t *testing.T, s *sessionDB, caller workCaller, name string, args map[string]any) map[string]any {
+func mustDirectWork(t *testing.T, s *managerWorkDB, caller workCaller, name string, args map[string]any) map[string]any {
 	t.Helper()
 	decoded, code := directWork(t, s, caller, name, args)
 	if code != "" {
@@ -51,7 +51,7 @@ func mustDirectWork(t *testing.T, s *sessionDB, caller workCaller, name string, 
 
 // seedDirectTask creates one planned task through the monitor lane, which is the
 // lane that owns the records before anybody selects anything.
-func seedDirectTask(t *testing.T, s *sessionDB, monitor workCaller, id string) map[string]any {
+func seedDirectTask(t *testing.T, s *managerWorkDB, monitor workCaller, id string) map[string]any {
 	t.Helper()
 	return mustDirectWork(t, s, monitor, "task_put", map[string]any{
 		"id": id, "request_id": "seed-" + id, "expected_version": 0,

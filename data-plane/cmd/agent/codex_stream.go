@@ -204,7 +204,7 @@ func (p *codexStreamProjector) projectItem(event string, item codexStreamItem) e
 		}
 	case "mcp_tool_call":
 		p.workerToolEvent(event, item)
-		if event == "item.completed" && jsonString(item.Server) == codexSessionDBServerName && jsonString(item.Tool) == parentReplyTool {
+		if event == "item.completed" && jsonString(item.Server) == codexManagerWorkDBServerName && jsonString(item.Tool) == parentReplyTool {
 			if p.finalAnswer != "" {
 				p.ambiguousReply = true
 			}

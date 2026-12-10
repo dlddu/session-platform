@@ -73,12 +73,12 @@ func recordFixtureCompletion(t *testing.T, call func(string, map[string]any) map
 	})
 }
 
-func verifyWorkResult(t *testing.T, s *sessionDB, id, key string, turn int64, answer turnTicketAnswer) {
+func verifyWorkResult(t *testing.T, s *managerWorkDB, id, key string, turn int64, answer turnTicketAnswer) {
 	t.Helper()
 	recordFixtureCompletion(t, func(name string, args map[string]any) map[string]any { return mustWork(t, s, name, args) }, id, key, turn, answer)
 }
 
-func resultCheckArgs(t *testing.T, s *sessionDB, id string, turn int64, key string) map[string]any {
+func resultCheckArgs(t *testing.T, s *managerWorkDB, id string, turn int64, key string) map[string]any {
 	t.Helper()
 	book := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id})
 	task := mustWork(t, s, "task_get", map[string]any{"id": id})["task"].(map[string]any)
@@ -90,7 +90,7 @@ func resultCheckArgs(t *testing.T, s *sessionDB, id string, turn int64, key stri
 }
 
 func TestCompletionCheckRequiresASeparateResultJudgement(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	const id = "verified-result"
 	newWorkTask(t, s, id, "seed", nil)
 	answer := claimAndDispatch(t, s, id)
@@ -119,7 +119,7 @@ func TestCompletionCheckRequiresASeparateResultJudgement(t *testing.T) {
 }
 
 func TestReviewChoiceTextMustIdentifyOneOfferedAction(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	const id = "duplicate-offer"
 	newWorkTask(t, s, id, "new", nil)
 	turn := mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": "draft", "turn": map[string]any{"instruction": "Review the report"}})["turn"].(map[string]any)

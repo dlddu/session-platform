@@ -16,7 +16,7 @@ import "errors"
 
 var (
 	// ErrWorkUnsupported is a session whose type keeps no work records. Only
-	// codex-chat gets a session database.
+	// codex-chat gets a manager work database.
 	ErrWorkUnsupported = errors.New("this workload keeps no work records")
 	// ErrWorkUnavailable is a session that keeps work records but has no live
 	// pod to read its slot through. It is distinct from empty work on purpose:

@@ -12,7 +12,7 @@ import (
 )
 
 func TestReviewTurnQuestions(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	const id = "review-questions"
 	newWorkTask(t, s, id, "seed", nil)
 	appendTurn := func(key string, turn map[string]any) float64 {
@@ -58,7 +58,7 @@ func TestReviewTurnQuestions(t *testing.T) {
 }
 
 func TestReviewTurnUnknownAcrossPagesAndAmend(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	seedStoredStatus(t, s, "a", "old-paused")
 	seedStoredStatus(t, s, "b", "awaiting-external")
 	newWorkTask(t, s, "normal", "seed", nil)
@@ -84,7 +84,7 @@ func TestReviewTurnUnknownAcrossPagesAndAmend(t *testing.T) {
 }
 
 func TestReviewTurnDispatchEvidence(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	const id = "dispatch-check"
 	newWorkTask(t, s, id, "seed", nil)
 	claimAndDispatch(t, s, id)
@@ -102,7 +102,7 @@ func TestReviewTurnDispatchEvidence(t *testing.T) {
 
 func TestReviewTurnPlannedAndRunningAsk(t *testing.T) {
 	for _, running := range []bool{false, true} {
-		s, _ := newTestSessionDB(t)
+		s, _ := newTestManagerWorkDB(t)
 		const id = "ask"
 		newWorkTask(t, s, id, "seed", nil)
 		if running {
@@ -187,18 +187,18 @@ func TestReviewTurnPlannedAndRunningAsk(t *testing.T) {
 }
 
 func TestReviewTurnUnknownViewPages(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	seedStoredStatus(t, s, "a", "paused-v1")
 	seedStoredStatus(t, s, "b", "owner-pending")
 	newWorkTask(t, s, "known", "seed", nil)
 	h := workViewHandler(t, s)
 	for _, tc := range []struct{ id, raw, cursor, next string }{{"a", "paused-v1", "", "a"}, {"b", "owner-pending", "a", ""}} {
-		single := workViewGet(t, h, sessionDBWorkTurnsPath, "task_id="+tc.id)
+		single := workViewGet(t, h, managerWorkDBWorkTurnsPath, "task_id="+tc.id)
 		var detail struct{ Task workTaskAnswer }
 		if json.Unmarshal(single.Body.Bytes(), &detail) != nil || detail.Task.Status != "unknown" || detail.Task.StoredStatus != tc.raw {
 			t.Errorf("detail %s: %s", tc.id, single.Body)
 		}
-		page := workViewGet(t, h, sessionDBWorkTasksPath, "status=unknown&limit=1&after_id="+tc.cursor)
+		page := workViewGet(t, h, managerWorkDBWorkTasksPath, "status=unknown&limit=1&after_id="+tc.cursor)
 		var items struct {
 			Tasks []workTaskView
 			Next  string `json:"next_cursor"`
@@ -255,7 +255,7 @@ func TestReviewTurnObservedOutcome(t *testing.T) {
 }
 
 func TestReviewTurnCompletionWaitsForDispatchedResult(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	const id = "open-worker"
 	newWorkTask(t, s, id, "seed", nil)
 	claimAndDispatch(t, s, id)
@@ -272,7 +272,7 @@ func TestReviewTurnCompletionWaitsForDispatchedResult(t *testing.T) {
 }
 
 func TestReviewTurnDirectRecord(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	const id = "direct-record"
 	newWorkTask(t, s, id, "seed", nil)
 	if code := submitRequest(t, workViewHandler(t, s), "question", id, "Explain the release dates.", nil); code != http.StatusCreated {
@@ -369,7 +369,7 @@ func TestReviewTurnPatchUsesWorkerOutput(t *testing.T) {
 func TestReviewTurnQuestionWritersRequireAnOffer(t *testing.T) {
 	for _, tool := range []string{"turn_append", "turn_patch", taskReviewOpenTool} {
 		t.Run(tool, func(t *testing.T) {
-			s, _ := newTestSessionDB(t)
+			s, _ := newTestManagerWorkDB(t)
 			const id = "decision"
 			newWorkTask(t, s, id, "seed", nil)
 			turn := mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": "inspect", "turn": map[string]any{"instruction": "Compare schedules."}})["turn"].(map[string]any)
@@ -439,7 +439,7 @@ func TestReviewTurnDirectReplyWriterRole(t *testing.T) {
 			t.Errorf("parent context %v %s", binding, err)
 			return
 		}
-		event := map[string]any{"type": "item.completed", "item": map[string]any{"type": "mcp_tool_call", "server": "db", "tool": parentReplyTool, "status": "completed", "result": sessionDBToolResult(binding, false)}}
+		event := map[string]any{"type": "item.completed", "item": map[string]any{"type": "mcp_tool_call", "server": "db", "tool": parentReplyTool, "status": "completed", "result": managerWorkDBToolResult(binding, false)}}
 		enc := json.NewEncoder(opts.Stdout)
 		if err := enc.Encode(event); err != nil {
 			t.Error(err)

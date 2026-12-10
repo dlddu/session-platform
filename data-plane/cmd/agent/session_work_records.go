@@ -90,7 +90,7 @@ func newClaimToken() (string, error) {
 
 const (
 	// workViewCall bounds one hop in front of the sidecar. The sidecar bounds
-	// the statement itself (sessionDBCallTimeout); this is kept short so a panel
+	// the statement itself (managerWorkDBCallTimeout); this is kept short so a panel
 	// read can never hold the agent open.
 	workViewCall = 35 * time.Second
 
@@ -100,11 +100,11 @@ const (
 )
 
 // workReporter is what a workload exposes to the relay: where this slot's
-// sidecar is. A workload type with no session database has none, which is how
+// sidecar is. A workload type with no manager work database has none, which is how
 // the relay answers "this session keeps no work records" rather than an empty
 // page.
 type workReporter interface {
-	sessionDBMCPURL() string
+	managerWorkDBMCPURL() string
 }
 
 // workViewLimit reads the page size. An absent limit leaves the default; a

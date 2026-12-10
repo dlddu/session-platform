@@ -22,11 +22,11 @@ import (
 var _ workReporter = codexCLI{}
 
 // relayTestWorkload builds the agent the control plane talks to, with a codex
-// workload whose session DB sidecar is at dbURL ("" = a slot that keeps none).
+// workload whose manager work DB sidecar is at dbURL ("" = a slot that keeps none).
 func relayTestWorkload(t *testing.T, dbURL string) *httptest.Server {
 	t.Helper()
 	cli := newCodexTestCLI(t, codexSidecar{}, nil)
-	cli.sessionDBURL = dbURL
+	cli.managerWorkDBURL = dbURL
 	_, srv := newCodexTestServer(t, newFakeClaudeRunner(), platformDefaultModel, false,
 		filepath.Join(t.TempDir(), "state"), cli)
 	return srv
@@ -34,7 +34,7 @@ func relayTestWorkload(t *testing.T, dbURL string) *httptest.Server {
 
 // AC-N9/AC-N10 read path: a slot that keeps work records must serve them. The
 // regression this pins is the capability gap — codexCLI carried the sidecar URL
-// in a field but exposed no sessionDBMCPURL method, so the relay's assertion
+// in a field but exposed no managerWorkDBMCPURL method, so the relay's assertion
 // failed and both work reads and the request write answered 501 on every slot.
 func TestWorkRelayServesASlotThatKeepsRecords(t *testing.T) {
 	var got []string
@@ -42,11 +42,11 @@ func TestWorkRelayServesASlotThatKeepsRecords(t *testing.T) {
 		got = append(got, r.URL.Path+"?"+r.URL.RawQuery)
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case sessionDBWorkTasksPath:
+		case managerWorkDBWorkTasksPath:
 			_, _ = w.Write([]byte(`{"tasks":[],"next_cursor":"c1"}`))
-		case sessionDBWorkTurnsPath:
+		case managerWorkDBWorkTurnsPath:
 			_, _ = w.Write([]byte(`{"task_id":"t-1","turns":[]}`))
-		case sessionDBWorkRequestsPath:
+		case managerWorkDBWorkRequestsPath:
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"turn":{"id":7}}`))
 		default:
@@ -54,7 +54,7 @@ func TestWorkRelayServesASlotThatKeepsRecords(t *testing.T) {
 		}
 	}))
 	t.Cleanup(sidecar.Close)
-	srv := relayTestWorkload(t, sidecar.URL+sessionDBMCPPath)
+	srv := relayTestWorkload(t, sidecar.URL+managerWorkDBMCPPath)
 
 	resp, err := http.Get(srv.URL + agentWorkTasksPath + "?limit=10&after_id=a-1")
 	if err != nil {
@@ -96,9 +96,9 @@ func TestWorkRelayServesASlotThatKeepsRecords(t *testing.T) {
 	// The relay forwards the caller's page arguments rather than inventing its
 	// own, and reaches the work paths beside the MCP path it was given.
 	want := []string{
-		sessionDBWorkTasksPath + "?after_id=a-1&limit=10",
-		sessionDBWorkTurnsPath + "?task_id=t-1",
-		sessionDBWorkRequestsPath + "?",
+		managerWorkDBWorkTasksPath + "?after_id=a-1&limit=10",
+		managerWorkDBWorkTurnsPath + "?task_id=t-1",
+		managerWorkDBWorkRequestsPath + "?",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("sidecar saw %v, want %v", got, want)
@@ -118,7 +118,7 @@ func TestWorkRelayServesASlotThatKeepsRecords(t *testing.T) {
 // before_turn_id= (empty) and before_turn_id=0 both mean "from the newest" —
 // and the default oldest-first page is left as it was.
 func TestWorkRelayForwardsNewestFirstToTheSidecar(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	sidecar := httptest.NewServer(workViewHandler(t, s))
 	t.Cleanup(sidecar.Close)
 	newWorkTask(t, s, "task-relay", "e1", map[string]any{"title": "중계"})
@@ -130,7 +130,7 @@ func TestWorkRelayForwardsNewestFirstToTheSidecar(t *testing.T) {
 		})["turn"].(map[string]any)
 		ids = append(ids, int64(turn["id"].(float64)))
 	}
-	srv := relayTestWorkload(t, sidecar.URL+sessionDBMCPPath)
+	srv := relayTestWorkload(t, sidecar.URL+managerWorkDBMCPPath)
 
 	read := func(query string) workTurnsPage {
 		t.Helper()
@@ -183,11 +183,11 @@ func TestWorkRelayFromALaneAddressReachesTheSlotPaths(t *testing.T) {
 		got = append(got, r.URL.Path)
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
-		case sessionDBWorkTasksPath:
+		case managerWorkDBWorkTasksPath:
 			_, _ = w.Write([]byte(`{"tasks":[]}`))
-		case sessionDBWorkTurnsPath:
+		case managerWorkDBWorkTurnsPath:
 			_, _ = w.Write([]byte(`{"task_id":"t-1","turns":[]}`))
-		case sessionDBWorkRequestsPath:
+		case managerWorkDBWorkRequestsPath:
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"turn":{"id":7}}`))
 		default:
@@ -195,7 +195,7 @@ func TestWorkRelayFromALaneAddressReachesTheSlotPaths(t *testing.T) {
 		}
 	}))
 	t.Cleanup(sidecar.Close)
-	laneURL, err := sessionDBLaneMCPURL(sidecar.URL+sessionDBMCPPath, laneParent, "inc-1")
+	laneURL, err := managerWorkDBLaneMCPURL(sidecar.URL+managerWorkDBMCPPath, laneParent, "inc-1")
 	if err != nil {
 		t.Fatalf("lane url: %v", err)
 	}
@@ -220,7 +220,7 @@ func TestWorkRelayFromALaneAddressReachesTheSlotPaths(t *testing.T) {
 	if made.StatusCode != http.StatusCreated {
 		t.Fatalf("work request = %d, want the sidecar's 201", made.StatusCode)
 	}
-	want := []string{sessionDBWorkTasksPath, sessionDBWorkTurnsPath, sessionDBWorkRequestsPath}
+	want := []string{managerWorkDBWorkTasksPath, managerWorkDBWorkTurnsPath, managerWorkDBWorkRequestsPath}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("sidecar saw %v, want %v", got, want)
 	}

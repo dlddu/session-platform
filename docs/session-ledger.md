@@ -4,8 +4,8 @@ The `db` MCP on the codex-manager loopback sidecar offers `ledger_get`,
 `ledger_list`, `ledger_put`, and `ledger_delete`. These four are the whole
 default surface: `raw_query` and `raw_exec` are debug tools, left out of
 `tools/list` and refused in `tools/call` unless the deployment opted that
-sidecar in with `SESSION_DB_RAW_SQL=debug` (ConfigMap key
-`session-db-raw-sql`). Even then the pair is the parent lane's alone (or a
+sidecar in with `MANAGER_WORK_DB_RAW_SQL=debug` (ConfigMap key
+`manager-work-db-raw-sql`). Even then the pair is the parent lane's alone (or a
 single-lane manager's): a paired manager's monitor lane is neither shown nor
 allowed it. The ledger API is unchanged either way.
 This is the chat slot's bookkeeping, not a global task service or authoritative
@@ -23,10 +23,10 @@ and task history keep living, and it is what an older image still reads. See
 ## Storage
 
 The codex-manager slot PVC mounts `auth/` into the workload and `db/` into the
-sidecar at `/var/run/session-platform/session-db`. Only slot-init mounts the
+sidecar at `/var/run/session-platform/manager-work-db`. Only slot-init mounts the
 whole PVC. The database belongs to the **slot**, not to a session: a chat
 session that is deleted and recreated, and lands on the same slot, opens the
-same `session.db` and continues the same ledger (AC-N6). The workload gets a
+same `manager-work.db` and continues the same ledger (AC-N6). The workload gets a
 loopback endpoint, not a file mount; the existing pod/network boundary is the
 authorization boundary. Ledger `owner` is a bookkeeping field, not an
 authorization claim, and records written by an earlier session on the slot
@@ -58,10 +58,18 @@ ledger CRUD.
 **History:** PR #216 briefly scoped the directory to `db/<sessionID>/`, so a
 recreated chat opened an empty DB. That was reverted to the slot-level `db/`.
 Directories `db/<sessionID>/` left from that window are retained, not merged
-automatically. Moving one into `db/session.db` is an offline operation: the
+automatically. Moving one into `db/manager-work.db` is an offline operation: the
 source session must be gone (no sidecar has the file open), copy with the
 SQLite backup API, check integrity and row counts, and keep the replaced file
 as a backup.
+
+**Rename (2026-12-10):** the file was `session.db`, with `SESSION_DB_*`
+environment variables, ConfigMap key `session-db-raw-sql`, mount path
+`/var/run/session-platform/session-db` and sidecar paths `/session-db/...`.
+The first open on a slot that holds only `session.db` renames it — journal
+first — to `manager-work.db`. Rolling the image back after that leaves the
+older image with an empty `session.db`. Routes removed before the rename
+(`/session-db/ledger/...`) keep their old spelling in this document.
 
 ## API
 
@@ -144,7 +152,7 @@ has to distinguish:
 | --- | --- |
 | 200, empty `tasks` | the slot's ledger really has no tasks |
 | 409 | the session keeps a ledger but has no live pod to read it through — the rows are still on the slot's volume, so this is *not* "no tasks" |
-| 501 | the session's type keeps no session database at all |
+| 501 | the session's type keeps no manager work database at all |
 | 400 | a `limit` outside 1–100, or a malformed `after_id`; refused rather than clamped |
 
 The route is scoped like every other session-id route, so another tenant's
@@ -205,7 +213,7 @@ no snapshot and it starts no turn.
 | 200 | the same id had already stored the same words — the caller's retry, not a second request |
 | 404 | no such session, or no such task in this slot's ledger |
 | 409 | that id is already used for different words, the task was deleted, or the session has no live pod to store through |
-| 501 | the session's type keeps no session database |
+| 501 | the session's type keeps no manager work database |
 | 400 | a malformed id, author or text (1..8192 characters) |
 
 ### Lifecycle, and why listing is not taking
@@ -325,7 +333,7 @@ empty history or a missing task.
 
 The work records are the shape the repository owner agreed on: **a task row and
 a turn row, nothing else**. New work is written in them. They live in the same
-session DB and are reached through the same `db` MCP, beside the ledger rather
+manager work DB and are reached through the same `db` MCP, beside the ledger rather
 than instead of it.
 
 Why both: the ledger document carries the parent's own bookkeeping — approval
@@ -858,8 +866,8 @@ turn.
 The ledger-shaped views have nowhere to put what the agreed model carries, so a
 reader that only had them could show that work exists but never the work. The
 work records therefore have their own read path, the ledger view's path with the
-work records behind it: sidecar `GET /session-db/work/tasks` and
-`GET /session-db/work/turns?task_id=` (loopback only, GET only) → the agent's
+work records behind it: sidecar `GET /manager-work-db/work/tasks` and
+`GET /manager-work-db/work/turns?task_id=` (loopback only, GET only) → the agent's
 `/work/tasks` and `/work/turns` → `GET /api/v1/sessions/{id}/work/tasks` and
 `GET /api/v1/sessions/{id}/work/tasks/{taskID}/turns`.
 
@@ -926,7 +934,7 @@ those records, so a person whose request was handed to a monitor could see the
 task sitting in review and not whether anything was looking at it — the one
 recourse was reading the monitor's own transcript and inferring. One more read
 answers that, on the same shape of path: sidecar
-`GET /session-db/work/monitor` (loopback only, GET only) → the agent's
+`GET /manager-work-db/work/monitor` (loopback only, GET only) → the agent's
 `/work/monitor` → `GET /api/v1/sessions/{id}/work/monitor`. It takes no
 parameters: the answer is about that session's one monitor lane, so there is
 nothing to page through and nothing a caller could point elsewhere.
@@ -1017,7 +1025,7 @@ gives the lane nothing: it issues no receipt and queues no prompt.
 
 A reader outside the session has one write: a person's request about one task,
 which becomes that task's **next turn**. The sidecar serves
-`POST /session-db/work/requests` (loopback only), the agent relays it, and the
+`POST /manager-work-db/work/requests` (loopback only), the agent relays it, and the
 control plane exposes
 `POST /api/v1/sessions/{id}/work/tasks/{taskID}/requests` with
 `{id, text, author, choice_turn_id?}`. The task is in the path, so a body cannot
@@ -1222,7 +1230,7 @@ asserted exactly, no listed tool's description reaches a removed call, and every
 removed name answered through `tools/call` points at no other dead name.
 
 The relay the control plane reads through is covered on the one input that
-decides its answer: a slot that keeps a session database serves the sidecar's
+decides its answer: a slot that keeps a manager work database serves the sidecar's
 own pages and forwards the caller's page arguments, and a slot whose type keeps
 none answers 501 on both reads and on the request write. The capability the
 relay asserts on is also pinned at compile time, because a workload that stops

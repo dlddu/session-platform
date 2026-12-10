@@ -55,15 +55,16 @@
 - **저장소**: 풀 PVC와 슬롯별 Lease (`control-plane/internal/adapter/k8s/auth_pool.go` `AuthSlotClaimName`, `AuthSlotLeaseName`, 풀 `CODEX_TASK_AUTH_SLOTS`·`CODEX_TASK_AUTH_STORAGE_CLASS`)
 - **소유 도메인**: 자격 증명·플러그인 사이드카 (control plane이 슬롯을 세션 하나에 빌려주고, 에이전트 `auth_slot.go`가 로그인 파일을 HOME과 복사로 맞춘다)
 - **읽는 도메인**: 진입점·테넌시 (`api/monitor_reclaim.go`가 슬롯 PVC와 Lease 보유자를 직접 확인한다), 작업 원장·레인 (같은 PVC의 DB 디렉터리)
-- **담는 것**: [인증 슬롯](glossary.md#인증-슬롯-auth-slot)의 로그인 파일 하나, codex-manager 슬롯은 세션 DB 디렉터리(`SessionDBMountPath`, `codexChatSlotDBDir`)
+- **담는 것**: [인증 슬롯](glossary.md#인증-슬롯-auth-slot)의 로그인 파일 하나, codex-manager 슬롯은 매니저 작업 DB 디렉터리(`ManagerWorkDBMountPath`, `codexChatSlotDBDir`)
 - **지켜야 할 조건**: 한 번에 한 세션만 빌린다. 풀이 다 차면 `session.ErrAuthPoolExhausted`
 
-## 세션 DB (SQLite)
+## 매니저 작업 DB (SQLite)
 
 codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 테이블 묶음별 상세다.
 
-- **저장소**: SQLite 파일 `session.db`(`sessionDBFileName`). 사이드카의 `SESSION_DB_DIR`(= `/var/run/session-platform/session-db`)에 있고, 이 디렉터리는 codex-manager 인증 슬롯 PVC의 `db/` 하위 경로를 마운트한 것이다(`control-plane/internal/adapter/k8s/auth_pool.go` `attachSessionDB`, `codexChatSlotDBDir`). `slot-init` 컨테이너가 `auth/`·`db/`를 만들고 `db/`의 소유를 사이드카 사용자에게 넘긴다(`slotInitContainer`). 운영에서는 NFS(EFS) 위에 있다
-- **연결**: 드라이버 `modernc.org/sqlite`. `busy_timeout(5000)`, `journal_mode(DELETE)`(NFS에서는 WAL 공유 메모리를 쓸 수 없다), `foreign_keys(1)`, 연결 1개(`data-plane/cmd/agent/session_db_mcp.go` `sessionDB.handle`). 처음 쓸 때 열고, 열기에 실패하면 다음 호출에서 다시 연다. 열기 실패가 사이드카 시작을 막지 않는다
+- **저장소**: SQLite 파일 `manager-work.db`(`managerWorkDBFileName`). 사이드카의 `MANAGER_WORK_DB_DIR`(= `/var/run/session-platform/manager-work-db`)에 있고, 이 디렉터리는 codex-manager 인증 슬롯 PVC의 `db/` 하위 경로를 마운트한 것이다(`control-plane/internal/adapter/k8s/auth_pool.go` `attachManagerWorkDB`, `codexChatSlotDBDir`). `slot-init` 컨테이너가 `auth/`·`db/`를 만들고 `db/`의 소유를 사이드카 사용자에게 넘긴다(`slotInitContainer`). 운영에서는 NFS(EFS) 위에 있다
+- **옛 파일 이름**: 2026-12-10 전 이미지는 같은 자리에 `session.db`로 썼다. 새 파일이 없고 옛 파일만 있으면 처음 열 때 저널(`-journal`)부터 새 이름으로 옮긴다(`adoptPreviousManagerWorkDBFile`). 옮긴 뒤 옛 이미지로 되돌리면 그 이미지는 빈 `session.db`를 새로 만든다
+- **연결**: 드라이버 `modernc.org/sqlite`. `busy_timeout(5000)`, `journal_mode(DELETE)`(NFS에서는 WAL 공유 메모리를 쓸 수 없다), `foreign_keys(1)`, 연결 1개(`data-plane/cmd/agent/manager_work_db_mcp.go` `managerWorkDB.handle`). 처음 쓸 때 열고, 열기에 실패하면 다음 호출에서 다시 연다. 열기 실패가 사이드카 시작을 막지 않는다
 - **스키마 위치**: `session_work.go` `workSchemaLive`. 기본 테이블에 다음 DDL을 더한 것이다 — `workRoundDDL`(`session_work_round.go`), `workTransitionIntentDDL`(`session_work_transitions.go`), `workObservationDDL`(`session_work_terminal.go`), `workCompletionDDL`(`session_work_completion.go`), `workReviewDecisionDDL`(`session_work_open_decision.go`), `workDirectDDL`(`session_work_direct.go`)
 - **소유 도메인**: 작업 원장·레인. 파일을 여는 것은 사이드카 프로세스뿐이고, 워크로드 컨테이너는 마운트하지 않는다
 - **읽는 도메인**: 워크로드 실행은 [db MCP](interfaces/work.md#db-mcp)로만, 세션 수명주기·진입점은 [작업 기록 조회·요청 API](interfaces/work.md#작업-기록-조회요청-api)로만 닿는다
@@ -238,7 +239,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 
 ### 현재 스키마 (v5)
 
-커밋 `88d9d1a`의 `migrateWork`로 빈 파일에 새 슬롯 DB를 만들고 `sqlite_master`에서 뽑은 그대로다. 테이블 30개, 인덱스 8개, 트리거 5개다. 원문 DDL은 [스키마 위치](#세션-db-sqlite)의 상수들에 있다. 트리거 본문은 처음 만들어질 때의 텍스트로 DB에 남는다([작업 상태 전이 펜스](complexity.md#작업-상태-전이-펜스)).
+커밋 `88d9d1a`의 `migrateWork`로 빈 파일에 새 매니저 작업 DB를 만들고 `sqlite_master`에서 뽑은 그대로다. 테이블 30개, 인덱스 8개, 트리거 5개다. 원문 DDL은 [스키마 위치](#매니저-작업-db-sqlite)의 상수들에 있다. 트리거 본문은 처음 만들어질 때의 텍스트로 DB에 남는다([작업 상태 전이 펜스](complexity.md#작업-상태-전이-펜스)).
 
 표기: 컬럼 타입은 모두 `TEXT` 또는 `INTEGER`다. `!`는 `NOT NULL`, `='[]'`는 기본값이다. JSON 필드(`choices`, `artifacts`, `sessions`, `details`, `evidence` 등)도 `TEXT`로 저장된다. 연결이 `foreign_keys(1)`이라 아래 외래 키는 실제로 검사된다.
 

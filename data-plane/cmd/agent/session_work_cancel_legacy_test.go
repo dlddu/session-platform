@@ -27,7 +27,7 @@ import (
 // the status byte written straight to the table, the parent's own bookkeeping
 // beside it, and the turns it had already taken. Nothing here goes through
 // task_put, because task_put in this image cannot produce these rows.
-func legacyBlockedFixture(t *testing.T, s *sessionDB) {
+func legacyBlockedFixture(t *testing.T, s *managerWorkDB) {
 	t.Helper()
 	// A live task first, so the work namespace and its tables exist before raw
 	// SQL reaches for them.
@@ -99,7 +99,7 @@ func legacyBlockedFixture(t *testing.T, s *sessionDB) {
 // backfill decides, and whether anything at all moved — over the dry run, the
 // real run, and a second real run.
 func TestLegacyStoredBlockedIsReadThroughItsEvidenceAndTheBackfillLeavesItAlone(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	legacyBlockedFixture(t, s)
 
 	// What the reader sees. The byte is answered beside the status rather than
@@ -237,7 +237,7 @@ func TestLegacyStoredBlockedIsReadThroughItsEvidenceAndTheBackfillLeavesItAlone(
 // *accepted* — the fold's own tests do that — it checks what ends up on disk
 // and what the reader is told, which is the part the one-off then has to read.
 func TestTheWriterInThisImageNeverStoresTheBlockedByte(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 
 	// Creation is planned-only, even when the caller spells review as blocked.
 	wantWorkCode(t, s, "task_put", map[string]any{"id": "fresh", "request_id": "invalid-create", "expected_version": 0,
@@ -321,7 +321,7 @@ func TestTheWriterInThisImageNeverStoresTheBlockedByte(t *testing.T) {
 // — so it goes through the ordinary path, and the fold fences that path on a
 // submitted request. The two rules compose into one route, and this walks it.
 func TestCancellingATaskAPersonIsWaitingOnGoesThroughTheirRequest(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	newWorkTask(t, s, "asked", "seed-asked", map[string]any{"status": "running"})
 	openOneReview(t, s, "asked", "asked", repoApproval())

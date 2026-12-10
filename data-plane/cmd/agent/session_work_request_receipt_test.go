@@ -20,7 +20,7 @@ import (
 // taskStatusAndVersion reads the stored row rather than a view, because what is
 // under test is what committed — a projection could agree with the test while
 // the row said something else.
-func taskStatusAndVersion(t *testing.T, s *sessionDB, taskID string) (string, int64) {
+func taskStatusAndVersion(t *testing.T, s *managerWorkDB, taskID string) (string, int64) {
 	t.Helper()
 	row := workRow(t, s, "SELECT status,version FROM sp_work_tasks WHERE id=?", taskID)
 	if row == nil {
@@ -57,7 +57,7 @@ func decodeWorkTasksPage(t *testing.T, rec *httptest.ResponseRecorder, into *wor
 func apiAnswerFor(t *testing.T, h http.Handler, id string) (string, int64, int64) {
 	t.Helper()
 	var page workTasksPage
-	decodeWorkTasksPage(t, workViewGet(t, h, sessionDBWorkTasksPath, "limit=100"), &page)
+	decodeWorkTasksPage(t, workViewGet(t, h, managerWorkDBWorkTasksPath, "limit=100"), &page)
 	for _, row := range page.Tasks {
 		if row.Task.ID == id {
 			return row.Task.Status, row.Task.Version, row.TurnsTotal
@@ -80,7 +80,7 @@ type workRequestTaskDetail struct {
 // apiTaskDetailFor reads that record over the same route the detail pane does.
 func apiTaskDetailFor(t *testing.T, h http.Handler, id string) workRequestTaskDetail {
 	t.Helper()
-	rec := workViewGet(t, h, sessionDBWorkTurnsPath, "task_id="+id)
+	rec := workViewGet(t, h, managerWorkDBWorkTurnsPath, "task_id="+id)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("the turn view answered %d: %s", rec.Code, rec.Body.String())
 	}
@@ -100,7 +100,7 @@ func apiTaskDetailFor(t *testing.T, h http.Handler, id string) workRequestTaskDe
 // apiTurnsFor reads one task's turns over the same route the detail pane does.
 func apiTurnsFor(t *testing.T, h http.Handler, id string) workTurnsPage {
 	t.Helper()
-	rec := workViewGet(t, h, sessionDBWorkTurnsPath, "task_id="+id)
+	rec := workViewGet(t, h, managerWorkDBWorkTurnsPath, "task_id="+id)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("the turn view answered %d: %s", rec.Code, rec.Body.String())
 	}
@@ -111,7 +111,7 @@ func apiTurnsFor(t *testing.T, h http.Handler, id string) workTurnsPage {
 	return page
 }
 
-func taskTurnCount(t *testing.T, s *sessionDB, taskID string) int64 {
+func taskTurnCount(t *testing.T, s *managerWorkDB, taskID string) int64 {
 	t.Helper()
 	row := workRow(t, s, "SELECT count(*) AS n FROM sp_work_turns WHERE task_id=?", taskID)
 	return row["n"].(int64)
@@ -121,7 +121,7 @@ func taskTurnCount(t *testing.T, s *sessionDB, taskID string) int64 {
 // and the new status land in one commit, and `planned` is where the task waits
 // to be picked up rather than anything having been approved or started.
 func TestWorkRequestOnAReviewTaskIsReceivedAsPlanned(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "review"})
 	version, turnVersion := turnCursor(t, s, "task-review")
 	book := int64(mustWork(t, s, taskBookGetTool,
@@ -182,7 +182,7 @@ func TestWorkRequestOnAReviewTaskIsReceivedAsPlanned(t *testing.T) {
 // from what the API answers, because what that word is shown as depends on the
 // tree this runs on.
 func TestWorkRequestLeavesEveryOtherStatusAlone(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	seedStoredStatus(t, s, "task-unknown", "unknown")
 	for i, status := range []string{"planned", "running", "completed", "unknown"} {
 		taskID := "task-" + status
@@ -212,7 +212,7 @@ func TestWorkRequestLeavesEveryOtherStatusAlone(t *testing.T) {
 // seedOldImageBook writes the parent's own bookkeeping beside such a row, the
 // way an older image left it. It is the evidence a reader's answer is built
 // from; this test never says what that answer should be.
-func seedOldImageBook(t *testing.T, s *sessionDB, id string, details map[string]any) {
+func seedOldImageBook(t *testing.T, s *managerWorkDB, id string, details map[string]any) {
 	t.Helper()
 	encoded, err := json.Marshal(details)
 	if err != nil {
@@ -224,7 +224,7 @@ func seedOldImageBook(t *testing.T, s *sessionDB, id string, details map[string]
 		id, "진행", "silas", string(encoded))
 }
 
-func storedWordOf(t *testing.T, s *sessionDB, id string) string {
+func storedWordOf(t *testing.T, s *managerWorkDB, id string) string {
 	t.Helper()
 	status, _ := taskStatusAndVersion(t, s, id)
 	return status
@@ -241,7 +241,7 @@ func storedWordOf(t *testing.T, s *sessionDB, id string) string {
 // looking at, the stored word is what the swap compares on, and nothing else
 // about the task moves either way.
 func TestWorkRequestOnAnOldImagesRowFollowsWhatTheApiAnswers(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	for _, id := range []string{"old-review", "old-wait", "old-silent"} {
 		seedStoredStatus(t, s, id, workStatusBlockedLegacy)
@@ -345,7 +345,7 @@ func TestWorkRequestOnAnOldImagesRowFollowsWhatTheApiAnswers(t *testing.T) {
 // A retry of an answer the app never saw is the same request, not a second one
 // — and it must not pull a task the monitor has already taken back to the queue.
 func TestWorkRequestReplayDoesNotMoveATaskTheMonitorTook(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "review"})
 	beforeTurns := taskTurnCount(t, s, "task-review")
 	original, replay, err := storeWorkRequest(t, s, "req-1", "task-review", "이어서 해 주세요", nil)
@@ -380,7 +380,7 @@ func TestWorkRequestReplayDoesNotMoveATaskTheMonitorTook(t *testing.T) {
 // Once received, a task stays received: a second request is another turn on the
 // queue and does not move the status again.
 func TestWorkSecondRequestOnAReceivedTaskMovesNothing(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "review"})
 	beforeTurns := taskTurnCount(t, s, "task-review")
 	if _, _, err := storeWorkRequest(t, s, "req-1", "task-review", "첫 요청", nil); err != nil {
@@ -403,7 +403,7 @@ func TestWorkSecondRequestOnAReceivedTaskMovesNothing(t *testing.T) {
 // store's own transaction, so there is no state in which a task was received
 // but the request was not.
 func TestWorkRefusedRequestLeavesAReviewTaskInReview(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "running"})
 	version, turnVersion := turnCursor(t, s, "task-review")
 	// A turn with choices, and then a newer turn — so the first turn's choices
@@ -456,7 +456,7 @@ func TestWorkRefusedRequestLeavesAReviewTaskInReview(t *testing.T) {
 // the last write of the store, so this drives two stores through one
 // transaction and fails the second: nothing the first one wrote may survive.
 func TestWorkRequestReceiptRollsBackWithTheTransaction(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "review"})
 	beforeTurns := taskTurnCount(t, s, "task-review")
 	beforeVersion, beforeGuard := turnCursor(t, s, "task-review")
@@ -493,7 +493,7 @@ func TestWorkRequestReceiptRollsBackWithTheTransaction(t *testing.T) {
 // The receipt is about the task the request named. Another task in review on
 // the same slot is not touched by it.
 func TestWorkRequestReceiptIsScopedToItsOwnTask(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": "review"})
 	newWorkTask(t, s, "task-b", "c2", map[string]any{"status": "review"})
 	beforeTurns := taskTurnCount(t, s, "task-b")
@@ -524,7 +524,7 @@ func TestWorkRequestReceiptIsScopedToItsOwnTask(t *testing.T) {
 // person was asked, and the monitor's own handling of the answer still needs
 // them — so sending a sentence settles nothing by itself.
 func TestWorkRequestReceiptKeepsWhatWasAsked(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "running"})
 	review := repoApproval()
@@ -574,7 +574,7 @@ func TestWorkRequestReceiptKeepsWhatWasAsked(t *testing.T) {
 
 // Two stores of the same request racing each other leave one turn and one move.
 func TestWorkRequestReceiptHappensOnceUnderARace(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "review"})
 	beforeTurns := taskTurnCount(t, s, "task-review")
 	_, beforeVersion := taskStatusAndVersion(t, s, "task-review")
@@ -608,13 +608,13 @@ func TestWorkRequestReceiptHappensOnceUnderARace(t *testing.T) {
 // this slot's database and the task is received, and the retry of an answer the
 // caller never saw answers 200 without moving anything a second time.
 func TestWorkRequestReceiptOverTheSubmitRoute(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "review"})
 
 	post := func(body string) *httptest.ResponseRecorder {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, sessionDBWorkRequestsPath, strings.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, managerWorkDBWorkRequestsPath, strings.NewReader(body))
 		req.RemoteAddr = "127.0.0.1:54321"
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -682,12 +682,12 @@ func TestWorkRequestReceiptOverTheSubmitRoute(t *testing.T) {
 // The reader outside the session sees the received status on its next read,
 // over the same sidecar route the control plane calls.
 func TestWorkRequestReceiptIsVisibleToTheReaderOutside(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "review"})
 
 	var page workTasksPage
-	decodeWorkTasksPage(t, workViewGet(t, h, sessionDBWorkTasksPath, "status=review"), &page)
+	decodeWorkTasksPage(t, workViewGet(t, h, managerWorkDBWorkTasksPath, "status=review"), &page)
 	if len(page.Tasks) != 1 {
 		t.Fatalf("the review filter = %+v", page.Tasks)
 	}
@@ -698,12 +698,12 @@ func TestWorkRequestReceiptIsVisibleToTheReaderOutside(t *testing.T) {
 	}
 
 	page = workTasksPage{}
-	decodeWorkTasksPage(t, workViewGet(t, h, sessionDBWorkTasksPath, "status=review"), &page)
+	decodeWorkTasksPage(t, workViewGet(t, h, managerWorkDBWorkTasksPath, "status=review"), &page)
 	if len(page.Tasks) != 0 {
 		t.Fatalf("the task is still answered as review: %+v", page.Tasks)
 	}
 	page = workTasksPage{}
-	decodeWorkTasksPage(t, workViewGet(t, h, sessionDBWorkTasksPath, "status=planned"), &page)
+	decodeWorkTasksPage(t, workViewGet(t, h, managerWorkDBWorkTasksPath, "status=planned"), &page)
 	if len(page.Tasks) != 1 || page.Tasks[0].Task.Status != "planned" {
 		t.Fatalf("the planned filter = %+v", page.Tasks)
 	}

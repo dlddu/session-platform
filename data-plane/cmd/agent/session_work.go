@@ -522,7 +522,7 @@ var workTools = []string{
 
 // workLedgerWrites are the calls that change the work records a person reads —
 // the records the monitor lane owns by default (AC-N11). They are not refused
-// here but in front of the arguments (session_db_mcp.go), so a parent lane
+// here but in front of the arguments (manager_work_db_mcp.go), so a parent lane
 // learns that the records are not its to write rather than that its arguments
 // were wrong.
 // The one-off is one of them: it writes a task's status and title, which is
@@ -737,7 +737,7 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 // workTx runs one read or write against the work records in its own
 // transaction, with the schema gate ahead of it — so a caller can never reach
 // the records of a database this image refuses to serve.
-func (s *sessionDB) workTx(ctx context.Context, db *sql.DB, body func(*sql.Tx) error) error {
+func (s *managerWorkDB) workTx(ctx context.Context, db *sql.DB, body func(*sql.Tx) error) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -821,8 +821,8 @@ func storeWorkReceipt(ctx context.Context, tx *sql.Tx, requestID, fingerprint st
 // Both come from the lane's own MCP registration, which the platform renders and
 // the model cannot change, so they are configuration rather than arguments — a
 // lane cannot claim to be the other one, and an incarnation cannot claim to be
-// an earlier one whose work it is recovering (session_db_mcp.go).
-func (s *sessionDB) work(ctx context.Context, caller workCaller, name string, a workArgs) (any, error) {
+// an earlier one whose work it is recovering (manager_work_db_mcp.go).
+func (s *managerWorkDB) work(ctx context.Context, caller workCaller, name string, a workArgs) (any, error) {
 	if err := validateWork(name, a); err != nil {
 		return nil, err
 	}
@@ -856,7 +856,7 @@ func (s *sessionDB) work(ctx context.Context, caller workCaller, name string, a 
 	// Which lane may write one task's records is read here, inside the
 	// transaction that writes them, so the decision and the write cannot be
 	// separated by another writer. The lane check in front of the arguments has
-	// already refused the calls no selection can move (session_db_mcp.go); this
+	// already refused the calls no selection can move (manager_work_db_mcp.go); this
 	// is the one that knows *which* task was named (session_work_direct.go).
 	if isWorkLedgerWrite(name) {
 		if err = checkDirectWrite(ctx, tx, caller, name, workNamedTask(name, a)); err != nil {
@@ -919,7 +919,7 @@ func (s *sessionDB) work(ctx context.Context, caller workCaller, name string, a 
 // callWork is the tools/call entry. Unknown and null-valued fields are refused
 // before anything runs, so a caller that misspells a field learns that rather
 // than having it silently ignored.
-func (s *sessionDB) callWork(ctx context.Context, caller workCaller, name string, raw json.RawMessage) (any, *jsonRPCError) {
+func (s *managerWorkDB) callWork(ctx context.Context, caller workCaller, name string, raw json.RawMessage) (any, *jsonRPCError) {
 	var fields map[string]json.RawMessage
 	err := json.Unmarshal(raw, &fields)
 	var a workArgs
@@ -942,9 +942,9 @@ func (s *sessionDB) callWork(ctx context.Context, caller workCaller, name string
 		err = readWorkTurnFields(&a, fields["turn"])
 	}
 	if err != nil {
-		return sessionDBToolResult(workError{"invalid_argument", "invalid work arguments"}, true), nil
+		return managerWorkDBToolResult(workError{"invalid_argument", "invalid work arguments"}, true), nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, sessionDBCallTimeout)
+	ctx, cancel := context.WithTimeout(ctx, managerWorkDBCallTimeout)
 	defer cancel()
 	result, err := s.work(ctx, caller, name, a)
 	if err != nil {
@@ -952,9 +952,9 @@ func (s *sessionDB) callWork(ctx context.Context, caller workCaller, name string
 		if !errors.As(err, &known) {
 			known = workError{"storage_error", "work storage operation failed; whether it committed is unknown"}
 		}
-		return sessionDBToolResult(known, true), nil
+		return managerWorkDBToolResult(known, true), nil
 	}
-	return sessionDBToolResult(result, false), nil
+	return managerWorkDBToolResult(result, false), nil
 }
 
 func checkWorkFields(lane, name string, fields map[string]json.RawMessage) error {

@@ -9,7 +9,7 @@
 
 ## 한눈에 보기
 
-작업 원장은 `codex-manager` 슬롯의 세션 DB(SQLite) 안에 사람이 맡긴 일을 **작업(task)과 턴(turn)** 으로 남기고, 그 상태를 **사건(event)** 으로만 움직이는 장부다. 흐름은 셋이 맞물린다. 부모 레인이 사람의 말을 모니터 레인에 넘기고, 모니터 레인이 작업을 등록·배정·수거·완료하며, 사람은 앱에서 요청을 제출해 검토 중인 작업을 다시 움직인다. 데이터는 합의한 두 테이블(`sp_work_tasks`·`sp_work_turns`)이 중심이고, 그 옆에 전이 의도·멱등 영수증·턴 부기·부모 기장·결과 관측·직접 진행·깨우기 의도가 **같은 트랜잭션**으로 붙는다. 이 문서는 현재 코드(스키마 버전 5) 기준이고, 새로 만들 테이블은 없다.
+작업 원장은 `codex-manager` 슬롯의 매니저 작업 DB(SQLite) 안에 사람이 맡긴 일을 **작업(task)과 턴(turn)** 으로 남기고, 그 상태를 **사건(event)** 으로만 움직이는 장부다. 흐름은 셋이 맞물린다. 부모 레인이 사람의 말을 모니터 레인에 넘기고, 모니터 레인이 작업을 등록·배정·수거·완료하며, 사람은 앱에서 요청을 제출해 검토 중인 작업을 다시 움직인다. 데이터는 합의한 두 테이블(`sp_work_tasks`·`sp_work_turns`)이 중심이고, 그 옆에 전이 의도·멱등 영수증·턴 부기·부모 기장·결과 관측·직접 진행·깨우기 의도가 **같은 트랜잭션**으로 붙는다. 이 문서는 현재 코드(스키마 버전 5) 기준이고, 새로 만들 테이블은 없다.
 
 ---
 
@@ -43,8 +43,8 @@
 | 사람(앱) | 레포 밖 채팅 앱의 작업 패널. 작업을 읽고, 선택지를 골라 초안을 채우고, 요청을 제출한다 |
 | control plane | `/api/v1/sessions/{id}/work/...` 진입점. 테넌트 범위를 확인하고 파드로 중계한다. 세션을 깨우지 않는다 |
 | 에이전트 | 매니저 파드의 워크로드 에이전트. 파드 네트워크에 열린 유일한 컨테이너이고, 두 레인을 경로 접두(`/monitor`)로 나눈다 |
-| 사이드카 | 같은 파드의 `k3s-mcp-proxy` 컨테이너. 세션 DB를 여는 유일한 프로세스이고, db MCP·작업 보기·요청 저장·깨우기를 맡는다 |
-| 세션 DB | 슬롯 PVC의 `session.db`(SQLite). 도구 호출 하나가 트랜잭션 하나다 |
+| 사이드카 | 같은 파드의 `k3s-mcp-proxy` 컨테이너. 매니저 작업 DB를 여는 유일한 프로세스이고, db MCP·작업 보기·요청 저장·깨우기를 맡는다 |
+| 매니저 작업 DB | 슬롯 PVC의 `manager-work.db`(SQLite). 도구 호출 하나가 트랜잭션 하나다 |
 | 부모 레인 | 사람과 대화하는 레인. 기록은 읽기만 하고, 직접 진행 중인 작업 하나만 쓴다 |
 | 모니터 레인 | 작업을 움직이는 레인. 기록 쓰기의 기본 주인이다 |
 | 작업자 세션 | 모니터가 지시를 보내는 다른 세션(codex-task 등). 이 DB를 받지 않는다 |
@@ -62,11 +62,11 @@ sequenceDiagram
     participant CP as control plane
     participant AG as 에이전트
     participant SC as 사이드카
-    participant DB as 세션 DB
+    participant DB as 매니저 작업 DB
     participant M as 모니터 레인
     U->>CP: POST .../work/tasks/{taskID}/requests {id, text, author, choice_turn_id?}
     CP->>AG: POST /work/requests (테넌트 확인, 세션을 깨우지 않음)
-    AG->>SC: POST /session-db/work/requests (루프백)
+    AG->>SC: POST /manager-work-db/work/requests (루프백)
     rect rgb(238, 242, 248)
     Note over SC,DB: 한 트랜잭션
     SC->>DB: 스키마 게이트, 같은 id 영수증 조회
@@ -124,7 +124,7 @@ sequenceDiagram
     autonumber
     participant P as 부모 레인
     participant SC as 사이드카
-    participant DB as 세션 DB
+    participant DB as 매니저 작업 DB
     participant AG as 에이전트
     participant M as 모니터 레인
     P->>SC: lane_ask {request(원문), request_id}
@@ -155,7 +155,7 @@ sequenceDiagram
 
 **단계 설명**
 
-1. 레인의 역할은 인자가 아니라 MCP 주소(`/session-db/mcp/lane/<role>/<incarnation>`)가 정한다. 그 주소는 플랫폼이 부팅마다 다시 쓰는 관리 설정에 있어 모델이 바꿀 수 없다.
+1. 레인의 역할은 인자가 아니라 MCP 주소(`/manager-work-db/mcp/lane/<role>/<incarnation>`)가 정한다. 그 주소는 플랫폼이 부팅마다 다시 쓰는 관리 설정에 있어 모델이 바꿀 수 없다.
 2~5. 접수 번호는 레인이 큐에 넣는 잠금 안에서 발급한다. 큐에 들어가지 못한 요청에는 번호가 없다. 같은 `request_id`·같은 원문의 재전송은 처음 번호를 돌려주고 프롬프트를 다시 올리지 않는다. 이 기억은 사이드카 메모리(최대 256개)에만 있다.
 6~10. 새 작업은 `create` 사건으로 `planned`에서만 태어난다. 쓰기 도구는 `request_id`와 `expected_version`을 받고, 같은 id·같은 인자면 처음 커밋된 답을 돌려준다.
 11~12. 턴 쓰기는 작업 `version`을 올리지 않고 `turn_version`과 `updated_at`만 움직인다. 앱이 보는 선택지가 작업 version에 묶여 있어서, 일상 부기가 화면을 무효로 만들면 안 되기 때문이다.
@@ -175,7 +175,7 @@ sequenceDiagram
     autonumber
     participant M as 모니터 레인
     participant SC as 사이드카
-    participant DB as 세션 DB
+    participant DB as 매니저 작업 DB
     participant AG as 에이전트
     participant W as 작업자 세션
     M->>SC: turn_patch {instruction, started_at}
@@ -234,7 +234,7 @@ sequenceDiagram
     autonumber
     actor U as 사람(앱)
     participant SC as 사이드카
-    participant DB as 세션 DB
+    participant DB as 매니저 작업 DB
     participant M as 모니터 레인
     M->>SC: task_review_open {turn_id, review{target, scope, route, question, basis, choices}}
     rect rgb(238, 242, 248)
@@ -289,7 +289,7 @@ sequenceDiagram
     actor U as 사람(앱)
     participant CP as control plane
     participant SC as 사이드카
-    participant DB as 세션 DB
+    participant DB as 매니저 작업 DB
     participant AG as 에이전트
     participant M as 모니터 레인
     Note over SC: 요청 저장이 커밋된 뒤 sweep (최대 16행)
@@ -306,7 +306,7 @@ sequenceDiagram
     Note over M,DB: 모니터가 그 턴을 가져가면 깨우기 행 삭제
     U->>CP: GET /api/v1/sessions/{id}/work/monitor
     CP->>AG: GET /work/monitor
-    AG->>SC: GET /session-db/work/monitor
+    AG->>SC: GET /manager-work-db/work/monitor
     SC->>DB: 깨우기 행 읽기 (최대 50)
     SC->>AG: GET /monitor/queue
     SC->>SC: 행마다 접수 번호의 런을 지금 런과 비교 (홉 최대 8)
@@ -336,7 +336,7 @@ sequenceDiagram
     actor U as 사람
     participant P as 부모 레인
     participant SC as 사이드카
-    participant DB as 세션 DB
+    participant DB as 매니저 작업 DB
     participant M as 모니터 레인
     U->>P: "이 작업 직접 진행해줘"
     P->>SC: task_direct_claim {task_id, selection_id, expected_version, basis}
@@ -383,7 +383,7 @@ sequenceDiagram
     autonumber
     actor U as 사람(앱)
     participant SC as 사이드카
-    participant DB as 세션 DB
+    participant DB as 매니저 작업 DB
     participant M as 모니터 레인
     U->>SC: 취소 선택지 제출 (2.2) — 결정 action=cancel 기록
     M->>SC: task_book_put {details.cancellation: {...}}
@@ -427,16 +427,16 @@ sequenceDiagram
     participant CP as control plane
     participant AG as 에이전트
     participant SC as 사이드카
-    participant DB as 세션 DB
+    participant DB as 매니저 작업 DB
     U->>CP: GET .../work/tasks?status=review&limit&after_id
     CP->>AG: GET /work/tasks (별칭을 풀지 않고 그대로)
-    AG->>SC: GET /session-db/work/tasks (루프백·GET 전용)
+    AG->>SC: GET /manager-work-db/work/tasks (루프백·GET 전용)
     SC->>DB: 그 상태로 판정될 수 있는 모든 행 SELECT (id 커서)
     SC->>SC: 행마다 표시 상태 판정, 페이지가 찰 때까지 이어 읽기
     SC-->>U: {tasks[합의 컬럼 + turns_total, latest_turn, migrated, stored_status?, status_basis?], next_cursor}
     U->>CP: GET .../work/tasks/{taskID}/turns?before_turn_id
     CP->>AG: GET /work/turns
-    AG->>SC: GET /session-db/work/turns
+    AG->>SC: GET /manager-work-db/work/turns
     SC->>DB: 턴 SELECT (task_id, id 색인) + 출처
     SC-->>U: {task, turns[합의 필드 + origin], next_cursor, order?}
     alt 없는 작업

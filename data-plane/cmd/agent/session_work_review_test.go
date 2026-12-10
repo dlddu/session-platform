@@ -109,7 +109,7 @@ CREATE TABLE IF NOT EXISTS sp_work_request_wake (
 
 // Seed only a new or still-v3 fixture. The first work call must migrate it;
 // a fixture cannot disable triggers or downgrade an already served slot.
-func seedStoredStatus(t *testing.T, s *sessionDB, id, status string) {
+func seedStoredStatus(t *testing.T, s *managerWorkDB, id, status string) {
 	t.Helper()
 	if !workTableIsThere(t, s, "sp_work_meta") {
 		workExec(t, s, fixtureSchemaV3)
@@ -121,7 +121,7 @@ func seedStoredStatus(t *testing.T, s *sessionDB, id, status string) {
 	seedStoredStatusRaw(t, s, id, status)
 }
 
-func seedStoredStatusRaw(t *testing.T, s *sessionDB, id, status string) {
+func seedStoredStatusRaw(t *testing.T, s *managerWorkDB, id, status string) {
 	t.Helper()
 	workExec(t, s,
 		`INSERT INTO sp_work_tasks
@@ -132,7 +132,7 @@ func seedStoredStatusRaw(t *testing.T, s *sessionDB, id, status string) {
 
 // seedTaskBook writes the parent's own bookkeeping beside a task, the way an
 // older image left it.
-func seedTaskBook(t *testing.T, s *sessionDB, id string, details map[string]any) {
+func seedTaskBook(t *testing.T, s *managerWorkDB, id string, details map[string]any) {
 	t.Helper()
 	encoded, err := json.Marshal(details)
 	if err != nil {
@@ -146,7 +146,7 @@ func seedTaskBook(t *testing.T, s *sessionDB, id string, details map[string]any)
 
 // storedStatusOf reads the byte on disk, which is what "nothing was rewritten"
 // means.
-func storedStatusOf(t *testing.T, s *sessionDB, id string) string {
+func storedStatusOf(t *testing.T, s *managerWorkDB, id string) string {
 	t.Helper()
 	row := workRow(t, s, "SELECT status FROM sp_work_tasks WHERE id=?", id)
 	if row == nil {
@@ -155,23 +155,23 @@ func storedStatusOf(t *testing.T, s *sessionDB, id string) string {
 	return row["status"].(string)
 }
 
-func taskStatusOf(t *testing.T, s *sessionDB, id string) string {
+func taskStatusOf(t *testing.T, s *managerWorkDB, id string) string {
 	t.Helper()
 	return mustWork(t, s, "task_get", map[string]any{"id": id})["task"].(map[string]any)["status"].(string)
 }
 
-func taskVersionOf(t *testing.T, s *sessionDB, id string) float64 {
+func taskVersionOf(t *testing.T, s *managerWorkDB, id string) float64 {
 	t.Helper()
 	return mustWork(t, s, "task_get", map[string]any{"id": id})["task"].(map[string]any)["version"].(float64)
 }
 
-func taskGuardsOf(t *testing.T, s *sessionDB, id string) (float64, float64) {
+func taskGuardsOf(t *testing.T, s *managerWorkDB, id string) (float64, float64) {
 	t.Helper()
 	got := mustWork(t, s, "task_get", map[string]any{"id": id})
 	return got["turn_version"].(float64), got["book_version"].(float64)
 }
 
-func taskBookDetails(t *testing.T, s *sessionDB, id string) map[string]any {
+func taskBookDetails(t *testing.T, s *managerWorkDB, id string) map[string]any {
 	t.Helper()
 	record := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id})
 	details, _ := record["details"].(map[string]any)
@@ -183,7 +183,7 @@ func taskBookDetails(t *testing.T, s *sessionDB, id string) map[string]any {
 
 // openOneReview takes a task from running to review the way the monitor does,
 // with a turn to ask on.
-func openOneReview(t *testing.T, s *sessionDB, id, tag string, review map[string]any) map[string]any {
+func openOneReview(t *testing.T, s *managerWorkDB, id, tag string, review map[string]any) map[string]any {
 	t.Helper()
 	turn := mustWork(t, s, "turn_append", map[string]any{
 		"task_id": id, "request_id": "ask-turn-" + tag,
@@ -202,7 +202,7 @@ func openOneReview(t *testing.T, s *sessionDB, id, tag string, review map[string
 	return out
 }
 
-func closeFixtureQuestion(t *testing.T, s *sessionDB, id, tag string) {
+func closeFixtureQuestion(t *testing.T, s *managerWorkDB, id, tag string) {
 	t.Helper()
 	turn := mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)
 	turnID := int64(turn["id"].(float64))
@@ -214,7 +214,7 @@ func closeFixtureQuestion(t *testing.T, s *sessionDB, id, tag string) {
 // read what came back. The task has to have **left** review already, on the
 // person's own stored request — called while it is still shown at review this
 // is a conflict, so every fixture that uses this helper submits first.
-func resumeOneReview(t *testing.T, s *sessionDB, id, tag, evidence, remaining string) (map[string]any, fixtureWorkerAnswer) {
+func resumeOneReview(t *testing.T, s *managerWorkDB, id, tag, evidence, remaining string) (map[string]any, fixtureWorkerAnswer) {
 	t.Helper()
 	request := mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)
 	answer := takeTaskTurn(t, s, id, tag+"-assign", int64(request["id"].(float64)), remaining)
@@ -229,13 +229,13 @@ func resumeOneReview(t *testing.T, s *sessionDB, id, tag, evidence, remaining st
 // openResultReview offers a terminal choice on the actual result turn, tied
 // to the result the worker returned. Permission and deferral choices do not
 // stand for accepting a result.
-func openResultReview(t *testing.T, s *sessionDB, id, tag string) int64 {
+func openResultReview(t *testing.T, s *managerWorkDB, id, tag string) int64 {
 	t.Helper()
 	turn, _ := openCollectedResultReview(t, s, id, tag)
 	return turn
 }
 
-func openCollectedResultReview(t *testing.T, s *sessionDB, id, tag string) (int64, fixtureWorkerAnswer) {
+func openCollectedResultReview(t *testing.T, s *managerWorkDB, id, tag string) (int64, fixtureWorkerAnswer) {
 	t.Helper()
 	turn, answer := takeWorkTurn(t, s, id, tag+"-produce")
 	answer.recordEnd()
@@ -255,7 +255,7 @@ func openCollectedResultReview(t *testing.T, s *sessionDB, id, tag string) (int6
 	return turn, answer
 }
 
-func startAndCollectFixtureWork(t *testing.T, s *sessionDB, id, key string) {
+func startAndCollectFixtureWork(t *testing.T, s *managerWorkDB, id, key string) {
 	t.Helper()
 	newWorkTask(t, s, id, key, nil)
 	turn, result := takeWorkTurn(t, s, id, key+"-initial")
@@ -263,7 +263,7 @@ func startAndCollectFixtureWork(t *testing.T, s *sessionDB, id, key string) {
 	answerWorkTurn(t, s, id, key+"-initial", turn, result)
 }
 
-func verifySubmittedResult(t *testing.T, s *sessionDB, id, tag string, receipt workTurnView, offered int64, original fixtureWorkerAnswer) {
+func verifySubmittedResult(t *testing.T, s *managerWorkDB, id, tag string, receipt workTurnView, offered int64, original fixtureWorkerAnswer) {
 	t.Helper()
 	_, answer := resumeOneReview(t, s, id, tag, "공식 요청을 접수해 검증을 배정했다", "선택한 결과와 완료 기준을 확인한다")
 	answerWorkTurn(t, s, id, tag, receipt.ID, answer)
@@ -274,12 +274,12 @@ const acceptResultText = "이 검증 결과를 수락합니다"
 
 const cancelResultText = "검증 결과를 확인했고 이 작업을 취소합니다"
 
-func submitResultChoice(t *testing.T, s *sessionDB, id, tag string, offered int64) workTurnView {
+func submitResultChoice(t *testing.T, s *managerWorkDB, id, tag string, offered int64) workTurnView {
 	t.Helper()
 	return submitTerminalChoice(t, s, id, tag, offered, acceptResultText, workDecisionAccept, 0)
 }
 
-func submittedChoiceReceipt(t *testing.T, s *sessionDB, key, id, text string, offered int64) workTurnView {
+func submittedChoiceReceipt(t *testing.T, s *managerWorkDB, key, id, text string, offered int64) workTurnView {
 	t.Helper()
 	res := postSubmittedRequest(t, workViewHandler(t, s), key, id, text, &offered)
 	var receipt struct {
@@ -292,7 +292,7 @@ func submittedChoiceReceipt(t *testing.T, s *sessionDB, key, id, text string, of
 	return receipt.Turn
 }
 
-func submitTerminalChoice(t *testing.T, s *sessionDB, id, tag string, offered int64, text, action string, index int64) workTurnView {
+func submitTerminalChoice(t *testing.T, s *managerWorkDB, id, tag string, offered int64, text, action string, index int64) workTurnView {
 	t.Helper()
 	before := taskTurnCount(t, s, id)
 	version, guard := turnCursor(t, s, id)
@@ -310,7 +310,7 @@ func submitTerminalChoice(t *testing.T, s *sessionDB, id, tag string, offered in
 
 // A well-formed but unrelated receipt lets a refusal exercise the status
 // fence on a task with zero submitted requests, past argument validation.
-func otherResultReceipt(t *testing.T, s *sessionDB, tag string) workTurnView {
+func otherResultReceipt(t *testing.T, s *managerWorkDB, tag string) workTurnView {
 	t.Helper()
 	id := "other-" + tag
 	newWorkTask(t, s, id, id+"-create", map[string]any{"status": workStatusRunning})
@@ -351,7 +351,7 @@ func postSubmittedRequest(t *testing.T, h http.Handler, id, taskID, text string,
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodPost, sessionDBWorkRequestsPath, strings.NewReader(string(body)))
+	req := httptest.NewRequest(http.MethodPost, managerWorkDBWorkRequestsPath, strings.NewReader(string(body)))
 	req.RemoteAddr = "127.0.0.1:54321"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -361,7 +361,7 @@ func postSubmittedRequest(t *testing.T, h http.Handler, id, taskID, text string,
 // The domain carries one status for "a person has to settle this", and the
 // older word is an alias on the way in that is never stored.
 func TestWorkStatusDomainFoldsBlockedIntoReview(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	if containsString(workStatuses, workStatusBlockedLegacy) {
 		t.Fatalf("workStatuses still offers the folded word: %v", workStatuses)
@@ -396,7 +396,7 @@ func TestWorkStatusDomainFoldsBlockedIntoReview(t *testing.T) {
 	}
 	// And so does the sidecar view the control plane hops onto.
 	for _, filter := range []string{workStatusReview, workStatusBlockedLegacy} {
-		rec := workViewGet(t, h, sessionDBWorkTasksPath, "status="+filter)
+		rec := workViewGet(t, h, managerWorkDBWorkTasksPath, "status="+filter)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("view status=%s = %d %s", filter, rec.Code, rec.Body.String())
 		}
@@ -411,7 +411,7 @@ func TestWorkStatusDomainFoldsBlockedIntoReview(t *testing.T) {
 	// A status that is in neither the domain nor the alias is still refused
 	// rather than answered with an empty page.
 	wantWorkCode(t, s, "task_list", map[string]any{"status": "held"}, "invalid_argument")
-	if rec := workViewGet(t, h, sessionDBWorkTasksPath, "status=held"); rec.Code != http.StatusBadRequest {
+	if rec := workViewGet(t, h, managerWorkDBWorkTasksPath, "status=held"); rec.Code != http.StatusBadRequest {
 		t.Fatalf("view status=held = %d", rec.Code)
 	}
 	newWorkTask(t, s, "task-running", "c2", map[string]any{"status": workStatusRunning})
@@ -461,7 +461,7 @@ func TestWorkStatusDomainFoldsBlockedIntoReview(t *testing.T) {
 // revision of task_put in fact did. A general feature addition must get none of
 // that.
 func TestWorkRegistrationSynthesizesNoExecutionGate(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-feature", "reg-1", map[string]any{"status": workStatusPlanned})
 
 	// Exactly two rows exist: the task and its receipt. Every other record in
@@ -536,7 +536,7 @@ func TestWorkRegistrationSynthesizesNoExecutionGate(t *testing.T) {
 // normal transition, which is why no arrow is drawn for it; what matters is
 // that the evidence is not lost on the way.
 func TestWorkCompletedIsCorrectedBackIntoReviewInOneCall(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	startAndCollectFixtureWork(t, s, "task-a", "c1")
 	// The monitor delivered an investigation result and wrote completed without
 	// the person having decided anything.
@@ -602,7 +602,7 @@ func TestWorkCompletedIsCorrectedBackIntoReviewInOneCall(t *testing.T) {
 // A slot an older image wrote resolves each of its `blocked` rows from evidence
 // that is already beside it, says what decided, and leaves the byte alone.
 func TestWorkLegacyBlockedResolvesFromEvidenceAndIsNeverLost(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	// Populate the v3 slot before the first current writer opens it.
 
@@ -690,7 +690,7 @@ func TestWorkLegacyBlockedResolvesFromEvidenceAndIsNeverLost(t *testing.T) {
 	}
 	// The same resolution reaches a reader outside the session, with the same
 	// two fields — the three hops must not disagree about a status.
-	rec := workViewGet(t, h, sessionDBWorkTasksPath, "limit=100")
+	rec := workViewGet(t, h, managerWorkDBWorkTasksPath, "limit=100")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("view = %d %s", rec.Code, rec.Body.String())
 	}
@@ -729,7 +729,7 @@ func TestWorkLegacyBlockedResolvesFromEvidenceAndIsNeverLost(t *testing.T) {
 	}
 	// The turn page carries the same resolved task, so a reader that opens one
 	// task does not see a different status than the list it came from.
-	rec = workViewGet(t, h, sessionDBWorkTurnsPath, "task_id=task-d-wait")
+	rec = workViewGet(t, h, managerWorkDBWorkTurnsPath, "task_id=task-d-wait")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("turn view = %d %s", rec.Code, rec.Body.String())
 	}
@@ -750,7 +750,7 @@ func TestWorkLegacyBlockedResolvesFromEvidenceAndIsNeverLost(t *testing.T) {
 // The statuses partition the tasks: paging each one in turn sees every task
 // once and no task twice, legacy rows included, across several pages.
 func TestWorkLegacyBlockedFiltersPartitionTheTasksAcrossPages(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	seedStoredStatus(t, s, "task-04", "unknown")
 	const legacyValue = "old-unclassified"
 	seedStoredStatus(t, s, "task-09", legacyValue)
@@ -841,7 +841,7 @@ func TestWorkLegacyBlockedFiltersPartitionTheTasksAcrossPages(t *testing.T) {
 // request moves nothing by itself, the confirmed approval resumes it, and the
 // accepted result with the criteria met completes it.
 func TestWorkReviewIsOneApprovalFromPermissionToCompletion(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": workStatusRunning})
 
@@ -907,7 +907,7 @@ func TestWorkReviewIsOneApprovalFromPermissionToCompletion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequest(http.MethodPost, sessionDBWorkRequestsPath, strings.NewReader(string(body)))
+	req, err := http.NewRequest(http.MethodPost, managerWorkDBWorkRequestsPath, strings.NewReader(string(body)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1008,7 +1008,7 @@ func TestWorkReviewIsOneApprovalFromPermissionToCompletion(t *testing.T) {
 // A completion is about *this* task's criteria and *this* task's open work, and
 // an unapplied decision outranks all of it.
 func TestWorkReviewCompletionChecksTheCriteriaAndTheOpenWork(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	startAndCollectFixtureWork(t, s, "task-a", "c1")
 	openOneReview(t, s, "task-a", "a", repoApproval())
@@ -1123,7 +1123,7 @@ func TestWorkReviewCompletionChecksTheCriteriaAndTheOpenWork(t *testing.T) {
 // person's own submitted request. And the only account of why it was ever held
 // — the stored word and the field that read it — survives the move.
 func TestWorkReviewOnALegacyBlockedTaskLeavesOnlyOnASubmission(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	seedStoredStatus(t, s, "task-legacy", workStatusBlockedLegacy)
 	newWorkTask(t, s, "task-live", "c0", nil)
@@ -1205,7 +1205,7 @@ func TestWorkReviewOnALegacyBlockedTaskLeavesOnlyOnASubmission(t *testing.T) {
 // own basis, and the call that puts a decision in front of a person refuses the
 // shape a wait would send.
 func TestWorkTechnicalWaitStaysRunningWithItsBasis(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-ci", "c1", map[string]any{"status": workStatusRunning})
 	version := taskVersionOf(t, s, "task-ci")
 	_, bookVersion := taskGuardsOf(t, s, "task-ci")
@@ -1261,7 +1261,7 @@ func TestWorkTechnicalWaitStaysRunningWithItsBasis(t *testing.T) {
 // The pre-approved path that never needed anybody's judgement is untouched:
 // task_put alone carries it from planned to completed.
 func TestWorkPreApprovedPathNeedsNoJudgement(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	// The path still needs nobody's judgement — but each move needs its own
 	// event's evidence (AC-N15): the work taken on, then what it produced.
@@ -1285,7 +1285,7 @@ func TestWorkPreApprovedPathNeedsNoJudgement(t *testing.T) {
 // loser's retry — after re-reading, which is what it is told to do — finds the
 // decision already open rather than making a second one.
 func TestWorkReviewOpenHasOneWinnerAndTheLoserDoesNotDuplicate(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": workStatusRunning})
 	turn := mustWork(t, s, "turn_append", map[string]any{
 		"task_id": "task-a", "request_id": "t1",
@@ -1373,7 +1373,7 @@ func TestWorkReviewOpenHasOneWinnerAndTheLoserDoesNotDuplicate(t *testing.T) {
 // that has to run.
 func TestWorkLegacyBlockedSurvivesReopeningTheSlot(t *testing.T) {
 	dir := t.TempDir()
-	first, err := newSessionDB(dir, false, testLogger())
+	first, err := newManagerWorkDB(dir, false, testLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1391,7 +1391,7 @@ func TestWorkLegacyBlockedSurvivesReopeningTheSlot(t *testing.T) {
 	}
 	first.Close()
 
-	second, err := newSessionDB(dir, false, testLogger())
+	second, err := newManagerWorkDB(dir, false, testLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1422,7 +1422,7 @@ func TestWorkLegacyBlockedSurvivesReopeningTheSlot(t *testing.T) {
 // Bookkeeping this image cannot parse is left exactly as it is, and the row it
 // belongs to still answers — on the side a person looks at.
 func TestWorkUnreadableBookkeepingIsLeftAloneAndStillAnswers(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	seedStoredStatus(t, s, "task-broken", workStatusBlockedLegacy)
 	newWorkTask(t, s, "task-live", "c0", nil)
 	workExec(t, s,
@@ -1454,11 +1454,11 @@ func TestWorkUnreadableBookkeepingIsLeftAloneAndStillAnswers(t *testing.T) {
 // layer in; this is here so "the real entry point" is a claim with a test
 // behind it rather than an assumption about the layer above.
 func TestWorkReviewMovesOverTheSidecarWire(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	call := func(name string, args map[string]any) (map[string]any, bool) {
 		t.Helper()
-		resp := sessionDBCall(t, h, "tools/call", map[string]any{"name": name, "arguments": args})
+		resp := managerWorkDBCall(t, h, "tools/call", map[string]any{"name": name, "arguments": args})
 		if resp.Error != nil {
 			t.Fatalf("%s: JSON-RPC error %+v", name, resp.Error)
 		}
@@ -1471,7 +1471,7 @@ func TestWorkReviewMovesOverTheSidecarWire(t *testing.T) {
 		return decoded, result["isError"].(bool)
 	}
 	// The one tool list a model is offered carries all three moves.
-	listed := strings.Join(sessionDBToolNames(t, h), ",")
+	listed := strings.Join(managerWorkDBToolNames(t, h), ",")
 	for _, name := range []string{taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool} {
 		if !strings.Contains(listed, name) {
 			t.Fatalf("%s is not on the offered surface: %s", name, listed)
@@ -1522,7 +1522,7 @@ func TestWorkReviewMovesOverTheSidecarWire(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodPost, sessionDBWorkRequestsPath, strings.NewReader(string(body)))
+	req := httptest.NewRequest(http.MethodPost, managerWorkDBWorkRequestsPath, strings.NewReader(string(body)))
 	req.RemoteAddr = "127.0.0.1:54321"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -1549,12 +1549,12 @@ func TestWorkReviewMovesOverTheSidecarWire(t *testing.T) {
 // receiveRequestState puts a task into the state a stored request leaves behind:
 // the review is still open and recorded, and the status byte has moved to
 // `planned` — received, nobody has picked it up yet.
-func receiveRequestState(t *testing.T, s *sessionDB, h http.Handler, id, tag string, review map[string]any) {
+func receiveRequestState(t *testing.T, s *managerWorkDB, h http.Handler, id, tag string, review map[string]any) {
 	t.Helper()
 	openOneReview(t, s, id, tag, review)
 	submitPermissionRequest(t, s, h, id, tag)
 }
-func submitPermissionRequest(t *testing.T, s *sessionDB, h http.Handler, id, tag string) {
+func submitPermissionRequest(t *testing.T, s *managerWorkDB, h http.Handler, id, tag string) {
 	t.Helper()
 	if code := submitRequest(t, h, "req-"+tag, id, "설치 범위에 레포를 더해 뒀습니다", nil); code != http.StatusCreated {
 		t.Fatalf("submitting the request = %d", code)
@@ -1573,7 +1573,7 @@ func submitPermissionRequest(t *testing.T, s *sessionDB, h http.Handler, id, tag
 // by somebody sending a sentence — so the monitor has to be able to close its
 // own review from there.
 func TestWorkReviewIsSettledFromTheReceiptStatus(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": workStatusRunning})
 	receiveRequestState(t, s, h, "task-a", "a", repoApproval())
@@ -1640,7 +1640,7 @@ func TestWorkReviewIsSettledFromTheReceiptStatus(t *testing.T) {
 // nothing left and no request still open — and the history lands with the
 // status in one transaction.
 func TestWorkReviewCompletesFromTheReceiptStatus(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 
 	startAndCollectFixtureWork(t, s, "task-b", "c1")
 	offered, original := openCollectedResultReview(t, s, "task-b", "terminal-b")
@@ -1708,7 +1708,7 @@ func TestWorkReviewCompletesFromTheReceiptStatus(t *testing.T) {
 // with no recorded review still moves anywhere — it is about not orphaning the
 // record.
 func TestWorkStatusWriteWillNotOrphanAnOpenReview(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	startAndCollectFixtureWork(t, s, "task-a", "c1")
 	openOneReview(t, s, "task-a", "a", repoApproval())
@@ -1809,7 +1809,7 @@ func TestWorkStatusWriteWillNotOrphanAnOpenReview(t *testing.T) {
 // entry under a race, still refused on a stale counter, and still the monitor
 // lane's to do.
 func TestWorkReviewFromTheReceiptIsExclusiveAndRoleBound(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": workStatusRunning})
 	receiveRequestState(t, s, h, "task-a", "a", repoApproval())
@@ -1874,7 +1874,7 @@ func TestWorkReviewFromTheReceiptIsExclusiveAndRoleBound(t *testing.T) {
 // claimed the whole fence from this branch alone would be asserting somebody
 // else's change.
 func TestWorkNoWriterLeavesReviewWithoutTheRequest(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 
 	// (a) a formally opened review, (b) a review written bare by the alias,

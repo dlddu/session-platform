@@ -376,7 +376,7 @@ func unknownWorkCandidates() (string, []any) {
 // workTasksView answers one page of this slot's work tasks. It refuses rather
 // than answers while the migration holds the database: a page read mid-copy
 // could show a task whose turns have not arrived yet.
-func (s *sessionDB) workTasksView(ctx context.Context, a workArgs) (any, error) {
+func (s *managerWorkDB) workTasksView(ctx context.Context, a workArgs) (any, error) {
 	db, err := s.handle(ctx)
 	if err != nil {
 		return nil, err
@@ -436,7 +436,7 @@ func workTaskViewOf(ctx context.Context, tx *sql.Tx, task workTaskAnswer) (workT
 // workTurnsView answers one page of one task's turns. The task has to exist:
 // an empty page for a task this slot does not have reads as "no turns yet",
 // which is a different thing and would hide a caller's wrong id.
-func (s *sessionDB) workTurnsView(ctx context.Context, a workArgs) (any, error) {
+func (s *managerWorkDB) workTurnsView(ctx context.Context, a workArgs) (any, error) {
 	db, err := s.handle(ctx)
 	if err != nil {
 		return nil, err

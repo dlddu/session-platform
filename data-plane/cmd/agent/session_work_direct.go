@@ -299,7 +299,7 @@ func scanDirect(row *sql.Row) (*workDirect, error) {
 // transaction for every record write that names one task.
 //
 // It is in the transaction rather than in front of the arguments because,
-// unlike the lane check it sits beside (session_db_mcp.go), the answer depends
+// unlike the lane check it sits beside (manager_work_db_mcp.go), the answer depends
 // on which task the call names and on what the database says about it — and a
 // decision read outside the transaction that writes could be stale by the time
 // the write landed. The lane check still runs first and still refuses the
@@ -388,7 +388,7 @@ func validateDirect(name string, a workArgs) error {
 
 // runDirectTool is the three calls. Only the parent lane reaches claim and
 // release; the lane check in front of the arguments has already refused the
-// monitor and a single-lane manager by name (session_db_mcp.go).
+// monitor and a single-lane manager by name (manager_work_db_mcp.go).
 func runDirectTool(ctx context.Context, tx *sql.Tx, caller workCaller, name string, a workArgs, now time.Time) (any, error) {
 	switch name {
 	case directGetTool:
@@ -667,7 +667,7 @@ func derefOr(value *string, fallback string) string {
 // cannot be checked against one, and this does not guess — the skill contract
 // is what asks for the id, and a request that withholds it is a request this
 // code cannot tell apart from one about something else.
-func (s *sessionDB) directRefusesHandover(ctx context.Context, taskID string) (string, error) {
+func (s *managerWorkDB) directRefusesHandover(ctx context.Context, taskID string) (string, error) {
 	db, err := s.handle(ctx)
 	if err != nil {
 		return "", err

@@ -12,8 +12,8 @@ func TestAdvertisedDecisionChoices(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			db, _, _ := newLaneTestDB(t)
 			caller := laneCaller(lane, "choice-writer")
-			handler := sessionDBLaneHandler(db, caller)
-			list := sessionDBCall(t, handler, "tools/list", map[string]any{})
+			handler := managerWorkDBLaneHandler(db, caller)
+			list := managerWorkDBCall(t, handler, "tools/list", map[string]any{})
 			owners := map[string]string{"turn_append": "turn", "turn_patch": "turn", taskReviewOpenTool: "review"}
 			var schema any
 			for _, entry := range list.Result.(map[string]any)["tools"].([]any) {
@@ -86,7 +86,7 @@ func TestPublishCorrectionAfterCompletion(t *testing.T) {
 
 func exerciseCompletedCorrection(t *testing.T, when string) {
 	t.Helper()
-	db, _ := newTestSessionDB(t)
+	db, _ := newTestManagerWorkDB(t)
 	const id = "finished-report"
 	newWorkTask(t, db, id, "create", nil)
 	answer := claimAndDispatch(t, db, id)

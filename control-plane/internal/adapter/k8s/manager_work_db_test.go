@@ -7,10 +7,10 @@ import (
 	"testing"
 )
 
-func TestSessionDBMountIsSlotScoped(t *testing.T) {
+func TestManagerWorkDBMountIsSlotScoped(t *testing.T) {
 	c := corev1.Container{}
 	s := []corev1.Container{{Name: K3SMCPProxyContainerName}}
-	init, err := attachSessionDB(&c, s, session.WorkloadTypeCodexManager, "image", "codex-config", 8080)
+	init, err := attachManagerWorkDB(&c, s, session.WorkloadTypeCodexManager, "image", "codex-config", 8080)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,34 +22,34 @@ func TestSessionDBMountIsSlotScoped(t *testing.T) {
 	}
 	c = corev1.Container{}
 	s = []corev1.Container{{Name: K3SMCPProxyContainerName}}
-	if init, err := attachSessionDB(&c, s, session.WorkloadTypeCodexTask, "image", "codex-config", 8080); err != nil || len(init) != 0 || len(c.Env) != 0 || len(s[0].VolumeMounts) != 0 {
-		t.Fatal("worker received the chat DB")
+	if init, err := attachManagerWorkDB(&c, s, session.WorkloadTypeCodexTask, "image", "codex-config", 8080); err != nil || len(init) != 0 || len(c.Env) != 0 || len(s[0].VolumeMounts) != 0 {
+		t.Fatal("worker received the manager work DB")
 	}
 }
 
 // AC-N6: the raw SQL debug opt-in reaches the sidecar from the deployment's
 // ConfigMap, optionally, and never from the session or the workload container.
-func TestSessionDBRawSQLComesFromTheDeployment(t *testing.T) {
+func TestManagerWorkDBRawSQLComesFromTheDeployment(t *testing.T) {
 	c := corev1.Container{}
 	s := []corev1.Container{{Name: K3SMCPProxyContainerName}}
-	if _, err := attachSessionDB(&c, s, session.WorkloadTypeCodexManager, "image", "codex-config", 8080); err != nil {
+	if _, err := attachManagerWorkDB(&c, s, session.WorkloadTypeCodexManager, "image", "codex-config", 8080); err != nil {
 		t.Fatal(err)
 	}
 	var env *corev1.EnvVar
 	for i := range s[0].Env {
-		if s[0].Env[i].Name == SessionDBRawSQLEnvVar {
+		if s[0].Env[i].Name == ManagerWorkDBRawSQLEnvVar {
 			env = &s[0].Env[i]
 		}
 	}
 	if env == nil {
-		t.Fatalf("sidecar env = %+v, want %s", s[0].Env, SessionDBRawSQLEnvVar)
+		t.Fatalf("sidecar env = %+v, want %s", s[0].Env, ManagerWorkDBRawSQLEnvVar)
 	}
 	ref := env.ValueFrom.ConfigMapKeyRef
-	if ref.Name != "codex-config" || ref.Key != CodexSessionDBRawSQLConfigKey || ref.Optional == nil || !*ref.Optional {
-		t.Fatalf("%s = %+v, want an optional %s key", SessionDBRawSQLEnvVar, ref, CodexSessionDBRawSQLConfigKey)
+	if ref.Name != "codex-config" || ref.Key != CodexManagerWorkDBRawSQLConfigKey || ref.Optional == nil || !*ref.Optional {
+		t.Fatalf("%s = %+v, want an optional %s key", ManagerWorkDBRawSQLEnvVar, ref, CodexManagerWorkDBRawSQLConfigKey)
 	}
 	for _, e := range c.Env {
-		if e.Name == SessionDBRawSQLEnvVar {
+		if e.Name == ManagerWorkDBRawSQLEnvVar {
 			t.Fatal("the workload container received the raw SQL switch")
 		}
 	}
@@ -60,10 +60,10 @@ func TestSessionDBRawSQLComesFromTheDeployment(t *testing.T) {
 // address and the same opt-in the workload reads. The address is this pod's
 // loopback — the lanes share one listener and a lane is a path prefix — so a
 // sidecar can only ever wake the conversation beside it.
-func TestSessionDBSidecarCanWakeTheMonitorLane(t *testing.T) {
+func TestManagerWorkDBSidecarCanWakeTheMonitorLane(t *testing.T) {
 	c := corev1.Container{}
 	s := []corev1.Container{{Name: K3SMCPProxyContainerName}}
-	if _, err := attachSessionDB(&c, s, session.WorkloadTypeCodexManager, "image", "codex-config", 8080); err != nil {
+	if _, err := attachManagerWorkDB(&c, s, session.WorkloadTypeCodexManager, "image", "codex-config", 8080); err != nil {
 		t.Fatal(err)
 	}
 	env := map[string]corev1.EnvVar{}
@@ -96,7 +96,7 @@ func TestSessionDBSidecarCanWakeTheMonitorLane(t *testing.T) {
 	// A type with no second lane gets no address to wake one.
 	c = corev1.Container{}
 	s = []corev1.Container{{Name: K3SMCPProxyContainerName}}
-	if _, err := attachSessionDB(&c, s, session.WorkloadTypeCodexTask, "image", "codex-config", 8080); err != nil {
+	if _, err := attachManagerWorkDB(&c, s, session.WorkloadTypeCodexTask, "image", "codex-config", 8080); err != nil {
 		t.Fatal(err)
 	}
 	for _, e := range s[0].Env {

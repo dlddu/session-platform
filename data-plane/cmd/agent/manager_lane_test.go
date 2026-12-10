@@ -298,38 +298,38 @@ func TestManagerMonitorStateDirSitsOutsideTheArchive(t *testing.T) {
 	}
 }
 
-// TestSessionDBLaneMCPURLCarriesTheRole is what makes a lane unable to call as
+// TestManagerWorkDBLaneMCPURLCarriesTheRole is what makes a lane unable to call as
 // the other one: the role is in the address, and the address is in the lane's
 // managed config rather than in any argument the model can write.
-func TestSessionDBLaneMCPURLCarriesTheRole(t *testing.T) {
-	base := "http://127.0.0.1:8099" + sessionDBMCPPath
-	got, err := sessionDBLaneMCPURL(base, laneMonitor, "a1b2c3")
+func TestManagerWorkDBLaneMCPURLCarriesTheRole(t *testing.T) {
+	base := "http://127.0.0.1:8099" + managerWorkDBMCPPath
+	got, err := managerWorkDBLaneMCPURL(base, laneMonitor, "a1b2c3")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "http://127.0.0.1:8099" + sessionDBLaneMCPPath(laneMonitor, "a1b2c3")
+	want := "http://127.0.0.1:8099" + managerWorkDBLaneMCPPath(laneMonitor, "a1b2c3")
 	if got != want {
 		t.Fatalf("lane URL = %q, want %q", got, want)
 	}
-	if _, err := sessionDBLaneMCPURL(base, "auditor", "a1b2c3"); err == nil {
+	if _, err := managerWorkDBLaneMCPURL(base, "auditor", "a1b2c3"); err == nil {
 		t.Fatal("a role that is not a lane must be refused rather than addressed")
 	}
-	if _, err := sessionDBLaneMCPURL(base, laneParent, "bad/incarnation"); err == nil {
+	if _, err := managerWorkDBLaneMCPURL(base, laneParent, "bad/incarnation"); err == nil {
 		t.Fatal("an incarnation that is not an id must be refused")
 	}
-	if _, err := sessionDBLaneMCPURL("http://127.0.0.1:8099/elsewhere", laneParent, "a1"); err == nil {
+	if _, err := managerWorkDBLaneMCPURL("http://127.0.0.1:8099/elsewhere", laneParent, "a1"); err == nil {
 		t.Fatal("a non-database address must not be guessed at")
 	}
 	// An unconfigured database is not an error: a slot without one has no lane
 	// address to derive and the workload still starts.
-	if got, err := sessionDBLaneMCPURL("", laneParent, "a1"); err != nil || got != "" {
+	if got, err := managerWorkDBLaneMCPURL("", laneParent, "a1"); err != nil || got != "" {
 		t.Fatalf("empty URL = %q, %v; want it left empty", got, err)
 	}
 }
 
-// TestSessionDBLaneCallerComesFromTheAddress: the lane and the run are read
+// TestManagerWorkDBLaneCallerComesFromTheAddress: the lane and the run are read
 // from the path, so nothing in the request body can change who is calling.
-func TestSessionDBLaneCallerComesFromTheAddress(t *testing.T) {
+func TestManagerWorkDBLaneCallerComesFromTheAddress(t *testing.T) {
 	for _, tc := range []struct {
 		path        string
 		underPrefix bool
@@ -337,17 +337,17 @@ func TestSessionDBLaneCallerComesFromTheAddress(t *testing.T) {
 		wantRun     string
 		wantRefusal bool
 	}{
-		{path: sessionDBMCPPath, underPrefix: false},
-		{path: "/session-db/other", underPrefix: false},
-		{path: sessionDBLaneMCPPath(laneParent, "run1"), underPrefix: true, wantLane: laneParent, wantRun: "run1"},
-		{path: sessionDBLaneMCPPath(laneMonitor, "run2"), underPrefix: true, wantLane: laneMonitor, wantRun: "run2"},
-		{path: sessionDBLanePathPrefix, underPrefix: true, wantRefusal: true},
-		{path: sessionDBLanePathPrefix + "/monitor", underPrefix: true, wantRefusal: true},
-		{path: sessionDBLanePathPrefix + "/monitor/run/extra", underPrefix: true, wantRefusal: true},
-		{path: sessionDBLanePathPrefix + "/auditor/run", underPrefix: true, wantRefusal: true},
-		{path: sessionDBLanePathPrefix + "/monitor/" + strings.Repeat("x", 129), underPrefix: true, wantRefusal: true},
+		{path: managerWorkDBMCPPath, underPrefix: false},
+		{path: "/manager-work-db/other", underPrefix: false},
+		{path: managerWorkDBLaneMCPPath(laneParent, "run1"), underPrefix: true, wantLane: laneParent, wantRun: "run1"},
+		{path: managerWorkDBLaneMCPPath(laneMonitor, "run2"), underPrefix: true, wantLane: laneMonitor, wantRun: "run2"},
+		{path: managerWorkDBLanePathPrefix, underPrefix: true, wantRefusal: true},
+		{path: managerWorkDBLanePathPrefix + "/monitor", underPrefix: true, wantRefusal: true},
+		{path: managerWorkDBLanePathPrefix + "/monitor/run/extra", underPrefix: true, wantRefusal: true},
+		{path: managerWorkDBLanePathPrefix + "/auditor/run", underPrefix: true, wantRefusal: true},
+		{path: managerWorkDBLanePathPrefix + "/monitor/" + strings.Repeat("x", 129), underPrefix: true, wantRefusal: true},
 	} {
-		caller, under, refusal := sessionDBLaneCaller(tc.path)
+		caller, under, refusal := managerWorkDBLaneCaller(tc.path)
 		if under != tc.underPrefix {
 			t.Fatalf("%s: underPrefix = %v, want %v", tc.path, under, tc.underPrefix)
 		}

@@ -57,7 +57,7 @@ type monitorViewPage struct {
 
 func monitorViewOf(t *testing.T, sidecar *httptest.Server) monitorViewPage {
 	t.Helper()
-	resp, err := http.Get(sidecar.URL + sessionDBWorkMonitorPath)
+	resp, err := http.Get(sidecar.URL + managerWorkDBWorkMonitorPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func monitorViewOf(t *testing.T, sidecar *httptest.Server) monitorViewPage {
 // them, which is the only way a handover row comes to exist. It walks the real
 // path so that the row these tests read is the row the product writes.
 func monitorOneHandover(
-	t *testing.T, db *sessionDB, sidecar *httptest.Server, taskID, requestID string,
+	t *testing.T, db *managerWorkDB, sidecar *httptest.Server, taskID, requestID string,
 ) int64 {
 	t.Helper()
 	wakeTestTask(t, db, taskID, "review")
@@ -95,7 +95,7 @@ func monitorOneHandover(
 // when there are more rows than one read carries, and reaching that many rows
 // through real requests would need that many tasks walked through their events
 // — which would make them tests of the receipt path instead of the bound.
-func monitorOneQueueRow(t *testing.T, db *sessionDB, turnID int64, state, ticket string) {
+func monitorOneQueueRow(t *testing.T, db *managerWorkDB, turnID int64, state, ticket string) {
 	t.Helper()
 	workExec(t, db,
 		`INSERT INTO sp_work_request_wake
@@ -130,12 +130,12 @@ func monitorOnlyHandover(t *testing.T, view monitorViewPage) struct {
 // rather than answering with an empty queue — which would read as a monitor
 // that is caught up, and there is no monitor at all.
 func TestAManagerWithOneLaneIsNotAMonitorThatIsCaughtUp(t *testing.T) {
-	db, err := newSessionDB(t.TempDir(), false, testLogger())
+	db, err := newManagerWorkDB(t.TempDir(), false, testLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	sidecar := httptest.NewServer(withSessionDBMCP(http.NotFoundHandler(), db))
+	sidecar := httptest.NewServer(withManagerWorkDBMCP(http.NotFoundHandler(), db))
 	t.Cleanup(sidecar.Close)
 
 	view := monitorViewOf(t, sidecar)
@@ -467,8 +467,8 @@ func TestTheMonitorViewStartsNothingAndIsOnlyForThisPod(t *testing.T) {
 		t.Errorf("reading where the monitor stands queued %d prompts, want none", sent-before)
 	}
 
-	handler := withSessionDBMCP(http.NotFoundHandler(), db)
-	fromOutside := httptest.NewRequest(http.MethodGet, sessionDBWorkMonitorPath, nil)
+	handler := withManagerWorkDBMCP(http.NotFoundHandler(), db)
+	fromOutside := httptest.NewRequest(http.MethodGet, managerWorkDBWorkMonitorPath, nil)
 	fromOutside.RemoteAddr = "10.4.5.6:51000"
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, fromOutside)
@@ -476,7 +476,7 @@ func TestTheMonitorViewStartsNothingAndIsOnlyForThisPod(t *testing.T) {
 		t.Errorf("a read from outside the pod = %d, want %d", rec.Code, http.StatusForbidden)
 	}
 
-	written := httptest.NewRequest(http.MethodPost, sessionDBWorkMonitorPath, nil)
+	written := httptest.NewRequest(http.MethodPost, managerWorkDBWorkMonitorPath, nil)
 	written.RemoteAddr = "127.0.0.1:51000"
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, written)

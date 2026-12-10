@@ -31,7 +31,7 @@ const (
 	// The codex-manager pool keeps the name "codex-chat" the type carried
 	// before the 2026-11-17 rename: the name is the Lease and PVC name, so
 	// renaming it would strand the deployed slot holding the ChatGPT login and
-	// the session database (AC-N6, AC-J1).
+	// the manager work database (AC-N6, AC-J1).
 	AuthPoolCodexTask = "codex-task"
 	AuthPoolCodexChat = "codex-chat"
 
@@ -49,7 +49,7 @@ const (
 
 	// DefaultAuthSlotStorageSize holds one login file with room to spare.
 	DefaultAuthSlotStorageSize = "16Mi"
-	// DefaultCodexChatSlotStorageSize also holds the session database
+	// DefaultCodexChatSlotStorageSize also holds the manager work database
 	// (docs/prd/agent-auth-pool.md AC-N6).
 	DefaultCodexChatSlotStorageSize = "1Gi"
 	// DefaultAuthPoolReclaimGrace outlasts one create or restore, so a lease
@@ -499,14 +499,14 @@ const (
 	slotInitContainerName = "slot-init"
 	slotInitMountPath     = "/slot"
 
-	// SessionDBMountPath and SessionDBDirEnvVar are where the sidecar sees the
+	// ManagerWorkDBMountPath and ManagerWorkDBDirEnvVar are where the sidecar sees the
 	// database directory. Keep in sync with data-plane/cmd/agent.
-	SessionDBMountPath = "/var/run/session-platform/session-db"
-	SessionDBDirEnvVar = "SESSION_DB_DIR"
-	// SessionDBMCPURLEnvVar tells the workload agent to register the
+	ManagerWorkDBMountPath = "/var/run/session-platform/manager-work-db"
+	ManagerWorkDBDirEnvVar = "MANAGER_WORK_DB_DIR"
+	// ManagerWorkDBMCPURLEnvVar tells the workload agent to register the
 	// sidecar's database MCP. Keep in sync with data-plane/cmd/agent.
-	SessionDBMCPURLEnvVar = "SESSION_DB_MCP_URL"
-	sessionDBMCPPath      = "/session-db/mcp"
+	ManagerWorkDBMCPURLEnvVar = "MANAGER_WORK_DB_MCP_URL"
+	managerWorkDBMCPPath      = "/manager-work-db/mcp"
 
 	// ManagerMonitorLaneEnvVar turns the manager's second lane on (AC-N11): the
 	// monitor that moves the work beside the parent that talks to the person,
@@ -546,17 +546,17 @@ const (
 	ManagerMonitorWriteURLEnvVar = "MANAGER_MONITOR_WRITE_URL"
 	managerMonitorWritePath      = "/monitor/write"
 
-	// SessionDBRawSQLEnvVar carries the raw SQL debug opt-in to the sidecar,
+	// ManagerWorkDBRawSQLEnvVar carries the raw SQL debug opt-in to the sidecar,
 	// which refuses any value but `debug`. Keep in sync with
 	// data-plane/cmd/agent. It comes from the deployment's codex ConfigMap, not
 	// from the session: a chat session cannot ask for raw SQL.
-	SessionDBRawSQLEnvVar = "SESSION_DB_RAW_SQL"
-	// CodexSessionDBRawSQLConfigKey is that ConfigMap key.
-	CodexSessionDBRawSQLConfigKey = "session-db-raw-sql"
+	ManagerWorkDBRawSQLEnvVar = "MANAGER_WORK_DB_RAW_SQL"
+	// CodexManagerWorkDBRawSQLConfigKey is that ConfigMap key.
+	CodexManagerWorkDBRawSQLConfigKey = "manager-work-db-raw-sql"
 )
 
-// CodexChatSessionDBMCPURL is the database MCP on the loopback sidecar.
-var CodexChatSessionDBMCPURL = K3SMCPProxyLoopbackURL + sessionDBMCPPath
+// CodexChatManagerWorkDBMCPURL is the database MCP on the loopback sidecar.
+var CodexChatManagerWorkDBMCPURL = K3SMCPProxyLoopbackURL + managerWorkDBMCPPath
 
 // authSlotSubPath is where the login lives inside a pool's slot: the root
 // for the login-only pools, its own directory for codex-manager's.
@@ -594,14 +594,14 @@ func (o *ClientOrchestrator) attachAuthSlot(container *corev1.Container, workloa
 	}}, nil
 }
 
-// attachSessionDB gives a codex-manager pod the database part of its slot
+// attachManagerWorkDB gives a codex-manager pod the database part of its slot
 // (AC-N6): the slot-init container that prepares both directories, and a
 // mount of the database directory in the k3s-mcp-proxy sidecar, which serves
-// it as the session DB MCP. The directory belongs to the slot, not to the
+// it as the manager work DB MCP. The directory belongs to the slot, not to the
 // session, so the database carries over to whichever chat session holds the
 // slot next. The workload container only learns the MCP's address. Other
 // types get nothing.
-func attachSessionDB(container *corev1.Container, sidecars []corev1.Container, workloadType session.WorkloadType, image, configMap string, agentPort int) ([]corev1.Container, error) {
+func attachManagerWorkDB(container *corev1.Container, sidecars []corev1.Container, workloadType session.WorkloadType, image, configMap string, agentPort int) ([]corev1.Container, error) {
 	if workloadType != session.WorkloadTypeCodexManager {
 		return nil, nil
 	}
@@ -612,14 +612,14 @@ func attachSessionDB(container *corev1.Container, sidecars []corev1.Container, w
 		}
 	}
 	if proxy < 0 {
-		return nil, fmt.Errorf("workload type %q has no %s sidecar to serve its session database", workloadType, K3SMCPProxyContainerName)
+		return nil, fmt.Errorf("workload type %q has no %s sidecar to serve its manager work database", workloadType, K3SMCPProxyContainerName)
 	}
 	sidecars[proxy].VolumeMounts = append(sidecars[proxy].VolumeMounts, corev1.VolumeMount{
-		Name: AuthSlotVolumeName, MountPath: SessionDBMountPath, SubPath: codexChatSlotDBDir,
+		Name: AuthSlotVolumeName, MountPath: ManagerWorkDBMountPath, SubPath: codexChatSlotDBDir,
 	})
 	sidecars[proxy].Env = append(sidecars[proxy].Env,
-		corev1.EnvVar{Name: SessionDBDirEnvVar, Value: SessionDBMountPath},
-		optionalConfigMapEnv(SessionDBRawSQLEnvVar, configMap, CodexSessionDBRawSQLConfigKey),
+		corev1.EnvVar{Name: ManagerWorkDBDirEnvVar, Value: ManagerWorkDBMountPath},
+		optionalConfigMapEnv(ManagerWorkDBRawSQLEnvVar, configMap, CodexManagerWorkDBRawSQLConfigKey),
 		// The sidecar does not need to be told which lane is calling it — the
 		// address a call arrives on says that. What it does need is the lane to
 		// wake when a handover commits, and the same opt-in the workload reads,
@@ -627,7 +627,7 @@ func attachSessionDB(container *corev1.Container, sidecars []corev1.Container, w
 		optionalConfigMapEnv(ManagerMonitorLaneEnvVar, configMap, CodexManagerMonitorLaneConfigKey),
 		managerMonitorWriteEnv(agentPort))
 	container.Env = append(container.Env,
-		corev1.EnvVar{Name: SessionDBMCPURLEnvVar, Value: CodexChatSessionDBMCPURL},
+		corev1.EnvVar{Name: ManagerWorkDBMCPURLEnvVar, Value: CodexChatManagerWorkDBMCPURL},
 		// The pair's opt-in and where its second lane lives (AC-N11). Both go
 		// on the workload container, because the lanes are two workloads in it.
 		optionalConfigMapEnv(ManagerMonitorLaneEnvVar, configMap, CodexManagerMonitorLaneConfigKey),

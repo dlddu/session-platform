@@ -24,7 +24,7 @@ func parentReplyDefinition() map[string]any {
 	return map[string]any{"name": parentReplyTool, "description": "Read the open request this parent utterance will answer. Its final reply can be collected after the parent turn ends.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"task_id": map[string]any{"type": "string"}, "turn_id": map[string]any{"type": "integer", "minimum": 1}}, "required": []string{"task_id", "turn_id"}, "additionalProperties": false}}
 }
 
-func (s *sessionDB) directReplyContext(ctx context.Context, caller workCaller, raw json.RawMessage) (any, *jsonRPCError) {
+func (s *managerWorkDB) directReplyContext(ctx context.Context, caller workCaller, raw json.RawMessage) (any, *jsonRPCError) {
 	var args struct {
 		TaskID string `json:"task_id"`
 		TurnID int64  `json:"turn_id"`
@@ -42,9 +42,9 @@ func (s *sessionDB) directReplyContext(ctx context.Context, caller workCaller, r
 		})
 	}
 	if err != nil {
-		return sessionDBToolResult(workError{"conflict", "no current direct reply request"}, true), nil
+		return managerWorkDBToolResult(workError{"conflict", "no current direct reply request"}, true), nil
 	}
-	return sessionDBToolResult(binding, false), nil
+	return managerWorkDBToolResult(binding, false), nil
 }
 
 // Only the runner's completed call to the platform DB can associate the
@@ -78,7 +78,7 @@ func (b *turnTicketBook) parentTicket(binding parentReplyContext) string {
 
 type directEvidenceKey struct{}
 
-func (s *sessionDB) parentEvidence(ctx context.Context, raw json.RawMessage) context.Context {
+func (s *managerWorkDB) parentEvidence(ctx context.Context, raw json.RawMessage) context.Context {
 	if s.parentAgent == nil {
 		return ctx
 	}

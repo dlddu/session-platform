@@ -37,19 +37,19 @@ const (
 )
 
 func sessionWorkTasksURLFor(mcpURL string) string {
-	return sessionWorkURLFor(mcpURL, sessionDBWorkTasksPath)
+	return sessionWorkURLFor(mcpURL, managerWorkDBWorkTasksPath)
 }
 
 func sessionWorkTurnsURLFor(mcpURL string) string {
-	return sessionWorkURLFor(mcpURL, sessionDBWorkTurnsPath)
+	return sessionWorkURLFor(mcpURL, managerWorkDBWorkTurnsPath)
 }
 
 func sessionWorkRequestsURLFor(mcpURL string) string {
-	return sessionWorkURLFor(mcpURL, sessionDBWorkRequestsPath)
+	return sessionWorkURLFor(mcpURL, managerWorkDBWorkRequestsPath)
 }
 
 func sessionWorkMonitorURLFor(mcpURL string) string {
-	return sessionWorkURLFor(mcpURL, sessionDBWorkMonitorPath)
+	return sessionWorkURLFor(mcpURL, managerWorkDBWorkMonitorPath)
 }
 
 // sessionWorkURLFor keeps only the sidecar's host: a manager lane's MCP address
@@ -73,7 +73,7 @@ func sessionWorkURLFor(mcpURL, path string) string {
 func serveAgentWorkRequests(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
 	target := ""
 	if reporter, ok := c.cli.(workReporter); ok {
-		target = sessionWorkRequestsURLFor(reporter.sessionDBMCPURL())
+		target = sessionWorkRequestsURLFor(reporter.managerWorkDBMCPURL())
 	}
 	if target == "" {
 		http.Error(w, "this session keeps no work records", http.StatusNotImplemented)
@@ -144,7 +144,7 @@ func serveAgentWorkMonitor(w http.ResponseWriter, r *http.Request, c *claudeWork
 }
 
 // relayWorkView is the one relay both work reads use. A workload that keeps no
-// session database says so with 501 rather than an empty page, which would
+// manager work database says so with 501 rather than an empty page, which would
 // claim the session has no work. The sidecar's own 200/400/404/409 pass
 // through — "no such task" and "the migration holds the database" are answers a
 // caller acts on differently — and anything else is reported as a bad gateway,
@@ -155,7 +155,7 @@ func relayWorkView(
 ) {
 	target := ""
 	if reporter, ok := c.cli.(workReporter); ok {
-		target = targetOf(reporter.sessionDBMCPURL())
+		target = targetOf(reporter.managerWorkDBMCPURL())
 	}
 	if target == "" {
 		http.Error(w, "this session keeps no work records", http.StatusNotImplemented)

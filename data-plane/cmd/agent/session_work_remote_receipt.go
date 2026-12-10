@@ -159,7 +159,7 @@ func (p *codexStreamProjector) workerToolEvent(event string, item codexStreamIte
 		return
 	}
 	server, tool := jsonString(item.Server), jsonString(item.Tool)
-	if server == codexSessionDBServerName && tool == "turn_dispatch" && event == "item.completed" {
+	if server == codexManagerWorkDBServerName && tool == "turn_dispatch" && event == "item.completed" {
 		var args workArgs
 		var result struct {
 			TurnID int64  `json:"turn_id"`
@@ -233,7 +233,7 @@ type collectedRemote struct {
 }
 type remoteEvidenceKey struct{}
 
-func (s *sessionDB) remoteEvidence(ctx context.Context, caller workCaller, raw json.RawMessage) context.Context {
+func (s *managerWorkDB) remoteEvidence(ctx context.Context, caller workCaller, raw json.RawMessage) context.Context {
 	if s.parentAgent == nil {
 		return ctx
 	}

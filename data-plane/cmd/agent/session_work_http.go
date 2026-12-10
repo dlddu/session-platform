@@ -26,15 +26,15 @@ import (
 )
 
 const (
-	// sessionDBWorkTasksPath and sessionDBWorkTurnsPath are these views' paths
+	// managerWorkDBWorkTasksPath and managerWorkDBWorkTurnsPath are these views' paths
 	// on the sidecar. Keep in sync with data-plane/cmd/agent (agentWorkTasksPath
 	// derivation) and control-plane/internal/adapter/k8s.
-	sessionDBWorkTasksPath = "/session-db/work/tasks"
-	sessionDBWorkTurnsPath = "/session-db/work/turns"
-	// sessionDBWorkRequestsPath is where a request from outside the session is
+	managerWorkDBWorkTasksPath = "/manager-work-db/work/tasks"
+	managerWorkDBWorkTurnsPath = "/manager-work-db/work/turns"
+	// managerWorkDBWorkRequestsPath is where a request from outside the session is
 	// stored. It is the one write on this path, and what it writes is a turn:
 	// a person's words are an exchange on the task, not a row beside it.
-	sessionDBWorkRequestsPath = "/session-db/work/requests"
+	managerWorkDBWorkRequestsPath = "/manager-work-db/work/requests"
 )
 
 // workRequestBody is what the control plane sends. The author is the caller's
@@ -66,7 +66,7 @@ type workRequestBody struct {
 // Idempotency is the caller's own id — the same id with the same words answers
 // with the turn already appended, and with the handover that was already made
 // rather than a second one.
-func (s *sessionDB) serveWorkRequests(w http.ResponseWriter, r *http.Request) {
+func (s *managerWorkDB) serveWorkRequests(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		http.Error(w, "the work request view accepts POST", http.StatusMethodNotAllowed)
@@ -83,7 +83,7 @@ func (s *sessionDB) serveWorkRequests(w http.ResponseWriter, r *http.Request) {
 		writeWorkViewError(w, http.StatusBadRequest, "invalid_argument", "body must be {id, task_id, text, author}")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), sessionDBCallTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), managerWorkDBCallTimeout)
 	defer cancel()
 	stored, replayed, relay, err := s.storeWorkRequest(ctx, body, workClock())
 	if err != nil {
@@ -126,7 +126,7 @@ func (s *sessionDB) serveWorkRequests(w http.ResponseWriter, r *http.Request) {
 // judgement is the one case where the slot has somebody to tell, and it tells
 // them once, here (session_work_relay_wake.go). It is nil when no handover was
 // due, which is every other request and every pod that runs a single lane.
-func (s *sessionDB) storeWorkRequest(
+func (s *managerWorkDB) storeWorkRequest(
 	ctx context.Context, body workRequestBody, now time.Time,
 ) (workTurnView, bool, *workRequestRelay, error) {
 	if !workID.MatchString(body.ID) {
@@ -204,7 +204,7 @@ func (s *sessionDB) storeWorkRequest(
 // does. Each record carries the agreed task columns plus the two facts a
 // reader would otherwise need a call per task for: how many turns it has and
 // what its latest turn is.
-func (s *sessionDB) serveWorkTasks(w http.ResponseWriter, r *http.Request) {
+func (s *managerWorkDB) serveWorkTasks(w http.ResponseWriter, r *http.Request) {
 	if !workViewPreamble(w, r, "the work task view") {
 		return
 	}
@@ -214,7 +214,7 @@ func (s *sessionDB) serveWorkTasks(w http.ResponseWriter, r *http.Request) {
 		writeWorkViewError(w, http.StatusBadRequest, "invalid_argument", err.Error())
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), sessionDBCallTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), managerWorkDBCallTimeout)
 	defer cancel()
 	result, err := s.workTasksView(ctx, workArgs{
 		Limit:     limit,
@@ -228,7 +228,7 @@ func (s *sessionDB) serveWorkTasks(w http.ResponseWriter, r *http.Request) {
 // serveWorkTurns answers one keyset page of one task's turns, with every agreed
 // field on each turn. open=true narrows it to the turns that still need the
 // parent, which is what a reader showing "waiting on somebody" asks for.
-func (s *sessionDB) serveWorkTurns(w http.ResponseWriter, r *http.Request) {
+func (s *managerWorkDB) serveWorkTurns(w http.ResponseWriter, r *http.Request) {
 	if !workViewPreamble(w, r, "the work turn view") {
 		return
 	}
@@ -280,7 +280,7 @@ func (s *sessionDB) serveWorkTurns(w http.ResponseWriter, r *http.Request) {
 		}
 		args.Open = &open
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), sessionDBCallTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), managerWorkDBCallTimeout)
 	defer cancel()
 	result, err := s.workTurnsView(ctx, args)
 	writeWorkView(w, s, "work turn view", result, err)
@@ -305,7 +305,7 @@ func workViewPreamble(w http.ResponseWriter, r *http.Request, what string) bool 
 
 // writeWorkView is the one answer path for both views, so a work error is
 // classified the same way the ledger view classifies its own.
-func writeWorkView(w http.ResponseWriter, s *sessionDB, what string, result any, err error) {
+func writeWorkView(w http.ResponseWriter, s *managerWorkDB, what string, result any, err error) {
 	if err != nil {
 		var known workError
 		if errors.As(err, &known) {

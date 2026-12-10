@@ -13,14 +13,14 @@
 
 ## 작업 원장
 
-- **위치**: `data-plane/cmd/agent/session_work*.go`(비테스트 26개 파일), `session_db_mcp.go`, control plane `internal/session/work.go`, `internal/service/manager.go`의 `Work*`, `internal/adapter/agent/work.go`
+- **위치**: `data-plane/cmd/agent/session_work*.go`(비테스트 26개 파일), `manager_work_db_mcp.go`, control plane `internal/session/work.go`, `internal/service/manager.go`의 `Work*`, `internal/adapter/agent/work.go`
 - **왜 복잡한가**:
-  - 밖으로 보이는 개체는 task·turn 둘인데, 그 뒤에 `sp_work_*` 테이블 30개 가까이와 트리거 다섯 개가 붙어 있다. claim 토큰, 발송 기록, 멱등 영수증, 전이 의도, 부모 기장, 결과 관측, 직접 진행, 모니터 회차, 깨우기 의도가 모두 따로 있다([데이터](data.md#세션-db-sqlite)).
+  - 밖으로 보이는 개체는 task·turn 둘인데, 그 뒤에 `sp_work_*` 테이블 30개 가까이와 트리거 다섯 개가 붙어 있다. claim 토큰, 발송 기록, 멱등 영수증, 전이 의도, 부모 기장, 결과 관측, 직접 진행, 모니터 회차, 깨우기 의도가 모두 따로 있다([데이터](data.md#매니저-작업-db-sqlite)).
   - 한 작업에 대한 쓰기가 세 갈래 CAS(작업 `version`·`turn_version`·`book_version`)로 나뉜다. 어느 쓰기가 어느 카운터를 잡는지 알아야 경합을 이해할 수 있다.
   - 같은 레코드를 쓰는 쪽이 넷이다 — 모니터 레인의 도구, 직접 진행 중인 부모 레인, 사람 요청 경로, 디버그 원시 SQL.
   - 계약이 PR마다 덧붙여졌다(AC-N9~N17, #274·#284·#291·#294·#303·#306). 그래서 한 판단이 여러 파일에 흩어져 있다. 예를 들어 "이 작업을 완료할 수 있는가"는 `session_work_transitions.go`, `session_work_review.go`, `session_work_completion.go`, `session_work_terminal.go`를 함께 읽어야 한다.
 - **종류**: 본질적 — 사람의 요청과 여러 에이전트 턴 사이에서 "한 번만", "증거 위에서만"을 지킨다 / 우연적 — 계약 변경이 쌓이며 테이블·파일·주석이 늘었다
-- **이해하려면**: [작업 기록](glossary.md#작업-기록-work-records), [db MCP 공통 계약](interfaces/work.md#db-mcp-공통-계약), [상태 전이 이벤트](interfaces/work.md#상태-전이-이벤트), [세션 DB](data.md#세션-db-sqlite), `docs/session-ledger.md`, `docs/monitor-task-round.md`
+- **이해하려면**: [작업 기록](glossary.md#작업-기록-work-records), [db MCP 공통 계약](interfaces/work.md#db-mcp-공통-계약), [상태 전이 이벤트](interfaces/work.md#상태-전이-이벤트), [매니저 작업 DB](data.md#매니저-작업-db-sqlite), `docs/session-ledger.md`, `docs/monitor-task-round.md`
 - **바꿀 때 주의**:
   - 부모 세션이 쓰는 스킬(`plugin-marketplace`의 `task-session-lifecycle`·`task-monitoring-lifecycle` 계열)이 도구 이름·인자·거절 문장에 기댄다. 깨우기 프롬프트는 그쪽 `review-request-wake.md`가 인용한다(`wakeDeliveryPrompt` 주석). 바꾸면 그쪽도 바꿔야 한다.
   - 원장 이동 시절의 흔적이 코드에 남아 있다. 호출처가 없는 함수 `recordWorkMigrationStep`·`adoptMonitorRow`·`monitorAdoptionRefusals`·`legacyLedgerTaskWrite`·`legacyLedgerOwnedWrite`·`workTransitionHistory`가 있고, `workArgs`의 `Paths`·`AllEligible`은 없어진 백업 도구의 인자다. 없는 파일(`session_work_retire.go`, `session_work_adopt.go`, `session_work_state.go`, `session_work_backups.go`)을 가리키는 주석도 있다. 주석만 믿고 이 흔적이 살아 있다고 보면 안 된다.
@@ -57,7 +57,7 @@
 
 ## 사람 요청 저장과 모니터 깨우기
 
-- **위치**: `data-plane/cmd/agent/session_work_http.go` `sessionDB.storeWorkRequest` · `session_work_views.go` `storeRequestAsTurn`, `receiveRequestOnReviewTask`, `checkRequestChoiceTurn` · `session_work_relay_wake.go` `requestAwaitedPersonsJudgement`, `noteRequestWake`, `relayRequestWake`, `deliverWakeIntent`
+- **위치**: `data-plane/cmd/agent/session_work_http.go` `managerWorkDB.storeWorkRequest` · `session_work_views.go` `storeRequestAsTurn`, `receiveRequestOnReviewTask`, `checkRequestChoiceTurn` · `session_work_relay_wake.go` `requestAwaitedPersonsJudgement`, `noteRequestWake`, `relayRequestWake`, `deliverWakeIntent`
 - **왜 복잡한가**:
   - 요청 한 번에 한 트랜잭션이 여러 일을 한다. 기다리던 요청인지 판정하고, 턴을 덧붙이고, 출처와 결정을 기록하고, `review → planned`(작업 버전 상승)로 받고, 턴 카운터를 올리고, 깨우기 의도를 쓴다. 순서가 중요하다 — "사람을 기다리던 중이었나"는 저장이 상태를 바꾸기 **전에** 물어야 한다.
   - 깨우기는 커밋 뒤에 네트워크로 간다. 커밋과 전송 사이, 전송과 확인 사이, 사이드카 재시작, 레인 재시작이라는 네 틈을 DB 행 상태(`pending`·`delivering` 임대·`delivered`), 시도 횟수, 레인 영수증의 실행 id(`unknown_run`)로 메운다.
@@ -68,7 +68,7 @@
 
 ## 직접 진행의 쓰기 권한 이전
 
-- **위치**: `data-plane/cmd/agent/session_work_direct.go` `claimDirect`, `inheritDirectTurns`, `releaseDirect`, `checkDirectWrite` · `session_db_mcp.go` `callTool`의 레인 거절 · `session_work.go` `isLaneOnlyLedgerWrite`
+- **위치**: `data-plane/cmd/agent/session_work_direct.go` `claimDirect`, `inheritDirectTurns`, `releaseDirect`, `checkDirectWrite` · `manager_work_db_mcp.go` `callTool`의 레인 거절 · `session_work.go` `isLaneOnlyLedgerWrite`
 - **왜 복잡한가**:
   - 부모 레인이 쓸 수 있는가는 두 곳에서 갈린다. 직접 진행이 열 수 없는 도구는 인자를 읽기 전에 레인으로 거절한다. 여는 다섯 도구는 쓰기 트랜잭션 **안에서** 지목된 작업의 직접 진행 행을 읽고 판정한다. 그래서 부모의 도구 목록에는 실제로 거절될 수 있는 쓰기 도구가 보인다.
   - claim은 열린 턴의 claim 토큰을 다시 발급해 모니터의 토큰을 무효로 만든다. 그러나 `started_at`과 발송 기록은 그대로 두어, 이미 나간 배정을 다시 보내지 않게 한다.
@@ -80,7 +80,7 @@
 
 ## 결과 수거 증거 사슬
 
-- **위치**: `data-plane/cmd/agent/session_work_terminal.go` `checkObservedPatch`, `observeWorkIntake`, `observeDirectWorkAnswer`, `bindSubmittedResult` · `session_work_remote_receipt.go` `workerReceiptIndex`, `sessionDB.remoteEvidence` · `session_work_parent_reply.go` `sessionDB.parentEvidence` · `session_work_completion.go` · `monitor_reclaim.go` `verifyTaskWorkerTurns`
+- **위치**: `data-plane/cmd/agent/session_work_terminal.go` `checkObservedPatch`, `observeWorkIntake`, `observeDirectWorkAnswer`, `bindSubmittedResult` · `session_work_remote_receipt.go` `workerReceiptIndex`, `managerWorkDB.remoteEvidence` · `session_work_parent_reply.go` `managerWorkDB.parentEvidence` · `session_work_completion.go` · `monitor_reclaim.go` `verifyTaskWorkerTurns`
 - **왜 복잡한가**:
   - 작업자 결과를 턴에 적으려면 증거가 이어져야 한다 — 지시, claim 토큰, 발송 키·대상, 작업자의 접수 영수증과 seq, 같은 seq의 성공한 `final_answer`, 끝 시각.
   - 이 증거는 모델이 넘긴 인자에서 오지 않는다. `turn_patch`가 들어오면 사이드카가 같은 파드 에이전트의 `/turn`에 물어 가져온다. 에이전트는 매니저 러너의 도구 이벤트(`session_write`·`session_read` 결과)를 `codex_stream.go`에서 분류해 메모리 색인에 남겨 둔다.
@@ -96,7 +96,7 @@
 - **왜 복잡한가**: 한 파드가 서로 다른 대화 두 개를 돌리고, 각자 큐·워커·출력 버퍼·커서·관리 설정을 따로 갖는다. 어느 레인으로 갈지는 인자가 아니라 요청이 들어온 주소(`<접두어>/lane/<role>/<run>`)가 정한다. 그래서 같은 `/write`·`/read`라도 경로 접두어에 따라 다른 대화에 닿고, 예약 실행도 등록한 레인으로 돌아간다. 레인 짝이 하나라도 못 뜨면 파드 전체가 시작을 거부한다(AC-N11).
 - **종류**: 본질적 — 사람에게 답하는 일과 맡긴 일을 돌보는 일의 시간축이 다르다
 - **이해하려면**: [레인](glossary.md#레인-lane), [턴](glossary.md#턴-turn), [스케줄](glossary.md#스케줄-schedule), [scheduler MCP](interfaces/work.md#scheduler-mcp)
-- **바꿀 때 주의**: 레인 주소를 만드는 규칙이 `SESSION_DB_MCP_URL`의 경로에서 파생된다(`manager_lane.go` `errNotALaneDBURL`). DB MCP 경로를 바꾸면 레인 주소가 깨진다.
+- **바꿀 때 주의**: 레인 주소를 만드는 규칙이 `MANAGER_WORK_DB_MCP_URL`의 경로에서 파생된다(`manager_lane.go` `errNotALaneDBURL`). DB MCP 경로를 바꾸면 레인 주소가 깨진다.
 
 ## 출력 커서·스트림·리댁션
 

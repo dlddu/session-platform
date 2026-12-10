@@ -9,7 +9,7 @@ import (
 func TestOpenDecisionSurvivesOrdinaryWriters(t *testing.T) {
 	for _, op := range []string{"append", "patch", "legacy-pick", "legacy-free"} {
 		t.Run(op, func(t *testing.T) {
-			s, _ := newTestSessionDB(t)
+			s, _ := newTestManagerWorkDB(t)
 			const id = "task-integrity"
 			newWorkTask(t, s, id, "create", map[string]any{"status": workStatusRunning})
 			openOneReview(t, s, id, "review", repoApproval())
@@ -57,7 +57,7 @@ func TestOpenDecisionSurvivesOrdinaryWriters(t *testing.T) {
 func TestOpenDecisionThroughMonitorLanes(t *testing.T) {
 	for _, mode := range []string{"single", "split"} {
 		t.Run(mode, func(t *testing.T) {
-			s, _ := newTestSessionDB(t)
+			s, _ := newTestManagerWorkDB(t)
 			writer := workCaller{}
 			if mode == "split" {
 				var parent workCaller
@@ -115,7 +115,7 @@ func TestOpenDecisionThroughMonitorLanes(t *testing.T) {
 func TestOpenDecisionLegacyAuthority(t *testing.T) {
 	for _, mode := range []string{"missing-pointer", "consumed", "applied", "foreign", "missing-turn"} {
 		t.Run(mode, func(t *testing.T) {
-			s, _ := newTestSessionDB(t)
+			s, _ := newTestManagerWorkDB(t)
 			h := workViewHandler(t, s)
 			const id = "task-review"
 			newWorkTask(t, s, id, "reg", map[string]any{"status": workStatusRunning})
@@ -155,7 +155,7 @@ func TestOpenDecisionLegacyAuthority(t *testing.T) {
 }
 
 func TestLegacyResultChoiceKeepsIdentity(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	app := workViewHandler(t, s)
 	const id = "finished-report"
 	k := terminalFixture(t, s, app, id)
@@ -190,7 +190,7 @@ func TestLegacyResultChoiceKeepsIdentity(t *testing.T) {
 
 // Recreate the pre-upgrade schema for a historical write. The next real
 // operation must upgrade the slot before it can serve the decision.
-func seedV4ReviewTurn(t *testing.T, s *sessionDB, id, field, value string) {
+func seedV4ReviewTurn(t *testing.T, s *managerWorkDB, id, field, value string) {
 	t.Helper()
 	seedV4ReviewSchema(t, s)
 	if field == "request" {
@@ -201,7 +201,7 @@ func seedV4ReviewTurn(t *testing.T, s *sessionDB, id, field, value string) {
 }
 
 func TestSQLiteReviewDecisionFence(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	const id = "decision"
 	newWorkTask(t, s, id, "create", map[string]any{"status": workStatusRunning})
 	k := int64(openOneReview(t, s, id, "ask", repoApproval())["review"].(map[string]any)["turn_id"].(float64))
@@ -240,7 +240,7 @@ func TestSQLiteReviewDecisionFence(t *testing.T) {
 func TestLegacyLifecycleDecision(t *testing.T) {
 	for _, mode := range []string{"match", "match-free", "different", "absent", "consumed"} {
 		t.Run(mode, func(t *testing.T) {
-			s, _ := newTestSessionDB(t)
+			s, _ := newTestManagerWorkDB(t)
 			const id = "decision"
 			newWorkTask(t, s, id, "create", map[string]any{"status": workStatusRunning})
 			offer := repoApproval()
@@ -305,7 +305,7 @@ func TestLegacyLifecycleDecision(t *testing.T) {
 	}
 }
 
-func seedV4ReviewSchema(t *testing.T, s *sessionDB) {
+func seedV4ReviewSchema(t *testing.T, s *managerWorkDB) {
 	t.Helper()
 	workExec(t, s, "DROP TRIGGER sp_work_review_refuses_turn")
 	workExec(t, s, "DROP TRIGGER sp_work_review_preserves_offer")

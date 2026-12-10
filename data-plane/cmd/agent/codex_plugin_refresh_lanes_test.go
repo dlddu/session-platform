@@ -285,7 +285,7 @@ func TestMonitorLaneSkillsMCPCallsItsOwnRefreshRoute(t *testing.T) {
 	t.Setenv(authSlotDirEnv, t.TempDir())
 	t.Setenv(codexModelEnv, "gpt-6")
 	t.Setenv(codexReasoningEffortEnv, "")
-	t.Setenv(sessionDBMCPURLEnv, "")
+	t.Setenv(managerWorkDBMCPURLEnv, "")
 	for _, tc := range []struct {
 		lane managerLane
 		want string

@@ -19,7 +19,7 @@ import (
 // have to read the counters first; the exclusion contract itself is pinned by
 // session_work_cas_test.go, which always names them explicitly, and by the
 // validation test that shows a missing counter is refused.
-func fillWorkCASArgs(t *testing.T, s *sessionDB, name string, args map[string]any) {
+func fillWorkCASArgs(t *testing.T, s *managerWorkDB, name string, args map[string]any) {
 	t.Helper()
 	taskID, _ := args["task_id"].(string)
 	if taskID == "" {
@@ -92,7 +92,7 @@ func fillWorkCASArgs(t *testing.T, s *sessionDB, name string, args map[string]an
 	args[lane] = book
 }
 
-func workCall(t *testing.T, s *sessionDB, name string, args map[string]any) (map[string]any, string) {
+func workCall(t *testing.T, s *managerWorkDB, name string, args map[string]any) (map[string]any, string) {
 	t.Helper()
 	fillWorkCASArgs(t, s, name, args)
 	raw, err := json.Marshal(args)
@@ -116,7 +116,7 @@ func workCall(t *testing.T, s *sessionDB, name string, args map[string]any) (map
 	return decoded, ""
 }
 
-func mustWork(t *testing.T, s *sessionDB, name string, args map[string]any) map[string]any {
+func mustWork(t *testing.T, s *managerWorkDB, name string, args map[string]any) map[string]any {
 	t.Helper()
 	decoded, code := workCall(t, s, name, args)
 	if code != "" {
@@ -125,7 +125,7 @@ func mustWork(t *testing.T, s *sessionDB, name string, args map[string]any) map[
 	return decoded
 }
 
-func wantWorkCode(t *testing.T, s *sessionDB, name string, args map[string]any, want string) {
+func wantWorkCode(t *testing.T, s *managerWorkDB, name string, args map[string]any, want string) {
 	t.Helper()
 	decoded, code := workCall(t, s, name, args)
 	if code != want {
@@ -145,7 +145,7 @@ func wantWorkCode(t *testing.T, s *sessionDB, name string, args map[string]any, 
 // of asserting against states nothing could have produced — and a fixture that
 // asks for a state the contract cannot reach fails here, loudly, rather than
 // silently testing a shape the server would never answer with.
-func newWorkTask(t *testing.T, s *sessionDB, id, requestID string, fields map[string]any) map[string]any {
+func newWorkTask(t *testing.T, s *managerWorkDB, id, requestID string, fields map[string]any) map[string]any {
 	t.Helper()
 	task := map[string]any{
 		"session_id": "worker-1", "title": "작업 '하나'", "description": "목적과 요구",
@@ -174,12 +174,12 @@ type fixtureWorkerAnswer struct {
 // dispatchFixtureTurn records the assignment on this exact turn. Only the model
 // runner is a stub: /write issues the ticket and the real worker resolves it
 // to the sequence and output of the accepted prompt.
-func dispatchFixtureTurn(t *testing.T, slot *sessionDB, call func(string, map[string]any) map[string]any, id, tag string, turnID int64, instruction string) fixtureWorkerAnswer {
+func dispatchFixtureTurn(t *testing.T, slot *managerWorkDB, call func(string, map[string]any) map[string]any, id, tag string, turnID int64, instruction string) fixtureWorkerAnswer {
 	t.Helper()
 	return dispatchFixtureTurnWithRetry(t, slot, call, id, tag, turnID, instruction, nil)
 }
 
-func dispatchFixtureTurnWithRetry(t *testing.T, slot *sessionDB, call func(string, map[string]any) map[string]any, id, tag string, turnID int64, instruction string, beforeDispatch func(string)) fixtureWorkerAnswer {
+func dispatchFixtureTurnWithRetry(t *testing.T, slot *managerWorkDB, call func(string, map[string]any) map[string]any, id, tag string, turnID int64, instruction string, beforeDispatch func(string)) fixtureWorkerAnswer {
 	t.Helper()
 	runner := newFakeClaudeRunner()
 	final := "검증 결과: " + instruction + "\n" + mergedPRObservation(t)
@@ -194,7 +194,7 @@ func dispatchFixtureTurnWithRetry(t *testing.T, slot *sessionDB, call func(strin
 	target := server.URL + "/write"
 	// A separate loopback sidecar serves the worker handover on the same
 	// fixture slot. The relay under test keeps its own configured monitor.
-	handover, err := newSessionDB(filepath.Dir(slot.path), false, slot.logger)
+	handover, err := newManagerWorkDB(filepath.Dir(slot.path), false, slot.logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -252,7 +252,7 @@ func dispatchFixtureTurnWithRetry(t *testing.T, slot *sessionDB, call func(strin
 	}}
 }
 
-func takeTaskTurn(t *testing.T, s *sessionDB, id, tag string, turnID int64, instruction string) fixtureWorkerAnswer {
+func takeTaskTurn(t *testing.T, s *managerWorkDB, id, tag string, turnID int64, instruction string) fixtureWorkerAnswer {
 	t.Helper()
 	return dispatchFixtureTurn(t, s, func(name string, args map[string]any) map[string]any {
 		t.Helper()
@@ -260,7 +260,7 @@ func takeTaskTurn(t *testing.T, s *sessionDB, id, tag string, turnID int64, inst
 	}, id, tag, turnID, instruction)
 }
 
-func takeWorkTurn(t *testing.T, s *sessionDB, id, tag string) (int64, fixtureWorkerAnswer) {
+func takeWorkTurn(t *testing.T, s *managerWorkDB, id, tag string) (int64, fixtureWorkerAnswer) {
 	t.Helper()
 	const instruction = "이 작업을 세션에 맡긴다"
 	turn := mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": tag + "-turn",
@@ -269,7 +269,7 @@ func takeWorkTurn(t *testing.T, s *sessionDB, id, tag string) (int64, fixtureWor
 	return turnID, takeTaskTurn(t, s, id, tag, turnID, instruction)
 }
 
-func answerWorkTurn(t *testing.T, s *sessionDB, id, tag string, turnID int64, answer fixtureWorkerAnswer) {
+func answerWorkTurn(t *testing.T, s *managerWorkDB, id, tag string, turnID int64, answer fixtureWorkerAnswer) {
 	t.Helper()
 	answer.recordEnd()
 	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turnID, "request_id": tag + "-answer",
@@ -278,7 +278,7 @@ func answerWorkTurn(t *testing.T, s *sessionDB, id, tag string, turnID int64, an
 
 // putWorkTaskStatus moves one task with the ordinary writer, holding the version
 // the slot actually has rather than a number the test counted.
-func putWorkTaskStatus(t *testing.T, s *sessionDB, id, requestID, status string) map[string]any {
+func putWorkTaskStatus(t *testing.T, s *managerWorkDB, id, requestID, status string) map[string]any {
 	t.Helper()
 	return mustWork(t, s, "task_put", map[string]any{
 		"id": id, "request_id": requestID, "expected_version": taskVersionOf(t, s, id),
@@ -292,7 +292,7 @@ func putWorkTaskStatus(t *testing.T, s *sessionDB, id, requestID, status string)
 // walkWorkTaskTo drives a freshly created task to `want` through the events the
 // table allows, supplying each event's evidence the way the monitor would.
 func walkWorkTaskTo(
-	t *testing.T, s *sessionDB, id, requestID string, task map[string]any, want string,
+	t *testing.T, s *managerWorkDB, id, requestID string, task map[string]any, want string,
 ) map[string]any {
 	t.Helper()
 	put := func(status string, tag string) map[string]any {
@@ -340,7 +340,7 @@ func walkWorkTaskTo(
 }
 
 func TestWorkTaskCRUDVersionAndRetire(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	created := newWorkTask(t, s, "task-a", "c1", nil)
 	if created["version"].(float64) != 1 || created["created_at"] == nil || created["updated_at"] == nil {
 		t.Fatalf("created = %v", created)
@@ -396,7 +396,7 @@ func TestWorkTaskCRUDVersionAndRetire(t *testing.T) {
 }
 
 func TestWorkTaskListFilters(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": "running"})
 	newWorkTask(t, s, "task-b", "c2", map[string]any{"session_id": nil, "status": "blocked"})
 	newWorkTask(t, s, "task-c", "c3", map[string]any{"session_id": "worker-2"})
@@ -426,7 +426,7 @@ func TestWorkTaskListFilters(t *testing.T) {
 // instruction on, the session answers, and the parent explains it. Each step
 // touches its own fields and leaves the rest alone.
 func TestWorkTurnLifecycleAndOpenQueue(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	appended := mustWork(t, s, "turn_append", map[string]any{
 		"task_id": "task-a", "request_id": "t1", "expected_version": 1,
@@ -532,7 +532,7 @@ func TestWorkTurnLifecycleAndOpenQueue(t *testing.T) {
 // Turn ids rise across the whole database, which is what makes ordering by id
 // the order things happened — in one task and between tasks.
 func TestWorkTurnIDsAreGlobalAndOrdered(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	newWorkTask(t, s, "task-b", "c2", nil)
 	ids := []float64{}
@@ -565,7 +565,7 @@ func TestWorkTurnIDsAreGlobalAndOrdered(t *testing.T) {
 // A turn needs a task: the database refuses an orphan rather than keeping a
 // record no reader can place.
 func TestWorkTurnRequiresItsTask(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	wantWorkCode(t, s, "turn_append", map[string]any{
 		"task_id": "absent", "request_id": "t1", "expected_version": 1,
 		"turn": map[string]any{"request": "r"},
@@ -583,7 +583,7 @@ func TestWorkTurnRequiresItsTask(t *testing.T) {
 }
 
 func TestWorkArgumentValidation(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	for name, args := range map[string]map[string]any{
 		"unknown field": {"id": "task-a", "nonsense": 1},
@@ -628,7 +628,7 @@ func TestWorkArgumentValidation(t *testing.T) {
 // The task and turn rows carry the agreed columns and nothing else: a field
 // that was deliberately left out of the schema must not reappear.
 func TestWorkSchemaHasOnlyTheAgreedColumns(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	ctx := context.Background()
 	db, err := s.handle(ctx)
@@ -670,7 +670,7 @@ func TestWorkSchemaHasOnlyTheAgreedColumns(t *testing.T) {
 
 // liveClaimToken reads the token currently holding one turn, or "" when nothing
 // holds it.
-func liveClaimToken(t *testing.T, s *sessionDB, turnID any) string {
+func liveClaimToken(t *testing.T, s *managerWorkDB, turnID any) string {
 	t.Helper()
 	ctx := context.Background()
 	db, err := s.handle(ctx)

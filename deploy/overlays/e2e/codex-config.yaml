@@ -5,7 +5,7 @@
 # single lane — which is why `agent-auth-pool.md#시나리오 9` had no SUT to run on.
 #
 # Deliberately *only* that key. `model`, `models`, `reasoning-effort`,
-# `k3s-mcp-url`, `plugin-marketplace-url` and `session-db-raw-sql` are all read
+# `k3s-mcp-url`, `plugin-marketplace-url` and `manager-work-db-raw-sql` are all read
 # with `optional: true`, so leaving them out keeps every other codex e2e seeing
 # exactly what it saw before this ConfigMap existed: the model stays the plan's
 # own default, there is no effort override, and the sidecar offers the records
