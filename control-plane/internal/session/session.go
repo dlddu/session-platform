@@ -29,7 +29,6 @@ const (
 	StateSnapshot State = "snapshot"
 )
 
-// Valid reports whether s is a known state.
 func (s State) Valid() bool {
 	switch s {
 	case StateActive, StateIdle, StateSnapshot:
@@ -227,9 +226,9 @@ const MaxIdle = 60 * time.Minute
 // Checkpoint captures metadata for a workload snapshot: the durable filesystem
 // archive every workload type freezes into.
 type Checkpoint struct {
-	Ref       string    `json:"ref"`                 // opaque checkpoint identifier
-	SizeBytes int64     `json:"sizeBytes"`           // checkpoint image size
-	CreatedAt time.Time `json:"createdAt"`           // when the snapshot was taken
+	Ref       string    `json:"ref"` // opaque checkpoint identifier
+	SizeBytes int64     `json:"sizeBytes"`
+	CreatedAt time.Time `json:"createdAt"`
 	Reclaimed string    `json:"reclaimed,omitempty"` // human-readable reclaimed resources, e.g. "2 vCPU · 4 GB"
 	// Writer names who wrote the archive at Ref (ArchiveWriter); the object
 	// carries the same name, so a later overwrite of the key shows (AC-B5).
@@ -321,7 +320,6 @@ type Session struct {
 	SnapshotTransaction *SnapshotTransaction `json:"-"`
 }
 
-// IdleFor returns how long the session has been without a read/write as of now.
 func (s *Session) IdleFor(now time.Time) time.Duration {
 	return now.Sub(s.LastAccess)
 }
