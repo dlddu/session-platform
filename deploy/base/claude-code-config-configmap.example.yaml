@@ -2,7 +2,6 @@
 # counterpart of the credentials-only `claude-code-credentials` Secret
 # (claude-code-credentials-secret.example.yaml). The control plane names it
 # with CLAUDE_CODE_CONFIG_CONFIGMAP (default `claude-code-config`).
-#
 #   base-url  (required for claude-code in CLAUDE_CODE_AUTH_MODE=gateway)
 #             The provider's HTTPS endpoint,
 #             projected only into a credential-proxy beside auth-token. A
@@ -36,7 +35,6 @@
 #             example below leaves them out. The K3s MCP address must be https;
 #             the short-lived GitHub token's Git auth header is scoped to
 #             whichever marketplace URL is configured (AC-E6).
-#
 # Omit model (or set it to an empty string) to let the installed Claude Code
 # CLI choose its own default without a --model flag. Explicit concrete models
 # selected on a session are injected literally and take precedence over this
@@ -44,13 +42,11 @@
 # Non-empty model and models entries must match
 # ^(~[A-Za-z0-9][A-Za-z0-9._:/-]{0,126}|[A-Za-z0-9][A-Za-z0-9._:/-]{0,127})$.
 # A single leading ~ is supported for OpenRouter moving aliases.
-#
 # This file is EXAMPLE-ONLY and is deliberately NOT listed in kustomization.yaml:
 # real values are provisioned out-of-band —
 #   - production: external-secrets renders the `claude-code-config` ConfigMap
 #     from SSM (flux-cd-apps),
 #   - otherwise create it directly, e.g.
-#
 #     kubectl create configmap claude-code-config \
 #       --from-literal=base-url=https://api.anthropic.com \
 #       --from-literal=model=sonnet \
