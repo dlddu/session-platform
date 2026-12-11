@@ -45,10 +45,6 @@ const (
 	f3FetchSettle = 5 * time.Second
 )
 
-// f3DocPath keys the fetch to this session: one origin serves the whole
-// cluster, so "exactly once" is only meaningful scoped to a caller. A path
-// segment rather than a query string — the URL travels through a prompt, and a
-// 32-hex session id carries nothing that anything on that trip would expand.
 func f3DocPath(sessionID string) string { return "/doc/" + sessionID }
 
 // The directive grammar is deploy/overlays/e2e/e2e-anthropic-fake.yaml's.
