@@ -577,7 +577,6 @@ func TestWorkCompletedTaskIsNotReopened(t *testing.T) {
 func TestWorkLegacyBlockedResolvesFromEvidenceAndIsNeverLost(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
-	// Populate the v3 slot before the first current writer opens it.
 
 	// (1) nothing recorded at all — the ambiguous case
 	seedStoredStatus(t, s, "task-b-silent", workStatusBlockedLegacy)
