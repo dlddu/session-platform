@@ -97,7 +97,7 @@
 | `web/src/app/icons.tsx` | component | `docs/mockups/index.html` | 인라인 SVG 아이콘 1:1 이식(이 파일의 기존 주석이 이 규약의 선례) | ✅ 매핑 |
 | `web/src/app/shell.css` | style | `docs/mockups/index.html` | 셸·공용 컴포넌트 CSS. `tokens.css`·`icons.tsx`와 같은 규약으로 `index.html`을 정본 출처로 고정하고, 화면별 패널 대조는 아래 「패널 구조 차집합」이 담당 | ✅ 매핑 |
 | `web/src/app/DeleteSessionDialog.tsx` | component | — | 삭제 확인 대화상자. **SPA에만 있고 대응 mockup이 없다**(위 「미시각화 단계 메모」의 `STP-delete-confirm` ❌와 같은 사실) | ❌ 대응 mockup 없음 |
-| `web/src/app/QuestionCard.tsx` | component | — | `claude-code` 턴의 `AskUserQuestion`에 답하는 콘솔 안 카드(AC-E2, 2026-11-14). **SPA에만 있고 대응 mockup이 아직 없다** — `agent-workspace.html`에 질문 대기 상태를 그리는 것이 후속이다 | ❌ 대응 mockup 없음 |
+| `web/src/app/QuestionCard.tsx` | component | `docs/mockups/agent-workspace.html` | `claude-code` 턴의 `AskUserQuestion`에 답하는 콘솔 안 카드(AC-E2, 2026-11-14). `agent-workspace.html` 의 콘솔 안(`.term` 다음 · `.input-row` 위)에 질문 대기 상태로 그린다 | ✅ 매핑 |
 
 각 구현 파일은 헤더에 `mockup: <경로>` 선언 주석을 갖습니다(대응이 없으면 `mockup: none — <사유>`).
 표와 선언이 어긋나면 게이트가 실패하므로, **둘 중 하나만 고치는 것은 불가능**합니다.
@@ -130,7 +130,7 @@ mockup의 `<div class="panel">` 안 `<h4>` 제목과, 구현의 `className="pane
 뽑아 **쌍별로** 비교한 실측 원장입니다. 게이트가 매번 다시 계산해 이 표와 대조하므로 손으로
 맞출 수 없습니다.
 
-패널 차집합 상한 = **15**
+패널 차집합 상한 = **19**
 
 | 구현 파일 | mockup | 이 쌍의 구현 패널 | mockup-only (구현에 없음) | impl-only (mockup에 없음) |
 |-----------|--------|-------------------|---------------------------|---------------------------|
@@ -138,6 +138,7 @@ mockup의 `<div class="panel">` 안 `<h4>` 제목과, 구현의 `className="pane
 | `web/src/screens/Workspace.tsx` | `docs/mockups/agent-workspace.html` | Workload · Actions | Vitals · Conversation · Lifecycle | Actions |
 | `web/src/screens/Workspace.tsx` | `docs/mockups/gated-workspace.html` | Workload · Egress · Actions | Vitals · Conversation · Approvals · Lifecycle | Actions |
 | `web/src/screens/Restore.tsx` | `docs/mockups/restore.html` | — | Vitals · Lifecycle | — |
+| `web/src/app/QuestionCard.tsx` | `docs/mockups/agent-workspace.html` | — | Vitals · Conversation · Lifecycle · Workload | — |
 
 `Workspace.tsx`는 한 파일이 세 mockup을 그리므로 **쌍마다 그 변형이 실제로 그리는 패널만** 선언합니다
 (`Workload` 패널은 `isAgent`일 때만, `Egress` 패널은 게이트를 쓰는 타입일 때만 렌더). 게이트는 쌍별
@@ -145,7 +146,14 @@ mockup의 `<div class="panel">` 안 `<h4>` 제목과, 구현의 `className="pane
 차집합을 줄일 수 없습니다.
 
 **읽는 법**: `Actions`가 세 쌍 모두에서 impl-only인 것은 같은 패널 하나가 세 대조에 나타난 것이지
-패널이 셋이라는 뜻이 아닙니다. 상한 15는 (3+1)+(3+1)+(4+1)+(2+0)의 합입니다.
+패널이 셋이라는 뜻이 아닙니다. 상한 19는 (3+1)+(3+1)+(4+1)+(2+0)+(4+0)의 합입니다.
+
+> **상한이 15에서 19로 늘었습니다.** 늘어난 4는 정합성이 나빠진 것이 아니라 **대조 쌍이 하나
+> 늘어난 것**입니다. `web/src/app/QuestionCard.tsx`(턴 중 질문 카드)가 `agent-workspace.html` 로
+> 매핑되면서 이 쌍이 생겼습니다 — 카드는 화면이 아니라 **`Workspace.tsx` 의 콘솔 안에 그려지는
+> 컴포넌트**라 이 쌍의 구현 패널은 0개이고(구현 자체가 `.panel` 을 그리지 않는다), mockup-only 는
+> 그 화면의 패널 4개 전량입니다. 질문 카드는 `.panel` 이 아니라 `<form class="question-card">` 이라
+> 패널 집합을 늘리지 않습니다.
 
 > **상한이 10에서 15로 늘었습니다.** 이 표의 상한은 이탈 원장의 OPEN 상한과 달리 실측과
 > **등식**으로 묶여 있어(줄어도 실패합니다) 방향 규율이 걸려 있지 않습니다 — 늘어난 5는 정합성이
@@ -454,6 +462,7 @@ DOM이 정본이고, 표와 DOM이 어긋나면 `tools/journey-prototype.test.mj
 
 ## 마지막 갱신
 
+- **2026-12-11** — **턴 중 질문 대기 카드를 화면 목업에 반영 (AC-E2)**: `web/src/app/QuestionCard.tsx` 가 `claude-code` 턴의 `AskUserQuestion` 에 답하는 콘솔 안 카드를 그리지만 대응 목업이 없어 매핑 표에 `❌ 대응 mockup 없음` 으로 등재돼 있었다. `agent-workspace.html` 의 콘솔 안(`.term` 다음 · `.input-row` 위 — 구현 `Workspace.tsx` 의 `questions.map(...)` 위치와 같다)에 질문 대기 상태를 그렸다. 헤드 `The agent is waiting for your answer` · 선택지 · 「Other」 입력(다중 선택 `Other — added to the chosen options` / 단일 선택 `Other — your own answer instead`) · `Answer`/`Sending…` 버튼 · `The turn stopped waiting for this answer` 알림이 구현과 1:1 이고 `.question-*` 규칙은 구현 `web/src/app/shell.css` 와 값·토큰 이름이 같다. 표시 조건은 구현 `asksQuestions`(`claude-code` 타입·동결이 아닌 세션)와 같고 `?question=waiting|sending|gone|none` 로 각 상태를 골라 볼 수 있다(기본은 `waiting` — 질문이 없는 턴은 `none`). 매핑 표의 `QuestionCard.tsx` 행은 `❌ 대응 mockup 없음` → `✅ 매핑` 으로 바뀌고 구현 헤더 선언도 같이 고쳐졌다(게이트 R4 가 표와 선언의 양방향 등강을 강제한다). mockup 수·매핑 표의 행·여정 커버리지 합계는 변하지 않는다. 「패널 구조 차집합」 표에는 새 쌍(`QuestionCard.tsx` ↔ `agent-workspace.html`)이 한 줄 늘었고, 그 쌍의 실측에 맞춰 패널 차집합 상한이 15 → 19 로 올랐다(대조 쌍이 늘어난 것이지 정합성이 나빠진 것은 아니다).
 - **2026-11-14** — **턴 중 질문 카드 SPA 구현 (AC-E2)**: `web/src/app/QuestionCard.tsx`가 `claude-code` 턴의 `AskUserQuestion`에 답하는 콘솔 안 카드를 그린다. 대응 mockup이 없어 매핑 표에 ❌로 등재했다(매핑된 구현 파일 13→14). `agent-workspace.html`에 질문 대기 상태를 그리는 것은 후속이다.
 - **2026-11-07** — **Codex 채팅용·작업용 분리와 추론 수준 (AC-J1·AC-M1·AC-E8·AC-M4)**: `codex`가 `codex-manager`으로 이름이 바뀌고 작업용 `codex-task`가 생기면서 세 mockup을 같은 PR의 SPA 구현과 함께 고쳤다. `new-session.html`은 `codex` 카드를 `codex-manager`으로 바꾸고 `codex-task` 카드(셸·파일 편집·네트워크, 로그인 슬롯)를 더했으며, 모델 아래에 `Reasoning effort` 세그먼트(첫 칸 CLI default = 필드 생략)를 `claude-code`·`codex-task`에서만 보이게 그렸다. `codex-task`의 고정 안내문은 로그인 슬롯(AC-N2) 문장이다(`claude-code`는 게이트웨이 모드에서도 같은 화면이라 안내문을 바꾸지 않았다). `index.html`·`agent-workspace.html`은 타입 리터럴만 `codex-manager`으로 바꿨다. 새 여정 단계 없이 기존 `STP-workload-choice`에 붙였다. mockup 수·매핑 표의 행·패널 구조·여정 커버리지 합계는 변하지 않았다.
 - **2026-11-05** — **`codex` 워크로드 타입과 테넌트 반영 (AC-J1·AC-J3 · AC-K2·AC-K4)**: 다섯 번째 워크로드 타입 `codex`(ChatGPT 구독으로 도는 Codex SDK 에이전트)와 ServiceAccount 기반 테넌트가 상류에 들어오면서 세 mockup을 같은 PR의 SPA 구현과 함께 고쳤다. `new-session.html`에 `codex` 타입 카드(문구는 제어면 카탈로그의 description 그대로)와 그 타입의 고정 안내문을 넣고, 타입 카드 앞에 테넌트 선택(기본 No tenant · 고르면 그 테넌트가 받은 타입 카드만 남음)과 테넌트 호출자용 고정 한 줄 `Tenant: <name>`을 쿼리 `?tenancy=`로 갈라 그렸다. `index.html`에는 테넌트 필터(All · 테넌트별 · No tenant, `?tenant=`로 공유)와 카드 푸터의 테넌트 태그, `codex → agent-workspace.html` 경로·`◇ codex` 태그·세션 카드 2건을 더했다. `agent-workspace.html`에는 `codex` 세션 1건을 더해 첫 턴의 ChatGPT 기기 로그인 notice 줄(인증 URL·일회용 코드·로그인 완료)과 입력 줄 아래 안내 한 줄 "First prompt signs this session in to ChatGPT — watch the transcript for a link and code."를 그리고, Workload 패널의 자격 증명 행을 이 타입에서만 `Login: ChatGPT · this session only`로 바꿨다. 테넌트가 하나도 없는 배포에서 두 화면은 이전과 같다. 새 여정 단계 없이 기존 `STP-workload-choice`·`STP-session-list`·`STP-prompt-submit`·`STP-response-watch`에 붙였다. mockup 수·매핑 표의 행·패널 구조·여정 커버리지 합계는 변하지 않았다.
