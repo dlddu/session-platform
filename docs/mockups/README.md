@@ -348,7 +348,7 @@ DOM이 정본이고, 표와 DOM이 어긋나면 `tools/journey-prototype.test.mj
 |------|------|------|------|
 | `JRN-agent-prompt-loop` | `STP-workload-choice` | `new-session` | `info` · `result` |
 | `JRN-agent-prompt-loop` | `STP-prompt-submit` | `agent-workspace` | `error` · `success` · `result` |
-| `JRN-agent-prompt-loop` | `STP-response-watch` | `agent-workspace` | `info` · `result` |
+| `JRN-agent-prompt-loop` | `STP-response-watch` | `agent-workspace` | `info` · `pending` · `result` |
 | `JRN-agent-prompt-loop` | `STP-conversation-carry` | `agent-workspace` | `error` · `info` · `result` |
 | `JRN-agent-prompt-loop` | `STP-agent-freeze-resume` | `agent-workspace` | `success` · `result` |
 | `JRN-approval-gated-work` | `STP-gated-prompt-submit` | `gated-workspace` | `error` · `success` · `result` |
@@ -454,6 +454,7 @@ DOM이 정본이고, 표와 DOM이 어긋나면 `tools/journey-prototype.test.mj
 
 ## 마지막 갱신
 
+- **2026-12-11** — **여정 mockup에 턴 중 질문 대기 카드 (AC-E2)**: `JRN-agent-prompt-loop` 여정 페이지의 `agent-workspace` 화면(`STP-response-watch`)에 `claude-code` 턴이 사람의 답을 기다리는 상태(`data-state="pending"`)를 그렸다 — 선택지(radio) + 「Other」 입력 + `Answer` 버튼, 구현 `web/src/app/QuestionCard.tsx` 의 구조를 따른다. 「단계별 화면·상태 목록」의 해당 행에 `pending` 을 더했고(하네스가 DOM과 대조한다), 하네스에 AC-E2 단언을 신설해 카드가 도달 가능하고 답이 세션 출력에 남는지를 집행한다. 화면 단위 mockup(`docs/mockups/agent-workspace.html`)은 여정 mockup과 매칭 단위가 달라(`tbm_session-platform-mockup-render` 소관) 그대로 둔다.
 - **2026-11-14** — **턴 중 질문 카드 SPA 구현 (AC-E2)**: `web/src/app/QuestionCard.tsx`가 `claude-code` 턴의 `AskUserQuestion`에 답하는 콘솔 안 카드를 그린다. 대응 mockup이 없어 매핑 표에 ❌로 등재했다(매핑된 구현 파일 13→14). `agent-workspace.html`에 질문 대기 상태를 그리는 것은 후속이다.
 - **2026-11-07** — **Codex 채팅용·작업용 분리와 추론 수준 (AC-J1·AC-M1·AC-E8·AC-M4)**: `codex`가 `codex-manager`으로 이름이 바뀌고 작업용 `codex-task`가 생기면서 세 mockup을 같은 PR의 SPA 구현과 함께 고쳤다. `new-session.html`은 `codex` 카드를 `codex-manager`으로 바꾸고 `codex-task` 카드(셸·파일 편집·네트워크, 로그인 슬롯)를 더했으며, 모델 아래에 `Reasoning effort` 세그먼트(첫 칸 CLI default = 필드 생략)를 `claude-code`·`codex-task`에서만 보이게 그렸다. `codex-task`의 고정 안내문은 로그인 슬롯(AC-N2) 문장이다(`claude-code`는 게이트웨이 모드에서도 같은 화면이라 안내문을 바꾸지 않았다). `index.html`·`agent-workspace.html`은 타입 리터럴만 `codex-manager`으로 바꿨다. 새 여정 단계 없이 기존 `STP-workload-choice`에 붙였다. mockup 수·매핑 표의 행·패널 구조·여정 커버리지 합계는 변하지 않았다.
 - **2026-11-05** — **`codex` 워크로드 타입과 테넌트 반영 (AC-J1·AC-J3 · AC-K2·AC-K4)**: 다섯 번째 워크로드 타입 `codex`(ChatGPT 구독으로 도는 Codex SDK 에이전트)와 ServiceAccount 기반 테넌트가 상류에 들어오면서 세 mockup을 같은 PR의 SPA 구현과 함께 고쳤다. `new-session.html`에 `codex` 타입 카드(문구는 제어면 카탈로그의 description 그대로)와 그 타입의 고정 안내문을 넣고, 타입 카드 앞에 테넌트 선택(기본 No tenant · 고르면 그 테넌트가 받은 타입 카드만 남음)과 테넌트 호출자용 고정 한 줄 `Tenant: <name>`을 쿼리 `?tenancy=`로 갈라 그렸다. `index.html`에는 테넌트 필터(All · 테넌트별 · No tenant, `?tenant=`로 공유)와 카드 푸터의 테넌트 태그, `codex → agent-workspace.html` 경로·`◇ codex` 태그·세션 카드 2건을 더했다. `agent-workspace.html`에는 `codex` 세션 1건을 더해 첫 턴의 ChatGPT 기기 로그인 notice 줄(인증 URL·일회용 코드·로그인 완료)과 입력 줄 아래 안내 한 줄 "First prompt signs this session in to ChatGPT — watch the transcript for a link and code."를 그리고, Workload 패널의 자격 증명 행을 이 타입에서만 `Login: ChatGPT · this session only`로 바꿨다. 테넌트가 하나도 없는 배포에서 두 화면은 이전과 같다. 새 여정 단계 없이 기존 `STP-workload-choice`·`STP-session-list`·`STP-prompt-submit`·`STP-response-watch`에 붙였다. mockup 수·매핑 표의 행·패널 구조·여정 커버리지 합계는 변하지 않았다.
