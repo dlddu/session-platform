@@ -476,6 +476,58 @@ describe('화면 식별자 (규약 10)', () => {
   });
 });
 
+/* ─────────────── AC-E2 — 턴 중 질문 대기 카드 (규칙 5(i)3·5(e)) ─────────────── */
+
+// AC-E2 의 「턴 중 질문」 은 특정 여정·특정 화면(작업 화면)에만 요구되는 상태다 —
+// 일반 축이 아니라 여정 1건의 요구이므로 여기서 여정 id 를 고정한다.
+// 근거: docs/prd/claude-code-workload.md AC-E2 「구현 결정 (턴 중 질문)」 의 「출력」 항목,
+//       docs/user-journeys/JRN-agent-prompt-loop.md "3. 단계별 상세" STP-response-watch.
+const AC_E2_JOURNEY = 'JRN-agent-prompt-loop';
+const AC_E2_STEP = 'STP-response-watch';
+
+describe('AC-E2 — 턴 중 질문 대기 카드 (규칙 5(i)3·5(e))', () => {
+  it('작업 화면에 질문 카드가 있고, 대기가 나타나고 답이 돌아간다', async () => {
+    const file = path.join(PAGE_ROOT, AC_E2_JOURNEY, 'index.html');
+    const p = await browser.newPage();
+    await p.goto(`${pathToFileURL(file).href}#${AC_E2_STEP}`);
+
+    const screen = p.locator(`[data-step="${AC_E2_STEP}"] .screen[data-screen="agent-workspace"]`);
+    assert.equal(await screen.count(), 1, 'agent-workspace 화면 표면을 찾지 못했다');
+
+    // 규칙 5(i)3·5(e) — 질문 대기 상태가 그려져 있어야 하고, 프로토타입 안에서 도달 가능해야 한다.
+    const card = screen.locator('#question-card');
+    assert.equal(
+      await card.count(),
+      1,
+      'agent-workspace 화면에 턴 중 질문 카드가 없다 — AC-E2 「턴 중 질문」 상태가 그려지지 않았다'
+    );
+    assert.equal(await card.getAttribute('data-state'), 'pending', '질문 카드가 대기 상태(pending)를 노출하지 않는다');
+    assert.equal(await card.isVisible(), false, '질문 카드가 처음부터 보인다 — 질문 대기는 도달 가능한 상태여야 한다');
+
+    await p.locator('#btn-question-ask').click();
+    assert.equal(await card.isVisible(), true, '질문 대기 상태에 도달할 수 없다 — 상태 트리거가 카드를 띄우지 않는다');
+
+    // 규칙 5(d) — 선택지와 「Other」 입력은 실제 폼 요소여야 하고 동작해야 한다.
+    const radio = card.locator('input[name="q-db"]').first();
+    await radio.check();
+    assert.equal(await radio.isChecked(), true, '질문 선택지가 반영되지 않는다');
+    const other = card.locator('#question-other');
+    await other.fill('');
+    await other.pressSequentially('probe-1');
+    assert.equal(await other.inputValue(), 'probe-1', '「Other」 입력에 타이핑이 반영되지 않는다');
+
+    // 답을 보내면 턴이 이어진다 — 질문 대기가 해소되고 답이 세션 출력에 남는다.
+    const answer = card.locator('#question-answer');
+    assert.equal(await answer.isEnabled(), true, '답을 골랐는데도 답 버튼이 열려 있지 않다');
+    await answer.click();
+    assert.equal(await card.isVisible(), false, '답을 보낸 뒤에도 질문 카드가 남아 있다');
+    const log = await p.locator('#console-1').innerText();
+    assert.ok(log.includes('→ 질문:'), '답이 세션 출력(콘솔)에 남지 않았다');
+
+    await p.close();
+  });
+});
+
 describe('허브 동기화 (규칙 7) — docs/index.html', () => {
   for (const j of journeys) {
     it(`${j.id} 행이 실제 상태를 가리킨다`, () => {

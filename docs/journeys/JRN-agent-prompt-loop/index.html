@@ -106,6 +106,21 @@
   .kv dt{color:var(--text-faint)}
   .kv dd{margin:0;color:var(--text-dim)}
 
+  .question-card{
+    margin:0 0 14px;padding:14px 16px;border-radius:var(--r-sm);
+    background:var(--surface-2);border:1px solid var(--line-2);
+  }
+  .question-card .q-head{font-size:12.5px;color:var(--active);margin-bottom:10px}
+  .question-card fieldset{border:0;margin:0;padding:0;min-width:0}
+  .question-card legend{padding:0;margin-bottom:8px;color:var(--text);font-weight:600}
+  .question-card .q-tag{
+    display:inline-block;margin-right:8px;padding:2px 8px;border-radius:999px;
+    border:1px solid var(--line-2);color:var(--text-dim);font-size:12px;font-weight:400;
+  }
+  .question-card .q-options{display:flex;flex-direction:column;gap:6px;margin-bottom:10px}
+  .question-card .q-option{display:flex;gap:8px;align-items:flex-start;color:var(--text-dim)}
+  .question-card .q-foot{display:flex;gap:10px;align-items:center;margin-top:10px;flex-wrap:wrap}
+
   .proto-bar{
     display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:18px;padding-top:14px;
     border-top:1px dashed var(--line-2);
@@ -297,6 +312,24 @@
 [2/3] 3개 구현 실행 중…
 </div>
 
+      <form class="question-card" id="question-card" data-state="pending" hidden>
+        <div class="q-head">The agent is waiting for your answer</div>
+        <fieldset>
+          <legend><span class="q-tag">Benchmark setup</span>Which database should the benchmark use?</legend>
+          <div class="q-options">
+            <label class="q-option"><input type="radio" name="q-db" value="sqlite"> <span>SQLite — in-process, no server</span></label>
+            <label class="q-option"><input type="radio" name="q-db" value="postgres"> <span>PostgreSQL — local container</span></label>
+            <label class="q-option"><input type="radio" name="q-db" value="none"> <span>Skip the database — benchmark the tokenizer only</span></label>
+          </div>
+          <input type="text" id="question-other" placeholder="Other — your own answer instead"
+                 aria-label="Other answer to: Which database should the benchmark use?">
+        </fieldset>
+        <div class="q-foot">
+          <button class="btn primary" id="question-answer" type="submit" disabled>Answer</button>
+          <span class="crumb">답을 고르면 그 답이 이 턴의 도구 결과가 됩니다 — 턴이 멈춘 채로 기다립니다.</span>
+        </div>
+      </form>
+
       <div class="row">
         <button class="btn primary" id="btn-next-prompt" data-advance-to="STP-conversation-carry">이어서 다음 프롬프트 보내기</button>
       </div>
@@ -317,6 +350,7 @@
         <button id="br-codex-login" type="button"
                 data-branch-row="9"
                 data-branch-target="STP-response-watch">Codex 세션의 첫 프롬프트 — 아직 로그인 전</button>
+        <button id="btn-question-ask" type="button">에이전트가 확인을 요청합니다 (질문 대기)</button>
       </div>
     </div>
 
@@ -577,6 +611,39 @@
       '[session-platform] 로그인되었습니다. 이 로그인은 세션에 남아 접혔다 돌아와도 다시 묻지 않습니다.\n' +
       '[1/3] 벤치 스크립트 준비\n';
     show('STP-response-watch');
+  });
+
+  /* ---------- AC-E2 — 턴 중 질문 대기 카드 (규칙 5(i)3·5(e)) ---------- */
+  function questionAnswer() {
+    var other = $('question-other').value.trim();
+    if (other !== '') return other;
+    var picked = document.querySelector('input[name="q-db"]:checked');
+    return picked ? picked.value : '';
+  }
+
+  function syncQuestionButton() {
+    $('question-answer').disabled = questionAnswer() === '';
+  }
+
+  $('question-other').addEventListener('input', syncQuestionButton);
+  Array.prototype.forEach.call(document.querySelectorAll('input[name="q-db"]'), function (r) {
+    r.addEventListener('change', syncQuestionButton);
+  });
+
+  $('btn-question-ask').addEventListener('click', function () {
+    $('question-card').hidden = false;
+    syncQuestionButton();
+    noteIn(this, '에이전트가 확인을 요청했습니다 — 턴은 멈춘 채 질문 카드가 콘솔 안에 떠 있습니다. 고른 답은 그 턴의 도구 결과가 됩니다.');
+  });
+
+  $('question-card').addEventListener('submit', function (event) {
+    event.preventDefault();
+    var answer = questionAnswer();
+    if (answer === '') return;
+    $('console-1').textContent += '\n[session-platform: question q-7f31 answered]\n→ 질문: ' + answer + '\n[3/3] 표 정리 완료\n';
+    $('question-card').hidden = true;
+    syncQuestionButton();
+    noteIn($('btn-question-ask'), '답을 보냈습니다 — 턴이 그 답을 도구 결과로 받아 이어갑니다.');
   });
 
   /* ---------- STP-conversation-carry ---------- */
