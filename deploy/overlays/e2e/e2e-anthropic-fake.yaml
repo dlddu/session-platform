@@ -1,10 +1,8 @@
 # kind e2e ONLY: an in-cluster stand-in for the Anthropic provider endpoint.
-#
 # mock-exception: CLAUDE-PROVIDER — 실 provider(Anthropic API)는 클러스터 안에 실물을 세울 수
 # 없다. MinIO 를 EXT 에서 뺀 근거(S3 의 실물 구현이 배포 가능하다)가 여기엔 해당하지 않는다 —
 # 구현이 공개돼 있지 않고 모델 가중치가 그 서비스의 본체다. 등재: docs/test/e2e.md
 # 「e2e 충실도 허용목록」의 `CLAUDE-PROVIDER`(EXT).
-#
 # 이것이 무엇을 대신하고 무엇을 대신하지 **않는지**:
 #   - 대신하는 것은 **응답을 만드는 주체** 하나뿐이다. 자격 증명 격리(AC-E6)의 왕복은 전부
 #     실물이다 — 세션 pod 의 credential-proxy 가 프로덕션 코드 그대로 헤더 허용목록을 적용하고
@@ -13,7 +11,6 @@
 #   - 대신하지 **않는** 것: 실 provider 의 오류·토큰 회계 계약과 응답의 **의미**. 기본 응답은
 #     여전히 결정적 상수이고, 실 Claude CLI 의 프롬프트 루프가 이 표면으로 만족되는지는 이
 #     배선이 단언하지 않는다(등재 행의 '잔여' 칸에 명시).
-#
 # 응답 **형태**는 프롬프트가 고른다(2026-09-10). 프롬프트에
 # `e2e-reply:<label>:<runes>:<deltas>[:<delayMs>]` 지시자가 있으면 그 label 을 앞에 단 다중바이트
 # 본문을 `deltas` 개의 델타로 나눠 내고, 없으면 아래 `REPLY` 상수 경로 그대로다 — 지시자를 쓰지
@@ -22,7 +19,6 @@
 # 프롬프트의 *의미*를 반영하지 않는다는 쪽은 그대로 남는다 — 그건 실 모델이라야 한다). 지시자를
 # 프롬프트로 나르는 이유는 그것이 테스트에서 이 대역까지 닿는 유일한 채널이기 때문이고, 그래서
 # 새 env 도 새 엔드포인트도 늘지 않는다.
-#
 # **도구 호출도 같은 채널로 고른다**(2026-09-11). 프롬프트에 `e2e-tool:<도구명>:<JSON 입력>` 이
 # 있으면 대역은 text 대신 `tool_use` content block 하나를 내고 `stop_reason` 도 `tool_use` 로
 # 답한다. 그 전까지 이 대역이 낼 수 있는 content 는 text 한 블록뿐이라 **모델이 도구를 부르는
@@ -33,7 +29,6 @@
 # 대역이 따라가야 한다. 도구 결과를 되돌려 보내는 턴은 `content` 가 `tool_result` 뿐이라 아래
 # `lastUserText()` 가 빈 문자열을 돌려주고, 그래서 지시자 없는 호출로 떨어져 상수 응답 +
 # `end_turn` 으로 턴이 닫힌다 — 루프를 끝내려고 새 상태를 들이지 않는다.
-#
 # 넷째 칸 `delayMs` 는 **응답이 걸리는 시간**을 고르는 선택 항이다(2026-09-11, 생략하면 0 이라
 # 기존 호출자에게는 부모와 글자 그대로 같은 경로다). 크기로는 시간을 살 수 없다는 것이 측정으로
 # 확인됐기 때문에 들였다 — `claude-code-workload.md#시나리오 3` 저작 슬라이스가 이 대역이 허용하는
@@ -41,15 +36,12 @@
 # 왕복 안에서 이미 끝나** 있는 것을 배포 SUT 에서 관측했다(버퍼 600148 바이트 = 두 응답 모두 완료).
 # 그 시나리오의 전제는 「첫 실행이 끝나기 전에 둘째 write」이므로, 겹칠 창을 만들 수단이 없으면
 # 저작해도 그 전제를 살 수 없다. 델타 사이에만 쉬므로 프레임의 모양은 바뀌지 않는다.
-#
 # test-only 라는 말이 붙는 것은 이 대역 자체다. `deploy/overlays/e2e/minio.yaml` 과 달리
 # 프로덕션과 같은 코드 경로가 도는 실물이 아니다.
-#
 # 왜 HTTPS 인가: 선택이 아니다. credential-proxy 는 upstream 스킴을 https 로 강제한다
 # (data-plane/cmd/agent/credential_proxy.go 의 parseCredentialProxyUpstream). 그래서 대역은
 # 사설 CA 로 서명한 인증서로 TLS 를 종단하고, 그 CA 를 플랫폼 ConfigMap 의 optional `ca-cert`
 # 키로 프록시 컨테이너에만 넘긴다. 프로덕션 base(deploy/base/)는 그 키가 없어 시스템 풀 그대로다.
-#
 # 아래 키 자료는 이 레포 전용 일회용이다 — 실 자격 증명이 아니고, 실 호스트를 위한 것도
 # 아니며(SAN 은 인클러스터 이름과 loopback 뿐), 외부에서 신뢰되지 않는다.
 apiVersion: v1

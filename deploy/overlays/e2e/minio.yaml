@@ -1,5 +1,4 @@
 # kind e2e ONLY: an S3-compatible backend for the workload snapshot archives.
-#
 # The agent-driven checkpointer streams each archive out of the session pod
 # (reclaimed immediately after) and back into the restore pod, so it needs a
 # store that outlives the session pod AND is shared by both control-plane
@@ -8,7 +7,6 @@
 # production uses (internal/adapter/checkpointstore), rather than a test-only
 # storage backend: the control plane points CHECKPOINT_S3_ENDPOINT at this
 # Service and talks real S3 to it.
-#
 # Throwaway single-node instance: emptyDir storage (archives only need to live
 # for the duration of a test) and the root credentials from the overlay's
 # checkpoint-s3-credentials Secret. Production uses real S3 with assume-role instead.
