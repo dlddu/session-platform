@@ -63,7 +63,6 @@ var _ steerable = codexCLI{}
 
 func (codexCLI) takesSteering() bool { return true }
 
-// steerOutcome is what one steered message did.
 type steerOutcome struct {
 	Status string `json:"status"`
 	TurnID string `json:"turn_id,omitempty"`
@@ -105,7 +104,6 @@ type steerDesk struct {
 	writeMu sync.Mutex
 }
 
-// open hands the desk the running turn's runner stdin.
 func (d *steerDesk) open(in io.Writer) { d.openFor(in, 0) }
 
 // openFor opens the desk for the turn a receipt names, so a targeted message
@@ -256,7 +254,6 @@ func (d *steerDesk) remember(ticket uint64, text string, outcome steerOutcome) {
 	d.applied[text] = outcome
 }
 
-// steerReply is the runner's stdout line for one steered message.
 type steerReply struct {
 	ID     string `json:"id"`
 	Status string `json:"status"`
