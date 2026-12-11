@@ -485,6 +485,11 @@ func openTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 	if err != nil {
 		return nil, err
 	}
+	if isTerminalWorkStatus(openShown) {
+		return nil, workFail("conflict", "this task is "+openShown+" and is not reopened — a person is "+
+			"asked only while the work is live. A correction or a follow-up is new work: write it as a new task "+
+			"and ask there")
+	}
 	open, found := openReviewOf(details)
 	if found && openShown != workStatusPlanned {
 		if sameReviewSubject(open, a.Review) {
@@ -512,32 +517,19 @@ func openTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 		return nil, workFail("conflict", "that turn already asks a question — a person was shown it, "+
 			"so it is not rewritten here")
 	}
-	if openShown == workStatusCompleted {
-		resultID, err := terminalDecisionResult(ctx, tx, task.ID, workDecisionCorrect)
+	source := task
+	source.Status = openShown
+	needsPerson := openShown == workStatusRunning
+	if openShown == workStatusPlanned && found {
+		_, decided, err := decisionOfTurn(ctx, tx, turn.ID)
 		if err != nil {
 			return nil, err
 		}
-		if err := checkCompletedChoiceVersion(ctx, tx, task, resultID); err != nil {
-			return nil, err
-		}
-		if a.Review.Target != workResultTarget(task.ID, resultID) {
-			return nil, workFail("conflict", "correction names a different result")
-		}
-	} else {
-		source := task
-		source.Status = openShown
-		needsPerson := openShown == workStatusRunning
-		if openShown == workStatusPlanned && found {
-			_, decided, err := decisionOfTurn(ctx, tx, turn.ID)
-			if err != nil {
-				return nil, err
-			}
-			applied, known := open["applied"].(bool)
-			needsPerson = !decided && known && !applied && sameReviewSubject(open, a.Review)
-		}
-		if err := checkReviewAskSource(ctx, tx, source, turn.ID, a.Review, needsPerson); err != nil {
-			return nil, err
-		}
+		applied, known := open["applied"].(bool)
+		needsPerson = !decided && known && !applied && sameReviewSubject(open, a.Review)
+	}
+	if err := checkReviewAskSource(ctx, tx, source, turn.ID, a.Review, needsPerson); err != nil {
+		return nil, err
 	}
 	if _, _, err = requireWorkTaskVersion(ctx, tx, a.TaskID, *a.ExpectedVersion, a.ExpectedTurnVersion); err != nil {
 		return nil, err
@@ -554,7 +546,7 @@ func openTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 		return nil, err
 	}
 	for _, choice := range a.Review.Choices {
-		if choice.Action == workDecisionAccept || choice.Action == workDecisionCancel || choice.Action == workDecisionCorrect {
+		if choice.Action == workDecisionAccept || choice.Action == workDecisionCancel {
 			if a.Review.Target != workResultTarget(task.ID, *a.TurnID) {
 				return nil, workFail("conflict", "terminal choices must name this result turn as their target")
 			}
@@ -578,15 +570,7 @@ func openTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 	if err = writeReviewDetails(ctx, tx, a.TaskID, details); err != nil {
 		return nil, err
 	}
-	openEvent := workEventAsk
-	if openShown == workStatusCompleted {
-		// The repair the product documents: a task recorded finished when the
-		// person had decided nothing goes back to review on their stated
-		// correction. A separate event because what it means is different, and a
-		// reader of the history should be able to tell the two apart.
-		openEvent = workEventCorrect
-	}
-	moved, err := setWorkTaskStatus(ctx, tx, task, openShown, workStatusReview, openEvent,
+	moved, err := setWorkTaskStatus(ctx, tx, task, openShown, workStatusReview, workEventAsk,
 		workTransitionEvidence{turnID: a.TurnID, note: "review opened"}, now)
 	if err != nil {
 		return nil, err

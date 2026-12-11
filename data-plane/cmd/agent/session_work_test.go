@@ -468,19 +468,12 @@ func TestWorkTurnLifecycleAndOpenQueue(t *testing.T) {
 			// started_at is not written again: the turn was taken above, and
 			// taking a turn somebody already holds is refused.
 			"instruction": "담당 세션에게 전달한 지시",
-			"question":    "둘 중 어느 쪽?", "choices": []any{
-				map[string]any{"label": "A 로", "request_text": "A 로 해 줘"},
-				map[string]any{"label": "B 로", "request_text": "B 로 해 줘"},
-			},
 		},
 	})["turn"].(map[string]any)
 	if patched["request"] != "이거 해 줘" || patched["instruction"] != "담당 세션에게 전달한 지시" {
 		t.Fatalf("patched = %v", patched)
 	}
-	if len(patched["choices"].([]any)) != 2 || patched["question"] != "둘 중 어느 쪽?" {
-		t.Fatalf("patched = %v", patched)
-	}
-	// Filling the answer in does not erase the question asked on the same turn.
+	// Filling the answer in leaves the instruction given on the same turn.
 	answered := mustWork(t, s, "turn_patch", map[string]any{
 		"task_id": "task-a", "turn_id": turnID, "request_id": "p2", "expected_version": 1,
 		"turn": map[string]any{
@@ -489,8 +482,8 @@ func TestWorkTurnLifecycleAndOpenQueue(t *testing.T) {
 			"ended_at": answer.EndedAt,
 		},
 	})["turn"].(map[string]any)
-	if answered["question"] != "둘 중 어느 쪽?" || len(answered["choices"].([]any)) != 2 {
-		t.Fatalf("answering cleared the question or its choices: %v", answered)
+	if answered["instruction"] != "담당 세션에게 전달한 지시" {
+		t.Fatalf("answering cleared the instruction: %v", answered)
 	}
 	if answered["response"] != answer.FinalAnswer || answered["explanation"] != "부모의 사용자 설명" {
 		t.Fatalf("answered = %v", answered)
@@ -503,12 +496,13 @@ func TestWorkTurnLifecycleAndOpenQueue(t *testing.T) {
 	if len(open["turns"].([]any)) != 0 {
 		t.Fatalf("open queue after the answer = %v", open)
 	}
-	// An explicit null clears one field and only that one.
+	// An explicit null clears one field and only that one. A turn write may
+	// clear a question; it may not ask one (AC-N13).
 	cleared := mustWork(t, s, "turn_patch", map[string]any{
 		"task_id": "task-a", "turn_id": turnID, "request_id": "p3", "expected_version": 1,
-		"turn": map[string]any{"question": nil, "choices": nil},
+		"turn": map[string]any{"question": nil, "choices": nil, "artifacts": nil},
 	})["turn"].(map[string]any)
-	if cleared["question"] != nil || len(cleared["choices"].([]any)) != 0 || cleared["response"] == nil {
+	if cleared["question"] != nil || len(cleared["choices"].([]any)) != 0 || len(cleared["artifacts"].([]any)) != 0 || cleared["response"] == nil {
 		t.Fatalf("cleared = %v", cleared)
 	}
 	// A turn write holds the task's version but does not spend it.

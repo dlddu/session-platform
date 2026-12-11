@@ -351,12 +351,14 @@ const (
 	workDecisionReject = "reject"
 	// workDecisionCancel: stop this work. What a cancellation stands on.
 	workDecisionCancel = "cancel"
-	// workDecisionCorrect: this was recorded wrong. What a correction stands on.
-	workDecisionCorrect = "correct"
 )
 
+// workDecisions is every action a new choice may carry. `correct` was one
+// until a finished task stopped being reopened: a correction is new work, so
+// no choice stands for it. Choices an older image stored with it are still
+// read back as history; they are just never offered again.
 var workDecisions = []string{
-	workDecisionAccept, workDecisionReject, workDecisionCancel, workDecisionCorrect,
+	workDecisionAccept, workDecisionReject, workDecisionCancel,
 }
 
 // workDispatchStateDispatched is the dispatch_state that means the work went

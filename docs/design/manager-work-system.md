@@ -2,9 +2,9 @@
 
 | 항목 | 내용 |
 |---|---|
-| 상태 | 초안 (v0.2) |
+| 상태 | 초안 (v0.3) |
 | 작성자 | Claude |
-| 최종 수정 | 2026-12-10 |
+| 최종 수정 | 2026-12-11 |
 | 기준 PRD | [prd/manager-work-system.md](../prd/manager-work-system.md) (AC-N7~N17) |
 
 ## 한눈에 보기
@@ -71,8 +71,8 @@ sequenceDiagram
     Note over SC,DB: 한 트랜잭션
     SC->>DB: 스키마 게이트, 같은 id 영수증 조회
     SC->>DB: 작업의 표시 상태 판정 (저장 전)
-    alt choice_turn_id가 지금 검토가 내놓은 선택지가 아님
-        SC-->>AG: 409 stale_choice (롤백, 턴 없음)
+    alt 끝난 작업이거나 choice_turn_id가 지금 검토가 내놓은 선택지가 아님
+        SC-->>AG: 409 task_closed 또는 stale_choice (롤백, 턴 없음)
     else 저장 가능
         opt 표시 상태가 review
             SC->>DB: 전이 의도 INSERT (receive_request, review→planned)
@@ -111,7 +111,7 @@ sequenceDiagram
 14~16. 루프백 홉은 트랜잭션 **밖**이다. 레인이 한가하면 바로 턴이 시작되고, 바쁘면 그 레인의 큐에서 기다린다. 전달문에는 사람의 말이 없고 두 id만 있다.
 17~19. 응답의 `relay`는 `accepted`·`pending`(시도 횟수 포함) 중 하나이고, 알릴 일이 없었으면 아예 없다. 어느 것도 "처리됐다"는 뜻이 아니다.
 
-**예외 처리**: 같은 id·같은 문장의 재시도는 200·`replayed: true`로 처음 턴을 돌려주고 상태·version·턴 수를 다시 움직이지 않는다. 같은 id·다른 문장, 지운 작업, 파드 없음은 409, 없는 작업은 404, 레인 없는 타입은 501이다. 저장 중 어느 단계가 실패해도 작업은 있던 자리에 그대로 남는다.
+**예외 처리**: 같은 id·같은 문장의 재시도는 200·`replayed: true`로 처음 턴을 돌려주고 상태·version·턴 수를 다시 움직이지 않는다. 같은 id·다른 문장, 지운 작업, 끝난 작업(`completed`·`cancelled`, `task_closed` — 2026-12-11), 파드 없음은 409, 없는 작업은 404, 레인 없는 타입은 501이다. 저장 중 어느 단계가 실패해도 작업은 있던 자리에 그대로 남는다.
 
 ### 2.3 인계와 작업 등록 — 두 레인
 
@@ -268,7 +268,7 @@ sequenceDiagram
 
 **단계 설명**
 
-1~5. 검토는 `running`에서 연다(`ask`). `planned`에서는 제출로 받은 같은 미적용 사안만 다시 열고, `completed`에서는 사람이 제출한 `correct` 결정 위에서만 연다(정정). 질문은 꾸미지 않고 그대로 저장하고, 선택지에는 보낼 문장이 적어도 하나 있어야 한다.
+1~5. 검토는 `running`에서 연다(`ask`). `planned`에서는 제출로 받은 같은 미적용 사안만 다시 열고, `completed`·`cancelled`에서는 열지 않는다 — 정정은 새 작업이다(2026-12-11). 질문은 꾸미지 않고 그대로 저장하고, 선택지에는 보낼 문장이 적어도 하나 있어야 한다. 사람에게 묻는 길은 이 호출 하나다 — 일반 턴 쓰기는 질문·선택지를 비우는 것만 할 수 있다.
 4. 한 작업에 사람이 들고 있는 열린 결정은 하나다. 다른 결정을 물으면 conflict다.
 6~7. 선택지는 권한이 아니라 보낼 문장이다. 누르는 것은 요청 칸을 채우는 것이고, 제출해야 턴이 된다.
 7. 제출은 2.2 흐름 그대로다. 검토 중인 작업에는 트리거(`sp_work_review_refuses_turn`)가 턴 추가를 막으므로, 접수가 먼저 일어난 뒤 턴이 쓰인다.
@@ -655,7 +655,7 @@ erDiagram
 | from_status | TEXT | | 생성이면 null |
 | to_status | TEXT | NOT NULL | |
 | to_version | INTEGER | PK | 같은 version의 둘째 의도는 PK 충돌로 경합을 드러낸다 |
-| event | TEXT | NOT NULL | `create`·`amend`·`claim`·`hold`·`ask`·`receive_request`·`resume`·`complete`·`accept_and_complete`·`correct`·`cancel`·`cancel_backfill` |
+| event | TEXT | NOT NULL | `create`·`amend`·`claim`·`hold`·`ask`·`receive_request`·`resume`·`complete`·`accept_and_complete`·`cancel`·`cancel_backfill`. 옛 이미지가 쓴 `correct` 행은 이력으로 남는다 |
 | evidence | TEXT | | 증거 (JSON) |
 | recorded_at | TEXT | NOT NULL | |
 
@@ -720,7 +720,7 @@ erDiagram
 | turn_id | INTEGER | PK | 제출로 생긴 요청 턴 |
 | choice_turn_id | INTEGER | NOT NULL | 선택지를 내놓은 턴 |
 | choice_index | INTEGER | NOT NULL | |
-| action | TEXT | NOT NULL | 예: `accept`·`cancel`·`correct` |
+| action | TEXT | NOT NULL | `accept`·`reject`·`cancel` (옛 `correct` 행은 이력) |
 | target | TEXT | | |
 | recorded_at | TEXT | NOT NULL | |
 
@@ -846,3 +846,4 @@ erDiagram
 |---|---|---|
 | v0.1 | 2026-12-10 | 초안 작성 — PRD AC-N7~N17 기준, 스키마 버전 5 코드 기준 |
 | v0.2 | 2026-12-10 | PRD 보완 반영 — Q1·Q4 닫힘, Q2 를 노출 여부 결정으로 좁힘, Q6(테스트 시나리오 6~8 퇴역 경로) 추가 |
+| v0.3 | 2026-12-11 | 사용자 결정 반영 — 사람에게 묻는 것은 검토뿐(일반 턴 쓰기는 질문·선택지를 비우기만), 끝난 작업은 검토를 열지 않고 요청도 받지 않는다(`task_closed`), `correct` 사건·결정 제거, `cancel` 은 `planned`·`running` 에서만 |

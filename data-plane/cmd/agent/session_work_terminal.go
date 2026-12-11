@@ -90,7 +90,7 @@ func checkObservedPatch(ctx context.Context, tx *sql.Tx, a workArgs) error {
 			return err
 		}
 		for _, choice := range turn.Choices {
-			if choice.Action == workDecisionAccept || choice.Action == workDecisionCancel || choice.Action == workDecisionCorrect {
+			if choice.Action == workDecisionAccept || choice.Action == workDecisionCancel {
 				return rememberResultOffer(ctx, tx, a.TaskID, *a.TurnID)
 			}
 		}
@@ -320,15 +320,6 @@ func terminalDecisionResult(ctx context.Context, tx *sql.Tx, taskID, action stri
 	}
 	if bound != 1 {
 		return 0, workFail("conflict", "no verified result was bound when the request was received")
-	}
-	if action == workDecisionCorrect {
-		var matches int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM sp_work_completed_result WHERE task_id=? AND result_turn_id=?`, taskID, result).Scan(&matches); err != nil {
-			return 0, err
-		}
-		if matches != 1 {
-			return 0, workFail("conflict", "the correction is not about the completed result")
-		}
 	}
 	return result, nil
 }

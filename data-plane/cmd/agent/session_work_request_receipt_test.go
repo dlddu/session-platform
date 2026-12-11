@@ -184,7 +184,8 @@ func TestWorkRequestOnAReviewTaskIsReceivedAsPlanned(t *testing.T) {
 func TestWorkRequestLeavesEveryOtherStatusAlone(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	seedStoredStatus(t, s, "task-unknown", "unknown")
-	for i, status := range []string{"planned", "running", "completed", "unknown"} {
+	// A finished task is not here: it takes no request at all (AC-N7).
+	for i, status := range []string{"planned", "running", "unknown"} {
 		taskID := "task-" + status
 		if status != "unknown" {
 			newWorkTask(t, s, taskID, "c"+status, map[string]any{"status": status})
@@ -406,17 +407,12 @@ func TestWorkRefusedRequestLeavesAReviewTaskInReview(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "running"})
 	version, turnVersion := turnCursor(t, s, "task-review")
-	// A turn with choices, and then a newer turn — so the first turn's choices
-	// are the ones a screen left open would still be holding.
+	// An earlier turn, and then the review — so a pick naming the earlier
+	// turn is one a screen the task has moved past would still be holding.
 	offered := mustWork(t, s, "turn_append", map[string]any{
 		"task_id": "task-review", "request_id": "t1", "expected_version": version,
 		"expected_turn_version": turnVersion,
-		"turn": map[string]any{
-			"question": "어느 쪽으로 할까요?",
-			"choices": []map[string]any{
-				{"label": "A 안", "request_text": "A 안으로 해 주세요"},
-			},
-		},
+		"turn":                  map[string]any{"instruction": "A 안을 검토한다"},
 	})
 	staleTurn := int64(offered["turn"].(map[string]any)["id"].(float64))
 	openOneReview(t, s, "task-review", "current", repoApproval())

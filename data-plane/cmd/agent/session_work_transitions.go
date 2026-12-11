@@ -41,12 +41,12 @@
 //     bookkeeping, not an event, and refusing it would make the records harder
 //     to keep accurate. It is a row in the table like any other, with no
 //     evidence required beyond the version the caller held.
-//   - **The documented correction stays.** A task written `completed` when the
-//     person had in fact decided nothing goes back to `review` on their stated
-//     correction. The product's diagram draws no arrow for it on purpose — it is
-//     a repair of a record rather than a normal move — and a table that refused
-//     it would make the repair reachable only by inventing a `running` that
-//     never happened.
+//   - **A finished task stays finished.** `completed` and `cancelled` have no
+//     way out, and a task that turned out wrong is not reopened: a correction
+//     is new work, written as a new task. The repair that used to send a
+//     completed task back to `review` (`correct`) is gone with the choices it
+//     stood on — a person is asked only in review (AC-N13), and a finished task
+//     takes no requests (AC-N7).
 //   - **The legacy word keeps working.** `blocked` is an alias on input and a
 //     classification on output (session_work_review.go). The table is asked
 //     about the status a task is **shown** at, resolved from the stored byte,
@@ -105,9 +105,6 @@ const (
 	// force.
 	workEventResume   workEvent = "resume"
 	workEventComplete workEvent = "complete"
-	// workEventCorrect is `completed` → `review`: the person says the completion
-	// was wrong and the monitor checked. The repair the product documents.
-	workEventCorrect workEvent = "correct"
 	// workEventCancel is → `cancelled`: the work was called off. Terminal.
 	workEventCancel workEvent = "cancel"
 	// workEventCancelBackfill is the one-off that writes `cancelled` over a task
@@ -146,8 +143,7 @@ var workTransitions = []workTransition{
 	{workEventResume, []string{workStatusPlanned}, workStatusRunning, "the monitor, having read what came back"},
 	{workEventComplete, []string{workStatusRunning}, workStatusCompleted, "the monitor, having checked the criteria"},
 	{workEventAcceptAndComplete, []string{workStatusRunning}, workStatusCompleted, "the monitor, on the person's accepted result"},
-	{workEventCorrect, []string{workStatusCompleted}, workStatusReview, "the monitor, on the person's stated correction"},
-	{workEventCancel, []string{workStatusPlanned, workStatusRunning, workStatusCompleted}, workStatusCancelled, "the monitor, calling the work off"},
+	{workEventCancel, []string{workStatusPlanned, workStatusRunning}, workStatusCancelled, "the monitor, calling the work off"},
 	{workEventCancelBackfill, []string{workStatusCompleted}, workStatusCancelled, "the cancellation one-off, over records that already exist"},
 }
 
@@ -337,11 +333,9 @@ func workTransitionAdvice(shown, target string) string {
 			workStatusPlanned + " in the same transaction. A draft, a deferral, an approval granted " +
 			"elsewhere and a result somebody accepted are none of them that request: record those " +
 			"beside the question with " + taskBookPutTool + " or turn_patch and wait for it"
-	case shown == workStatusCancelled:
-		return ". " + workStatusCancelled + " is where a task stopped; nothing moves off it"
-	case shown == workStatusCompleted && target == workStatusRunning:
-		return ". A completion that was wrong is corrected back to " + workStatusReview +
-			" with " + taskReviewOpenTool + " on the person's stated correction, not reopened as work"
+	case isTerminalWorkStatus(shown):
+		return ". " + shown + " is where a task ended; nothing moves off it. A correction or a follow-up " +
+			"is new work — write it as a new task"
 	}
 	return ""
 }
@@ -459,10 +453,6 @@ func workEventForGenericWrite(shown, target string) (workEvent, bool) {
 		case workStatusCompleted:
 			return workEventComplete, true
 		case workStatusCancelled:
-			return workEventCancel, true
-		}
-	case workStatusCompleted:
-		if target == workStatusCancelled {
 			return workEventCancel, true
 		}
 	}

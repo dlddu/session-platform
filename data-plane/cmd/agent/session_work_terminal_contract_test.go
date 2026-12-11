@@ -33,9 +33,15 @@ func TestTerminalCancelAndMetadataAmend(t *testing.T) {
 	if task["status"] != workStatusCancelled || task["title"] != "stopped report" {
 		t.Fatal(task)
 	}
+	// Cancelled is as final as completed: the person's request is refused.
+	if status := submitRequest(t, workViewHandler(t, s), "after-cancel", id, "다시 해 주세요", nil); status != http.StatusConflict {
+		t.Fatalf("a request on a cancelled task = %d, want 409", status)
+	}
 }
 
-func TestTerminalCorrectNamesCompletedResult(t *testing.T) {
+// A completed result offers no correction: no turn write may put a question or
+// choices beside it, no request is stored on it, and review is not reopened.
+func TestTerminalCompletedResultIsNotReopened(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	const id = "correct-result"
 	newWorkTask(t, s, id, "create", nil)
@@ -43,25 +49,21 @@ func TestTerminalCorrectNamesCompletedResult(t *testing.T) {
 	mustWork(t, s, "task_put", terminalTaskPut(t, s, id, "start", workStatusRunning))
 	record := mustWork(t, s, "task_get", map[string]any{"id": id})
 	result := int64(record["latest_turn"].(map[string]any)["id"].(float64))
-	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": result, "request_id": "offer-correction", "turn": map[string]any{
-		"question": "Does this report need correction?", "choices": []any{map[string]any{"label": "Correct report", "request_text": "Correct the report", "action": workDecisionCorrect}}}})
 	closeCollected(t, s, id, result, answer)
 	mustWork(t, s, taskBookPutTool, resultCheckArgs(t, s, id, result, "verify-report"))
 	mustWork(t, s, "task_put", terminalTaskPut(t, s, id, "done", workStatusCompleted))
-	if status := submitRequest(t, workViewHandler(t, s), "correct-receipt", id, "Correct the report", &result); status != http.StatusCreated {
+	wantWorkCode(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": result, "request_id": "offer-correction", "turn": map[string]any{
+		"question": "Does this report need correction?", "choices": []any{map[string]any{"label": "Correct report", "request_text": "Correct the report"}}}}, "invalid_argument")
+	if status := submitRequest(t, workViewHandler(t, s), "correct-receipt", id, "Correct the report", &result); status != http.StatusConflict {
 		t.Fatal(status)
 	}
-	receipt := latestRequestTurn(t, s, id)
 	turnGuard, bookGuard := taskGuardsOf(t, s, id)
 	review := repoApproval()
-	review["target"] = workResultTarget(id, result+1)
-	open := map[string]any{"task_id": id, "turn_id": receipt, "expected_version": taskVersionOf(t, s, id), "expected_book_version": bookGuard, "expected_turn_version": turnGuard, "request_id": "wrong-result", "review": review}
-	wantWorkCode(t, s, taskReviewOpenTool, open, "conflict")
 	review["target"] = workResultTarget(id, result)
-	open["request_id"] = "correct-result"
-	mustWork(t, s, taskReviewOpenTool, open)
-	if taskStatusOf(t, s, id) != workStatusReview {
-		t.Fatal("correction did not reopen review")
+	wantWorkCode(t, s, taskReviewOpenTool, map[string]any{"task_id": id, "turn_id": result, "expected_version": taskVersionOf(t, s, id),
+		"expected_book_version": bookGuard, "expected_turn_version": turnGuard, "request_id": "reopen", "review": review}, "conflict")
+	if taskStatusOf(t, s, id) != workStatusCompleted {
+		t.Fatal("a completed task was reopened")
 	}
 }
 
@@ -69,10 +71,11 @@ func TestAmbiguousTerminalChoiceRollsBackSubmission(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	const id = "ambiguous"
 	newWorkTask(t, s, id, "seed", nil)
-	mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": "offer", "turn": map[string]any{
-		"question": "Proceed?", "choices": []any{
-			map[string]any{"label": "Accept", "request_text": "Proceed", "action": workDecisionAccept},
-			map[string]any{"label": "Reject", "request_text": "Proceed", "action": workDecisionReject}}}})
+	// No writer here can put a question on a planned task any more; an older
+	// image could, and its two choices could share one sentence. The row is
+	// written the way that image left it, and a pick from it is still refused.
+	workExec(t, s, `INSERT INTO sp_work_turns (task_id,question,choices,artifacts,requested_at) VALUES (?,?,?,'[]','2026-11-01T00:00:00Z')`,
+		id, "Proceed?", `[{"label":"Accept","request_text":"Proceed","action":"accept"},{"label":"Reject","request_text":"Proceed","action":"reject"}]`)
 	get := func() map[string]any { return mustWork(t, s, "task_get", map[string]any{"id": id}) }
 	before := get()
 	turn := int64(before["latest_turn"].(map[string]any)["id"].(float64))

@@ -248,7 +248,7 @@ func openCollectedResultReview(t *testing.T, s *managerWorkDB, id, tag string) (
 		"review": map[string]any{"target": target, "scope": "이번 검증 결과", "route": "사용자 결과 확인",
 			"basis": answer.FinalAnswer, "question": "이 검증 결과로 완료할까요?",
 			"choices": []map[string]any{{"label": "검증 결과 수락", "request_text": acceptResultText, "action": workDecisionAccept},
-				{"label": "수정 요청", "request_text": "결과를 수정해 주세요", "action": workDecisionCorrect},
+				{"label": "수정 요청", "request_text": "결과를 수정해 주세요", "action": workDecisionReject},
 				{"label": "작업 취소", "request_text": cancelResultText, "action": workDecisionCancel}}}})
 	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turn, "request_id": tag + "-end",
 		"turn": map[string]any{"ended_at": answer.EndedAt}})
@@ -530,72 +530,45 @@ func TestWorkRegistrationSynthesizesNoExecutionGate(t *testing.T) {
 	}
 }
 
-// The correction the owner's target-state document names: a task recorded
-// `completed` when the person had in fact decided nothing goes back to review —
-// in one call, carrying their statement and the monitor's check. It is not a
-// normal transition, which is why no arrow is drawn for it; what matters is
-// that the evidence is not lost on the way.
-func TestWorkCompletedIsCorrectedBackIntoReviewInOneCall(t *testing.T) {
+// A finished task stays finished (AC-N7, AC-N13). The repair that used to send a
+// completed task back to review on a correction choice is gone: nothing may
+// put a question on it, the person's request is refused rather than stored as
+// a turn nobody acts on, and task_review_open will not reopen it. A correction
+// is new work.
+func TestWorkCompletedTaskIsNotReopened(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	startAndCollectFixtureWork(t, s, "task-a", "c1")
-	// The monitor delivered an investigation result and wrote completed without
-	// the person having decided anything.
-	const statement = "결과를 받았지만 완료를 결정하지 않았습니다"
 	delivered, answer := takeWorkTurn(t, s, "task-a", "investigation")
 	target := fmt.Sprintf("task-a/turn/%d", delivered)
-	mustWork(t, s, "turn_patch", map[string]any{"task_id": "task-a", "turn_id": delivered, "request_id": "investigation-options", "turn": map[string]any{
+	// A question written by a plain turn write is refused even while the task
+	// is live: a person is asked only in review.
+	wantWorkCode(t, s, "turn_patch", map[string]any{"task_id": "task-a", "turn_id": delivered, "request_id": "investigation-options", "turn": map[string]any{
 		"question": "조사 결과를 보고 어떤 후속 조치를 원하십니까?",
-		"choices":  []map[string]any{{"label": "완료 정정", "request_text": statement, "action": workDecisionCorrect}, {"label": "결과 수락", "request_text": acceptResultText, "action": workDecisionAccept}},
-	}})
+		"choices":  []map[string]any{{"label": "결과 수락", "request_text": acceptResultText, "action": workDecisionAccept}},
+	}}, "invalid_argument")
 	answerWorkTurn(t, s, "task-a", "investigation", delivered, answer)
 	verifyWorkResult(t, s, "task-a", "investigation-verified", delivered, answer.turnTicketAnswer)
 	mustWork(t, s, "task_put", map[string]any{
-		"id": "task-a", "request_id": "done-early", "expected_version": taskVersionOf(t, s, "task-a"),
+		"id": "task-a", "request_id": "done", "expected_version": taskVersionOf(t, s, "task-a"),
 		"task": map[string]any{
 			"session_id": "worker-1", "title": "작업 '하나'", "description": "목적과 요구",
 			"completion_criteria": "PR 이 머지되면 끝", "status": workStatusCompleted,
 		},
 	})
-	// The person says they never decided. The monitor checks the turns and puts
-	// it back — through the call that records what it is asking, not a bare
-	// status write.
-	priorVersion, priorTurnVersion := turnCursor(t, s, "task-a")
-	priorRequests := taskOpenRequests(t, s, "task-a")
-	receipt := submittedChoiceReceipt(t, s, "correction-statement", "task-a", statement, delivered)
-	if taskStatusOf(t, s, "task-a") != workStatusCompleted {
-		t.Fatalf("correction receipt changed status: %+v", receipt)
-	}
-	version, turnVersion := turnCursor(t, s, "task-a")
-	decision := workRow(t, s, "SELECT t.task_id,d.choice_turn_id,d.choice_index,d.action FROM sp_work_request_decision d JOIN sp_work_turns t ON t.id=d.choice_turn_id WHERE d.turn_id=?", receipt.ID)
-	if decision["task_id"] != "task-a" || decision["choice_turn_id"] != delivered || decision["choice_index"] != int64(0) || decision["action"] != workDecisionCorrect || version != priorVersion || turnVersion != priorTurnVersion+1 || taskOpenRequests(t, s, "task-a") != priorRequests+1 {
-		t.Fatalf("correction on %s: decision=%v version=%v/%v turn_version=%v/%v", target, decision, priorVersion, version, priorTurnVersion, turnVersion)
-	}
 	before := mustWork(t, s, "turn_list", map[string]any{"task_id": "task-a"})["turns"].([]any)
-	if int64(before[len(before)-2].(map[string]any)["id"].(float64)) != delivered || before[len(before)-2].(map[string]any)["response"] != answer.FinalAnswer || int64(before[len(before)-1].(map[string]any)["id"].(float64)) != receipt.ID {
-		t.Fatal("missing delivered result or correction receipt")
+	version := taskVersionOf(t, s, "task-a")
+	if status := submitRequest(t, workViewHandler(t, s), "after-done", "task-a", "결과를 다시 봐 주세요", nil); status != http.StatusConflict {
+		t.Fatalf("a request on a completed task = %d, want 409", status)
 	}
-	corrected := openOneReview(t, s, "task-a", "correction", map[string]any{
-		"target": target, "scope": "이 작업 하나의 상태 정정",
-		"route": "사용자의 정정 진술 + 모니터의 턴 기록 대조",
-		"question": "조사 결과를 보셨고 아직 결정하지 않으셨다고 하셨습니다 — " +
-			"어느 쪽으로 이어갈까요?",
-		"choices": []any{
-			map[string]any{"label": "이대로 완료로 둔다", "request_text": "조사 결과로 충분하니 완료로 둬 주세요"},
-			map[string]any{"label": "이어서 구현한다", "request_text": "조사한 대로 구현까지 이어가 주세요"},
-		},
-		"basis": "턴 기록에 사용자의 수락·보류가 없는데 완료로 적혀 있었다",
-	})
-	if corrected["task"].(map[string]any)["status"] != workStatusReview {
-		t.Fatalf("correction = %v", corrected["task"])
-	}
-	if got := corrected["review"].(map[string]any)["basis"]; got == "" {
-		t.Fatalf("the correction lost its basis: %v", corrected["review"])
-	}
-	// The turns are untouched: the result that was delivered is still the
-	// record of what happened.
-	turns := mustWork(t, s, "turn_list", map[string]any{"task_id": "task-a"})["turns"].([]any)
-	if len(turns) != len(before)+1 || !reflect.DeepEqual(turns[:len(before)], before) {
-		t.Fatalf("the correction changed the result or request: %v -> %v", before, turns)
+	tv, bv := taskGuardsOf(t, s, "task-a")
+	wantWorkCode(t, s, taskReviewOpenTool, map[string]any{"task_id": "task-a", "turn_id": delivered, "request_id": "reopen",
+		"expected_version": version, "expected_turn_version": tv, "expected_book_version": bv,
+		"review": map[string]any{"target": target, "scope": "이 작업 하나의 상태 정정", "route": "사용자의 정정 진술",
+			"basis": "완료로 적혀 있었다", "question": "어느 쪽으로 이어갈까요?",
+			"choices": []any{map[string]any{"label": "이어서 구현한다", "request_text": "조사한 대로 구현까지 이어가 주세요"}}}}, "conflict")
+	after := mustWork(t, s, "turn_list", map[string]any{"task_id": "task-a"})["turns"].([]any)
+	if taskStatusOf(t, s, "task-a") != workStatusCompleted || taskVersionOf(t, s, "task-a") != version || !reflect.DeepEqual(after, before) {
+		t.Fatalf("a completed task moved: status=%s version=%v turns %d -> %d", taskStatusOf(t, s, "task-a"), taskVersionOf(t, s, "task-a"), len(before), len(after))
 	}
 }
 

@@ -61,10 +61,19 @@ BEGIN SELECT RAISE(ABORT,'preserve the outstanding review question and choices')
 // History stays ordered by physical turn id. On a review card the app submits
 // latest_turn.id, so its projection and the submit transaction must choose
 // the same outstanding offer, even on slots written before the append guard.
+// Outside review nothing is on offer: a question and choices an older image let
+// a plain turn write put on a running or finished task stay in the turn list as
+// history, and the latest turn is projected without them.
 func workDecisionTail(ctx context.Context, tx *sql.Tx, task workTaskAnswer) (int64, *workTurn, error) {
 	total, last, err := workTurnTail(ctx, tx, task.ID)
-	if err != nil || last == nil || task.Status != workStatusReview {
+	if err != nil || last == nil {
 		return total, last, err
+	}
+	if task.Status != workStatusReview {
+		withoutOffer := *last
+		withoutOffer.Question = nil
+		withoutOffer.Choices = []workChoice{}
+		return total, &withoutOffer, nil
 	}
 	details, err := readReviewDetails(ctx, tx, task.ID)
 	if err != nil && !errors.Is(err, errUnparseableBook) {

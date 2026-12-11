@@ -33,11 +33,10 @@
 7. **재개와 완료** — 모니터가 제출된 턴을 처리하고 [task_review_resume](#task_review_opentask_review_resumetask_review_complete)으로 `running`에 되돌린다. 수락이 제출되면 `task_review_complete`(`accept_and_complete`)로 끝낸다.
 8. **백스톱** — 예약된 반복 프롬프트([scheduler MCP](#scheduler-mcp))가 모니터를 깨우면 [모니터 회차 도구](#모니터-회차-도구)로 모든 작업과 미결 요청을 훑는다.
 
-갈래는 넷이다.
+갈래는 셋이다. 끝난 작업(`completed`·`cancelled`)은 다시 열리지 않는다 — 정정은 새 작업이다(2026-12-11).
 
 - 기술적 대기(`hold`, 기장의 `technical_wait`)
 - 취소(`cancel`)
-- 완료 후 정정(`correct`)
 - 부모가 한 작업을 직접 쓰는 [직접 진행](#task_direct_claimtask_direct_releasetask_direct_get)
 
 상태 이동 전체는 [상태 전이 이벤트](#상태-전이-이벤트)에 있다.
@@ -133,10 +132,9 @@ stateDiagram-v2
   running --> review: ask
   review --> planned: receive_request (사람의 제출)
   running --> completed: complete · accept_and_complete
-  completed --> review: correct
   planned --> cancelled: cancel
   running --> cancelled: cancel
-  completed --> cancelled: cancel · cancel_backfill
+  completed --> cancelled: cancel_backfill
 ```
 
 | 이벤트 | 출발 → 도착 | 누가 일으키나 | 경로 |
@@ -150,8 +148,7 @@ stateDiagram-v2
 | `resume` | `planned` → `running` | 모니터 | `task_review_resume` |
 | `complete` | `running` → `completed` | 검증자 | `task_put` |
 | `accept_and_complete` | `running` → `completed` | 검증자 | `task_review_complete` |
-| `correct` | `completed` → `review` | 모니터 | `task_review_open` (제출된 `correct` 결정 위에서) |
-| `cancel` | `planned`·`running`·`completed` → `cancelled` | 모니터 | `task_put` (제출된 `cancel` 결정 + 기장의 취소 진술) |
+| `cancel` | `planned`·`running` → `cancelled` | 모니터 | `task_put` (제출된 `cancel` 결정 + 기장의 취소 진술) |
 | `cancel_backfill` | `completed` → `cancelled` | 일회성 백필 | `task_cancel_backfill` |
 
 - **두 겹의 확인**:
@@ -174,6 +171,8 @@ stateDiagram-v2
   - 검토 중인 작업에 `turn_append`는 거절된다. DB 트리거 `sp_work_review_refuses_turn`도 막는다. 사람의 새 요청은 요청 경로로만 들어온다.
   - 이미 잡힌 턴에 `started_at`을 쓰면 `conflict`다.
   - 끝난 턴(`ended_at` 있음)의 `request`·`instruction`·`response`·`explanation`은 고칠 수 없다. 다시 열려면 `ended_at`을 지운다.
+  - `question`·`choices`는 비우는 것(`null`·`[]`)만 받는다. 적으려 하면 `invalid_argument`다 — 사람에게 묻는 길은 [task_review_open](#task_review_opentask_review_resumetask_review_complete) 하나다(`session_work_turns.go` `refuseQuestionOutsideReview`, 2026-12-11).
+  - `review`가 아닌 작업의 최신 턴은 질문·선택지 없이 투영된다(`workDecisionTail`). 옛 이미지가 남긴 것은 `turn_list`에 이력으로 남는다.
   - 검토 중인 질문과 선택지는 제출 전까지 바꿀 수 없다. 트리거 `sp_work_review_preserves_offer`도 막는다.
   - 작업자에게 보낸 턴의 `response`·`session_seq`는 관측된 값과 같아야 하고, 그 턴을 닫으려면 관측된 final과 끝 시각이 있어야 한다.
 - **지켜야 할 조건**:
@@ -220,7 +219,7 @@ stateDiagram-v2
   - `task_review_open {task_id, request_id, turn_id, expected_version, expected_turn_version, expected_book_version, review{target, scope, route, question, basis, choices}}`
   - `resume`·`complete`: `{task_id, request_id, expected_version, expected_book_version, outcome}` — `outcome`은 `evidence`, `remaining`, `accepted`, `accepted_turn_id`, `accepted_request`, `completion_criteria`
 - **전이**:
-  - `open`: `running → review`(`ask`). `planned`에서는 공식 요청 접수로 받은 같은 미적용 주제만 다시 연다. `completed`에서는 사람이 제출한 `correct` 결정 위에서만 연다(`correct`).
+  - `open`: `running → review`(`ask`). `planned`에서는 공식 요청 접수로 받은 같은 미적용 주제만 다시 연다. `completed`·`cancelled`는 `conflict`로 거절한다. 사람에게 질문·선택지를 내놓는 길은 이 호출 하나다.
   - `resume`: `planned → running`.
   - `complete`: `running → completed`.
 - **실패**:
@@ -384,7 +383,7 @@ stateDiagram-v2
   - **수동적**이다. 읽기도 요청 저장도 접근으로 치지 않고, 스냅샷을 복원하지 않고, 턴을 시작하지 않는다.
   - codex-manager가 아니면 501이다. 파드가 없거나 스냅샷 상태면 409인데, "작업 없음"이 아니라 "지금 읽을 길이 없음"이라는 뜻이다(`Service.workReadable`).
   - 다른 테넌트의 세션은 없는 세션과 똑같이 답한다.
-  - 사이드카는 `{code, error}`로 거절한다(`workViewStatus`). `not_found`는 404, `conflict`·`schema_version`·`stale_choice`는 409, 나머지는 400이다. SQLite 메시지는 밖으로 내보내지 않는다.
+  - 사이드카는 `{code, error}`로 거절한다(`workViewStatus`). `not_found`는 404, `conflict`·`schema_version`·`stale_choice`·`task_closed`는 409, 나머지는 400이다. SQLite 메시지는 밖으로 내보내지 않는다.
 - **노출하지 않는 것**: claim 토큰, operation key, 발송 상태, 부모 기장. 부모가 다른 시스템에 넘긴 것은 사람이 읽는 기록이 아니다.
 - **계약 문서**: `control-plane/api/openapi.yaml`에는 아래 네 경로가 아직 없다. 모양의 정본은 `control-plane/internal/session/work.go`·`work_monitor.go`의 타입이다.
 - **사용 용어**: [작업 기록](../glossary.md#작업-기록-work-records), [사람 요청](../glossary.md#사람-요청-work-request)
@@ -420,7 +419,7 @@ stateDiagram-v2
 - **실패**:
   - 400: id·author 모양이 틀렸거나, 문장이 1~8,192바이트 밖이다(control plane `session.WorkRequestTextMax`, 사이드카 자체 한도는 65,536)
   - 404: 없는 작업
-  - 409: 같은 id에 다른 문장, 지운 작업, 낡은 선택(`stale_choice` → `session.ErrWorkChoiceStale`), 저장 중 작업이 움직임, 파드 없음
+  - 409: 같은 id에 다른 문장, 지운 작업, 끝난 작업(`completed`·`cancelled` — `task_closed` → `session.ErrConflict`, 턴을 남기지 않는다), 낡은 선택(`stale_choice` → `session.ErrWorkChoiceStale`), 저장 중 작업이 움직임, 파드 없음
   - 501: 레인이 없는 타입
 - **한 트랜잭션에서 일어나는 일**:
   1. 레인 짝이 있으면, 작업이 사람의 판단을 기다리던 중이었는지 저장 **전에** 판정한다.

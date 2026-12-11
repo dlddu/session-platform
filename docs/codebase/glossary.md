@@ -147,7 +147,7 @@
 
 ## 선택지 (Choice)
 
-- **정의**: 턴의 질문 옆에 세션이 내놓는, 사람이 대신 보낼 수 있는 문장. 6개까지 둘 수 있고, 고르면 요청 칸이 채워질 뿐 권한을 주지 않는다. 선언된 `action`(`accept`·`reject`·`cancel`·`correct`)이 있으면, 고른 것이 결정으로 기록된다.
+- **정의**: 검토를 열 때 질문 옆에 세션이 내놓는, 사람이 대신 보낼 수 있는 문장. 6개까지 둘 수 있고, 고르면 요청 칸이 채워질 뿐 권한을 주지 않는다. 선언된 `action`(`accept`·`reject`·`cancel`)이 있으면, 고른 것이 결정으로 기록된다. 질문과 선택지는 `task_review_open`만 적고, `review`가 아닌 작업은 선택지를 내놓지 않는다(2026-12-11).
 - **도메인**: 매니저 작업 체계
 - **코드 이름**: `workChoice {label, request_text, action}` (`data-plane/cmd/agent/session_work.go`), `session.WorkChoice`, 결정 테이블 `sp_work_request_decision`, 요청의 `choice_turn_id`
 - **혼동 주의**: 지금 검토가 내놓은 턴의 문장과 정확히 맞지 않는 고르기는 `stale_choice`(409)로 거절된다. 자유 입력은 낡았다는 이유로 거절되지 않는다. 완료는 `accept` 결정 위에서만, 취소는 `cancel` 결정 위에서만 이뤄진다.

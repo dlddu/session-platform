@@ -258,19 +258,11 @@ func wakeTestTask(t *testing.T, db *managerWorkDB, id, status string) {
 		put("done", workStatusCompleted)
 		return
 	case workStatusCancelled:
-		turnID, answer := claim()
-		offerVersion, offerTurnVersion, _ := cursors()
-		call("offer-stop", "turn_patch", map[string]any{"task_id": id, "turn_id": turnID, "request_id": "offer-" + id, "expected_version": offerVersion, "expected_turn_version": offerTurnVersion, "turn": map[string]any{"question": "결과를 확인한 뒤 작업을 취소하시겠습니까?", "choices": []map[string]string{{"label": "취소", "request_text": cancelResultText, "action": workDecisionCancel}, {"label": "계속", "request_text": "계속 진행합니다"}}}})
-		answer.recordEnd()
-		version, turnVersion, _ := cursors()
-		call("close", "turn_patch", map[string]any{"task_id": id, "turn_id": turnID, "request_id": "end-" + id, "expected_version": version, "expected_turn_version": turnVersion, "turn": map[string]any{"ended_at": answer.EndedAt, "response": answer.FinalAnswer}})
-		submittedChoiceReceipt(t, db, "cancel-"+id, id, cancelResultText, turnID)
-		_, _, bookVersion := cursors()
-		call("called-off", taskBookPutTool, map[string]any{
-			"task_id": id, "request_id": "off-" + id,
-			"expected_book_version": bookVersion,
-			"record":                map[string]any{"details": map[string]any{"cancelled": true}},
-		})
+		// Cancelling asks the person in review like any other decision; the
+		// shared fixture walks that path and leaves the task running with the
+		// cancellation recorded.
+		claim()
+		prepareRunningCancellation(t, db, id, "stop-"+id)
 		put("off", workStatusCancelled)
 		return
 
@@ -515,7 +507,9 @@ func TestARequestOnATaskWaitingForAPersonReachesTheMonitorLaneAtOnce(t *testing.
 func TestNothingIsHandedOverForARequestNobodyWasWaitingOn(t *testing.T) {
 	db, sidecar, lane := newWakeTestSlot(t)
 	seedStoredStatus(t, db, "task-unknown", "unknown")
-	for _, status := range []string{"planned", "running", "completed", "unknown"} {
+	// A finished task is not here: it takes no request at all (AC-N7), which
+	// TestTerminalCompletedResultIsNotReopened covers.
+	for _, status := range []string{"planned", "running", "unknown"} {
 		if status != "unknown" {
 			wakeTestTask(t, db, "task-"+status, status)
 		}
@@ -570,14 +564,13 @@ func TestAStoreThatFailedHandsNothingOver(t *testing.T) {
 	db, sidecar, lane := newWakeTestSlot(t)
 	wakeTestTask(t, db, "permission", "running")
 
-	// A turn with choices, so a pick can be made stale by a later turn.
+	// An earlier turn, so a pick naming it is one the task has moved past: the
+	// only turn whose choices are current is the one the open review offered.
 	version, turnVersion, _ := wakeCursors(t, db, "permission")
 	first, refusal := laneTool(t, db, laneCaller(laneMonitor, "m1"), "turn_append", map[string]any{
 		"task_id": "permission", "request_id": "ask-1",
 		"expected_version": version, "expected_turn_version": turnVersion,
-		"turn": map[string]any{"question": "어느 쪽으로 할까요?", "choices": []any{
-			map[string]any{"label": "읽기만", "request_text": "읽기 권한만 주세요"},
-		}},
+		"turn": map[string]any{"instruction": "Read the repository"},
 	})
 	if refusal != "" {
 		t.Fatal(refusal)

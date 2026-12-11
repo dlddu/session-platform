@@ -148,7 +148,7 @@ func appendWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 	if shown.Status == workStatusReview {
 		return nil, workFail("conflict", "submit the open review through work/requests; record results on their existing turn")
 	}
-	if err := validateTurnQuestion(nil, a.Turn); err != nil {
+	if err := refuseQuestionOutsideReview(a.Turn); err != nil {
 		return nil, err
 	}
 	turn, err := insertWorkTurn(ctx, tx, a.TaskID, a.Turn, now)
@@ -210,6 +210,9 @@ func patchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 		}
 		if shown.Status == workStatusReview {
 			return nil, workFail("conflict", "keep the offered decision intact until a request is submitted")
+		}
+		if err := refuseQuestionOutsideReview(a.Turn); err != nil {
+			return nil, err
 		}
 	}
 	if err := validateTurnQuestion(&current, a.Turn); err != nil {
@@ -337,11 +340,6 @@ func patchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 	turn, err := loadWorkTurn(ctx, tx, a.TaskID, *a.TurnID)
 	if err != nil {
 		return nil, err
-	}
-	if task.Status == workStatusCompleted && input.named("choices") {
-		if err := publishCompletedCorrection(ctx, tx, task, current, turn); err != nil {
-			return nil, err
-		}
 	}
 	if input.EndedAt != nil && current.Request != nil {
 		var assigned bool
@@ -559,4 +557,22 @@ func dispatchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time
 		"turn_id": *a.TurnID, "operation_key": a.OperationKey, "operation_target": a.OperationTarget,
 		"dispatch_state": a.DispatchState, "dispatched_at": stamp, "turn_version": turnVersion,
 	}, nil
+}
+
+// refuseQuestionOutsideReview keeps the one way a person is asked anything:
+// task_review_open, which writes the question and its choices on the turn and
+// moves the task to review in the same transaction (AC-N13). A question written
+// by a plain turn write would put a decision in front of a person while the
+// task says nobody is waiting on them — and its choices would be offered on a
+// task the request route does not receive. Clearing an old question is still
+// allowed: it asks nobody anything.
+func refuseQuestionOutsideReview(input *workTurnInput) error {
+	asks := input.Question != nil && !input.cleared("question")
+	offers := input.rawChoices != nil && len(*input.rawChoices) > 0
+	if asks || offers {
+		return workFail("invalid_argument", "a person is asked only in review — write the question and its "+
+			"choices with "+taskReviewOpenTool+", which moves the task to "+workStatusReview+
+			" in the same transaction; a turn write may only clear them")
+	}
+	return nil
 }
