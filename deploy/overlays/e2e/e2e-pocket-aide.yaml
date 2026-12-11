@@ -1,16 +1,13 @@
 # kind e2e: the real approval gateway — PocketAide (dlddu/pocket-aide) — and the
 # IdP its users log in through.
-#
 # 승인 게이트 상대는 대역이 아니라 실물이다. 헬퍼 파드의 MCP 컨테이너가 프로덕션 코드 그대로
 # 서비스 어카운트 토큰으로 승인 요청을 만들고(POST /api/external/approvals), PocketAide 가
 # 그 토큰을 TokenReview 로 검증해 등록된 호출자로 매핑한다. 결정을 내리는 사람 자리도 앱이
 # 쓰는 사용자 API(/api/approvals/{id}/approve) 그대로다 — e2e 하네스
 # (control-plane/test/harness_pocket_aide_test.go)가 그 사용자로 로그인해 누른다.
-#
 # 이미지는 발행 이미지가 아니라 scripts/e2e/up.sh 가 POCKET_AIDE_SHA 커밋의 backend/cmd/server
 # 와 backend/cmd/oidcmock 을 빌드한 `pocket-aide:e2e`·`oidc-mock:e2e` 다. 발행 이미지에는
 # IdP 가 없어서 서버와 IdP 를 같은 커밋에서 맞추려면 둘 다 소스에서 빌드해야 한다.
-#
 # 치환은 IdP 하나다 — oidc-mock 은 test-only IdP 다(아래 Namespace 의 mock-exception). PocketAide
 # 의 실 IdP 는 운영자의 외부 OIDC 공급자(실 계정·브라우저 동의)라 kind 안에서 로그인을 구동할 수 없다.
 # SQS_QUEUE_URL 을 두지 않으므로 PR 모니터와 APNs 발송은 꺼진 채 뜬다 — 승인 요청 생성 뒤의

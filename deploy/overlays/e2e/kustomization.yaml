@@ -7,7 +7,6 @@
 #   - 2 control-plane replicas so the e2e suite exercises cross-replica state
 #     sharing through the ConfigMap/Lease store (AC-C1). The production base
 #     keeps replicas: 1; scaling production is a separate operational decision.
-#
 # kind-config.yaml is a kind CLI config (not a Kubernetes resource) and is
 # intentionally NOT part of this kustomization.
 apiVersion: kustomize.config.k8s.io/v1beta1
@@ -118,7 +117,6 @@ patches:
   # CODEX_CHAT_AUTH_STORAGE_CLASS. Each replace past env/3 is preceded by a `test`
   # of the entry's name, so a reordered base fails the build instead of
   # silently flipping a different variable.
-  #
   # The shell and minimax-code archive gates are pinned ON here (the base
   # turns them on too; pinning keeps e2e on the real path if the base flips), so the AC-D4 shell round trip runs as an automated
   # assertion (e2e_d4_process_tree_test.go) and gated (minimax-code) sessions freeze
