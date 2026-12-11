@@ -171,8 +171,6 @@ func idOf(t *testing.T, line string) string {
 	return sent.ID
 }
 
-// waitForLine returns the next whole line the desk wrote. A nil buffer just
-// yields the scheduler.
 func waitForLine(t *testing.T, out *steerBuffer) string {
 	t.Helper()
 	if out == nil {
