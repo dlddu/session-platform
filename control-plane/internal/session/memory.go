@@ -4,7 +4,6 @@ package session
 // container's memory request/limit is the platform default times the tier.
 var MemoryMultipliers = []int{1, 2, 4, 8}
 
-// ValidMemoryMultiplier reports whether m is one of MemoryMultipliers.
 func ValidMemoryMultiplier(m int) bool {
 	for _, v := range MemoryMultipliers {
 		if v == m {
@@ -48,7 +47,6 @@ type LegacyDoubleMemory struct {
 	DoubleMemory bool `json:"doubleMemory,omitempty"`
 }
 
-// Fold sets *multiplier to 2 when it is unset and the legacy flag is true.
 func (l LegacyDoubleMemory) Fold(multiplier *int) {
 	if *multiplier == 0 && l.DoubleMemory {
 		*multiplier = 2

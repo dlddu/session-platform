@@ -60,8 +60,6 @@ type ToolApprovalDecision struct {
 	DecidedBy string `json:"decidedBy"`
 }
 
-// Valid reports whether the decision names a decision and the call it was
-// taken on.
 func (d ToolApprovalDecision) Valid() bool {
 	if d.Decision != ToolApprovalApprove && d.Decision != ToolApprovalDeny {
 		return false
