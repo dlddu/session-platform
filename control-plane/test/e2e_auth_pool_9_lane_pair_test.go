@@ -1,32 +1,6 @@
 //go:build e2e
 
 // 검증 시나리오: manager-work-system.md#시나리오 9
-//
-// The manager pair on a real pod (AC-N11): one pod that the ordinary create
-// path built, its workload container and the manager-work-DB sidecar that was
-// already there, and the parent handing the person's request straight to the
-// monitor lane across them.
-//
-// The shape being checked. The parent does not wait: it hands the request over
-// through the sidecar, is given a receipt at once, and carries on talking to
-// the person. Later it asks that receipt what came of it. So the two things
-// worth proving on a real pod are that the request reaches the other lane *as
-// written*, and that the two lanes are then running at the same time — which a
-// single serial worker cannot do.
-//
-// Why this file exists at all. Every other check of this is in-process:
-// data-plane/cmd/agent/session_work_lane_test.go stands two lane workloads
-// behind one httptest port with a real database, but it stands them itself.
-// What it cannot show is that the *deployment* produces that shape — that the
-// ConfigMap opt-in reaches both containers, that the monitor lane's state tree
-// exists on the pod's volume, that the lane MCP address the platform renders
-// into each lane's managed config is the one the sidecar answers, and that the
-// sidecar's loopback hop crosses a real container boundary onto a real lane's
-// queue. Those are the clauses the unit test is structurally unable to buy.
-//
-// The parent uses the ordinary no-login runner. The monitor's kind-only model
-// fixture holds its first reply until both lanes are busy and returns the prompt
-// it saw. The agent issues the ticket and records its final and end.
 package e2e_test
 
 import (
@@ -46,23 +20,15 @@ import (
 // The pod-side facts of AC-N11, spelled out here because this suite knows the
 // cluster and the wire rather than the domain types.
 const (
-	lanePairParentHome  = "/session/state/home"
-	lanePairMonitorHome = "/session/state-monitor/home"
-	codexManagedConfig  = "/.codex/config.toml"
-	// The sidecar's table in each lane's managed config. Its url is the lane's
-	// own MCP address, role and incarnation included.
-	lanePairDBTable = "[mcp_servers.db]"
-	// The request the parent hands over, written so that finding it verbatim in
-	// the monitor lane's buffer means something: the handover carries the
-	// person's words, not a notice that something is waiting.
-	lanePairRequest = "Record the staged rollout on the work and take the first step (e2e-request-marker)."
-	// What the person says to the parent. Distinct from everything else here so
-	// its absence from the monitor's buffer means something.
+	lanePairParentHome   = "/session/state/home"
+	lanePairMonitorHome  = "/session/state-monitor/home"
+	codexManagedConfig   = "/.codex/config.toml"
+	lanePairDBTable      = "[mcp_servers.db]"
+	lanePairRequest      = "Record the staged rollout on the work and take the first step (e2e-request-marker)."
 	lanePairParentPrompt = "e2e-parent-prompt-keep-this-lane-busy"
 	lanePairTaskID       = "e2e-rollout"
 )
 
-// lanePairPod is the session's one pod, its workload container and its sidecar.
 type lanePairPod struct {
 	pod      corev1.Pod
 	workload corev1.Container
@@ -89,7 +55,6 @@ func lanePairPodOf(t *testing.T, cs kubernetes.Interface, id string) lanePairPod
 	return out
 }
 
-// execOut runs a command in the workload container and fails on a non-zero exit.
 func execOut(t *testing.T, ctx context.Context, cs kubernetes.Interface, cfg *rest.Config, pod string, command ...string) string {
 	t.Helper()
 	stdout, stderr, err := execInAgent(ctx, cs, cfg, sessionNamespace(), pod, command)
@@ -193,7 +158,6 @@ func sessionLanes(t *testing.T, id string) lanePage {
 	return page
 }
 
-// lanePage is GET /sessions/{id}/lanes on the wire.
 type lanePage struct {
 	Pod    string `json:"pod"`
 	Paired bool   `json:"paired"`
@@ -249,9 +213,6 @@ func writeLane(t *testing.T, id, lane, payload string) int {
 // loopback-only, so it can only be read from inside the pod. $1 is the monitor
 // lane's queue and $2 the parent's; it prints `BOTH yes|no` and each lane's
 // idle flag so a red run says which one was not running.
-//
-// The monitor starts after the handover commits and waits for the test to release
-// its model reply. The parent's no-login runner keeps its separate worker busy.
 const lanePairBothBusyProbe = `set -u
 mq=$1; pq=$2
 both=no; mi=unknown; pi=unknown
@@ -270,7 +231,6 @@ done
 printf 'BOTH %s\nMONITOR_IDLE %s\nPARENT_IDLE %s\n' "$both" "$mi" "$pi"
 `
 
-// probeField reads one `KEY value` line a probe printed.
 func probeField(t *testing.T, probe, key string) string {
 	t.Helper()
 	for _, line := range strings.Split(probe, "\n") {
@@ -282,9 +242,6 @@ func probeField(t *testing.T, probe, key string) string {
 	return ""
 }
 
-// TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking is the design's
-// point on a real pod: the parent hands the person's request straight over, gets
-// a receipt without waiting, and both lanes run at once.
 func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T) {
 	cs, cfg, ok := kubeClient(t)
 	if !ok {
@@ -294,7 +251,6 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 
-	// ---- the pod the ordinary create path made ---------------------------
 	p := lanePairPodOf(t, cs, s.ID)
 	if e, ok := containerEnv(p.workload, "MANAGER_MONITOR_LANE"); !ok || e.ValueFrom == nil ||
 		e.ValueFrom.ConfigMapKeyRef == nil || e.ValueFrom.ConfigMapKeyRef.Key != "manager-monitor-lane" {
@@ -303,8 +259,6 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	if e, ok := containerEnv(p.workload, "MANAGER_MONITOR_STATE_DIR"); !ok || e.Value != "/session/state-monitor" {
 		t.Errorf("workload MANAGER_MONITOR_STATE_DIR = %+v, want the tree beside the archived one", e)
 	}
-	// The sidecar gets the lane to hand work to and the same opt-in, and nothing
-	// about where that lane keeps its conversation — that is the workload's.
 	write, ok := containerEnv(p.sidecar, "MANAGER_MONITOR_WRITE_URL")
 	if !ok || !strings.HasPrefix(write.Value, "http://127.0.0.1:") || !strings.HasSuffix(write.Value, "/monitor/write") {
 		t.Fatalf("sidecar MANAGER_MONITOR_WRITE_URL = %+v, want this pod's loopback monitor write", write)
@@ -318,7 +272,6 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	monitorQueueURL := strings.TrimSuffix(write.Value, "/write") + "/queue"
 	parentQueueURL := strings.TrimSuffix(write.Value, "/monitor/write") + "/queue"
 
-	// ---- the pod's own answer about its lanes ----------------------------
 	// Polled: the lanes answer from the pod, so this doubles as waiting for the
 	// agent to have both of them serving.
 	var lanes lanePage
@@ -351,7 +304,6 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 		t.Errorf("lane paths = %v, want the parent on the agent's own path and the monitor under /monitor", byRole)
 	}
 
-	// ---- each lane's own MCP address, from its own managed config ---------
 	parentMCP := laneMCPURL(t, ctx, cs, cfg, p.pod.Name, lanePairParentHome)
 	monitorMCP := laneMCPURL(t, ctx, cs, cfg, p.pod.Name, lanePairMonitorHome)
 	if parentMCP == monitorMCP {
@@ -363,7 +315,6 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 		}
 	}
 
-	// ---- the surface each lane actually loaded ----------------------------
 	surface := func(url string) (map[string]string, []string) {
 		result, refusal := laneMCP(t, ctx, cs, cfg, p.pod.Name, url, "tools/list", map[string]any{})
 		if refusal != "" {
@@ -381,7 +332,6 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	}
 	parentSurface, parentNames := surface(parentMCP)
 	monitorSurface, _ := surface(monitorMCP)
-	// The writes no selection can move: refused on the lane, so not offered.
 	for _, name := range []string{"task_delete", "task_review_open", "task_review_resume",
 		"task_review_complete", "task_cancel_backfill"} {
 		if _, offered := parentSurface[name]; offered {
@@ -391,10 +341,6 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 			t.Errorf("the monitor lane in this pod is not offered %s", name)
 		}
 	}
-	// The five a selection does move are offered to both, because the tool list
-	// reads no state and cannot know which task is selected — the boundary is
-	// the per-task guard, not the menu (AC-N17). Taking the selection is the
-	// parent's; reading it is both lanes'.
 	for _, name := range []string{"task_put", "turn_append", "turn_patch", "turn_dispatch", "task_book_put"} {
 		if _, offered := parentSurface[name]; !offered {
 			t.Errorf("the parent lane in this pod is not offered %s; a selected task is written with it", name)
@@ -422,8 +368,6 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 			t.Errorf("the parent lane cannot read %s; it reads the records directly", name)
 		}
 	}
-	// The handover is the parent's alone: the monitor's answer is the turn it is
-	// already in, so it has nothing to hand over and no receipt to resolve.
 	for _, name := range []string{"lane_ask", "lane_answer"} {
 		if _, offered := parentSurface[name]; !offered {
 			t.Errorf("the parent lane has no %s; it would have no way to get work done", name)
@@ -441,7 +385,6 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	}
 	t.Logf("parent lane loaded %d tools: %s", len(parentNames), strings.Join(parentNames, " "))
 
-	// ---- the person speaks to the parent, which keeps that lane busy ------
 	// With no login the turn hangs rather than failing, which is what holds the
 	// parent's serial worker for the rest of this test.
 	for i := 0; i < 2; i++ {
@@ -450,7 +393,6 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 		}
 	}
 
-	// ---- the parent hands the request over and is not kept waiting --------
 	// Scripted: this is the call the parent's model would make. Everything it
 	// travels through is the product.
 	lanesFor := func(t *testing.T) resultLanes {
@@ -489,14 +431,11 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 		t.Errorf("lane_ask took %s; it is supposed to return as soon as the prompt is queued", handed)
 	}
 
-	// A retry is not a second turn: the same id with the same words replays the
-	// receipt already issued.
 	retry := h.ask(assignment)
 	if retry["ticket"] != ticket || retry["replayed"] != true || retry["accepted_seq"] != ask["accepted_seq"] {
 		t.Errorf("the retry = %v, want the first receipt (%s) replayed", retry, ticket)
 	}
 
-	// ---- the request reached the other lane, as written -------------------
 	// The strongest form of the claim, on the product's own read surface: a turn
 	// writes its prompt into its lane's scrollback as it begins, so reading the
 	// monitor lane shows the words the parent handed over. Nothing in this test
@@ -506,7 +445,6 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 		t.Error("the person's prompt to the parent appears in the monitor lane's buffer")
 	}
 
-	// ---- both lanes mid-turn at once --------------------------------------
 	probe := execOut(t, ctx, cs, cfg, p.pod.Name, "sh", "-c", lanePairBothBusyProbe, "sh",
 		monitorQueueURL, parentQueueURL)
 	t.Logf("busy probe: BOTH=%s MONITOR_IDLE=%s PARENT_IDLE=%s",
@@ -515,7 +453,6 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 		t.Fatalf("the two lanes were never mid-turn at the same time\nprobe:\n%s", probe)
 	}
 
-	// ---- the receipt names that turn, and refuses what it cannot name ------
 	answer := laneCall(t, ctx, cs, cfg, p.pod.Name, parentMCP, "lane_answer", map[string]any{"ticket": ticket})
 	if state, _ := answer["state"].(string); state != "running" && state != "done" {
 		t.Fatalf("the receipt resolves to %q, want the turn the handover started: %v", state, answer)
@@ -526,8 +463,6 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	if seq, _ := answer["seq"].(float64); seq < 1 {
 		t.Errorf("a started turn has no seq: %v", answer)
 	}
-	// A receipt from a run of the lane that is gone is told so, rather than
-	// being resolved against this run's turn of the same number.
 	stale := laneCall(t, ctx, cs, cfg, p.pod.Name, parentMCP, "lane_answer",
 		map[string]any{"ticket": "someearlierrun-1"})
 	if stale["state"] != "unknown_run" {
@@ -536,7 +471,6 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	if stale["response"] != nil {
 		t.Errorf("a receipt from another run resolved to a turn's words: %v", stale)
 	}
-	// And one this run never issued is absent rather than someone else's turn.
 	_, ticketNumber, _ := strings.Cut(ticket, "-")
 	absent := laneCall(t, ctx, cs, cfg, p.pod.Name, parentMCP, "lane_answer",
 		map[string]any{"ticket": strings.TrimSuffix(ticket, ticketNumber) + "999999"})
@@ -544,10 +478,6 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 		t.Errorf("a receipt never issued = %v, want absent", absent)
 	}
 
-	// ---- the parent still may not write the records -----------------------
-	// Nothing is selected in this pod, which is the default: this lane writes no
-	// task's records. A write a selection *could* move is refused on the task
-	// and names the call that takes the selection (AC-N17).
 	_, refusal := laneMCP(t, ctx, cs, cfg, p.pod.Name, parentMCP, "tools/call", map[string]any{
 		"name": "task_put", "arguments": map[string]any{
 			"id": "e2e-parent-forbidden", "request_id": "e2e-parent-write-1", "expected_version": 0,
@@ -560,8 +490,6 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 			t.Errorf("the parent's task_put refusal does not name %q: %s", want, refusal)
 		}
 	}
-	// And a write no selection moves is refused on the lane, in front of the
-	// arguments, naming the handover pair instead.
 	_, laneRefusal := laneMCP(t, ctx, cs, cfg, p.pod.Name, parentMCP, "tools/call", map[string]any{
 		"name": "task_delete", "arguments": map[string]any{
 			"id": "e2e-parent-forbidden", "request_id": "e2e-parent-delete-1", "expected_version": 1,
@@ -572,7 +500,6 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 			t.Errorf("the parent's task_delete refusal does not name %q: %s", want, laneRefusal)
 		}
 	}
-	// The read is how the monitor learns there is nothing to skip this round.
 	held, refused := laneMCP(t, ctx, cs, cfg, p.pod.Name, monitorMCP, "tools/call",
 		map[string]any{"name": "task_direct_get", "arguments": map[string]any{}})
 	if refused != "" {
@@ -603,7 +530,6 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	if h.parent("task_get", map[string]any{"id": lanePairTaskID})["task"].(map[string]any)["status"] != "completed" {
 		t.Fatal("verified delivery did not complete")
 	}
-	// ---- two conversations, two cursors ----------------------------------
 	t.Run("result review decisions", func(t *testing.T) {
 		checkResultDecisions(t, ctx, lanesFor(t))
 	})

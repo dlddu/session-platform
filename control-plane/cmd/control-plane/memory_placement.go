@@ -7,8 +7,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-// parseNodeSelector reads SESSION_HIGH_MEMORY_NODE_SELECTOR: comma-separated
-// key=value pairs. Empty is no selector.
 func parseNodeSelector(raw string) (map[string]string, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil
@@ -27,9 +25,6 @@ func parseNodeSelector(raw string) (map[string]string, error) {
 	return selector, nil
 }
 
-// parseTolerations reads SESSION_HIGH_MEMORY_TOLERATIONS: comma-separated
-// taints in kubectl's notation, key=value:Effect (Equal) or key:Effect
-// (Exists). Empty is no tolerations.
 func parseTolerations(raw string) ([]corev1.Toleration, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil

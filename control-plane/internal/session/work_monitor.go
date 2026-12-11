@@ -144,7 +144,6 @@ const WorkMonitorActivityScope = "this_lane_run"
 //
 // Keep in step with data-plane/cmd/agent/session_work_monitor_view.go.
 const (
-	// WorkMonitorOutcomeWaiting is a row nothing has taken yet.
 	WorkMonitorOutcomeWaiting = "waiting"
 	// WorkMonitorOutcomeLost is a prompt that went with a previous run of the
 	// lane. The row is still owed and the next sweep carries it again: what is

@@ -5,8 +5,6 @@ import (
 	"time"
 )
 
-// A manifest written while the tier was the boolean doubleMemory recovers at
-// tier 2.
 func TestLegacyDoubleMemoryManifestReadsAsTierTwo(t *testing.T) {
 	wire := []byte(`{"version":1,"id":"0123456789abcdef0123456789abcdef","name":"n","workloadType":"shell","doubleMemory":true,"createdAt":"2026-11-16T00:00:00Z","checkpoint":{"ref":"r"}}`)
 	m, err := DecodeManifest(wire)
@@ -22,7 +20,6 @@ func TestLegacyDoubleMemoryManifestReadsAsTierTwo(t *testing.T) {
 	}
 }
 
-// SetMemoryTier stores tier 1 as the omitted default.
 func TestSetMemoryTier(t *testing.T) {
 	for _, tc := range []struct{ tier, stored int }{{1, 0}, {2, 2}, {4, 4}, {8, 8}} {
 		s := Session{MemoryMultiplier: 4}
