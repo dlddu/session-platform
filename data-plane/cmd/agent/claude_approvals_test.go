@@ -36,7 +36,6 @@ func newApprovalWorkload(t *testing.T, runner *fakeClaudeRunner) (*claudeWorkloa
 	return newQuestionWorkload(t, runner)
 }
 
-// approvalTranscript is the session's record as a person reads it.
 func approvalTranscript(t *testing.T, c *claudeWorkload) string {
 	t.Helper()
 	payload, _ := c.out.Since(0)
@@ -80,8 +79,6 @@ func askApprovalID(t *testing.T, q questionClient, body string) (string, int) {
 	return out.ID, code
 }
 
-// listApprovals is what the control plane reads: the run's epoch and what is
-// waiting in it.
 func listApprovals(t *testing.T, q questionClient) (string, []map[string]any, string) {
 	t.Helper()
 	code, resp := q.do(http.MethodGet, toolApprovalsPath, "", false)
@@ -117,10 +114,6 @@ func pollApproval(t *testing.T, q questionClient, id string) (int, map[string]an
 	return code, out
 }
 
-// AC-E2 「턴 중 도구 승인」: one call waits for the owner, the control plane
-// reads exactly what the model asked for, the decision is relayed on the pod
-// IP, the runner's poll reads it with the tool and hash it asked about, and
-// the session's record says both what was asked and who decided.
 func TestClaudeToolApprovalRoundTrip(t *testing.T) {
 	runner := newFakeClaudeRunner()
 	runner.release = make(chan struct{})
