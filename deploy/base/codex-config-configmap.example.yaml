@@ -1,6 +1,5 @@
 # Example ConfigMap for the codex workload's non-credential settings
 # (docs/prd/codex-workload.md). Every key is optional.
-#
 #   model                   The model platform-default sessions run, projected
 #                           into the Codex container as CODEX_MODEL. Omit it to
 #                           let Codex pick its own default for the signed-in plan.
@@ -45,7 +44,6 @@
 #                           when the parent hands it a message — otherwise the
 #                           handovers would be stored and nothing would run
 #                           them. One key, read the same way on both.
-#
 # Named by CODEX_CONFIG_CONFIGMAP (default `codex-config`). EXAMPLE-ONLY, not in
 # kustomization.yaml.
 apiVersion: v1
