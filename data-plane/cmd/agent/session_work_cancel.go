@@ -99,7 +99,6 @@ func taskCancelBackfillDefinition() map[string]any {
 	}
 }
 
-// taskCancelBackfillResult is what one run reports.
 type taskCancelBackfillResult struct {
 	// DryRun says nothing was written and the rest of this answer is what the
 	// run would have done. It is how the one-off is reviewed before it is run.
@@ -128,7 +127,6 @@ type taskCancelBackfillResult struct {
 	NextCursor string `json:"next_cursor"`
 }
 
-// cancelledTask is one task the backfill wrote the status onto.
 type cancelledTask struct {
 	ID string `json:"id"`
 	// FromStatus is what the task said before. It is kept in the answer because
@@ -149,15 +147,11 @@ type cancelledTask struct {
 	TitleKept bool `json:"title_kept,omitempty"`
 }
 
-// cancelRefusal is one task the backfill deliberately did not touch, and why.
 type cancelRefusal struct {
 	ID     string `json:"id"`
 	Reason string `json:"reason"`
 }
 
-// cancelEvidence is what one task's bookkeeping says about having been called
-// off: whether it says so, which field said it, and why the backfill will not
-// act on what it found.
 type cancelEvidence struct {
 	// Field names the structured field the statement came from, and is empty
 	// when the bookkeeping makes no statement either way. Silence is the
@@ -172,9 +166,6 @@ type cancelEvidence struct {
 	Refusal string
 }
 
-// readCancelEvidence reads the parent's details JSON for an explicit, structured
-// statement that this task was called off.
-//
 // The two shapes it accepts are the two a parent can write without ambiguity: a
 // boolean that says so, and an object recorded beside the task when it happened.
 // The object's presence is the whole statement — when it was cancelled, by whom
@@ -209,9 +200,6 @@ func readCancelEvidence(details map[string]any) cancelEvidence {
 	return cancelEvidence{}
 }
 
-// cleanCancelTitle takes the management prefix off a title and reports whether
-// it took anything.
-//
 // Every leading occurrence goes, because a title that was decorated twice was
 // decorated by the same hand for the same reason. A title that is nothing but
 // prefixes is returned unchanged: a task has to have a title, and the backfill
@@ -235,8 +223,6 @@ func titleCarriesCancelPrefix(title string) bool {
 	return strings.HasPrefix(strings.TrimSpace(title), workCancelTitlePrefix)
 }
 
-// cancelCandidate is one task as the scan reads it, before anything is decided
-// about it.
 type cancelCandidate struct {
 	id      string
 	title   string
@@ -244,8 +230,6 @@ type cancelCandidate struct {
 	version int64
 }
 
-// backfillCancelledTasks is the one-off itself.
-//
 // It names no task and holds no version, because it is not a parent changing a
 // task it read: it finds its own candidates from what the bookkeeping already
 // says. Everything it does rides the caller's one transaction, so a run either
@@ -359,7 +343,6 @@ func backfillCancelledTasks(ctx context.Context, tx *sql.Tx, a workArgs, now tim
 	return result, nil
 }
 
-// readCancelCandidates reads one id-keyset page of tasks and says whether more
 // follow. It asks for one row past the page so that a full page is not reported
 // with a cursor that leads to an empty one.
 func readCancelCandidates(
@@ -391,7 +374,6 @@ func readCancelCandidates(
 	return candidates, more, nil
 }
 
-// cancelStatementOf answers what one task's bookkeeping says. A task with no
 // bookkeeping at all says nothing, which is neither a statement nor a refusal —
 // it is the ordinary case for a task nobody ever cancelled.
 func cancelStatementOf(ctx context.Context, tx *sql.Tx, taskID string) (cancelEvidence, error) {
@@ -411,8 +393,6 @@ func cancelStatementOf(ctx context.Context, tx *sql.Tx, taskID string) (cancelEv
 	return readCancelEvidence(details), nil
 }
 
-// writeCancelledTask writes the status, and the title the task had before the
-// prefix came off it.
 func writeCancelledTask(
 	ctx context.Context, tx *sql.Tx, task cancelCandidate, title string, cleaned bool, now time.Time,
 ) error {
@@ -466,9 +446,6 @@ func writeCancelledTask(
 	return nil
 }
 
-// originalTitleOf answers the title a task had before the backfill took the
-// management prefix off it.
-//
 // It is answered by task_get rather than kept only on the slot, because
 // preserved and unreachable is the same as lost (session_work_parent.go). A
 // task whose title was never decorated has none, and that absence is not a

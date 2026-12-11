@@ -99,7 +99,6 @@ const (
 	directReleaseTool = "task_direct_release"
 	directGetTool     = "task_direct_get"
 
-	// directStateHeld/Released are the two states a direct-hold row is in.
 	// Held is the one the unique index counts, so there is never a second.
 	directStateHeld     = "held"
 	directStateReleased = "released"
@@ -137,12 +136,10 @@ func isDirectTool(name string) bool {
 	return false
 }
 
-// directMutates names the two direct calls that write. task_direct_get reads.
 func directMutates(name string) bool {
 	return name == directClaimTool || name == directReleaseTool
 }
 
-// workDirect is one direct-hold row as a caller reads it.
 type workDirect struct {
 	TaskID            string  `json:"task_id"`
 	SelectionID       string  `json:"selection_id"`
@@ -158,10 +155,6 @@ type workDirect struct {
 	ReleaseNextAction *string `json:"release_next_action"`
 }
 
-// directInflightTurn is one open turn the claim hands over: the turn, whether
-// somebody had taken it, the reissued proof that it is now this lane's, and
-// what its dispatch record already says went out.
-//
 // ClaimToken is the inheritance. Reissuing it is what makes the handover a
 // single-writer transfer rather than two writers with one token each: the
 // monitor's token stops working the moment the parent's is minted, and the
@@ -241,7 +234,6 @@ func directToolDefinitions(lane string) []map[string]any {
 	}
 }
 
-// heldDirect reads the one direct hold in place, if there is one.
 func heldDirect(ctx context.Context, tx *sql.Tx) (*workDirect, error) {
 	return scanDirect(tx.QueryRowContext(ctx, directSelect+" WHERE state=?", directStateHeld))
 }
@@ -255,7 +247,6 @@ func directOf(ctx context.Context, tx *sql.Tx, taskID string) (*workDirect, erro
 		directSelect+" WHERE task_id=? ORDER BY generation DESC LIMIT 1", taskID))
 }
 
-// directHistory is every generation a task has been held under, oldest first.
 // This is what makes a release a record rather than a step: the next claim is
 // a new row beside it, so a person asking "who carried this, and what did each
 // of them hand back" is answered from the rows themselves.
@@ -295,9 +286,6 @@ func scanDirect(row *sql.Row) (*workDirect, error) {
 	return &hold, nil
 }
 
-// checkDirectWrite is the boundary itself, run inside the write's own
-// transaction for every record write that names one task.
-//
 // It is in the transaction rather than in front of the arguments because,
 // unlike the lane check it sits beside (manager_work_db_mcp.go), the answer depends
 // on which task the call names and on what the database says about it — and a
@@ -426,8 +414,6 @@ func readDirect(ctx context.Context, tx *sql.Tx, a workArgs) (any, error) {
 	return map[string]any{"direct": current, "history": history, "unlocks": directUnlockedWrites}, nil
 }
 
-// claimDirect takes the writer role for one task and answers with what is
-// already in flight on it.
 func claimDirect(ctx context.Context, tx *sql.Tx, caller workCaller, a workArgs, now time.Time) (any, error) {
 	version, owned, err := workTaskVersionOf(ctx, tx, a.TaskID)
 	if err != nil {
