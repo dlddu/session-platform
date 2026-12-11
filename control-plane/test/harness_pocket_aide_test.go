@@ -50,14 +50,12 @@ const (
 	approvalGatewayTokenFile = "/var/run/secrets/pocket-aide/token"
 )
 
-// pocketAideApprover is a logged-in approver with a local route to PocketAide.
 type pocketAideApprover struct {
 	base   string
 	token  string
 	client *http.Client
 }
 
-// pocketAideRequest is one row of PocketAide's user API (the app's shape).
 type pocketAideRequest struct {
 	ID            string `json:"id"`
 	Status        string `json:"status"`
@@ -150,7 +148,6 @@ func (a *pocketAideApprover) registerCaller(account string) error {
 	return fmt.Errorf("%s is registered, but not to %s", account, approverSubject)
 }
 
-// pending is the approver's open requests — what the app's 승인 tab lists.
 func (a *pocketAideApprover) pending(t *testing.T) []pocketAideRequest {
 	t.Helper()
 	status, raw, err := a.call(http.MethodGet, "/api/approvals", nil)
@@ -191,7 +188,6 @@ func (a *pocketAideApprover) get(t *testing.T, id string) pocketAideRequest {
 	return r
 }
 
-// approve is the approver pressing 승인.
 func (a *pocketAideApprover) approve(t *testing.T, id string) {
 	t.Helper()
 	status, raw, err := a.call(http.MethodPost, "/api/approvals/"+url.PathEscape(id)+"/approve", nil)

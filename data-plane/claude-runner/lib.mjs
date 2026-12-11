@@ -71,9 +71,6 @@ export const HEADLESS_DENIAL =
 
 export class UsageError extends Error {}
 
-// parseArgs reads the agent's argv:
-// [--model <m>] [--effort <e>] [--k3s-mcp-url <u> [--github-credentials-agent <path>]]
-// [--questions-url <u>] [--approvals-url <u>] [--resume] -- <prompt>.
 // The prompt is the one argument after "--", so nothing in it is a flag.
 export function parseArgs(argv) {
   let model = PLATFORM_DEFAULT_MODEL;
@@ -499,8 +496,6 @@ function userMessage(text) {
 export const DEFAULT_QUESTION_WAIT_MS = 20 * 60 * 1000;
 export const QUESTION_POLL_MS = 1000;
 
-// questionWaitFromEnv reads CLAUDE_RUNNER_QUESTION_WAIT_MS, falling back to the
-// default for anything that is not a positive integer.
 export function questionWaitFromEnv(env) {
   const raw = env.CLAUDE_RUNNER_QUESTION_WAIT_MS;
   if (raw && /^[1-9][0-9]*$/.test(raw)) {
@@ -614,8 +609,6 @@ export async function askPerson({
 export const DEFAULT_APPROVAL_WAIT_MS = 20 * 60 * 1000;
 export const APPROVAL_POLL_MS = 1000;
 
-// approvalWaitFromEnv reads CLAUDE_RUNNER_APPROVAL_WAIT_MS, falling back to the
-// default for anything that is not a positive integer.
 export function approvalWaitFromEnv(env) {
   const raw = env.CLAUDE_RUNNER_APPROVAL_WAIT_MS;
   if (raw && /^[1-9][0-9]*$/.test(raw)) {
