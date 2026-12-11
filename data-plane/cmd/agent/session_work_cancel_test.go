@@ -17,23 +17,25 @@ func bookWithDetails(t *testing.T, s *managerWorkDB, taskID, requestID string, d
 	})
 }
 
-// A running task can offer cancellation on the actual result without an
-// open review. That choice records the decision but does not change running.
+// Cancelling running work asks the person through review like any other
+// decision (AC-N13): the cancel choice is offered on the actual result while
+// the task is in review, the person's pick receives it at planned, and the
+// monitor resumes it with the cancellation as what is left. The status write
+// that follows is the cancel itself, from running.
 func prepareRunningCancellation(t *testing.T, s *managerWorkDB, id, tag string) {
 	t.Helper()
-	turn, answer := takeWorkTurn(t, s, id, tag+"-stop")
-	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turn, "request_id": tag + "-offer-stop", "turn": map[string]any{
-		"question": "검증 결과를 보고 작업을 취소하시겠습니까?", "choices": []map[string]string{{"label": "취소", "request_text": cancelResultText, "action": workDecisionCancel}, {"label": "계속", "request_text": "계속 진행합니다"}}}})
-	answerWorkTurn(t, s, id, tag+"-stop", turn, answer)
+	turn, _ := openCollectedResultReview(t, s, id, tag+"-stop")
 	before := taskTurnCount(t, s, id)
 	receipt := submittedChoiceReceipt(t, s, tag+"-confirm", id, cancelResultText, turn)
-	if taskTurnCount(t, s, id) != before+1 || taskStatusOf(t, s, id) != workStatusRunning {
-		t.Fatalf("cancel request changed running or added a duplicate turn: %+v", receipt)
+	if taskTurnCount(t, s, id) != before+1 || taskStatusOf(t, s, id) != workStatusPlanned {
+		t.Fatalf("cancel request did not receive the task once: %+v", receipt)
 	}
 	decision := workRow(t, s, "SELECT result_turn_id FROM sp_work_decided_result WHERE task_id=? AND receipt_id=?", id, receipt.ID)
 	if decision["result_turn_id"] != turn {
 		t.Fatalf("cancel receipt %d: %v", receipt.ID, decision)
 	}
+	_, answer := resumeOneReview(t, s, id, tag+"-resume", "취소 선택을 받았다", "요청대로 작업을 취소하고 닫는다")
+	answerWorkTurn(t, s, id, tag+"-resume-assign", receipt.ID, answer)
 	details := taskBookDetails(t, s, id)
 	details["cancelled"] = true
 	bookWithDetails(t, s, id, tag+"-cancelled", details)

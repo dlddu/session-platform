@@ -423,6 +423,8 @@ task_review_complete({task_id, request_id, expected_version, expected_book_versi
   적이 없는데 완료로 적힌 작업은, 사용자의 정정 진술과 모니터의 턴 대조를 `review.basis`
   에 실어 그 호출로 `review` 로 되돌린다 — `task_review_open` 은 **출발 상태를 가리지
   않으므로** 없던 `running` 을 한 번 거치지 않아도 된다. 턴은 손대지 않는다.
+  *(2026-12-11 퇴역 — 끝난 작업은 다시 열지 않는다. `task_review_open` 은 `completed`·`cancelled`
+  를 거절하고, 정정은 새 작업이다. PRD [manager-work-system.md](prd/manager-work-system.md) AC-N15 보완.)*
 - **세 가지는 별개다**: 선택지를 누르는 것(초안 채움) → 사용자가 제출(요청 경로로
   **턴 하나**, 상태 불변) → 모니터가 읽고 확인한 뒤 `task_review_resume`.
 - **기술 대기는 running 에 머문다.** CI 진행 중이거나 정책상 재시도 가능한 대기는

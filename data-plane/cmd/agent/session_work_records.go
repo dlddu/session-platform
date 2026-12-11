@@ -25,8 +25,8 @@ import (
 var workID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 // workError is a refusal a caller acts on, by code: invalid_argument,
-// not_found, conflict, schema_version, stale_choice or storage_error. A storage
-// error never carries SQL or a payload.
+// not_found, conflict, schema_version, stale_choice, task_closed or
+// storage_error. A storage error never carries SQL or a payload.
 type workError struct {
 	Code      string `json:"code"`
 	ErrorText string `json:"error"`
@@ -135,7 +135,7 @@ func workViewStatus(code string) int {
 	switch code {
 	case "not_found":
 		return http.StatusNotFound
-	case "conflict", "schema_version", "stale_choice":
+	case "conflict", "schema_version", "stale_choice", "task_closed":
 		return http.StatusConflict
 	default:
 		return http.StatusBadRequest

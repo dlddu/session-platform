@@ -104,16 +104,16 @@ func TestWorkViewsCarryTheAgreedModelOutOfTheSession(t *testing.T) {
 			"ended_at": answer.EndedAt,
 		},
 	})
+	// The second turn asks something with two choices — written the way an
+	// older image's plain turn write left it, because no writer here may put a
+	// question on a task outside review now (AC-N13). The turn page keeps it as
+	// history; the task view does not offer it.
 	second := mustWork(t, s, "turn_append", map[string]any{
 		"task_id": "task-fresh", "request_id": "t2", "expected_version": 1,
-		"turn": map[string]any{
-			"request": "리뷰 반영도 해 줘", "question": "리뷰 코멘트 중 어디까지 반영할까요?",
-			"choices": []any{
-				map[string]any{"label": "전부", "request_text": "코멘트 전부 반영해 줘"},
-				map[string]any{"label": "필수만", "request_text": "필수 코멘트만 반영해 줘"},
-			},
-		},
+		"turn": map[string]any{"request": "리뷰 반영도 해 줘"},
 	})["turn"].(map[string]any)
+	workExec(t, s, `UPDATE sp_work_turns SET question=?, choices=? WHERE id=?`, "리뷰 코멘트 중 어디까지 반영할까요?",
+		`[{"label":"전부","request_text":"코멘트 전부 반영해 줘"},{"label":"필수만","request_text":"필수 코멘트만 반영해 줘"}]`, int64(second["id"].(float64)))
 
 	rec := workViewGet(t, h, managerWorkDBWorkTasksPath, "")
 	if rec.Code != http.StatusOK {
@@ -133,8 +133,11 @@ func TestWorkViewsCarryTheAgreedModelOutOfTheSession(t *testing.T) {
 	if record.Task.CompletionCriteria == nil || *record.Task.CompletionCriteria != "머지되면 끝" {
 		t.Fatalf("completion_criteria did not reach the view: %+v", record.Task)
 	}
-	if record.TurnsTotal != 2 || record.LatestTurn == nil || record.LatestTurn.Question == nil {
+	if record.TurnsTotal != 2 || record.LatestTurn == nil || record.LatestTurn.ID != int64(second["id"].(float64)) {
 		t.Fatalf("turn tail did not reach the view: %+v", record)
+	}
+	if record.LatestTurn.Question != nil {
+		t.Fatalf("a task outside review offered a question: %+v", record.LatestTurn)
 	}
 	if record.Migrated {
 		t.Fatal("a task created in this image is reported as migrated")

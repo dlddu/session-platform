@@ -180,7 +180,9 @@ func workWriteError(pod string, status int, raw []byte) error {
 		return fmt.Errorf("%w: %s", session.ErrNotFound, message)
 	case "invalid_argument":
 		return fmt.Errorf("%w: %s", session.ErrInvalidInput, message)
-	case "conflict":
+	case "conflict", "task_closed":
+		// task_closed is a request on a finished task (AC-N7): the task is right
+		// and will not change, so it is a conflict to report, not a retry.
 		return fmt.Errorf("%w: %s", session.ErrConflict, message)
 	case "work_unavailable":
 		return fmt.Errorf("%w: %s", session.ErrWorkUnavailable, message)

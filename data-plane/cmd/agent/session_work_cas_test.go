@@ -229,50 +229,32 @@ func TestWorkTurnDispatchIsOwnedBoundedAndIdempotent(t *testing.T) {
 
 // The point of separate lanes: a cursor advance and a turn write must not
 // invalidate the choices a screen is showing. What makes a pick current is the
-// turn it was offered on still being the task's latest, which neither the
-// parent's bookkeeping nor a patch to that same turn changes.
+// turn the open review offered them on, which neither the parent's
+// bookkeeping nor a patch to that same turn changes. Choices exist only in
+// review (AC-N13), so the screen is a review card.
 func TestWorkBookkeepingAndTurnWritesKeepChoicesValid(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
-	ctx := context.Background()
-	newWorkTask(t, s, "task-a", "c1", nil)
-	version, seq := turnCursor(t, s, "task-a")
-	offered := mustWork(t, s, "turn_append", map[string]any{
-		"task_id": "task-a", "request_id": "r1", "expected_version": version,
-		"expected_turn_version": seq,
-		"turn": map[string]any{
-			"request":  "사람의 말",
-			"question": "어떻게 할까요?",
-			"choices": []any{
-				map[string]any{"label": "전부", "request_text": "전부 해 줘"},
-			},
-		},
-	})["turn"].(map[string]any)
-	choiceTurn := int64(offered["id"].(float64))
-
-	// The screen is showing that turn's choices, read the way a reader outside
-	// the session reads them.
+	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": "running"})
+	review := repoApproval()
+	review["question"] = "어떻게 할까요?"
+	review["choices"] = []any{map[string]any{"label": "전부", "request_text": "전부 해 줘"}}
+	openOneReview(t, s, "task-a", "offer", review)
+	version, _ := turnCursor(t, s, "task-a")
 	latest := mustWorkView(t, s, workArgs{})["tasks"].([]workTaskView)[0].LatestTurn
 	if latest == nil || len(latest.Choices) != 1 {
 		t.Fatalf("no choice to keep: %+v", latest)
 	}
+	choiceTurn := latest.ID
 
 	// A bookkeeping write (a cursor advance) and a patch to the same turn.
-	book := int64(mustWork(t, s, taskBookGetTool, map[string]any{"task_id": "task-a"})["book_version"].(float64))
-	mustWork(t, s, taskBookPutTool, map[string]any{
-		"task_id": "task-a", "request_id": "b1", "expected_book_version": book,
-		"record": map[string]any{
-			"stage": "implementation", "owner": "parent",
-			"sessions": []any{map[string]any{
-				"id": "w1", "ownership": "owned", "purpose": "p", "cleanup": "pending", "nextOffset": float64(4096),
-			}},
-			"details": map[string]any{"approval": "PR only"},
-		},
-	})
-	_, seq = turnCursor(t, s, "task-a")
+	details := taskBookDetails(t, s, "task-a")
+	details["approval"] = "PR only"
+	bookWithDetails(t, s, "task-a", "b1", details)
+	_, seq := turnCursor(t, s, "task-a")
 	mustWork(t, s, "turn_patch", map[string]any{
 		"task_id": "task-a", "turn_id": choiceTurn, "request_id": "p1",
 		"expected_turn_version": seq,
-		"turn":                  map[string]any{"instruction": "지시"},
+		"turn":                  map[string]any{"explanation": "권한이 필요해 물었다"},
 	})
 
 	// The task's version has not moved, and the pick a screen is holding still
@@ -284,23 +266,16 @@ func TestWorkBookkeepingAndTurnWritesKeepChoicesValid(t *testing.T) {
 		t.Fatalf("a pick a screen was holding was refused after unrelated writes: %v (%v %v)", err, stored, replayed)
 	}
 
-	// A later turn is what makes the old screen old: the choices on the turn
-	// the person picked from are not what the task is asking any more.
-	_, seq = turnCursor(t, s, "task-a")
-	mustWork(t, s, "turn_append", map[string]any{
-		"task_id": "task-a", "request_id": "r2", "expected_version": version,
-		"expected_turn_version": seq,
-		"turn":                  map[string]any{"request": "다음 말"},
-	})
+	// The submission is what makes the old screen old: the choices on that
+	// turn have been answered, so the same pick again is not a current one.
 	_, _, err := storeWorkRequest(t, s, "pick-2", "task-a", "전부 해 줘", &choiceTurn)
 	if err == nil {
-		t.Fatal("a pick from a turn the task has moved past was accepted")
+		t.Fatal("a pick from an answered review was accepted")
 	}
 	var known workError
 	if !asWorkError(err, &known) || known.Code != "stale_choice" {
 		t.Fatalf("refusal = %v, want stale_choice so the app can keep the words the person typed", err)
 	}
-	_ = ctx
 }
 
 // storeWorkRequest is the one write a reader outside the session has: a

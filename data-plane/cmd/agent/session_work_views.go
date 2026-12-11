@@ -107,6 +107,18 @@ func storeRequestAsTurn(
 		}
 		return workTurnView{}, false, err
 	}
+	// A finished task takes no more requests (AC-N7). Its last state is what the
+	// person was told, and nothing moves off it — a request stored here would be
+	// a turn nobody acts on. A retry of a request stored before the task ended
+	// was answered above, from its own turn.
+	shownNow, err := workStatusAsShown(ctx, tx, task)
+	if err != nil {
+		return workTurnView{}, false, err
+	}
+	if isTerminalWorkStatus(shownNow) {
+		return workTurnView{}, false, workFail("task_closed", "this task is "+shownNow+
+			" and takes no more requests — a correction or a follow-up is new work; ask the manager in chat to start it")
+	}
 	var picked *workChoice
 	var pickedIndex int
 	if choiceTurn != nil {
@@ -315,11 +327,6 @@ func checkRequestChoiceTurn(
 	// different things.
 	for index, offered := range turn.Choices {
 		if offered.RequestText == text {
-			if task.Status == workStatusCompleted && offered.Action == workDecisionCorrect {
-				if err := checkCompletedChoiceVersion(ctx, tx, task, choiceTurn); err != nil {
-					return 0, workChoice{}, err
-				}
-			}
 			return index, offered, nil
 		}
 	}

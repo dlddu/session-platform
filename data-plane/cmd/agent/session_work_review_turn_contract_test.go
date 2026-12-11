@@ -11,6 +11,10 @@ import (
 	"testing"
 )
 
+// A plain turn write never asks anything (AC-N13): every question and every
+// choice it carries is refused, well-formed or not, and refusing costs no
+// counter. Clearing is still a write it may make. The person's own words are
+// unaffected — a free request still lands as the next turn.
 func TestReviewTurnQuestions(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	const id = "review-questions"
@@ -19,18 +23,19 @@ func TestReviewTurnQuestions(t *testing.T) {
 		return mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": key, "turn": turn})["turn"].(map[string]any)["id"].(float64)
 	}
 	options := []workChoice{{Label: "Compare schedules", RequestText: "Compare the two schedules."}}
-	first := appendTurn("first", map[string]any{"question": "Which schedule should we compare?", "choices": options})
-	second := appendTurn("second", map[string]any{"question": "Which change should we make?", "choices": []workChoice{{Label: "Move release", RequestText: "Move the release to Monday."}}})
+	appendTurn("first", map[string]any{"instruction": "Compare the schedules"})
+	second := appendTurn("second", map[string]any{"instruction": "Move the release"})
 	for _, tc := range []struct {
 		name, tool string
 		fields     map[string]any
 	}{
+		{"well-formed", "turn_append", map[string]any{"question": "Which schedule should we compare?", "choices": options}},
 		{"missing", "turn_append", map[string]any{"question": "Which result should we compare?"}},
 		{"placeholder", "turn_append", map[string]any{"question": "Which result?", "choices": []workChoice{{Label: "직접 입력", RequestText: "직접 입력"}}}},
 		{"partial", "turn_append", map[string]any{"question": "Which result?", "choices": []workChoice{options[0], {Label: "Compare tests"}}}},
+		{"choices-only", "turn_append", map[string]any{"instruction": "Check", "choices": options}},
 		{"without-label", "turn_patch", map[string]any{"choices": []workChoice{{RequestText: "Move the release."}}}},
-		{"remove", "turn_patch", map[string]any{"choices": nil}},
-		{"new-question", "turn_patch", map[string]any{"question": "Which test needs repair?"}},
+		{"new-question", "turn_patch", map[string]any{"question": "Which test needs repair?", "choices": options}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			args := map[string]any{"task_id": id, "request_id": tc.name, "turn": tc.fields}
@@ -45,7 +50,7 @@ func TestReviewTurnQuestions(t *testing.T) {
 			}
 		})
 	}
-	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": first, "request_id": "repair", "turn": map[string]any{"question": "Which release schedules need comparison?", "choices": options}})
+	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": second, "request_id": "clear", "turn": map[string]any{"question": nil, "choices": nil}})
 	h := workViewHandler(t, s)
 	const free = "Please explain the dates first."
 	if got := submitRequest(t, h, "free", id, free, nil); got != http.StatusCreated {

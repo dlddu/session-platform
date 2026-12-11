@@ -539,7 +539,7 @@ cannot orphan an open review. The review calls use the following evidence.
 
 | Call | Transition | Evidence |
 | --- | --- | --- |
-| `task_review_open` | `running → review` | On the current open turn record the target, scope, route, basis, full decision question and at least one sendable choice. A technical wait stays running. From `planned` only the same outstanding, unapplied subject on its official request receipt may re-enter review. For correction from `completed`, see AC-N15 below. |
+| `task_review_open` | `running → review` | On the current open turn record the target, scope, route, basis, full decision question and at least one sendable choice. A technical wait stays running. From `planned` only the same outstanding, unapplied subject on its official request receipt may re-enter review. A `completed` or `cancelled` task is refused with `conflict` — a correction is new work (AC-N15 below). |
 | `task_review_resume` | `planned → running` | The submitted turn has a claimed, dispatched assignment and its observed intake sequence. Record the applicable decision in `outcome.evidence` and the work left in `outcome.remaining`. |
 | `task_review_complete` | `running → completed` | Name the latest submitted acceptance in `outcome.accepted_turn_id` and quote its request in `outcome.accepted_request`. The verifier records the check on the **offered result** after collecting the handling turn's final and end. Supply `accepted=true`, acceptance evidence, the original completion criteria and empty remaining work. |
 
@@ -610,8 +610,7 @@ rows are named for the act:
 | `resume` | `planned` | `running` | monitor | claimed submitted turn with verified dispatch and intake, confirmation and remaining work |
 | `complete` | `running` | `completed` | verifier | current collected result and the recorded completion check below |
 | `accept_and_complete` | `running` | `completed` | verifier | latest bound accept receipt, its handled turn and the completion check on the accepted result |
-| `correct` | `completed` | `review` | monitor | latest submitted correct decision on the completed result at its recorded task version |
-| `cancel` | `planned`·`running`·`completed` | `cancelled` | monitor | latest submitted cancel decision on the bound result and structured cancellation bookkeeping (AC-N12) |
+| `cancel` | `planned`·`running` | `cancelled` | monitor | latest submitted cancel decision on the bound result and structured cancellation bookkeeping (AC-N12) |
 | `cancel_backfill` | `completed` | `cancelled` | the cancellation one-off | the same structured statement, over records that already exist and nothing live |
 
 A status pair no row covers is refused, and the refusal names the call that does
@@ -1047,14 +1046,20 @@ Free text, including the exact text of a button, and legacy choices without
 an action remain ordinary requests. Only a task shown as `review` is received
 as `planned` by submission.
 
-For a completed task the writer may append a distinct `correct` choice using
-`turn_patch` on the latest, unconsumed completed result at the recorded task
-version. Preserve existing choices and indices and provide a full question.
-The person submits the choice, then the writer opens review on the submitted
-turn for the original result target. A later turn, a changed completion
-version or a consumed offer prevents reuse. A cancellation uses the bound
-`cancel` decision and cancellation bookkeeping. A historical completed row
-with no verified result provides no basis for either operation.
+**A person is asked only in review, and a finished task stays finished
+(2026-12-11).** A question and its choices are written by `task_review_open`
+alone, in the transaction that moves the task to `review`; `turn_append` and
+`turn_patch` may only clear them, and refuse to set them with
+`invalid_argument`. Reads offer choices only on a task shown as `review` — the
+latest turn of any other task is projected without its question, which stays
+in the turn list as history. A task shown as `completed` or `cancelled` is not
+reopened: `task_review_open` refuses it with `conflict`, and a request stored
+on it is refused with `task_closed` (409) and leaves no turn. A correction or a
+follow-up is new work, written as a new task. The `correct` decision and
+event, and the correction choice that used to be appended to a completed
+result, are gone; rows an older image wrote with them remain as history. A
+cancellation uses the bound `cancel` decision received from review and
+cancellation bookkeeping, and runs from `planned` or `running`.
 
 Storing starts no turn, mints no claim, wakes nothing and restores no snapshot.
 It changes **one** thing beside the turn, and only for a task that was waiting
