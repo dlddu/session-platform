@@ -13,8 +13,6 @@ import (
 	"testing"
 )
 
-// managerWorkDBCall posts one JSON-RPC request to the handler and returns the
-// decoded response.
 func managerWorkDBCall(t *testing.T, h http.Handler, method string, params any) jsonRPCResponse {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
@@ -33,7 +31,6 @@ func managerWorkDBCall(t *testing.T, h http.Handler, method string, params any) 
 	return resp
 }
 
-// managerWorkDBTool calls a tool and returns its decoded text payload and isError.
 func managerWorkDBTool(t *testing.T, h http.Handler, name, sql string, params ...any) (map[string]any, bool) {
 	t.Helper()
 	args := map[string]any{"sql": sql}

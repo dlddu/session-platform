@@ -645,7 +645,6 @@ func managerWorkDBLaneCaller(path string) (caller workCaller, underPrefix bool, 
 	return laneCallerFromPath(managerWorkDBLanePathPrefix, path)
 }
 
-// managerWorkDBLaneMCPPath is the address one lane registers.
 func managerWorkDBLaneMCPPath(lane, incarnation string) string {
 	return laneMCPPath(managerWorkDBLanePathPrefix, lane, incarnation)
 }
