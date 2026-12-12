@@ -14,7 +14,6 @@ import (
 	"time"
 )
 
-// uploadSink stands in for the object store: it keeps what each PUT carried.
 type uploadSink struct {
 	mu      sync.Mutex
 	bodies  [][]byte
@@ -81,7 +80,6 @@ func putAutoArchiveTarget(t *testing.T, srv *httptest.Server, url string, expire
 	return resp.StatusCode
 }
 
-// AC-B5: a pod takes a URL only for the destination it was created with.
 func TestAutoArchiveTargetAcceptsOnlyItsDestination(t *testing.T) {
 	now := time.Now()
 	base := "https://bucket.s3.example" + autoArchiveTestPath
@@ -155,8 +153,6 @@ func TestAutoArchiveShellUploadRestores(t *testing.T) {
 	}
 }
 
-// A pod without a URL (never armed, or disarmed after a committed snapshot)
-// and a restore target before its restore upload nothing.
 func TestAutoArchiveSkips(t *testing.T) {
 	t.Run("no URL", func(t *testing.T) {
 		sink, store := newUploadSink(t)
@@ -298,7 +294,6 @@ func TestAutoArchiveRelay(t *testing.T) {
 	}
 }
 
-// A gated workload pod uploads through its helper, which forwards to the store.
 func TestAutoArchiveUploadsThroughTheRelay(t *testing.T) {
 	sink, store := newUploadSink(t)
 	base := store.URL + autoArchiveTestPath
