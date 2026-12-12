@@ -12,6 +12,14 @@
 > `default/tenant-outsider`도 있다. 스위트는 실물 TokenRequest로 audience `session-platform` 토큰을 발급받는다 —
 > 대역이 없다. control plane의 TokenReview 권한도 같은 파일이 붙인다.
 
+## 검증 대상 제약
+
+- C7: 테넌트는 다른 테넌트의 세션에 닿지 못한다 ([제약 문서](../constraints.md))
+
+## 상시 검사
+
+- C7: CI 단위 테스트 `control-plane/internal/api/session_routes_tenancy_test.go` — 세션 id 경로가 전부 `sessionRoute` 래퍼로 등록됐는지 소스로 확인하고, 래퍼로 등록된 경로 전부(19개)에서 다른 테넌트 호출이 없는 세션과 같은 답(404, 같은 본문)임을 단언한다
+
 ## 테스트 시나리오
 
 ### 시나리오 1: 테넌트는 자기 테넌트로 만들고 자기 세션만 본다
@@ -25,6 +33,7 @@
 - **실행 단계**: (a) alpha 토큰으로 B·O 각각에 조회·read·write·switch·snapshot·delete → (b) 운영자로 B·O 조회 → (c) 운영자로 목록, `?tenant=e2e-beta` 목록 조회
 - **기대 결과**: (a) 전부 `404`. (b) 둘 다 `200` — (a)의 시도가 아무것도 바꾸지 않았다. O의 `tenant`는 없다. (c) 전체 목록에 B가 있고, 필터 목록에는 B가 `tenant: e2e-beta`로 있다
 - **검증 AC**: AC-K2
+- **검증 제약**: C7
 
 ### 시나리오 3: 허용 타입만 만들고, 설정 응답도 허용 타입만 보인다
 - **사전 조건**: beta 토큰(`shell`만 허용), gamma 토큰(`"*"`)
