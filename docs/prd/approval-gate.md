@@ -44,8 +44,8 @@
 
 **새 타입이 게이트를 쓰려면** — AC-F2~F6은 문면 그대로 그 타입에 성립해야 하고, 다른 점은 그 타입 PRD가
 위 표의 오른쪽 칸처럼 열거한다. 코드에서는 `HasApprovalGate`에 그 타입을 더하고 카탈로그 항목에
-`ApprovalGate`를 켜며, 헬퍼 파드의 프록시 구성을 그 타입의 공급자에 맞춰 `helperProxyContainers`에 한 갈래로
-둔다 — 구성이 없는 게이트 타입은 다른 타입의 자격 증명을 빌리지 않고 생성이 거부된다. 이 문서의 e2e는
+`ApprovalGate`를 켜며, 헬퍼 파드의 프록시 구성을 그 타입의 공급자에 맞춰 파드 프로필 표(`workloadPodProfiles`,
+제약 C6)의 그 타입 항목에 `helperProxies`로 둔다 — 구성이 없는 게이트 타입은 다른 타입의 자격 증명을 빌리지 않고 생성이 거부된다. 이 문서의 e2e는
 `control-plane/test/harness_approval_gate_test.go`가 고른 타입으로 돈다.
 
 ## Acceptance Criteria
