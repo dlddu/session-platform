@@ -117,9 +117,6 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/sessions/{id}/work/tasks", a.listWorkTasks)
 	mux.HandleFunc("GET /api/v1/sessions/{id}/work/tasks/{taskID}/turns", a.listWorkTurns)
 	mux.HandleFunc("POST /api/v1/sessions/{id}/work/tasks/{taskID}/review-answers", a.createReviewAnswer)
-	// The same write under its name from before the rename (2026-12-12), for an
-	// app build that still calls it. Remove once no such build is in use.
-	mux.HandleFunc("POST /api/v1/sessions/{id}/work/tasks/{taskID}/requests", a.createReviewAnswer)
 	// AC-N16: where that session's monitor lane stands. It sits under work/
 	// because it is about the lane that writes those records and is only
 	// meaningful beside them, but it is not a task read — the three routes above

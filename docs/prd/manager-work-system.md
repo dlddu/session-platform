@@ -36,8 +36,8 @@
 > 결정이 아닌 답(「근거를 더 보여 줘」)을 모두 포함한다. 보이는 상태가 `planned`·`running`·`unknown` 인 작업은 아무에게도 묻지 않았으므로
 > 그 작업에 보내는 말은 턴을 남기지 않고 **409 로 거절**된다(사이드카 코드 `not_in_review`). 그런 작업에 덧붙일 말은 채팅으로 매니저에게 한다.
 > 검토 중이 아닌 작업에 선택을 실어 보내면 화면이 낡은 것이므로 `stale_choice` 로 거절한다. 같은 id 재전송은 이 판정보다 먼저 그 턴으로 답한다(200).
-> 이름도 따라 바뀌었다: control plane `POST .../work/tasks/{taskID}/review-answers`(옛 `.../requests` 도 받는다), 에이전트 `/work/review-answers`
-> (옛 `/work/requests` 도 받고, control plane 은 옛 이미지 파드에 한해 옛 이름으로 다시 부른다), 사이드카 `/manager-work-db/work/review-answers`,
+> 이름도 따라 바뀌었다: control plane `POST .../work/tasks/{taskID}/review-answers`, 에이전트 `/work/review-answers`,
+> 사이드카 `/manager-work-db/work/review-answers`(옛 `.../requests`·`/work/requests` 는 같은 날 지웠다),
 > 턴 출처 `review_answer`, 테이블 `sp_work_review_answer_decision`·`sp_work_review_answer_wake`.
 > 스키마 버전 7 이 테이블 이름을 바꾸고 검토 트리거를 다시 만든다. 이미 저장된 출처 `app_request` 는
 > `planned`·`running` 에 덧붙인 말도 섞여 있어 고쳐 쓰지 않고, 「사람이 답했나」를 묻는 판정은 `review_answer`·`app_request`·`user_request` 를 모두 센다.

@@ -1821,12 +1821,8 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 
 	// The one write: a person's review answer becomes the next turn of a task.
 	// It starts no turn of the session's own — the monitor picks it up from the
-	// wake or its next round. The older path stays for a control plane from
-	// before the rename.
+	// wake or its next round.
 	mux.HandleFunc("POST "+agentReviewAnswersPath, func(w http.ResponseWriter, r *http.Request) {
-		serveAgentReviewAnswers(w, r, c)
-	})
-	mux.HandleFunc("POST "+agentLegacyWorkRequestsPath, func(w http.ResponseWriter, r *http.Request) {
 		serveAgentReviewAnswers(w, r, c)
 	})
 

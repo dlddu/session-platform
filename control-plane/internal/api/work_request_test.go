@@ -504,18 +504,21 @@ func TestLedgerRoutesAreGone(t *testing.T) {
 	}
 }
 
-// An app build from before the rename still calls the old route name, and it is
-// the same write there.
-func TestReviewAnswers_TheOldRouteNameIsTheSameWrite(t *testing.T) {
+// The route's name from before the rename is gone: an app build that still
+// calls it is answered as an unknown route, and nothing is stored.
+func TestReviewAnswers_TheOldRouteNameIsGone(t *testing.T) {
 	srv, stub := workServer(t)
 	workFixture(stub)
 	s := newCodexChat(t, srv, "legacy-route")
 
-	status, stored := postReviewAnswerTo(t, srv, s.ID, "task-moved", "requests", map[string]any{
+	status, _ := postReviewAnswerTo(t, srv, s.ID, "task-moved", "requests", map[string]any{
 		"id": "req-old", "text": "이대로 진행해 줘", "author": "user-1",
 	})
-	if status != http.StatusCreated || stored.Turn.Origin != "review_answer" {
-		t.Fatalf("old route = %d %+v, want 201 and a review answer", status, stored)
+	if status != http.StatusNotFound && status != http.StatusMethodNotAllowed {
+		t.Fatalf("old route = %d, want 404 or 405", status)
+	}
+	if len(stub.ReviewAnswers) != 0 {
+		t.Fatalf("stored = %+v, want nothing stored", stub.ReviewAnswers)
 	}
 }
 
