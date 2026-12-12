@@ -131,12 +131,12 @@
   전이를 덮어쓰지 않는다. 지금 코드는 이 규칙을 지키고 있지만 어디에도 적혀 있지 않다.
 - **소유자**: dlddu
 - **적용 범위**: 전체
-- **검증 방식**: 없음 — `test / envtest (real-apiserver CAS/Lease)` 는 저장소 **안의** CAS 동작을 검사할 뿐,
-  저장소를 **우회하는** 쓰기를 잡지 못한다.
+- **검증 방식**: 상시 검사 — CI 단위 테스트 `control-plane/internal/adapter/configmap/writes_only_here_test.go`
+  (#388): control-plane 소스 전체에서 `configmap` 패키지 밖의 `ConfigMaps(...)` 호출은 `Get`·`List`·`Watch` 로 바로
+  이어질 때만 허용한다. 저장소 안의 CAS 동작은 `test / envtest (real-apiserver CAS/Lease)` 가 본다.
 - **강제 지점**: 한 곳 — `configmap/store.go`(Create·Update·Delete 와 Lease). 2026-12-12 기준 다른 패키지의
   `ConfigMaps(...)` 호출은 `api/monitor_reclaim.go` 의 다른 객체 읽기(Get) 하나뿐이다.
-- **리팩토링 제안**: `configmap` 패키지 밖에서 `CoreV1().ConfigMaps(...).Create/Update/Patch/Delete` 를 부르면
-  실패하는 정적 테스트(소스 스캔) 하나.
+- **리팩토링 제안**: 없음 — 2026-12-12 #388 로 해소.
 
 ### C6: 워크로드 타입의 속성은 타입 카탈로그 한 곳에서 선언한다
 - **종류**: 기술
@@ -165,16 +165,14 @@
 - **근거**: AC-K2(멀티테넌시). 한 경로라도 빠지면 다른 테넌트가 세션 id 존재를 알거나 그 세션을 조작한다.
 - **소유자**: dlddu
 - **적용 범위**: 전체
-- **검증 방식**: 상시 검사 — CI 단위 테스트가 다른 테넌트 호출을 404 로 단언한다. 2026-12-12 기준 20개 경로 중
-  17개가 단언되고, 그 단언은 7개 테스트 파일(`tenancy_test.go`·`work_request_test.go`·`questions_test.go`·
-  `tool_approvals_test.go`·`recover_test.go`·`plugin_refresh_test.go`·`github_credentials_test.go`)에
-  흩어져 있다. **단언이 없는 경로**: `steer`, `lanes`, `work/monitor`.
+- **검증 방식**: 상시 검사 — CI 단위 테스트 `control-plane/internal/api/session_routes_tenancy_test.go`(#389): 소스에서
+  세션 id 경로를 모아 `sessionRoute` 밖에 등록된 것이 있으면 실패하고(예외 `recover`, 사유 포함), 래퍼로 등록된 경로
+  전부(2026-12-12 기준 19개)를 다른 테넌트로 불러 없는 세션과 상태·본문이 같음을, 모르는 호출자는 403 임을 단언한다.
+  경로 목록을 소스에서 뽑으므로 새 경로도 자동으로 단언된다.
   시나리오 — [test/multitenancy.md](./test/multitenancy.md) 시나리오 2.
-- **강제 지점**: 20곳 — `control-plane/internal/api/` 의 핸들러마다 `authorizeSession`·`authorizedCaller` 를 직접 부르고,
-  `recover` 는 매니페스트의 소속을 직접 비교한다. 등록 시점에 강제하는 장치는 없어 새 경로가 호출을 빠뜨려도
-  컴파일·테스트가 통과한다.
-- **리팩토링 제안**: `{id}` 경로를 인가 래퍼로 감싸 등록하고(이미 `repo-access` 가 `ra.admin`·`ra.helper` 래퍼를 쓴다),
-  등록된 mux 경로를 열거해 모든 `{id}` 경로에 다른 테넌트 404 를 단언하는 표 테스트 하나로 흩어진 단언을 모은다.
+- **강제 지점**: 한 곳 — `control-plane/internal/api/api.go` 의 `sessionRoute` 래퍼가 등록 시점에 호출자를 확인하고
+  핸들러에 넘긴다. 예외는 `recover` 하나 — 세션 레코드가 없을 수 있어 매니페스트의 소속을 직접 비교한다.
+- **리팩토링 제안**: 없음 — 2026-12-12 #389 로 해소.
 
 ## 변경 기록
 - 2026-12-08 C1~C4 신설 — 저장소 소유자가 후보 넷을 모두 제약으로 올리고 소유자를 dlddu 로 정했다.
@@ -187,3 +185,4 @@
   C4 (b) 완화: 범위를 `shell` 로. C6 은 리팩토링으로 해소(코드 PR 별도). 같은 날 C4 (a) 의 「확인 필요」였던 내부
   게이트웨이를 배포 레포 설정으로 확인했고, 셸·게이트 타입 밖의 워크로드 파드가 운영자로 control plane 에 닿는 길이
   있어 C4 (a) 의 새 충돌로 기록했다. 이 문서는 수동 승인 정책 MA1 대상이 됐다.
+- 2026-12-12 C5·C7 리팩토링 머지(#388·#389) — 두 제약의 검증 방식·강제 지점을 갱신하고 리팩토링 제안을 지웠다.

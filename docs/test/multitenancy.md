@@ -18,7 +18,7 @@
 
 ## 상시 검사
 
-- C7: CI 단위 테스트 — 다른 테넌트 호출이 404 임을 세션 id 경로 20개 중 17개에서 단언한다(`control-plane/internal/api/` 의 `tenancy_test.go`·`work_request_test.go`·`questions_test.go`·`tool_approvals_test.go`·`recover_test.go`·`plugin_refresh_test.go`·`github_credentials_test.go`). `steer`·`lanes`·`work/monitor` 는 단언이 없다
+- C7: CI 단위 테스트 `control-plane/internal/api/session_routes_tenancy_test.go` — 세션 id 경로가 전부 `sessionRoute` 래퍼로 등록됐는지 소스로 확인하고, 래퍼로 등록된 경로 전부(19개)에서 다른 테넌트 호출이 없는 세션과 같은 답(404, 같은 본문)임을 단언한다
 
 ## 테스트 시나리오
 
