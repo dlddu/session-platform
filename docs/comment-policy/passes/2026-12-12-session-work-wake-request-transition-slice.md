@@ -1,9 +1,9 @@
 # 2026-12-12 세션 작업 기동·요청·전이 회귀 표면 — 주석 필요성 판정 패스
 
-- **패스 대상**: 원장 L 표면 3행 350줄 — `data-plane/cmd/agent/session_work_relay_wake_test.go` 189줄 ·
+- **패스 대상**: 원장 L 표면 3행 360줄(판정 전 실측) → 판정 후 350줄 — `data-plane/cmd/agent/session_work_relay_wake_test.go` 189줄 ·
   `data-plane/cmd/agent/session_work_request_receipt_test.go` 109줄 ·
   `data-plane/cmd/agent/session_work_transition_test.go` 52줄
-- **판정 결과**: **350줄 판정 — 제거 10 · 유지 340**
+- **판정 결과**: **360줄 판정 — 제거 10 · 유지 350**
 - **기준**: 모델 정의 「판정 기준 (고정부)」의 필요성 시험 — "이 주석을 지우면, 이 코드를 고치러 온 사람이
   틀린 판단을 하거나 그 판단에 필요한 사실을 확인하는 데 상당한 비용을 치르는가?" + 「사유를 한 문장으로
   댈 수 없으면 지운다」 + 「유지는 기록으로 끝난다」
@@ -17,7 +17,7 @@
 | `session_work_request_receipt_test.go` | `TestWorkRefusedRequestLeavesAReviewTaskInReview` 안의 "A pick from the screen the task has moved past." (1줄) | **선언 재진술** — 바로 위 주석이 이미 같은 상황을 설명한다 | 같은 테스트의 "An earlier turn, and then the review — so a pick naming the earlier turn is one a screen the task has moved past would still be holding." |
 | `session_work_transition_test.go` | `TestANewSlotIsBornPastTheMove` 앞머리 "A new slot is born past the move: the final version, no transition tables, no state column." (2줄) | **선언 재진술** — 테스트 이름이 첫 부분을, 바로 아래 단언이 나머지를 Already 말한다 | 테스트 이름 `TestANewSlotIsBornPastTheMove` + 아래의 버전·전이표·state 컬럼 단언 |
 
-## 유지 목록 (340줄 · 묶음 46개)
+## 유지 목록 (350줄 · 묶음 46개)
 
 같은 사유를 공유하는 묶음마다 필요 사유를 한 문장으로 적는다.
 
