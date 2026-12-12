@@ -390,7 +390,7 @@
 
 ### POST /work/review-answers
 
-- **control plane**: `POST /api/v1/sessions/{id}/work/tasks/{taskID}/review-answers` `{id, text, author, choice_turn_id?}`. 작업 id는 경로에만 있어서, 본문으로 다른 작업을 가리킬 수 없다. 옛 이름 `.../requests`도 같은 쓰기로 받는다(옛 앱 빌드 호환). control plane → 에이전트 홉은 새 이름 `/work/review-answers`로 부르고, 옛 이미지 파드가 코드 없는 404로 답하면 `/work/requests`로 한 번 더 부른다
+- **control plane**: `POST /api/v1/sessions/{id}/work/tasks/{taskID}/review-answers` `{id, text, author, choice_turn_id?}`. 작업 id는 경로에만 있어서, 본문으로 다른 작업을 가리킬 수 없다. 옛 이름 `.../requests`(control plane)와 `/work/requests`(에이전트)는 2026-12-12에 지웠다 — 부르면 없는 경로로 답한다
 - **코드 위치**: 사이드카 `session_work_http.go` `managerWorkDB.storeReviewAnswer` → `session_work_views.go` `storeReviewAnswerAsTurn`, 깨우기 `session_work_relay_wake.go` `noteReviewAnswerWake`, `relayReviewAnswerWake`
 - **출력**: 처음 저장이면 201, 같은 id·같은 문장의 재시도면 200이다. 본문은 `{turn, replayed, relay?}`. `relay {state: accepted|pending, attempts}`는 모니터 레인에 알릴 일이 있었을 때만 온다
 - **실패**:

@@ -54,17 +54,3 @@ func TestCreateReviewAnswerUsesTheNewRoute(t *testing.T) {
 		t.Fatalf("hits = %v, want only the new route", *hits)
 	}
 }
-
-// A pod still on an image from before the rename answers a plain 404 for the
-// new name, and the same write goes through under the old one.
-func TestCreateReviewAnswerFallsBackForAnOlderPod(t *testing.T) {
-	c, hits := reviewAnswerPod(t, "/work/requests")
-	stored, err := c.CreateReviewAnswer(context.Background(), "sess-ra",
-		session.ReviewAnswerInput{ID: "a1", TaskID: "t1", Text: "승인", Author: "u"})
-	if err != nil || stored.Turn.ID != 7 {
-		t.Fatalf("store = %+v, %v", stored, err)
-	}
-	if len(*hits) != 1 || (*hits)[0] != "/work/requests" {
-		t.Fatalf("hits = %v, want the old route once", *hits)
-	}
-}
