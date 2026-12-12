@@ -75,8 +75,6 @@ func TestWorkBookkeepingWritesExcludeASecondParentAtTheSameVersion(t *testing.T)
 	}
 }
 
-// turnCursor reads what a parent must hold to write a turn: the task's own
-// version and the turn lane's counter.
 func turnCursor(t *testing.T, s *managerWorkDB, taskID string) (int64, int64) {
 	t.Helper()
 	got := mustWork(t, s, "task_get", map[string]any{"id": taskID})
