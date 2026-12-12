@@ -174,8 +174,6 @@ func readWorkLegacy(ctx context.Context, tx *sql.Tx, taskID string) (any, error)
 	return record, nil
 }
 
-// putWorkLegacy replaces one task's preserved bookkeeping under the work task's
-// version.
 func putWorkLegacy(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (any, error) {
 	_, owned, err := workTaskVersionOf(ctx, tx, a.TaskID)
 	if err != nil {
@@ -496,7 +494,6 @@ func workTaskVersionOf(ctx context.Context, tx *sql.Tx, taskID string) (int64, b
 	return version, true, nil
 }
 
-// legacyLedgerTaskWrite is a ledger write that changes a task row.
 func legacyLedgerTaskWrite(name string) bool {
 	return name == "ledger_put" || name == "ledger_delete"
 }
