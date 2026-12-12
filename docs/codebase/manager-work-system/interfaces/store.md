@@ -101,10 +101,10 @@ DB를 열고, 호출 하나를 트랜잭션 하나로 감싸고, 도구 이름�
 
 - **방식**: 함수 호출 (다른 영역의 DDL 상수를 모은다)
 - **코드 위치**: `session_work.go` `migrateWork`, `workSchemaLive`, `workLedgerTables`, `endWorkTransitionRecords`, 버전 상수 `workSchemaVersion*`
-- **모으는 DDL**: `workRoundDDL`(모니터 회차), `workCompletionCheckDDL`·`workReviewDecisionDDL`(상태 전이), `workDirectDDL`(직접 진행). 버전 8로 오르는 단계(`upgradeToCollected`)는 결과 수거의 것이다. 나머지 테이블은 이 파일이 직접 정의한다.
+- **모으는 DDL**: `workRoundDDL`(모니터 회차), `workCompletionVerdictDDL`·`workReviewDecisionDDL`(상태 전이), `workDirectDDL`(직접 진행). 7 이하에서 오르는 단계(`upgradeToCollected`)와 8에서 9로 오르는 단계(`upgradeToVerdict`)는 결과 수거 파일(`session_work_collect.go`)에 있다. 나머지 테이블은 이 파일이 직접 정의한다.
 - **지켜야 할 조건**:
     - 옛 원장 테이블(`sp_ledger_*`)이 하나라도 있으면 `schema_version`으로 거절하고 아무것도 바꾸지 않는다.
-    - 빈 DB에는 `workSchemaLive` 전체를 만들고 지금 버전(`workSchemaVersionEnforced`)을 적는다.
+    - 빈 DB에는 `workSchemaLive` 전체를 만들고 지금 버전(`workSchemaVersionVerdict`, 9)을 적는다.
     - 지금 버전의 DB에도 **호출마다** `workSchemaLive`를 다시 실행한다. `CREATE ... IF NOT EXISTS`라서 있는 것은 그대로 두고, 버전을 올리지 않고 덧붙인 테이블(`sp_work_direct`)이 여기서 생긴다.
     - 모르는 버전은 거절하고 버전을 내리지 않는다.
 - **사용 용어**: [스키마 게이트](../glossary.md#스키마-게이트-schema-gate), [원장](../retired-terms.md#원장-ledger)

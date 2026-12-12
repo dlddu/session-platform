@@ -36,7 +36,8 @@ END;`
 // the observed rows, until the monitor copied it across. Opening it moves what
 // is still a fact onto the records that keep it now and drops the rest: the
 // receipt and the worker's end onto the dispatch record, the accepted seq and
-// final onto the still-open turn, and the latest completion check. The turn
+// final onto the still-open turn, and the latest judgement as the completion
+// verdict. The turn
 // stays open, and closes later from the record alone — the receipt the image
 // change took with the old pod is not needed.
 func TestAVersionSevenSlotCarriesItsObservationsOver(t *testing.T) {
@@ -53,7 +54,7 @@ func TestAVersionSevenSlotCarriesItsObservationsOver(t *testing.T) {
 	workExec(t, s, "DROP INDEX sp_work_turn_admin_ticket")
 	workExec(t, s, "ALTER TABLE sp_work_turn_admin DROP COLUMN ticket")
 	workExec(t, s, "ALTER TABLE sp_work_turn_admin DROP COLUMN worker_ended_at")
-	workExec(t, s, "DROP TABLE sp_work_completion_check")
+	workExec(t, s, "DROP TABLE sp_work_completion_verdict")
 	workExec(t, s, workObservationDDLVersion7)
 	workExec(t, s, "UPDATE sp_work_turns SET session_seq=NULL,response=NULL WHERE id=?", turn["id"])
 	workExec(t, s, `INSERT INTO sp_work_observed_turn
@@ -65,10 +66,10 @@ func TestAVersionSevenSlotCarriesItsObservationsOver(t *testing.T) {
 
 	mustWork(t, s, "task_list", map[string]any{})
 
-	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionCollected {
-		t.Fatalf("version = %d, want %d", v, workSchemaVersionCollected)
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionVerdict {
+		t.Fatalf("version = %d, want %d", v, workSchemaVersionVerdict)
 	}
-	for _, table := range []string{"sp_work_observed_turn", "sp_work_completed_result", "sp_work_decided_result",
+	for _, table := range []string{"sp_work_completion_check", "sp_work_observed_turn", "sp_work_completed_result", "sp_work_decided_result",
 		"sp_work_decided_basis", "sp_work_result_offer", "sp_work_result_check", "sp_work_check_source"} {
 		if workTableIsThere(t, s, table) {
 			t.Errorf("%s survived the step", table)
@@ -83,9 +84,9 @@ func TestAVersionSevenSlotCarriesItsObservationsOver(t *testing.T) {
 		carried["session_seq"] != int64(answer["seq"].(float64)) || carried["response"] != answer["final_answer"] || carried["ended_at"] != nil {
 		t.Fatalf("carried over: %v", carried)
 	}
-	check := workRow(t, s, "SELECT result_turn_id,criteria,evidence FROM sp_work_completion_check WHERE task_id=?", id)
-	if check == nil || check["result_turn_id"] != turn["id"] || check["criteria"] != "PR 이 머지되면 끝" || check["evidence"] != "checked against the merged PR" {
-		t.Fatalf("completion check: %v", check)
+	verdict := workRow(t, s, "SELECT result_turn_id,criteria,evidence FROM sp_work_completion_verdict WHERE task_id=?", id)
+	if verdict == nil || verdict["result_turn_id"] != turn["id"] || verdict["criteria"] != "PR 이 머지되면 끝" || verdict["evidence"] != "checked against the merged PR" {
+		t.Fatalf("completion verdict: %v", verdict)
 	}
 	// The lane that read the receipt is not asked again: the record has the end.
 	closed := mustWork(t, s, turnCollectTool, map[string]any{"task_id": id, "turn_id": turn["id"], "close": true})
@@ -129,23 +130,57 @@ func TestACollectedReceiptCannotBeDeclaredNotAccepted(t *testing.T) {
 	}
 }
 
-// The verifier quotes the task's completion criteria as they are now. No copy
-// of earlier criteria is kept, so a check quoting the criteria the task had
+// The monitor quotes the task's completion criteria as they are now. No copy
+// of earlier criteria is kept, so a verdict quoting the criteria the task had
 // when its result came back is refused once the task says something else.
-func TestACompletionCheckQuotesTheTasksCriteriaAsTheyAreNow(t *testing.T) {
+func TestACompletionVerdictQuotesTheTasksCriteriaAsTheyAreNow(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	const id = "criteria-now"
 	newWorkTask(t, s, id, "seed", nil)
 	answer := claimAndDispatch(t, s, id)
 	turn := int64(mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)["id"].(float64))
 	closeCollected(t, s, id, turn, answer)
-	stale := resultCheckArgs(t, s, id, turn, "stale")
+	stale := resultVerdictArgs(t, s, id, turn, "stale")
 	mustWork(t, s, "task_put", map[string]any{"id": id, "request_id": "reword", "expected_version": taskVersionOf(t, s, id),
 		"task": map[string]any{"session_id": "worker-1", "title": "작업 '하나'", "description": "목적과 요구",
 			"completion_criteria": "PR 이 머지되고 배포되면 끝", "status": workStatusPlanned}})
 	wantWorkCode(t, s, taskBookPutTool, stale, "conflict")
-	mustWork(t, s, taskBookPutTool, resultCheckArgs(t, s, id, turn, "current"))
-	if got := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id})["completion_check"].(map[string]any); got["completion_criteria"] != "PR 이 머지되고 배포되면 끝" {
-		t.Fatalf("recorded check: %v", got)
+	mustWork(t, s, taskBookPutTool, resultVerdictArgs(t, s, id, turn, "current"))
+	if got := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id})["completion_verdict"].(map[string]any); got["completion_criteria"] != "PR 이 머지되고 배포되면 끝" {
+		t.Fatalf("recorded verdict: %v", got)
+	}
+}
+
+// A slot version 8 served kept the verdict under the completion check's name.
+// Opening it renames the table with its rows and moves the slot to version 9;
+// a slot holding both tables is refused with nothing changed.
+func TestAVersionEightSlotRenamesItsCompletionChecks(t *testing.T) {
+	s, _ := newTestManagerWorkDB(t)
+	const id = "version-eight"
+	newWorkTask(t, s, id, "seed", nil)
+	answer := claimAndDispatch(t, s, id)
+	turn := int64(mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)["id"].(float64))
+	closeCollected(t, s, id, turn, answer)
+	mustWork(t, s, taskBookPutTool, resultVerdictArgs(t, s, id, turn, "judge"))
+	workExec(t, s, "ALTER TABLE sp_work_completion_verdict RENAME TO sp_work_completion_check")
+	workExec(t, s, "UPDATE sp_work_meta SET version=?", workSchemaVersionCollected)
+
+	mustWork(t, s, "task_list", map[string]any{})
+
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionVerdict {
+		t.Fatalf("version = %d, want %d", v, workSchemaVersionVerdict)
+	}
+	if workTableIsThere(t, s, "sp_work_completion_check") {
+		t.Fatal("the old table survived the step")
+	}
+	if got := workRow(t, s, "SELECT result_turn_id FROM sp_work_completion_verdict WHERE task_id=?", id); got == nil || got["result_turn_id"] != turn {
+		t.Fatalf("renamed verdict: %v", got)
+	}
+
+	workExec(t, s, "CREATE TABLE sp_work_completion_check (task_id TEXT PRIMARY KEY)")
+	workExec(t, s, "UPDATE sp_work_meta SET version=?", workSchemaVersionCollected)
+	wantWorkCode(t, s, "task_list", map[string]any{}, "schema_version")
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionCollected {
+		t.Fatalf("a refused step moved the version to %d", v)
 	}
 }

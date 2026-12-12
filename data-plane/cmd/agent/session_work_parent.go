@@ -41,25 +41,26 @@ import (
 // gives it. Every field is replaced, as a ledger put replaced the whole task:
 // a partial update of a cursor set is how two parents lose each other's work.
 type workLegacyInput struct {
-	CompletionCheck *workCompletionCheck `json:"completion_check,omitempty"`
-	Stage           string               `json:"stage"`
-	Owner           string               `json:"owner"`
-	Sessions        []workBookSession    `json:"sessions"`
-	Details         map[string]any       `json:"details"`
+	CompletionVerdict *workCompletionVerdict `json:"completion_verdict,omitempty"`
+	CompletionCheck   *workCompletionVerdict `json:"completion_check,omitempty"`
+	Stage             string                 `json:"stage"`
+	Owner             string                 `json:"owner"`
+	Sessions          []workBookSession      `json:"sessions"`
+	Details           map[string]any         `json:"details"`
 }
 
 // workLegacyRecord is what a reader gets back: the input plus the facts that
 // say what it belongs to and whether it is still a task.
 type workLegacyRecord struct {
-	ActionIntents   []roundEffect        `json:"action_intents,omitempty"`
-	CompletionCheck *workCompletionCheck `json:"completion_check,omitempty"`
-	TaskID          string               `json:"task_id"`
-	Kind            string               `json:"kind"`
-	LegacyStatus    string               `json:"legacy_status"`
-	Stage           string               `json:"stage"`
-	Owner           string               `json:"owner"`
-	Sessions        []workBookSession    `json:"sessions"`
-	Details         map[string]any       `json:"details"`
+	ActionIntents     []roundEffect          `json:"action_intents,omitempty"`
+	CompletionVerdict *workCompletionVerdict `json:"completion_verdict,omitempty"`
+	TaskID            string                 `json:"task_id"`
+	Kind              string                 `json:"kind"`
+	LegacyStatus      string                 `json:"legacy_status"`
+	Stage             string                 `json:"stage"`
+	Owner             string                 `json:"owner"`
+	Sessions          []workBookSession      `json:"sessions"`
+	Details           map[string]any         `json:"details"`
 	// TaskVersion is the work task's version this bookkeeping hangs off. It is
 	// shown so a parent can see the state its notes are about; it is *not* the
 	// value a writer holds. Zero means no work task owns this row — a preserved
@@ -91,13 +92,17 @@ const (
 
 func taskBookToolDefinitions() []map[string]any {
 	str := func() map[string]any { return map[string]any{"type": "string"} }
+	verdict := func(description string) map[string]any {
+		return map[string]any{"type": "object", "description": description, "properties": map[string]any{"result_turn_id": map[string]any{"type": "integer", "minimum": 1}, "completion_criteria": str(), "evidence": str()}, "required": []string{"result_turn_id", "completion_criteria", "evidence"}, "additionalProperties": false}
+	}
 	record := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
 			"stage": str(), "owner": str(),
-			"completion_check": map[string]any{"type": "object", "description": "After verifying the collected final, record your finding for its result turn. Set details.criteria_met=true and details.remaining=[] in this book write. For an accepted result use the offered result turn.", "properties": map[string]any{"result_turn_id": map[string]any{"type": "integer", "minimum": 1}, "completion_criteria": str(), "evidence": str()}, "required": []string{"result_turn_id", "completion_criteria", "evidence"}, "additionalProperties": false},
-			"sessions":         map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
-			"details":          map[string]any{"type": "object"},
+			"completion_verdict": verdict("Your completion verdict: after reading a collected, closed result — and anything a person answered in review about it — record that it meets the task's completion criteria. Set details.criteria_met=true and details.remaining=[] in this book write. Completing the task (task_put or " + taskReviewCompleteTool + ") requires it. A review answer is something you judge from, not the verdict itself."),
+			"completion_check":   verdict("Former name of completion_verdict, still read. Send completion_verdict."),
+			"sessions":           map[string]any{"type": "array", "items": map[string]any{"type": "object"}},
+			"details":            map[string]any{"type": "object"},
 		},
 		"required": []string{"stage", "owner", "sessions", "details"}, "additionalProperties": false,
 	}
@@ -139,10 +144,10 @@ func readWorkLegacy(ctx context.Context, tx *sql.Tx, taskID string) (any, error)
 			return nil, guardErr
 		}
 		record.BookVersion = book
-		var check workCompletionCheck
-		err = tx.QueryRowContext(ctx, "SELECT result_turn_id,criteria,evidence FROM sp_work_completion_check WHERE task_id=?", taskID).Scan(&check.ResultTurnID, &check.Criteria, &check.Evidence)
+		var verdict workCompletionVerdict
+		err = tx.QueryRowContext(ctx, "SELECT result_turn_id,criteria,evidence FROM sp_work_completion_verdict WHERE task_id=?", taskID).Scan(&verdict.ResultTurnID, &verdict.Criteria, &verdict.Evidence)
 		if err == nil {
-			record.CompletionCheck = &check
+			record.CompletionVerdict = &verdict
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
 		}
@@ -204,7 +209,7 @@ func putWorkLegacy(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 	if err := preserveOpenDecision(ctx, tx, a.TaskID, &a.Legacy.Details); err != nil {
 		return nil, err
 	}
-	if err := recordCompletionCheck(ctx, tx, a); err != nil {
+	if err := recordCompletionVerdict(ctx, tx, a); err != nil {
 		return nil, err
 	}
 	sessions, err := json.Marshal(a.Legacy.Sessions)

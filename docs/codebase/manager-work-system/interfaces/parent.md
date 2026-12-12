@@ -13,12 +13,12 @@
     - 상태 전이: `readTaskBook`
     - 모니터 회차: `readWorkLegacy`, `workTableExists`
     - 작업·턴 기록: `taskBookPutTool` 이름
-- **입력**: `task_book_put`은 `expected_book_version`과 기장 전체(stage·owner·sessions·details, 선택 `completion_check`)를 받는다. 부분 갱신은 없다.
+- **입력**: `task_book_put`은 `expected_book_version`과 기장 전체(stage·owner·sessions·details, 선택 `completion_verdict`)를 받는다. 부분 갱신은 없다.
 - **출력**: `workLegacyRecord` — 기장, `book_version`, 그 작업에 걸린 회차 실행 의도(`action_intents`, [roundEffects](monitor.md#roundeffects))
 - **지켜야 할 조건**:
     - 기장 쓰기는 `book_version`만 올리고 작업 `version`은 그대로 둔다.
     - 기장을 통째로 바꿔도 열린 검토는 지켜진다([preserveOpenDecision](transitions.md#검토-기록-읽기)).
-    - `completion_check`가 있으면 같은 트랜잭션에서 [완료 확인](transitions.md#완료-확인)을 기록한다.
+    - `completion_verdict`가 있으면 같은 트랜잭션에서 [완료 판정](transitions.md#완료-판정)을 기록한다.
     - `readTaskBook`은 기장 테이블과, 이관이 남긴 사본(`sp_work_task_legacy`가 있는 슬롯만) 중 있는 곳에서 읽는다.
 - **사용 용어**: [부모 기장](../glossary.md#부모-기장-task-book)
 

@@ -1,6 +1,6 @@
 # 상태 전이·검토·종단 — 하위 영역 인터페이스
 
-상태가 어떻게 움직일 수 있는지 정한다. 저장된 행을 표시 상태로 해석하는 규칙, 검토의 여닫기, 완료 확인, 취소 백필이 여기 있다. 2026-12-12에 AC-N15의 사건 표·사건별 증거 검사·전이 의도 테이블·트리거를 걷어냈으므로, 상태는 쓰는 쪽이 version CAS 아래 쓴 값이고 이 영역이 지키는 것은 검토의 울타리다.
+상태가 어떻게 움직일 수 있는지 정한다. 저장된 행을 표시 상태로 해석하는 규칙, 검토의 여닫기, 완료 판정, 취소 백필이 여기 있다. 2026-12-12에 AC-N15의 사건 표·사건별 증거 검사·전이 의도 테이블·트리거를 걷어냈으므로, 상태는 쓰는 쪽이 version CAS 아래 쓴 값이고 이 영역이 지키는 것은 검토의 울타리다.
 
 코드 위치: `data-plane/cmd/agent/` `session_work_request_decisions.go`, `session_work_review.go`, `session_work_open_decision.go`, `session_work_review_turn_validation.go`, `session_work_completion.go`, `session_work_cancel.go`.
 
@@ -63,7 +63,7 @@
 
 - **방식**: 함수 호출 (공유 데이터 `sp_work_review_answer_decision`, `sp_work_turn_origin`)
 - **코드 위치**: `session_work_request_decisions.go` `latestRequestTurnOf`, `decisionOfTurn`, `reviewAnswerDecision`
-- **소비 하위 영역**: 결과 수거(`terminalDecisionResult` 등), 이 영역(완료 확인의 수락 결과 대조)
+- **소비 하위 영역**: 결과 수거(`terminalDecisionResult` 등)
 - **지켜야 할 조건**: 사람의 최신 답은 모양이 아니라 **출처**로 찾는다 — `review_answer`, 옛 행의 `app_request`·`user_request`를 모두 센다(`workPersonOriginsSQL`). 결정 행은 검토 답변 경로가 쓰고, 이 영역은 읽기만 한다.
 
 ## 턴 질문·발송 검증
@@ -75,18 +75,19 @@
     - 턴 하나는 질문 하나와 그 초안들을 가진다. 그 질문을 적는 것은 검토 열기뿐이고, 턴 쓰기에서 이 검증까지 오는 질문은 지우는 것이다(`refuseQuestionOutsideReview`가 먼저 막는다).
     - 발송된 턴의 `session_seq`·`response`는 이 영역이 검증하지 않는다 — 턴 쓰기가 아예 쓰지 못하고, [수거](results.md#turn_collect)가 쓴다(2026-12-12).
 
-## 완료 확인
+## 완료 판정
 
-- **방식**: 함수 호출 (공유 데이터 `sp_work_completion_check`)
-- **코드 위치**: `session_work_completion.go` `workCompletionCheckDDL`, `workCompletionCheck`, `recordCompletionCheck`, `noRemainingWork`
-- **소비 하위 영역**: 부모 기장(`putWorkLegacy`가 `completion_check`를 받으면 `recordCompletionCheck`, `readWorkLegacy`가 마지막 판정을 기장 답에 싣는다), 결과 수거(`requireCollectedResult`·`currentResultTurn`·`terminalDecisionResult`)
+- **방식**: 함수 호출 (공유 데이터 `sp_work_completion_verdict`)
+- **코드 위치**: `session_work_completion.go` `workCompletionVerdictDDL`, `workCompletionVerdict`, `bookVerdict`, `recordCompletionVerdict`, `requireCompletionVerdict`, `noRemainingWork`
+- **소비 하위 영역**: 부모 기장(`putWorkLegacy`가 `completion_verdict`(또는 옛 `completion_check`)를 받으면 `recordCompletionVerdict`, `readWorkLegacy`가 마지막 판정을 기장 답에 싣는다), 작업·턴 기록(`putWorkTask`가 `completed`로 들어갈 때 `requireCompletionVerdict`), 이 영역(`closeTaskReview`의 완료), 결과 수거(`requireCollectedResult`·`currentResultTurn`·`terminalDecisionResult`)
 - **지켜야 할 조건**:
-    - 완료 확인은 결과 턴·기준·근거를 모두 요구하고, 기장의 `criteria_met: true`와 빈 `remaining`이 함께 있어야 한다.
-    - 결과 턴은 수거되고 닫힌 것이어야 하고, 최신 결과이거나 사람이 수락한 결과여야 한다.
+    - 완료 판정은 결과 턴·기준·근거를 모두 요구하고, 기장의 `criteria_met: true`와 빈 `remaining`이 함께 있어야 한다.
+    - 결과 턴은 이 작업의 수거되고 닫힌 것이어야 하고, 마지막 결과보다 나중에 온 사람의 요청이 답해지지 않은 채 남아 있으면 거절된다.
     - 기준은 작업에 **지금** 적힌 완료 기준과 글자 그대로 같아야 한다. 수거 시점의 기준을 복사해 두지 않는다(버전 8).
     - 작업마다 한 행이고 새 판정이 덮어쓴다. 기장이 남은 일을 말하면 지운다.
-    - 완료 전이는 완료 확인을 요구하지 않는다(AC-N15 퇴역). 기록은 읽는 사람을 위한 판정으로 남는다.
-- **사용 용어**: [완료 확인](../glossary.md#완료-확인-completion-check)
+    - 판정할 결과는 이 작업의 수거되고 닫힌 결과 턴이면 된다. 사람의 `accept` 결정이 가리키는 결과로 좁히지 않는다(AC-N19).
+    - 완료로 들어가는 쓰기는 판정 행이 있고 그 기준이 쓰기 뒤 작업에 남을 기준과 같아야 한다(`requireCompletionVerdict`). 이미 `completed`인 작업의 갱신은 묻지 않는다.
+- **사용 용어**: [완료 판정](../glossary.md#완료-판정-completion-verdict)
 
 ## runReviewTool
 
@@ -100,7 +101,7 @@
     - 질문과 상태는 한 트랜잭션에 함께 쓰인다.
     - 끝난 작업은 다시 열지 않는다 — 정정은 새 작업이다(2026-12-11). 열린 검토가 있으면 같은 사안은 `already_open`, 다른 사안은 `conflict`다.
     - 닫기는 열린 검토 **뒤에** 저장된 검토 답변(`reviewAnsweredByAReviewAnswer`)이 있어야 한다. 예외는 하나 — 이미 재개된 `running` 작업의 `complete`는 열린 검토 없이 받는다.
-    - `complete`는 원래 기준의 그대로 인용, `accepted: true`, 수락 근거, 빈 `remaining`, 열린 요청 턴 없음(`requireCompletableTask`)만 본다. `accepted_turn_id`·`accepted_request`는 선택이고 닫힌 검토 이력에 적힐 뿐이다.
+    - `complete`는 원래 기준의 그대로 인용, 빈 `remaining`, 열린 요청 턴 없음(`requireCompletableTask`), 모니터의 완료 판정(`requireCompletionVerdict`)을 본다. `evidence`는 사람의 답에서 모니터가 읽은 것이고, `accepted`·`accepted_turn_id`·`accepted_request`는 선택이며 닫힌 검토 이력에 적힐 뿐이다(`accepted: false`만 거절). 사람이 고른 선택이 `accept`인지는 읽지 않는다(AC-N19).
 
 ## backfillCancelledTasks
 
@@ -117,7 +118,7 @@
 - **방식**: 공유 데이터 (트리거와 테이블 정의를 저장소가 모아 만든다)
 - **코드 위치**:
     - `session_work_open_decision.go` `workReviewDecisionDDL`: 트리거 `sp_work_review_refuses_turn`·`sp_work_review_preserves_offer`
-    - `session_work_completion.go` `workCompletionCheckDDL`: `sp_work_completion_check`(버전 8. 버전 7까지 있던 `sp_work_result_check`·`sp_work_check_source`와 기준 복사 트리거 `sp_work_capture_result_criteria`는 지웠다)
+    - `session_work_completion.go` `workCompletionVerdictDDL`: `sp_work_completion_verdict`(버전 9에서 `sp_work_completion_check`의 이름을 바꿨다. 버전 7까지 있던 `sp_work_result_check`·`sp_work_check_source`와 기준 복사 트리거 `sp_work_capture_result_criteria`는 지웠다)
 - **소비 하위 영역**: 저장소(`workSchemaLive`)
 - **지켜야 할 조건**:
     - 트리거 본문은 DB에 저장된 텍스트다. Go 상수를 바꿔도 이미 만들어진 슬롯에는 반영되지 않는다.

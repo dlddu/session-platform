@@ -932,13 +932,13 @@ func TestWorkReviewCompletionChecksTheCriteriaAndTheOpenWork(t *testing.T) {
 			"outcome": outcome,
 		})
 	}
-	// A completion that cannot say how the acceptance was observed is a claim
-	// rather than a record, whatever else is in order.
+	// A completion that does not say what the person's answer told the monitor
+	// leaves the closed review saying nothing, whatever else is in order.
 	decoded, code := attempt("done-no-evidence", map[string]any{
 		"accepted": true, "completion_criteria": criteria,
 	})
-	if code != "invalid_argument" || !strings.Contains(decoded["error"].(string), "observed") {
-		t.Fatalf("completion with no named acceptance = %q %v", code, decoded)
+	if code != "invalid_argument" || !strings.Contains(decoded["error"].(string), "person's answer") {
+		t.Fatalf("completion that does not say what the answer told the monitor = %q %v", code, decoded)
 	}
 	if got := taskStatusOf(t, s, "task-a"); got != workStatusReview {
 		t.Fatalf("a refused completion moved the task to %v", got)
@@ -1196,7 +1196,7 @@ func TestWorkLegacyBlockedSurvivesReopeningTheSlot(t *testing.T) {
 	})
 	before := mustWork(t, first, "task_list", map[string]any{"limit": 100})
 	versionBefore := workRow(t, first, "SELECT version AS v FROM sp_work_meta")["v"]
-	if versionBefore != int64(workSchemaVersionCollected) {
+	if versionBefore != int64(workSchemaVersionVerdict) {
 		t.Fatalf("after v3 migration: schema %v", versionBefore)
 	}
 	first.Close()
@@ -1507,6 +1507,64 @@ func TestWorkReviewCompletesFromTheReceiptStatus(t *testing.T) {
 	}
 	if _, kept := taskBookDetails(t, s, "task-c")[workReviewHistoryKey]; kept {
 		t.Fatalf("a refused completion wrote history")
+	}
+}
+
+// The platform does not read which choice the person picked: their own words,
+// matching no offered sentence, complete the task once the monitor has
+// answered them and recorded its completion verdict — with no outcome.accepted
+// at all (AC-N19).
+func TestWorkReviewCompletesOnTheMonitorsVerdictWhateverTheAnswer(t *testing.T) {
+	s, _ := newTestManagerWorkDB(t)
+	const id = "task-free"
+	startAndCollectFixtureWork(t, s, id, "c1")
+	offered, original := openCollectedResultReview(t, s, id, "terminal-free")
+	res := postReviewAnswer(t, workViewHandler(t, s), "free-answer", id, "결과 봤어요. 배포 로그까지 확인했으니 됐습니다", nil)
+	var stored struct{ Turn workTurnView }
+	if err := json.Unmarshal(res.Body.Bytes(), &stored); err != nil || res.Code != http.StatusCreated {
+		t.Fatalf("free answer: HTTP %d %s", res.Code, res.Body.String())
+	}
+	if decided := workRow(t, s, "SELECT count(*) AS n FROM sp_work_review_answer_decision WHERE turn_id=?", stored.Turn.ID)["n"].(int64); decided != 0 {
+		t.Fatalf("free words were recorded as a decision")
+	}
+	verifySubmittedResult(t, s, id, "verify-free", stored.Turn, offered, original)
+	_, bookVersion := taskGuardsOf(t, s, id)
+	done, code := workCall(t, s, taskReviewCompleteTool, map[string]any{
+		"task_id": id, "request_id": "done-free",
+		"expected_version": taskVersionOf(t, s, id), "expected_book_version": bookVersion,
+		"outcome": map[string]any{"completion_criteria": "PR 이 머지되면 끝", "evidence": "배포 로그까지 확인했다는 답을 읽었다"},
+	})
+	if code != "" || done["task"].(map[string]any)["status"] != workStatusCompleted {
+		t.Fatalf("completing on the verdict after free words = %q %v", code, done)
+	}
+}
+
+// Without a verdict, review completion is refused even when everything else
+// is in order, and dropping the verdict by writing work back into the book
+// takes the completion away again.
+func TestWorkReviewCompletionNeedsTheVerdict(t *testing.T) {
+	s, _ := newTestManagerWorkDB(t)
+	const id = "task-unjudged"
+	startAndCollectFixtureWork(t, s, id, "c1")
+	offered, original := openCollectedResultReview(t, s, id, "terminal-unjudged")
+	receipt := submitResultChoice(t, s, id, "pick-unjudged", offered)
+	verifySubmittedResult(t, s, id, "verify-unjudged", receipt, offered, original)
+	book := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id})
+	details := book["details"].(map[string]any)
+	details["criteria_met"], details["remaining"] = false, []any{"배포 확인"}
+	mustWork(t, s, taskBookPutTool, map[string]any{"task_id": id, "request_id": "work-left", "expected_book_version": book["book_version"],
+		"record": map[string]any{"stage": book["stage"], "owner": book["owner"], "sessions": book["sessions"], "details": details}})
+	_, bookVersion := taskGuardsOf(t, s, id)
+	refused, code := workCall(t, s, taskReviewCompleteTool, map[string]any{
+		"task_id": id, "request_id": "done-unjudged",
+		"expected_version": taskVersionOf(t, s, id), "expected_book_version": bookVersion,
+		"outcome": map[string]any{"accepted": true, "completion_criteria": "PR 이 머지되면 끝", "evidence": "수락을 골랐다"},
+	})
+	if code != "conflict" || !strings.Contains(refused["error"].(string), "completion verdict") {
+		t.Fatalf("completing with the verdict withdrawn = %q %v", code, refused)
+	}
+	if got := taskStatusOf(t, s, id); got == workStatusCompleted {
+		t.Fatal("a task completed with no verdict")
 	}
 }
 

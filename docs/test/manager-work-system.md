@@ -10,6 +10,7 @@
 - AC-N16: 분리된 모니터가 지금 무엇을 하고 있는지, 세션 밖에서 읽힌다 (PRD: 매니저 작업 체계)
 - AC-N17: 사람이 지목한 한 작업은 부모 레인이 직접 쓴다 — 권리가 옮겨 가고, 두 번 쥐이지 않는다 (PRD: 매니저 작업 체계)
 - AC-N18: 돌아온 결과는 플랫폼이 턴에 쓴다 — 모델은 옮겨 적지 않는다 (PRD: 매니저 작업 체계)
+- AC-N19: 작업을 끝내는 것은 모니터의 완료 판정이다 — 검토 답변은 판정의 근거일 뿐이다 (PRD: 매니저 작업 체계)
 
 > 📌 **분리 (2026-12-10)**: 이 문서의 시나리오는 `agent-auth-pool.md` 에서 PRD 분리와 함께 옮겨 왔다. 시나리오 식별자가 e2e 등재표와
 > Go 테스트 머리 주석에 이미 쓰이므로 **번호(6~14)를 그대로 둔다** — 그래서 이 문서는 시나리오 6 에서 시작한다. 레인 짝과 매니저 작업 DB 가 있는
@@ -78,21 +79,23 @@
   세션 `db` 경로. control plane 접근
 - **실행 단계**: (a) ⑴ 의 슬롯에 아무 work 호출을 하나 보내고 `sp_work_meta.version`·`sqlite_master` 의 트리거·`sp_work_transition_intent`
   존재를 읽는다 → (b) 모니터 레인에서 `task_put({expected_version: 0})` 으로 작업을 `running` 으로 바로 만들고, 다른 작업을 `planned` 로 만든 뒤
-  턴 없이 `running`·`completed` 로 옮긴다 → (c) `completed` 작업을 `task_put` 으로 `running` 에 다시 쓴다 → (d) `task_review_open` 으로
+  턴 없이 `running`·`completed` 로 옮긴다. 이어 그 작업에 결과를 수거해 완료 판정을 남기고 다시 `completed` 를 쓴다 → (c) `completed` 작업을 `task_put` 으로 `running` 에 다시 쓴다 → (d) `task_review_open` 으로
   `review` 에 둔 작업을 `task_put` 으로 `planned`·`running`·`cancelled` 로 옮겨 보고, 앱 경로로 요청을 제출한 뒤(`POST …/work/tasks/{id}/review-answers`)
-  `task_put` 으로 `running` 을 써 본다 → (e) `task_review_resume` 으로 그 검토를 닫고 `task_put` 으로 `completed` 를 쓴다 → (f) `completed`
+  `task_put` 으로 `running` 을 써 본다 → (e) `task_review_resume` 으로 그 검토를 닫고 `task_put` 으로 `completed` 를 쓴 뒤, 결과에 완료 판정을 남기고 다시 쓴다 → (f) `completed`
   작업에 앱 경로로 요청을 제출하고, `task_review_open` 을 불러 본다 → (g) `db` 의 raw SQL 로 기존 작업의 `status` 를 `UPDATE` 한다
-- **기대 결과**: (a) 그 한 호출로 버전이 **6** 이 되고 트리거 둘과 의도 테이블이 **없다**. 두 작업의 상태는 그대로 읽힌다 → (b) 모두
-  성공하고 version 이 하나씩 오른다 — 서버는 상태가 영역 안의 낱말인지만 본다 → (c) 성공한다 — 끝난 작업을 `task_put` 이 막지 않는다
+- **기대 결과**: (a) 그 한 호출로 버전이 **6** 이 되고 트리거 둘과 의도 테이블이 **없다**. 두 작업의 상태는 그대로 읽힌다 → (b) `running` 까지는
+  모두 성공하고 version 이 하나씩 오른다 — 서버는 상태가 영역 안의 낱말인지만 본다. 판정 없는 `completed` 는 `conflict` 이고 거절문이
+  `completion_verdict` 를 이름으로 대며, 판정을 남긴 뒤에는 성공한다(AC-N19 4번) → (c) 성공한다 — 끝난 작업을 `task_put` 이 막지 않는다
   → (d) 요청 전에는 셋 다 `conflict` 이고 거절문이 「`review` 를 떠나는 길은 사람의 요청」을 말한다. 제출하면 `planned` 가 되지만 열린 검토
   기록이 남아 있으므로 `running` 쓰기는 `conflict` 이고 거절문이 `task_review_resume`·`task_review_complete` 를 이름으로 댄다 → (e) resume 이
-  `running` 으로 옮기고 검토를 이력으로 닫는다. 그 뒤 `completed` 는 완료 확인 기록 없이도 성공한다 → (f) 요청은 409(`task_closed`)이고 턴이
+  `running` 으로 옮기고 검토를 이력으로 닫는다. 그 뒤 판정 없는 `completed` 는 `conflict` 이고, 판정을 남기면 성공한다 → (f) 요청은 409(`task_closed`)이고 턴이
   남지 않으며, `task_review_open` 은 `conflict` 이다 → (g) 성공한다 — 트리거가 없다
 - **검증 경계**: 실파드 e2e 파일은 없다(옛 `e2e_auth_pool_13_transitions_test.go` 는 AC-N15 와 함께 지웠다). 지금의 검증은 데이터 플레인 단위
-  테스트 `TestOpeningAFencedSlotDropsTheTransitionFence`·`TestANewSlotIsBornPastTheMove`·`TestCompletionCheckIsValidatedWhereItIsWritten`·
+  테스트 `TestOpeningAFencedSlotDropsTheTransitionFence`·`TestANewSlotIsBornPastTheMove`·`TestCompletionNeedsTheMonitorsVerdict`·
   `TestWorkStatusWriteWillNotOrphanAnOpenReview`·`TestTerminalCompletedResultIsNotReopened`·`TestTerminalCancelAndMetadataAmend` 이다.
 - **📌 보완 (2026-12-11) — 사람에게 묻는 것은 검토뿐이고, 끝난 작업은 다시 열리지 않는다**: (가) `running` 작업에 `turn_append`·`turn_patch` 로 질문이나 선택지를 적으면 `invalid_argument` 이고 턴 카운터가 오르지 않는다. 같은 턴에서 질문·선택지를 `null` 로 비우는 패치는 받는다. (나) `review` 가 아닌 작업의 `task_get`·작업 보기는 최신 턴을 질문·선택지 없이 내놓고, 턴 목록은 옛 이미지가 남긴 질문을 이력으로 그대로 싣는다. (다) `completed`·`cancelled` 작업에 요청을 저장하면 409(`task_closed`)이고 턴이 남지 않는다. 끝나기 전에 저장한 같은 id 재전송은 200 이다. (라) `completed` 작업에 `task_review_open` 은 `conflict` 이고 상태·version·턴이 그대로다. 데이터 플레인 단위 테스트(`TestReviewTurnQuestions`, `TestWorkViewsCarryTheAgreedModelOutOfTheSession`, `TestWorkCompletedTaskIsNotReopened`, `TestTerminalCompletedResultIsNotReopened`, `TestTerminalCancelAndMetadataAmend`)가 확인한다. 실파드 e2e 는 아직 이 경계를 밟지 않는다.
-- **검증 AC**: AC-N15(퇴역 — 지금의 계약은 AC-N15 첫머리의 퇴역 단락), AC-N13 9번 보완
+- **📌 보완 (2026-12-12) — 완료는 모니터의 완료 판정을 요구하고, 검토 답변은 판정의 근거일 뿐이다(AC-N19)**: (b)·(e) 의 완료 쓰기 기대를 그에 맞춰 고쳤다. 더해서 (마) 검토에 자유 입력으로 답한 작업을 모니터가 답한 뒤 판정을 남기고 `task_review_complete` 를 `outcome.accepted` 없이 부르면 `completed` 가 된다. (바) 판정 뒤 기장에 남은 일을 적으면 판정이 지워지고 검토 완료가 `conflict` 이다. (사) 버전 8 슬롯을 열면 `sp_work_completion_check` 가 행째 `sp_work_completion_verdict` 로 바뀌고 버전이 9 가 된다. 데이터 플레인 단위 테스트(`TestCompletionNeedsTheMonitorsVerdict`, `TestACompletionCheckIsReadAsTheVerdict`, `TestWorkReviewCompletesOnTheMonitorsVerdictWhateverTheAnswer`, `TestWorkReviewCompletionNeedsTheVerdict`, `TestAVersionEightSlotRenamesItsCompletionChecks`)가 확인한다.
+- **검증 AC**: AC-N15(퇴역 — 지금의 계약은 AC-N15 첫머리의 퇴역 단락), AC-N13 9번 보완, AC-N19
 
 ### 시나리오 14: 분리된 모니터가 지금 무엇을 하고 있는지 세션 밖에서 읽힌다 — 한가함과 닿지 않음, 기다림과 유실을 가른다
 - **사전 조건**: 파드가 살아 있는 `codex-manager` 세션(`manager-monitor-lane: "1"`)과 그 슬롯. 사람의 판단을 기다리는(`review`) 작업 하나와, 그 작업에 **공식 요청 API 로 제출된 요청 하나**(AC-N14 로 모니터 레인에 건네졌고 전달 행이 남아 있다). 비교 대상으로 레인이 **하나뿐인** 매니저 세션 하나와, 작업 기록을 두지 않는 타입(`shell`) 세션 하나. control plane 접근

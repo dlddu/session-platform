@@ -345,7 +345,7 @@ func patchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 	// A judgement stands on a closed result. Reopening the turn it read, or
 	// handing that turn back, takes the judgement with it.
 	if input.cleared("ended_at") || handingBack {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM sp_work_completion_check WHERE task_id=? AND result_turn_id=?", turn.TaskID, turn.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM sp_work_completion_verdict WHERE task_id=? AND result_turn_id=?", turn.TaskID, turn.ID); err != nil {
 			return nil, err
 		}
 	}

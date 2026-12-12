@@ -295,8 +295,9 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 		return nil, workFail("conflict", "expected_version does not match")
 	}
 	// The status is what this write says it is. Which moves to make is the
-	// monitor's convention; the one move fenced here is leaving `review`,
-	// which only the person's stored request does (AC-N7 7번).
+	// monitor's convention; the moves fenced here are leaving `review`, which
+	// only the person's stored request does (AC-N7 7번), and entering
+	// `completed`, which needs a completion verdict (AC-N19).
 	if err := refuseToLeaveReviewWithoutTheAnswer(ctx, tx, current, status); err != nil {
 		return nil, err
 	}
@@ -311,6 +312,13 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 	keepsStoredByte := status == shown && current.Status != shown
 	if status == shown {
 		status = current.Status
+	}
+	// The one move fenced on the way in: completed needs the monitor's
+	// completion verdict, quoting the criteria this write leaves on the task.
+	if status == workStatusCompleted && shown != workStatusCompleted {
+		if err := requireCompletionVerdict(ctx, tx, a.ID, a.Task.CompletionCriteria); err != nil {
+			return nil, err
+		}
 	}
 	task := workTask{
 		ID: a.ID, SessionID: a.Task.SessionID, Title: *a.Task.Title,
@@ -353,32 +361,21 @@ func workTaskPutAnswer(task workTask) map[string]any {
 	return map[string]any{"task": workTaskAnswer{workTask: task}}
 }
 
-// The status a task_put writes is the status it writes. There is deliberately
-// **no transition constraint** here, and that is the agreed contract rather
-// than an omission.
+// The status a task_put writes is the status it writes, under version CAS,
+// with no table of allowed moves (AC-N15 retired). Two moves are fenced, each
+// for what it would otherwise let a writer claim: leaving `review`, which would
+// answer a person's question for them (refuseToLeaveReviewWithoutTheAnswer),
+// and entering `completed`, which would say the criteria were met when nobody
+// judged that they were (requireCompletionVerdict, AC-N19).
 //
-// The owner's own target-state document says so in as many words — the record
-// is a full replacement under version CAS and the status value has no
-// transition constraint — and it says why: the correction it names depends on
-// it. A task written `completed` when the person had in fact decided nothing is
-// put back to `review` once they say so and the monitor checks the turns. That
-// is not a normal transition, which is why no arrow is drawn for it, and a gate
-// here would make it reachable only by first writing a state that never
-// happened.
-//
-// What carries the *evidence* is a call of its own rather than a fence
+// What carries the *evidence* of a person's decision is a call of its own
 // (session_work_review.go): task_review_open records the exact target, the
 // scope, the official route, the question and the basis in the same
-// transaction as the status, and the two closing calls require the named
-// confirmation and the completion checks. Those are the **complete** path into
-// and out of the one status a person's judgement owns — not a wall around the
-// bare write. A `review` written bare is a task whose decision nobody
-// recorded, and that is exactly what a reader is then shown: nothing asked.
-//
-// An earlier revision of this file did fence it, and that contradicted the
-// contract.
+// transaction as the status. A `review` written bare is a task whose decision
+// nobody recorded, and that is exactly what a reader is then shown: nothing
+// asked.
 
-// refuseToLeaveReviewWithoutTheAnswer is the one guard the ordinary task
+// refuseToLeaveReviewWithoutTheAnswer is the review guard the ordinary task
 // writer passes. It checks two things and writes nothing.
 //
 // **① A task shown as `review` is not left by this writer at all.** `review` is
@@ -510,7 +507,7 @@ func deleteWorkTask(ctx context.Context, tx *sql.Tx, a workArgs) (any, error) {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM sp_work_turns WHERE task_id=?", a.ID); err != nil {
 		return nil, err
 	}
-	if _, err := tx.ExecContext(ctx, "DELETE FROM sp_work_completion_check WHERE task_id=?", a.ID); err != nil {
+	if _, err := tx.ExecContext(ctx, "DELETE FROM sp_work_completion_verdict WHERE task_id=?", a.ID); err != nil {
 		return nil, err
 	}
 	deleted, err := tx.ExecContext(ctx, "DELETE FROM sp_work_tasks WHERE id=? AND version=?", a.ID, current.Version)

@@ -546,14 +546,15 @@ cannot orphan an open review. The review calls use the following evidence.
 | --- | --- | --- |
 | `task_review_open` | `→ review` | On the current open turn record the target, scope, route, basis, full decision question and at least one sendable choice. A wait on a machine stays running. While a review is still open the same subject answers `already_open` and a different one conflicts. A `completed` or `cancelled` task is refused with `conflict` — a correction is new work. |
 | `task_review_resume` | `planned → running` | A request stored after the review was opened. Record the applicable decision in `outcome.evidence` and the work left in `outcome.remaining`. |
-| `task_review_complete` | `→ completed` | A task that still carries the open review (after the person's request), or running work whose review was already resumed. Supply `accepted=true`, acceptance evidence, the original completion criteria verbatim and empty remaining work; no request turn may still be open. `outcome.accepted_turn_id` and `outcome.accepted_request` are optional and recorded on the closed review for a reader. |
+| `task_review_complete` | `→ completed` | A task that still carries the open review (after the person's request), or running work whose review was already resumed. A completion verdict must be on record quoting the task's current criteria (AC-N19). Supply what the person's answer told you as `outcome.evidence`, the original completion criteria verbatim and empty remaining work; no request turn may still be open. `outcome.accepted`, `outcome.accepted_turn_id` and `outcome.accepted_request` are optional and recorded on the closed review for a reader; `accepted=false` is refused. Which choice the person picked is not read. |
 
 Reopening the same active target, scope and route returns `already_open`.
 A competing question conflicts. A refused transition rolls back its task,
 turn and bookkeeping changes and creates no receipt.
 
-**The ordinary pre-approved path is untouched** — a task that never needed
-anybody's judgement still goes planned → running → completed through `task_put`
+**The ordinary pre-approved path needs no review** — a task that never needed
+anybody's judgement goes planned → running → completed through `task_put`, with the
+same completion verdict before `completed`,
 with no extra go-ahead. Taking the turn and recording its dispatch still require
 ownership (the turn's claim token and dispatch record). And registration
 synthesizes nothing beside the task: one `task_put` writes the task row and its
@@ -615,10 +616,15 @@ What still holds, because it is not about events:
   included, shown as `unknown` — while correcting a title or
   the criteria leaves the stored status as it was.
 
-What a completion means is again the monitor's statement. Collecting the result
-and recording a completion check (below) are still how it makes that statement
-checkable for a reader; the server validates the check when it is written but
-no longer requires one before `completed`.
+What a completion means is the monitor's statement, and the platform requires it
+to be on record (AC-N19, 2026-12-12): every write into `completed` — `task_put`
+or `task_review_complete` — needs the monitor's **completion verdict** (below),
+quoting the criteria the task will carry after the write. Without one, or with
+one quoting other criteria, the write is a `conflict` that names
+`record.completion_verdict`. A write that leaves an already completed task
+completed (a corrected title) is not a way in and is not asked. A person's
+review answer is what the monitor judges from; the platform does not read it
+as a condition.
 
 **The platform collects the result; the model types none of it (AC-N18,
 2026-12-12).** What came back for a turn is written on the turn by
@@ -665,23 +671,25 @@ This replaced a separate record of what the platform had observed
 (`sp_work_observed_turn`), against which the model's copy of the same values
 was compared on every write. With one writer there is nothing to compare.
 
-**Record the verifier's finding.** After checking the collected result, call
+**Record the completion verdict.** After judging a collected result, call
 `task_book_put` with the current `expected_book_version`, preserving the rest of
-the book. Set `record.completion_check.result_turn_id` to the result being
-judged, `completion_criteria` inside that check to its original criterion
-verbatim, and `evidence` to the finding. In `record.details` set
-`criteria_met=true` and `remaining=[]`. For a pre-approved task the checked
-turn is the current result. For a submitted acceptance it is the original
-offered result. The check is validated when it is written — it has to name a
-collected and closed result turn, quote the task's completion criteria **as
-they are now**, and carry `criteria_met=true` with `remaining=[]` — and
-clearing remaining work after an outstanding item invalidated a check requires
-a fresh one. No earlier copy of the criteria is kept (the trigger that copied
-them at collection is gone with the observation record), so a check quoting
-criteria the task has since reworded is refused. One check per task is kept
-(`sp_work_completion_check`). Completing the task
-does not read it. Replaying the committed request returns its original
-response.
+the book. Set `record.completion_verdict.result_turn_id` to the result judged,
+`completion_criteria` inside it to the task's criterion verbatim, and
+`evidence` to what you judged on. In `record.details` set `criteria_met=true`
+and `remaining=[]`. The verdict is validated when it is written — it has to
+name a collected and closed result turn of this task, quote the task's
+completion criteria **as they are now**, and carry `criteria_met=true` with
+`remaining=[]`; it is refused while a person's request newer than the latest
+result is unanswered. Which result meets the criteria is yours to judge: the
+platform no longer limits it to the result a person's `accept` pick named. No
+earlier copy of the criteria is kept, so a verdict quoting criteria the task
+has since reworded is refused. One verdict per task is kept
+(`sp_work_completion_verdict`), and it is dropped when the book says work
+remains or when its result turn is reopened or handed back — completing then
+needs a fresh one. `completion_check`, the former name, is still read on input;
+sending both names with different values is `invalid_argument`, and
+`task_book_get` answers `completion_verdict` only. Replaying the committed
+request returns its original response.
 
 **Provider handoff.** The control-plane write/read routes and the manager's
 MCP provider must preserve the same structured receipt across their boundary.
@@ -1225,6 +1233,13 @@ it would read are gone with the pod the image change restarted), open turns
 stay open, and each task's latest check with evidence is kept. An image that
 knows only version 7 would look for observed rows on every result and refuse
 every collected turn, so it is stopped at the schema gate.
+
+**Version 9 names the verdict and requires it (AC-N19, 2026-12-12).** A slot at
+8 renames `sp_work_completion_check` to `sp_work_completion_verdict`, rows and
+all, on open in the caller's transaction; a slot holding both tables is refused
+with nothing changed. A slot at 7 or older lands on 9 directly, writing the
+kept verdicts into the renamed table. An image that knows only version 8 would
+complete tasks with no verdict, so it is stopped at the schema gate.
 
 ## External operation reconciliation
 
