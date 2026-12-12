@@ -983,6 +983,224 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+  /sessions/{id}/work/tasks:
+    get:
+      summary: The agreed work records of a session's slot (AC-N9)
+      operationId: listSessionWorkTasks
+      description: >
+        One keyset page of the work tasks the session's slot holds: the agreed
+        task columns, how many turns each has, its latest turn, and whether it
+        came from the ledger. `status` narrows the page to tasks in that
+        status, `session_id` to tasks bound to that session, and `after_id`
+        continues from the previous page's `next_cursor`. A page size out of
+        range is refused rather than clamped, so a caller is never handed a
+        different page than it asked for. Passive like the other session-id
+        reads: it neither restores a snapshot nor counts as an access, so
+        opening a task never wakes a session. Work records belong to
+        `codex-manager` sessions; another workload type answers 501.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100 }
+          description: How many tasks one page carries.
+        - name: after_id
+          in: query
+          required: false
+          schema: { type: string }
+          description: Continue from the `next_cursor` of the previous page.
+        - name: status
+          in: query
+          required: false
+          schema: { $ref: "#/components/schemas/WorkStatus" }
+          description: Narrow the page to tasks in this status.
+        - name: session_id
+          in: query
+          required: false
+          schema: { type: string }
+          description: Narrow the page to tasks bound to that session.
+      responses:
+        "200":
+          description: One page of work tasks
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkTaskPage" }
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Not found, or another tenant's session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The records exist on the slot, but no pod holds it
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "501":
+          description: This workload type keeps no work records
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /sessions/{id}/work/tasks/{taskID}/turns:
+    get:
+      summary: The turns of one work record (AC-N9)
+      operationId: listSessionWorkTurns
+      description: >
+        One keyset page of one task's turns: what a person said, what went to
+        the session doing the work, that session's own answer, the parent's
+        explanation, its question and choices, the artifacts and the times.
+        The page comes oldest first, which is the order a parent folding the
+        record walks; `before_turn_id` asks for it newest first instead, so
+        a screen that puts the latest exchange on top reads one call rather
+        than a walk to the end of the record. `open=true` narrows it to the
+        turns that still need the parent. The two bounds pick opposite ends
+        of the record and cannot be used together. Passive like the other
+        session-id reads: it neither restores a snapshot nor counts as an
+        access. Work records belong to `codex-manager` sessions; another
+        workload type answers 501.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+        - $ref: "#/components/parameters/TaskId"
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100 }
+          description: How many turns one page carries.
+        - name: after_turn_id
+          in: query
+          required: false
+          schema: { type: integer, format: int64, minimum: 0 }
+          description: Continue after this turn id on an oldest-first page.
+        - name: before_turn_id
+          in: query
+          required: false
+          schema: { type: integer, format: int64, minimum: 0 }
+          description: Read newest first, starting from this turn id.
+        - name: open
+          in: query
+          required: false
+          schema: { type: boolean }
+          description: Narrow the page to the turns that still need the parent.
+      responses:
+        "200":
+          description: One page of the task's turns
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkTurnPage" }
+        "400":
+          description: The page size, a bound, or the two bounds together are refused
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Not found, or another tenant's session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The records exist on the slot, but no pod holds it
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "501":
+          description: This workload type keeps no work records
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /sessions/{id}/work/tasks/{taskID}/requests:
+    post:
+      summary: Store one person's request as the next turn of a work record (AC-N9, AC-N10)
+      operationId: createSessionWorkRequest
+      description: >
+        The one write on the work path. The request becomes the task's next
+        turn; it writes no task field, starts no turn of the person's own
+        conversation and restores no snapshot. The answer never says the
+        request has been dealt with — only the turn ending says that — and it
+        says whether the slot could hand the task and turn to its monitor
+        lane. The task is in the path, so the body cannot name a different
+        one. `choice_turn_id` is the turn whose offered choices the person
+        picked from: the slot refuses a pick from a turn the task has moved
+        past, and free text omits it. A request this id already stored with
+        the same words is answered 200 with `replayed` true; a first store is
+        201. Passive like the other session-id reads: it neither restores a
+        snapshot nor counts as an access, so a person leaving a request never
+        wakes the session. Work records belong to `codex-manager` sessions;
+        another workload type answers 501.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+        - $ref: "#/components/parameters/TaskId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [id, text, author]
+              properties:
+                id:
+                  type: string
+                  description: The caller's own id for this request — 1..128 letters, digits, `_` or `-`.
+                text:
+                  type: string
+                  description: What the person asked for, in their own words.
+                author:
+                  type: string
+                  description: >
+                    The caller's own derivation from whatever boundary
+                    authenticated the person — 1..128 letters, digits, `_` or
+                    `-`. Bookkeeping only: it grants no tool, an approval or
+                    a merge on the strength of it.
+                choice_turn_id:
+                  type: integer
+                  format: int64
+                  minimum: 1
+                  description: The turn whose offered choices the person picked from.
+      responses:
+        "200":
+          description: This id already stored the request with the same words
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkRequestStored" }
+        "201":
+          description: The request was stored as the task's next turn
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkRequestStored" }
+        "400":
+          description: The request body or one of its fields is refused
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Not found, or another tenant's session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The records exist on the slot but no pod holds it, or the picked choice is stale
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          $ref: "#/components/responses/RequestEntityTooLarge"
+        "501":
+          description: This workload type keeps no work records
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
   /repo-access:
     get:
       summary: Allow list and pending requests (AC-H1/AC-H4)
@@ -1228,6 +1446,14 @@ components:
       in: path
       required: true
       schema: { type: string }
+    TaskId:
+      name: taskID
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: "^[A-Za-z0-9_-]{1,128}$"
+      description: The work record's id — 1..128 letters, digits, `_` or `-`.
     StreamOffset:
       name: offset
       in: query
@@ -1934,6 +2160,196 @@ components:
           type: string
           maxLength: 2000
           description: Why, for the session's record and for the model on a denial
+    WorkStatus:
+      type: string
+      enum: [planned, running, review, completed, cancelled, unknown]
+      description: >
+        The task status domain (AC-N9). `blocked` is the word an older image
+        wrote for what `review` now holds; it is accepted as an alias on every
+        filter and is in no domain.
+    WorkChoice:
+      type: object
+      required: [label, request_text]
+      properties:
+        label: { type: string }
+        request_text:
+          type: string
+          description: The words this choice sends as the request.
+        action:
+          type: string
+          description: The action this choice takes, when it takes one.
+    WorkTask:
+      type: object
+      required: [id, session_id, title, description, completion_criteria, status, version, created_at, updated_at]
+      properties:
+        id: { type: string }
+        session_id:
+          type: string
+          nullable: true
+          description: Null when the task is not bound to a session.
+        title: { type: string }
+        description:
+          type: string
+          nullable: true
+        completion_criteria:
+          type: string
+          nullable: true
+        status: { $ref: "#/components/schemas/WorkStatus" }
+        version:
+          type: integer
+          format: int64
+          description: The version a write must name to change the task.
+        created_at:
+          type: string
+          format: date-time
+          nullable: true
+        updated_at:
+          type: string
+          format: date-time
+          nullable: true
+        stored_status:
+          type: string
+          description: The word the slot actually holds, carried only when `status` is not it.
+        status_basis:
+          type: string
+          description: The field that decided the status.
+    WorkMonitorObservation:
+      type: object
+      required: [state, observed_at, owner, evidence, next]
+      properties:
+        state: { type: string }
+        turn_id: { type: integer, format: int64 }
+        receipt_turn_id: { type: integer, format: int64 }
+        observed_at: { type: string, format: date-time }
+        requested_at:
+          type: string
+          format: date-time
+          nullable: true
+        owner: { type: string }
+        evidence: { type: string }
+        next: { type: string }
+    WorkTurn:
+      type: object
+      required: [id, task_id, session_seq, request, instruction, response, explanation, question, choices, artifacts, requested_at, started_at, ended_at]
+      properties:
+        id: { type: integer, format: int64 }
+        task_id: { type: string }
+        session_seq:
+          type: integer
+          format: int64
+          nullable: true
+        request:
+          type: string
+          nullable: true
+          description: What the person asked for, in their own words.
+        instruction:
+          type: string
+          nullable: true
+          description: What the parent handed to the session doing the work.
+        response:
+          type: string
+          nullable: true
+          description: That session's own final answer.
+        explanation:
+          type: string
+          nullable: true
+          description: What the parent wrote for the person.
+        question:
+          type: string
+          nullable: true
+        choices:
+          type: array
+          items: { $ref: "#/components/schemas/WorkChoice" }
+        artifacts:
+          type: array
+          items: { type: string }
+        requested_at: { type: string, format: date-time }
+        started_at:
+          type: string
+          format: date-time
+          nullable: true
+        ended_at:
+          type: string
+          format: date-time
+          nullable: true
+        origin:
+          type: string
+          description: >
+            Where this turn came from — empty for one the session wrote,
+            `user_request` for one migrated from a ledger request,
+            `app_request` for one a person wrote through the request route
+            after the cutover. It carries no claim token, operation key or
+            dispatch state.
+    WorkTaskRecord:
+      type: object
+      required: [task, turns_total]
+      properties:
+        task: { $ref: "#/components/schemas/WorkTask" }
+        turns_total:
+          type: integer
+          format: int64
+          description: How many turns this task has.
+        latest_turn: { $ref: "#/components/schemas/WorkTurn" }
+        migrated:
+          type: boolean
+          description: True when the task came from the ledger.
+        monitor_observation: { $ref: "#/components/schemas/WorkMonitorObservation" }
+    WorkTaskPage:
+      type: object
+      required: [tasks, next_cursor]
+      properties:
+        tasks:
+          type: array
+          items: { $ref: "#/components/schemas/WorkTaskRecord" }
+        next_cursor:
+          type: string
+          description: Continue with `after_id`; empty on the last page.
+    WorkTurnPage:
+      type: object
+      required: [task_id, task_version, task, turns]
+      properties:
+        task_id: { type: string }
+        task_version:
+          type: integer
+          format: int64
+          description: The version the task was at when this page was read.
+        task: { $ref: "#/components/schemas/WorkTask" }
+        turns:
+          type: array
+          items: { $ref: "#/components/schemas/WorkTurn" }
+        next_cursor:
+          type: integer
+          format: int64
+          description: The newest id on an oldest-first page, the oldest id on a newest-first one.
+        order:
+          type: string
+          description: >
+            `desc` on a newest-first page, absent on the original oldest-first
+            one.
+    WorkRequestRelay:
+      type: object
+      required: [state, attempts]
+      properties:
+        state:
+          type: string
+          enum: [accepted, pending]
+          description: >
+            `accepted` when the monitor lane took the handover, `pending`
+            when the intent is recorded but the lane could not be reached.
+            Pending is not lost.
+        attempts:
+          type: integer
+          format: int64
+          description: How many hops the handover has taken.
+    WorkRequestStored:
+      type: object
+      required: [turn, replayed]
+      properties:
+        turn: { $ref: "#/components/schemas/WorkTurn" }
+        replayed:
+          type: boolean
+          description: True when this id already stored the request with the same words.
+        relay: { $ref: "#/components/schemas/WorkRequestRelay" }
     Error:
       type: object
       properties:
