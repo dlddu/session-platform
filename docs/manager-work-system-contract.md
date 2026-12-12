@@ -199,22 +199,17 @@ session may do.
 
 ### Write path
 
-Three hops, POST all the way: the sidecar serves
-`/session-db/ledger/requests` (loopback only), the workload agent relays it at
-`/ledger/requests`, and the control plane exposes
-`POST /api/v1/sessions/{id}/ledger/tasks/{taskID}/requests` with
-`{id, text, author}`. The task is in the path, so a body cannot aim a request at
-another task. Storing is as passive as reading: it is not an access, it restores
-no snapshot and it starts no turn.
+The ledger's own write path is **retired**. The sidecar no longer serves
+`/session-db/ledger/requests`, the workload agent no longer relays
+`/ledger/requests`, and the control plane exposes no
+`POST /api/v1/sessions/{id}/ledger/tasks/{taskID}/requests`.
 
-| Answer | Meaning |
-| --- | --- |
-| 201 | stored, `pending` |
-| 200 | the same id had already stored the same words — the caller's retry, not a second request |
-| 404 | no such session, or no such task in this slot's ledger |
-| 409 | that id is already used for different words, the task was deleted, or the session has no live pod to store through |
-| 501 | the session's type keeps no manager work database |
-| 400 | a malformed id, author or text (1..8192 characters) |
+What stores a person's request now is the **work records** -- see [The one write,
+and the receipt it records](#the-one-write-and-the-receipt-it-records) for the
+path and the answers it gives. The task is in the path, so a body cannot aim a
+request at another task, and storing is as passive as reading: it is not an
+access, it restores no snapshot and it starts no turn. What a stored request is
+now is that task's **next turn**, with its origin (`app_request`).
 
 ### Lifecycle, and why listing is not taking
 
@@ -308,26 +303,21 @@ can tell which of its own sentences came back.
 
 ## Task history
 
-`sp_ledger_task_events` is the task's own story, append-only, written **in the
-same transaction** as the change it describes: a history row cannot exist for a
-change that did not commit, and a replayed mutation adds none. Kinds:
-`task_created`, `task_updated` (with what moved), `task_deleted`,
-`request_stored` (the person's words), `request_claimed`, `request_dispatched`
-(operation key and target — never the claim token), `request_settled` (outcome,
-result, related seq), `choices_published`, `choices_cleared`.
+The ledger's own task history is **retired**. `sp_ledger_task_events`,
+`ledger_events_list` and the three-hop read -- the sidecar's
+`GET /session-db/ledger/events?task_id=&after_seq=&limit=`, the agent's
+`/ledger/events` and
+`GET /api/v1/sessions/{id}/ledger/tasks/{taskID}/events` -- went with the
+ledger's tables in schema version 3.
 
-It is read by `ledger_events_list({id, after_seq?, limit?})`, and outside the
-session through the sidecar's `GET /session-db/ledger/events?task_id=&after_seq=&limit=`,
-the agent's `/ledger/events` and
-`GET /api/v1/sessions/{id}/ledger/tasks/{taskID}/events`. The cursor is the
-row's own seq, so a page boundary neither repeats nor skips a row. Rows are
-scoped to the task asked for; no credential, token or transcript reaches them,
-and this is a person's task history rather than an agent log.
-
-Rows start accruing when this schema is in place — **earlier work has no
-history, and none is invented for it**. A pod still running an earlier image has
-no such route; the control plane reports that as unsupported rather than as an
-empty history or a missing task.
+What a person reads as a task's history now is **that task's turns** (AC-N9
+4-2): what was asked of it, what it was told to do and what came back are kept
+as the turns themselves. They are read outside the session through the work
+records' own path -- see [Reading the work from outside the
+session](#reading-the-work-from-outside-the-session) -- and no claim token,
+operation key or dispatch state is on that path. The state transitions' own
+record (`sp_work_transition_intent`, AC-N15) is not readable outside the
+session.
 
 ## Work records (tasks and turns)
 
