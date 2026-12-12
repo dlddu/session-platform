@@ -1,0 +1,44 @@
+# 코드베이스 문서 — 매니저 작업 체계 확대판
+
+[매니저 작업 체계](glossary.md#매니저-작업-체계-manager-work-system) 도메인 **안쪽**을 9개 하위 영역으로 나눠 본 문서다. 레포 전체 체계([코드베이스 문서](../index.md))와 같은 규칙을 따른다. 사실의 원천은 코드이고, 모든 항목은 코드 위치를 가진다. 레포 수준 문서에 이미 있는 내용(테이블 컬럼, 도구 계약, 도메인 전체의 복잡성)은 옮기지 않고 링크한다. 용어만은 예외로, 이 도메인 용어의 전체 항목을 이 폴더의 [용어집](glossary.md)으로 옮겼다.
+
+- [하위 영역 관계도](domain-map.md) — 하위 영역 9개, 한 호출이 지나는 길, 관계마다 근거, 도메인 밖과의 경계
+- 하위 영역 인터페이스:
+    - [저장소·도구 표면](interfaces/store.md)
+    - [작업·턴 기록](interfaces/records.md)
+    - [상태 전이·검토·종단](interfaces/transitions.md)
+    - [결과 수거](interfaces/results.md)
+    - [부모 기장·직접 진행](interfaces/parent.md)
+    - [레인·인계](interfaces/lanes.md)
+    - [세션 밖 경로·깨우기](interfaces/outside.md)
+    - [모니터 루프·회차·회수](interfaces/monitor.md)
+    - [스케줄러](interfaces/scheduler.md)
+- [데이터와 하위 영역](data.md) — 테이블마다 정의·쓰기·지우기·읽기 영역
+- [외부 의존성](external-dependencies.md) — SQLite, 루프백 에이전트, control plane 내부 API, 레포 밖 계약 상대
+- [복잡성](complexity.md) — 하위 영역 사이에서 생기는 어려운 지점
+- [용어집](glossary.md) — 이 도메인 용어 26개의 전체 항목. 사람이 보는 것 / 체계가 지키는 규칙 / 규칙을 지키는 장치 세 층으로 나누고 층 사이 사슬을 표로 이었다. 레포 [용어집](../glossary.md)에는 한 줄 정의와 링크만 남겼다
+
+이 도메인의 제품 문서는 [PRD](../../prd/manager-work-system.md), [설계(시퀀스·ERD)](../../design/manager-work-system.md), [계약](../../manager-work-system-contract.md)이다.
+
+## 마지막 점검
+
+- 커밋: `d5a50c1` (2026-12-11) — #343(사람에게 묻는 것은 검토뿐, 끝난 작업은 다시 열지 않는다) 반영 점검. 바뀐 파일이 가리키는 항목만 다시 봤다: 선택지의 `correct`·완료 후 정정 함수 삭제, 턴 쓰기의 질문 거절, `cancel` 출발 상태, 검토 열기 거절, 요청 저장의 `task_closed`. 문서에 적힌 코드 이름이 모두 코드에 있는지와 링크·앵커를 확인했다.
+- 처음 작성: `9477433` (2026-12-10). data plane `cmd/agent` 비테스트 파일을 `go/types`로 타입 검사해 파일 사이 참조를 모았고(오류 0), SQL 문자열에서 테이블 접근을 모았다.
+- 위험: 코드와 어긋난 항목 0 · 문서화되지 않은 의존 0 · 문서화되지 않은 외부 의존 0 · 근거 없는 관계 0 · 소유가 불분명한 데이터 0 (수용 6) · 용어 충돌 0 · 미정의 용어 0 · 소속 없는 코드 0
+
+### 수용된 위험
+
+하위 영역 여럿이 같은 테이블에 쓴다. 모두 한 DB·한 트랜잭션 안의 설계이고, 상태 쓰기는 전이 펜스가 지킨다. 자세한 내용은 [데이터](data.md)에 있다. — 2026-12-10
+
+- `sp_work_tasks`: 기록·전이·밖
+- `sp_work_turns`: 기록·전이
+- `sp_work_task_book`: 기장·전이
+- `sp_work_turn_claim`: 기록·기장
+- `sp_work_task_guard`: 저장소·밖
+- `sp_work_receipts`: 저장소·모니터(회수)
+
+### 확인 필요
+
+- 사건 표의 `hold`를 일으키는 코드가 없다 — 의도인지([복잡성](complexity.md#표에는-있지만-쓰이지-않는-것))
+- 운영 슬롯의 모니터 행이 `dispatch_mode=platform`인지([복잡성](complexity.md#회차-실행-허가가-발송-경로에-끼어-있다))
+- control plane `session` 타입과 data plane 보기의 JSON 모양을 무엇이 대조하는지([control plane 타입](interfaces/outside.md#control-plane-타입))
