@@ -1021,10 +1021,10 @@ anything, so an answer to it is refused with `not_in_review` (409) and leaves
 no turn — what a person wants to add to such a task goes to the manager in
 chat. A pick sent to a task no longer in review is refused as `stale_choice`,
 because choices are offered only in review and the screen is out of date. The
-write's names follow: the routes are `.../review-answers` (the control plane
-also keeps `.../requests` for an app build that still calls it, and falls back
-to the agent's `/work/requests` when a pod on an older image answers the new
-name with a plain 404), the turn's origin is `review_answer`, and the records
+write's names follow: the routes are `.../review-answers` (the old
+`.../requests` and the agent's `/work/requests` were removed the same day once
+no app build or pod still called them), the turn's origin is `review_answer`,
+and the records
 beside the write are `sp_work_review_answer_decision` and
 `sp_work_review_answer_wake`. Schema version 7 is that rename: on open it
 drops the two review triggers, renames the two records and rebuilds the

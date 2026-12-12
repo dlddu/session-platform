@@ -132,15 +132,6 @@ func (c *HTTPClient) CreateReviewAnswer(
 	if err != nil {
 		return empty, fmt.Errorf("store a review answer in session pod %s: %w", pod, err)
 	}
-	if status == http.StatusNotFound && !isWorkErrorBody(raw) {
-		// A pod still on an image from before the rename has no route by the
-		// new name, and its mux answers a plain 404 rather than the slot's coded
-		// refusal. The same body under the old name is the same write there.
-		status, raw, err = c.postReviewAnswer(ctx, c.baseURL(ip)+"/work/requests", body)
-		if err != nil {
-			return empty, fmt.Errorf("store a review answer in session pod %s: %w", pod, err)
-		}
-	}
 	if status != http.StatusCreated && status != http.StatusOK {
 		return empty, workWriteError(pod, status, raw)
 	}
@@ -172,15 +163,6 @@ func (c *HTTPClient) postReviewAnswer(ctx context.Context, url string, body []by
 		return 0, nil, err
 	}
 	return resp.StatusCode, raw, nil
-}
-
-// isWorkErrorBody reports whether a refusal came from the work route itself,
-// which always answers with a coded JSON body.
-func isWorkErrorBody(raw []byte) bool {
-	var decoded struct {
-		Code string `json:"code"`
-	}
-	return json.Unmarshal(raw, &decoded) == nil && decoded.Code != ""
 }
 
 // workWriteError classifies a refused write by the slot's own error code rather

@@ -29,10 +29,6 @@ const (
 	agentWorkTasksPath     = "/work/tasks"
 	agentWorkTurnsPath     = "/work/turns"
 	agentReviewAnswersPath = "/work/review-answers"
-	// agentLegacyWorkRequestsPath is the same write under the name a control
-	// plane from before the rename calls. It is served until no control plane
-	// that old can be running beside this image.
-	agentLegacyWorkRequestsPath = "/work/requests"
 	// agentWorkMonitorPath is where the monitor lane's standing is read
 	// (AC-N16). It sits beside the work reads because it is read-only and
 	// passive in exactly the same way, and because the thing it is about — the
