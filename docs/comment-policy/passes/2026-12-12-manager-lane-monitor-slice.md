@@ -150,7 +150,7 @@ PR head에서 실제로 돌린 명령과 그 출력.
 - `gofmt -l data-plane control-plane` → 출력 없음 (rc=0)
 - `cd data-plane && go build ./...` → rc=0
 - `cd data-plane && go vet ./cmd/agent/` → rc=0
-- `cd data-plane && go test ./cmd/agent/ -count=1 -run 'Lane|Monitor|Work'` → `ok github.com/dlddu/session-platform/data-plane/cmd/agent 7.172s`
+- `cd data-plane && go test ./cmd/agent/ -count=1 -run 'Lane|Monitor|Work'` → rc=0 · `ok  github.com/dlddu/session-platform/data-plane/cmd/agent` (구간 시간은 실행마다 달라 고정 기대값이 아니다 — 기대값은 `ok` 와 rc=0 이다)
 
 ## 원장 반영
 
