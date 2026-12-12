@@ -59,7 +59,6 @@ func isMonitorState(s string) bool {
 	return false
 }
 
-// workMonitor is one monitoring loop as the parent keeps it.
 type workMonitor struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
