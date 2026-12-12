@@ -1,6 +1,6 @@
 # 용어집
 
-영문 용어를 먼저, 그다음 가나다순으로 적는다.
+영문 용어를 먼저, 그다음 가나다순으로 적는다. 지금 코드에 없는 매니저 작업 체계의 옛 용어는 [퇴역 용어](manager-work-system/retired-terms.md)에 있다.
 
 ## claim 토큰 (Claim token)
 
@@ -248,12 +248,6 @@
 
 - **정의**: 작업이 어디에 있는가. `planned`(받았고 아직 아무도 안 잡음) · `running` · `review`(사람의 판단 대기) · `completed`(완료 기준 충족) · `cancelled`(그만둠). 읽을 때만 `unknown`이 나올 수 있다.
 - **도메인**: 매니저 작업 체계 — 전체 항목은 [매니저 작업 체계 용어집](manager-work-system/glossary.md#작업-상태-work-status)
-
-## 전이 이벤트 (Work event, 퇴역)
-
-- **정의**: 2026-12-12에 걷어낸 개념. 작업 상태를 `create`·`claim`·`receive_request` 같은 사건의 결과로만 바꾸던 AC-N15의 장치다. 지금 상태는 쓰는 쪽이 version CAS 아래 쓴 값이다.
-- **도메인**: 매니저 작업 체계
-- **코드 이름**: 없다. 옛 이름과 걷어내는 마이그레이션은 [매니저 작업 체계 용어집](manager-work-system/glossary.md#전이-이벤트-work-event-퇴역)에 있다.
 
 ## 접근 요청 (Access request)
 

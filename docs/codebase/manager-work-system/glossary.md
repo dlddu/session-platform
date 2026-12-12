@@ -1,6 +1,6 @@
 # 매니저 작업 체계 — 용어집
 
-[매니저 작업 체계](#매니저-작업-체계-manager-work-system) 도메인의 용어를 모은 곳이다. 이 도메인 용어의 전체 항목은 여기에만 있고, 레포 [용어집](../glossary.md)에는 같은 제목으로 한 줄 정의와 이 파일로 가는 링크만 남겼다. 다른 도메인의 용어(세션, 슬롯, 사이드카, 턴 등)는 레포 용어집에 있다.
+[매니저 작업 체계](#매니저-작업-체계-manager-work-system) 도메인의 용어를 모은 곳이다. 이 도메인 용어의 전체 항목은 여기에만 있고, 레포 [용어집](../glossary.md)에는 같은 제목으로 한 줄 정의와 이 파일로 가는 링크만 남겼다. 다른 도메인의 용어(세션, 슬롯, 사이드카, 턴 등)는 레포 용어집에 있다. 지금 코드에 없는 옛 용어는 이 파일에 두지 않고 [퇴역 용어](retired-terms.md)에 모았다.
 
 ## 층
 
@@ -62,6 +62,7 @@
 
 - **정의**: 작업이 어디에 있는가. `planned`(받았고 아직 아무도 안 잡음) · `running` · `review`(사람의 판단 대기) · `completed`(완료 기준 충족) · `cancelled`(그만둠). 읽을 때만 `unknown`이 나올 수 있다.
 - **도메인**: 매니저 작업 체계
+- **쓰는 법**: 쓰는 쪽이 version CAS 아래 쓴 값 그대로다. 서버는 영역 안의 낱말인지만 보고, 막는 이동은 검토의 것뿐이다 — `review`를 떠나는 길은 검토 답변 저장이고, 열린 검토 기록은 `task_put`으로 버려지지 않는다([task_put의 상태 쓰기](interfaces/transitions.md#task_put의-상태-쓰기)).
 - **하위 영역**: [상태 전이·검토·종단](interfaces/transitions.md)
 - **코드 이름**: `workStatuses`, `workTerminalStatuses` (`data-plane/cmd/agent/session_work.go`), `session.WorkStatuses` (`control-plane/internal/session/work.go`), 이름 상수 `session_work_review.go`·`session_work_request_decisions.go`
 - **혼동 주의**: [세션 상태](../glossary.md#세션-상태-state)와 다른 축이다. `completed`와 `cancelled`는 둘 다 끝이지만, 전달된 일을 셀 때는 `completed`만 센다. 끝난 작업은 다시 열리지 않고 요청도 받지 않는다(`task_closed`). 정정은 새 작업이다(2026-12-11). `blocked`는 저장하지 않는 입력 별칭이다. 응답의 `status`는 표시 상태이고, 해석된 옛 행은 `stored_status`·`status_basis`를 함께 싣는다.
@@ -115,13 +116,6 @@
 - **하위 영역**: [부모 기장·직접 진행](interfaces/parent.md)
 - **코드 이름**: 도구 `task_direct_claim`·`task_direct_release`·`task_direct_get` (`data-plane/cmd/agent/session_work_direct.go`), 테이블 `sp_work_direct`, `directUnlockedWrites`
 - **혼동 주의**: 옮겨 가는 것은 쓰기 다섯 가지(`task_put`, `turn_append`, `turn_patch`, `turn_dispatch`, `task_book_put`)뿐이다. 삭제·검토·모니터 행·취소 백필은 여전히 모니터의 몫이다. 이 DB 밖에서는 아무 권한도 주지 않는다. 옛 슬롯에는 같은 뜻이 기장의 `details.direct_execution`으로 남아 있을 수 있다.
-
-### 전이 이벤트 (Work event, 퇴역)
-
-- **정의**: 2026-12-12에 걷어낸 개념. AC-N15는 상태 이동마다 `create`·`claim`·`ask`·`receive_request`·`resume`·`complete` 같은 사건 이름을 붙이고, 사건마다 일으킬 수 있는 쪽과 필요한 증거를 정하고, 의도 행 없는 상태 변경을 트리거로 막았다. 지금 상태는 쓰는 쪽이 version CAS 아래 쓴 값이다.
-- **도메인**: 매니저 작업 체계
-- **코드 이름**: 없다. 옛 코드는 `session_work_transitions.go`(지금 `session_work_request_decisions.go`로 이름을 바꾸고 요청 결정 읽기만 남겼다)의 `workEvent`·`workTransitions`·`recordWorkTransition`, 테이블 `sp_work_transition_intent`와 트리거 둘이었다. 버전 4·5 슬롯은 열릴 때 그 테이블과 트리거를 지운다(`session_work.go` `workTransitionFenceDrops`)
-- **혼동 주의**: 옛 문서·테스트 이름·커밋에 `receive_request`·`accept_and_complete` 같은 사건 이름이 남아 있다. 지금 코드에는 없다.
 
 ### 기술적 대기 (Technical wait)
 
