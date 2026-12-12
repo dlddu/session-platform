@@ -45,8 +45,8 @@
 // What this deliberately does not do. It unlocks five calls and no more
 // (directUnlockedWrites): deleting a task retires its id for good, the
 // monitoring rows and the cancellation one-off are not one task's, and the
-// three review calls are where a person's judgement is recorded, which AC-N15
-// entitles to the monitor. A parent that needs one of those releases the
+// three review calls are where a person's judgement is recorded, which
+// belongs to the monitor. A parent that needs one of those releases the
 // direct hold and hands the task back. And a direct hold grants nothing
 // outside this database: no approval, no tool, no merge, no session command.
 // It decides which lane may write five records about one task.

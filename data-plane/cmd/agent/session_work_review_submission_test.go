@@ -18,9 +18,7 @@ package main
 // the turn count unchanged and zero request turns.
 
 import (
-	"encoding/json"
 	"net/http"
-	"reflect"
 	"testing"
 )
 
@@ -204,7 +202,7 @@ func TestShownReviewMetaUpdatesAreNotRefused(t *testing.T) {
 // as `running`, not as review — so the guard is not its business and the
 // ordinary moves still work on it.
 func TestLegacyTechnicalWaitIsNotFencedAsReview(t *testing.T) {
-	s, parent, monitor := newLaneTestDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	seedStoredStatus(t, s, "task-wait", workStatusBlockedLegacy)
 	newWorkTask(t, s, "task-live", "c0", nil)
 	seedTaskBook(t, s, "task-wait", map[string]any{
@@ -215,57 +213,6 @@ func TestLegacyTechnicalWaitIsNotFencedAsReview(t *testing.T) {
 	if got := taskStatusOf(t, s, "task-wait"); got != workStatusRunning {
 		t.Fatalf("a stated technical wait is shown as %q, want running", got)
 	}
-	const id = "task-wait"
-	snapshot := func() []any {
-		return []any{storedStatusOf(t, s, id), mustWork(t, s, "task_get", map[string]any{"id": id}), mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id}), taskTurnCount(t, s, id)}
-	}
-	before := snapshot()
-	wantWorkCode(t, s, "task_put", terminalTaskPut(t, s, id, "no-legacy-result", workStatusCompleted), "conflict")
-	if after := snapshot(); !reflect.DeepEqual(before, after) {
-		t.Fatalf("rejected legacy completion changed %v to %v", before, after)
-	}
-	const prompt = "CI 결과와 완료 조건을 대조해 주세요"
-	if code := submitRequest(t, workViewHandler(t, s), "check-ci", id, prompt, nil); code != http.StatusCreated {
-		t.Fatalf("submit: %d", code)
-	}
-	args := map[string]any{"task_id": id, "turn_id": latestRequestTurn(t, s, id), "request_id": "direct-result", "turn": map[string]any{}}
-	fillWorkCASArgs(t, s, "turn_patch", args)
-	runner := newFakeClaudeRunner()
-	reply := mergedPRObservation(t)
-	runner.output = func(_ int, opts runnerOptions) {
-		binding, err := laneTool(t, s, parent, parentReplyTool, map[string]any{"task_id": id, "turn_id": args["turn_id"]})
-		if err != "" || binding["task_id"] != id {
-			t.Errorf("parent context %v %s", binding, err)
-			return
-		}
-		event := map[string]any{"type": "item.completed", "item": map[string]any{"type": "mcp_tool_call", "server": "db", "tool": parentReplyTool, "status": "completed", "result": managerWorkDBToolResult(binding, false)}}
-		enc := json.NewEncoder(opts.Stdout)
-		if err := enc.Encode(event); err != nil {
-			t.Error(err)
-		}
-		if err := enc.Encode(map[string]any{"type": "item.completed", "item": map[string]any{"type": "agent_message", "phase": "final_answer", "text": reply}}); err != nil {
-			t.Error(err)
-		}
-	}
-	cli := newCodexTestCLI(t, codexSidecar{}, nil)
-	agent, server := newCodexTestServer(t, runner, platformDefaultModel, false, t.TempDir(), cli)
-	s.parentAgent, _ = newHTTPSchedulerAgent(server.URL, false)
-	queued, err := agent.enqueueWithReceipt(prompt, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	waitForIdleLane(t, agent)
-	final, err := agent.answerTurnTicket(queued.Ticket)
-	if err != nil || final.FinalAnswer != reply {
-		t.Fatalf("parent utterance %+v %v", final, err)
-	}
-	args["turn"].(map[string]any)["ended_at"] = final.EndedAt
-	args["turn"].(map[string]any)["explanation"] = final.FinalAnswer
-	recorded, denied := laneTool(t, s, monitor, "turn_patch", args)
-	if denied != "" || recorded["code"] != nil {
-		t.Fatalf("record parent reply: %v %s", recorded, denied)
-	}
-	verifyWorkResult(t, s, id, "verify-direct", args["turn_id"].(int64), final)
 	moved, code := workCall(t, s, "task_put", map[string]any{
 		"id": "task-wait", "request_id": "wait-done", "expected_version": taskVersionOf(t, s, "task-wait"),
 		"task": map[string]any{

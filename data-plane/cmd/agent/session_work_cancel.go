@@ -441,18 +441,12 @@ func writeCancelledTask(
 	// So a task that stopped being finished between the read and this write
 	// fails the test and is reported as a race, instead of being called off on
 	// the strength of a status it no longer has.
-	if err := recordWorkTransition(ctx, tx,
-		workTask{ID: task.id, Status: task.status, Version: task.version},
-		task.status, workEventCancelBackfill, "cancelled", task.version+1,
-		workTransitionEvidence{note: "cancellation backfill"}, now); err != nil {
-		return err
-	}
 	written, err := tx.ExecContext(ctx,
 		`UPDATE sp_work_tasks SET title=?,status=?,version=version+1,updated_at=?
 		 WHERE id=? AND version=? AND status=?`,
 		title, "cancelled", workNow(now), task.id, task.version, task.status)
 	if err != nil {
-		return translateWorkTransitionAbort(err)
+		return err
 	}
 	// Checked, not assumed, the way every other write here checks: an update
 	// that matched nothing is a row that moved, not a task that was backfilled.

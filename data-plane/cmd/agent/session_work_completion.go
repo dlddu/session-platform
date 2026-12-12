@@ -98,35 +98,3 @@ func recordCompletionCheck(ctx context.Context, tx *sql.Tx, a workArgs) error {
  ON CONFLICT(result_turn_id) DO UPDATE SET source_turn_id=excluded.source_turn_id,source_ticket=excluded.source_ticket`, check.ResultTurnID, a.TaskID, latest)
 	return err
 }
-
-func requireCompletionCheck(ctx context.Context, tx *sql.Tx, id string, result int64) error {
-	details, err := readReviewDetails(ctx, tx, id)
-	if err != nil {
-		return err
-	}
-	if !noRemainingWork(details) {
-		return workFail("conflict", "the ledger needs criteria_met=true and an empty remaining array")
-	}
-	source, err := currentResultTurn(ctx, tx, id, 0)
-	if err != nil {
-		return err
-	}
-	var checked, pending bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sp_work_result_check c JOIN sp_work_observed_turn o
- ON o.turn_id=c.turn_id AND o.task_id=c.task_id AND o.ticket=c.ticket JOIN sp_work_tasks k ON k.id=c.task_id
- JOIN sp_work_check_source w ON w.result_turn_id=c.turn_id
- JOIN sp_work_observed_turn src ON src.task_id=c.task_id AND src.turn_id=w.source_turn_id AND src.ticket=w.source_ticket
- WHERE w.source_turn_id=? AND c.task_id=? AND c.turn_id=? AND c.criteria=k.completion_criteria AND c.evidence IS NOT NULL),
- EXISTS(SELECT 1 FROM sp_work_turns WHERE task_id=? AND ended_at IS NULL AND
- (request IS NOT NULL OR question IS NOT NULL OR instruction IS NOT NULL))`, source, id, result, id).Scan(&checked, &pending)
-	if err != nil {
-		return err
-	}
-	if pending {
-		return workFail("conflict", "a request, assignment or question is still open")
-	}
-	if !checked {
-		return workFail("conflict", "record a completion_check on this verified result before completing")
-	}
-	return nil
-}

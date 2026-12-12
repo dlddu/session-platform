@@ -9,7 +9,7 @@
 | 층 | 누가 쓰는 말인가 | 답하는 질문 | 용어 |
 |---|---|---|---|
 | 1층 | 사람(앱 사용자)과 매니저가 함께 | 무슨 일이 어디까지 왔고, 내가 무엇을 할 수 있나 | [작업 기록](#작업-기록-work-records), [작업 기록의 턴](#작업-기록의-턴-work-turn), [작업 상태](#작업-상태-work-status), [검토](#검토-review), [사람 요청](#사람-요청-work-request), [선택지](#선택지-choice) |
-| 2층 | 매니저 세션(부모·모니터 레인)과 플랫폼 | 누가 기록을 쓰고, 상태는 어떻게 움직이고, 결과는 어떻게 믿나 | [레인](#레인-lane), [인계](#인계-handover), [직접 진행](#직접-진행-direct-hold), [전이 이벤트](#전이-이벤트-work-event), [기술적 대기](#기술적-대기-technical-wait), [결과 관측](#결과-관측-observed-turn), [완료 확인](#완료-확인-completion-check), [깨우기](#깨우기-request-wake), [모니터 회차](#모니터-회차-monitor-round) |
+| 2층 | 매니저 세션(부모·모니터 레인)과 플랫폼 | 누가 기록을 쓰고, 상태는 어떻게 움직이고, 결과는 어떻게 믿나 | [레인](#레인-lane), [인계](#인계-handover), [직접 진행](#직접-진행-direct-hold), [기술적 대기](#기술적-대기-technical-wait), [결과 관측](#결과-관측-observed-turn), [완료 확인](#완료-확인-completion-check), [깨우기](#깨우기-request-wake), [모니터 회차](#모니터-회차-monitor-round) |
 | 3층 | 코드와 DB | 재시작·동시 쓰기·재시도에도 그 규칙이 어떻게 지켜지나 | [매니저 작업 DB](#매니저-작업-db-manager-work-db), [스키마 게이트](#스키마-게이트-schema-gate), [멱등 영수증](#멱등-영수증-receipt), [claim 토큰](#claim-토큰-claim-token), [발송 기록](#발송-기록-dispatch), [부모 기장](#부모-기장-task-book), [회차 실행 허가](#회차-실행-허가-round-permit), [모니터 루프](#모니터-루프-monitor-row), [스케줄](#스케줄-schedule), [원장](#원장-ledger) |
 
 [매니저 작업 체계](#매니저-작업-체계-manager-work-system)는 세 층 전체를 가리키는 이름이라 층에 넣지 않았다.
@@ -20,9 +20,9 @@
 
 | 1층: 사람이 보는 것 | 2층: 그것을 움직이는 규칙 | 3층: 그 규칙을 지키는 장치 |
 |---|---|---|
-| [작업 상태](#작업-상태-work-status) | [전이 이벤트](#전이-이벤트-work-event) — 상태는 사건의 결과다 | [매니저 작업 DB](#매니저-작업-db-manager-work-db)의 트리거, [스키마 게이트](#스키마-게이트-schema-gate)(트리거 본문은 스키마 버전과 함께 바뀐다) |
-| [검토](#검토-review) | [전이 이벤트](#전이-이벤트-work-event)(`ask`로 열고 사람의 제출 뒤 `resume`·`complete`로 닫는다) | [부모 기장](#부모-기장-task-book)의 `details.review` |
-| [사람 요청](#사람-요청-work-request) | [깨우기](#깨우기-request-wake), [전이 이벤트](#전이-이벤트-work-event)(`receive_request`) | 깨우기 의도 행, [레인](#레인-lane)의 큐 |
+| [작업 상태](#작업-상태-work-status) | 쓰는 쪽이 version CAS 아래 쓴 값이다. 검토를 떠나는 길만 사람의 요청으로 정해져 있다 | [매니저 작업 DB](#매니저-작업-db-manager-work-db)의 version 비교, [스키마 게이트](#스키마-게이트-schema-gate)(옛 전이 펜스를 걷는 단계) |
+| [검토](#검토-review) | `task_review_open`으로 열고, 사람의 제출이 `planned`로 받은 뒤 `resume`·`complete`로 닫는다 | [부모 기장](#부모-기장-task-book)의 `details.review` |
+| [사람 요청](#사람-요청-work-request) | [깨우기](#깨우기-request-wake), 검토 접수(`review` → `planned`) | 깨우기 의도 행, [레인](#레인-lane)의 큐 |
 | [선택지](#선택지-choice) | [결과 관측](#결과-관측-observed-turn) — 결과에 낸 선택지는 그 결과의 접수 번호와 묶인다 | 결정 기록(`sp_work_request_decision`) |
 | [작업 기록의 턴](#작업-기록의-턴-work-turn) | [인계](#인계-handover), [결과 관측](#결과-관측-observed-turn), [완료 확인](#완료-확인-completion-check) | [claim 토큰](#claim-토큰-claim-token), [발송 기록](#발송-기록-dispatch), [회차 실행 허가](#회차-실행-허가-round-permit) |
 | [작업 기록](#작업-기록-work-records) | [레인](#레인-lane)(누가 쓰나), [직접 진행](#직접-진행-direct-hold)(쓰기 권리를 옮긴다), [기술적 대기](#기술적-대기-technical-wait) | [매니저 작업 DB](#매니저-작업-db-manager-work-db), [멱등 영수증](#멱등-영수증-receipt), [부모 기장](#부모-기장-task-book) |
@@ -34,7 +34,7 @@
 
 ### 매니저 작업 체계 (Manager work system)
 
-- **정의**: codex-manager 세션에서 사람이 맡긴 일을 [매니저 작업 DB](#매니저-작업-db-manager-work-db)에 작업(task)·턴(turn)으로 기록하고, 부모·모니터 두 [레인](#레인-lane)이 그 기록을 나눠 쓰며 [전이 이벤트](#전이-이벤트-work-event)로만 진행시키는 체계 전체. 레인 인계, [모니터 회차](#모니터-회차-monitor-round), 잔류 파드 회수, [스케줄](#스케줄-schedule)까지 포함한다. 이 코드베이스 문서의 도메인 이름이기도 하다.
+- **정의**: codex-manager 세션에서 사람이 맡긴 일을 [매니저 작업 DB](#매니저-작업-db-manager-work-db)에 작업(task)·턴(turn)으로 기록하고, 부모·모니터 두 [레인](#레인-lane)이 그 기록을 나눠 쓰며 진행시키는 체계 전체. 레인 인계, [모니터 회차](#모니터-회차-monitor-round), 잔류 파드 회수, [스케줄](#스케줄-schedule)까지 포함한다. 이 코드베이스 문서의 도메인 이름이기도 하다.
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: 전체 — [하위 영역 관계도](domain-map.md)
 - **코드 이름**: 하나로 묶는 식별자는 없다. data plane `session_work*.go`·`manager_work_db_mcp.go`·`manager_lane.go`·`monitor_reclaim.go`·`scheduler*.go`, control plane `session/work.go`·`work_monitor.go`·`lane.go`. 문서는 `docs/prd/manager-work-system.md`·`docs/test/manager-work-system.md`·`docs/design/manager-work-system.md`·`docs/manager-work-system-contract.md`(매니저 작업 체계 계약)
@@ -63,7 +63,7 @@
 - **정의**: 작업이 어디에 있는가. `planned`(받았고 아직 아무도 안 잡음) · `running` · `review`(사람의 판단 대기) · `completed`(완료 기준 충족) · `cancelled`(그만둠). 읽을 때만 `unknown`이 나올 수 있다.
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [상태 전이·검토·종단](interfaces/transitions.md)
-- **코드 이름**: `workStatuses`, `workTerminalStatuses` (`data-plane/cmd/agent/session_work.go`), `session.WorkStatuses` (`control-plane/internal/session/work.go`), 전이 표 `workTransitions` (`session_work_transitions.go`)
+- **코드 이름**: `workStatuses`, `workTerminalStatuses` (`data-plane/cmd/agent/session_work.go`), `session.WorkStatuses` (`control-plane/internal/session/work.go`), 이름 상수 `session_work_review.go`·`session_work_request_decisions.go`
 - **혼동 주의**: [세션 상태](../glossary.md#세션-상태-state)와 다른 축이다. `completed`와 `cancelled`는 둘 다 끝이지만, 전달된 일을 셀 때는 `completed`만 센다. 끝난 작업은 다시 열리지 않고 요청도 받지 않는다(`task_closed`). 정정은 새 작업이다(2026-12-11). `blocked`는 저장하지 않는 입력 별칭이다. 응답의 `status`는 표시 상태이고, 해석된 옛 행은 `stored_status`·`status_basis`를 함께 싣는다.
 
 ### 검토 (Review)
@@ -116,13 +116,12 @@
 - **코드 이름**: 도구 `task_direct_claim`·`task_direct_release`·`task_direct_get` (`data-plane/cmd/agent/session_work_direct.go`), 테이블 `sp_work_direct`, `directUnlockedWrites`
 - **혼동 주의**: 옮겨 가는 것은 쓰기 다섯 가지(`task_put`, `turn_append`, `turn_patch`, `turn_dispatch`, `task_book_put`)뿐이다. 삭제·검토·모니터 행·취소 백필은 여전히 모니터의 몫이다. 이 DB 밖에서는 아무 권한도 주지 않는다. 옛 슬롯에는 같은 뜻이 기장의 `details.direct_execution`으로 남아 있을 수 있다.
 
-### 전이 이벤트 (Work event)
+### 전이 이벤트 (Work event, 퇴역)
 
-- **정의**: 작업 상태를 움직이는 사건. 상태는 호출자가 고르는 값이 아니라 `create`·`claim`·`ask`·`receive_request`·`resume`·`complete` 같은 사건의 결과다. 사건마다 일으킬 수 있는 쪽과 필요한 증거가 정해져 있다(AC-N15).
+- **정의**: 2026-12-12에 걷어낸 개념. AC-N15는 상태 이동마다 `create`·`claim`·`ask`·`receive_request`·`resume`·`complete` 같은 사건 이름을 붙이고, 사건마다 일으킬 수 있는 쪽과 필요한 증거를 정하고, 의도 행 없는 상태 변경을 트리거로 막았다. 지금 상태는 쓰는 쪽이 version CAS 아래 쓴 값이다.
 - **도메인**: 매니저 작업 체계
-- **하위 영역**: [상태 전이·검토·종단](interfaces/transitions.md)
-- **코드 이름**: `workEvent`, `workTransitions`, `recordWorkTransition` (`data-plane/cmd/agent/session_work_transitions.go`), 테이블 `sp_work_transition_intent`와 트리거 둘
-- **혼동 주의**: 세션 수명주기의 상태 전이(`Service.Snapshot` 등)와 다르다. `receive_request`는 요청 경로만 일으키고, 어떤 도구도 못 일으킨다.
+- **코드 이름**: 없다. 옛 코드는 `session_work_transitions.go`(지금 `session_work_request_decisions.go`로 이름을 바꾸고 요청 결정 읽기만 남겼다)의 `workEvent`·`workTransitions`·`recordWorkTransition`, 테이블 `sp_work_transition_intent`와 트리거 둘이었다. 버전 4·5 슬롯은 열릴 때 그 테이블과 트리거를 지운다(`session_work.go` `workTransitionFenceDrops`)
+- **혼동 주의**: 옛 문서·테스트 이름·커밋에 `receive_request`·`accept_and_complete` 같은 사건 이름이 남아 있다. 지금 코드에는 없다.
 
 ### 기술적 대기 (Technical wait)
 
@@ -142,10 +141,10 @@
 
 ### 완료 확인 (Completion check)
 
-- **정의**: 검증자가 수거한 결과 하나를 원래 완료 기준에 비춰 본 판정. 기장 쓰기(`task_book_put`)에 `record.completion_check`로 남긴다. 완료 전이는 이것이 지금 결과 턴·지금 기준과 맞을 때만 받아들인다.
+- **정의**: 검증자가 수거한 결과 하나를 원래 완료 기준에 비춰 본 판정. 기장 쓰기(`task_book_put`)에 `record.completion_check`로 남긴다. 쓸 때 관측된 결과·그때의 기준과 맞는지 검증되지만, 완료 전이가 이것을 요구하지는 않는다(AC-N15 퇴역, 2026-12-12).
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [상태 전이·검토·종단](interfaces/transitions.md)
-- **코드 이름**: `workCompletionCheck {result_turn_id, completion_criteria, evidence}`, `recordCompletionCheck`, `requireCompletionCheck` (`data-plane/cmd/agent/session_work_completion.go`), 테이블 `sp_work_result_check`, `sp_work_check_source`
+- **코드 이름**: `workCompletionCheck {result_turn_id, completion_criteria, evidence}`, `recordCompletionCheck` (`data-plane/cmd/agent/session_work_completion.go`), 테이블 `sp_work_result_check`, `sp_work_check_source`
 - **혼동 주의**: 기준은 결과를 수거할 때 트리거가 복사해 고정한다. 나중에 작업의 완료 기준을 고치면 그 전의 판정은 새 기준의 판정이 아니다.
 
 ### 깨우기 (Request wake)

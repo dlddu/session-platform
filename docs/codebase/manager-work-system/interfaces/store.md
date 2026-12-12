@@ -100,7 +100,7 @@ DB를 열고, 호출 하나를 트랜잭션 하나로 감싸고, 도구 이름�
 
 - **방식**: 함수 호출 (다른 영역의 DDL 상수를 모은다)
 - **코드 위치**: `session_work.go` `migrateWork`, `workSchemaLive`, `workLedgerTables`, `endWorkTransitionRecords`, 버전 상수 `workSchemaVersion*`
-- **모으는 DDL**: `workRoundDDL`(모니터 회차), `workTransitionIntentDDL`·`workCompletionDDL`·`workReviewDecisionDDL`(상태 전이), `workObservationDDL`(결과 수거), `workDirectDDL`(직접 진행). 나머지 테이블은 이 파일이 직접 정의한다.
+- **모으는 DDL**: `workRoundDDL`(모니터 회차), `workCompletionDDL`·`workReviewDecisionDDL`(상태 전이), `workObservationDDL`(결과 수거), `workDirectDDL`(직접 진행). 나머지 테이블은 이 파일이 직접 정의한다.
 - **지켜야 할 조건**:
     - 옛 원장 테이블(`sp_ledger_*`)이 하나라도 있으면 `schema_version`으로 거절하고 아무것도 바꾸지 않는다.
     - 빈 DB에는 `workSchemaLive` 전체를 만들고 지금 버전(`workSchemaVersionEnforced`)을 적는다.

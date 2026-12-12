@@ -25,11 +25,11 @@
 ## 관측 기록
 
 - **방식**: 함수 호출 (공유 데이터 `sp_work_observed_turn`)
-- **코드 위치**: `session_work_terminal.go` `workAssignment`, `observeWorkIntake`, `observeDirectWorkAnswer`, `managerWorkDB.captureLaneAssignment`, `requireObservedEnd`, `requireNoOutstandingAssignment`, `currentWorkObservation` · `session_work_remote_receipt.go` `collectedRemote.record`
+- **코드 위치**: `session_work_terminal.go` `workAssignment`, `observeWorkIntake`, `observeDirectWorkAnswer`, `managerWorkDB.captureLaneAssignment`, `requireObservedEnd`, `currentWorkObservation` · `session_work_remote_receipt.go` `collectedRemote.record`
 - **소비 하위 영역**:
     - 작업·턴 기록: `observeDirectWorkAnswer`, `collectedRemote.record`, `requireObservedEnd`
     - 레인·인계: `captureLaneAssignment`, `observeWorkIntake`
-    - 상태 전이: `requireNoOutstandingAssignment`, `currentWorkObservation`
+    - 상태 전이: `currentWorkObservation`(`completion.go` `recordCompletionCheck`·`currentResultTurn` 경유)
 - **지켜야 할 조건**:
     - 관측 행은 두 종류다.
         - 작업자 배정의 결과: `operation_target`이 있고, `(operation_target, ticket)`이 유니크다.
@@ -50,14 +50,14 @@
 ## 결과 턴과 결정
 
 - **방식**: 함수 호출 (공유 데이터 `sp_work_result_offer`, `sp_work_decided_result`, `sp_work_decided_basis`, `sp_work_completed_result`)
-- **코드 위치**: `session_work_terminal.go` `workResultTarget`, `rememberResultOffer`, `currentResultTurn`, `bindSubmittedResult`, `terminalDecisionResult`, `rememberCompletedResult`
+- **코드 위치**: `session_work_terminal.go` `workResultTarget`, `rememberResultOffer`, `currentResultTurn`, `bindSubmittedResult`, `terminalDecisionResult`
 - **소비 하위 영역**:
-    - 상태 전이: 검토 열기·닫기, `complete`, `cancel`, `requireCompletionCheck`
+    - 상태 전이: 검토 열기(결과 선택지의 `rememberResultOffer`), 완료 확인 기록(`recordCompletionCheck`의 수락 결과 대조)
     - 세션 밖 경로: 요청 저장이 결과 턴의 선택지를 고른 요청을 `bindSubmittedResult`로 묶는다
 - **지켜야 할 조건**:
     - 결과에 선택지를 내놓을 때 그 결과의 접수 번호와 기준을 함께 남긴다.
     - 사람이 그 선택지로 요청을 내면, 요청 턴(영수증 id)과 결과 턴, 그때의 문장·기준이 함께 남는다.
-    - 완료 때의 결과 턴과 작업 version도 남는다.
+    - 완료 때의 결과 턴과 작업 version을 남기던 `sp_work_completed_result`는 AC-N15 퇴역 뒤로 쓰이지 않는다.
 
 ## 작업자 접수 색인
 

@@ -19,17 +19,16 @@
     - `readWorkTask`는 표시 상태로 해석한 작업과 `turns_total`·`latest_turn`을 준다.
     - `listWorkTasks`는 id 키셋 페이지와 `next_cursor`를 준다.
     - `putWorkTask`는 `workTaskPutAnswer`를 준다.
-- **실패**: `not_found`, `conflict`(version 불일치, 은퇴한 id로 만들기), `invalid_argument`. 상태 이동을 막는 거절은 [recordWorkTransition](transitions.md#recordworktransition)이 만든 문장 그대로다.
+- **실패**: `not_found`, `conflict`(version 불일치, 은퇴한 id로 만들기), `invalid_argument`. 상태 이동을 막는 거절은 검토 울타리([task_put의 상태 쓰기](transitions.md#task_put의-상태-쓰기))의 문장 그대로다.
 - **지켜야 할 조건**:
     - `putWorkTask`의 상태 쓰기는 다음 순서를 거친다. 하나라도 거절하면 트랜잭션 전체가 되돌아간다.
         1. `workTaskInputStatus` — 입력 상태(옛 `blocked` 별칭)를 푼다.
         2. `workStatusAsShown` — 지금 표시 상태를 읽는다.
-        3. `refuseToLeaveReviewWithoutTheRequest` — 사람 요청 없이 검토를 떠나는 쓰기를 막는다.
-        4. `workEventForGenericWrite` — 출발·도착으로 사건을 고른다.
-        5. `requireGenericWriteEvidence` — 그 사건의 증거를 확인한다.
-        6. `recordWorkTransition` — 전이 의도를 쓴다.
+        3. `refuseToLeaveReviewWithoutTheRequest` — 사람 요청 없이 검토를 떠나는 쓰기와 열린 검토 기록을 버리는 쓰기를 막는다.
+        4. 요청한 상태가 표시 상태와 같으면 디스크의 옛 바이트를 지킨다.
+        5. version을 WHERE에 넣은 UPDATE 한 문장.
     - `listWorkTasks`의 상태 필터는 SQL로 자르지 않는다. 그 상태로 해석될 **수 있는** 행을 넓게 읽고(`workStatusCandidates`), 해석한 뒤 자른다. 그래서 짧은 페이지에도 커서가 붙을 수 있다.
-    - `deleteWorkTask`가 지우는 것: 턴, 결과 관측 묶음(`sp_work_observed_turn`·`decided_result`·`decided_basis`·`completed_result`·`result_offer`·`result_check`·`check_source`), 작업 행, 턴·기장 카운터. 작업 id는 `sp_work_retired`에 넣는다. 부모 기장·전이 의도·턴 부기·직접 진행 이력은 남는다.
+    - `deleteWorkTask`가 지우는 것: 턴, 결과 관측 묶음(`sp_work_observed_turn`·`decided_result`·`decided_basis`·`completed_result`·`result_offer`·`result_check`·`check_source`), 작업 행, 턴·기장 카운터. 작업 id는 `sp_work_retired`에 넣는다. 부모 기장·턴 부기·직접 진행 이력은 남는다.
     - `touchWorkTask`는 `updated_at`만 바꾸고 `version`은 그대로 둔다.
 - **사용 용어**: [작업 기록](../glossary.md#작업-기록-work-records), [작업 상태](../glossary.md#작업-상태-work-status)
 

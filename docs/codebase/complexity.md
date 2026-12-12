@@ -15,32 +15,29 @@
 
 - **위치**: `data-plane/cmd/agent/session_work*.go`(비테스트 26개 파일), `manager_work_db_mcp.go`, control plane `internal/session/work.go`, `internal/service/manager.go`의 `Work*`, `internal/adapter/agent/work.go`
 - **왜 복잡한가**:
-  - 밖으로 보이는 개체는 task·turn 둘인데, 그 뒤에 `sp_work_*` 테이블 30개 가까이와 트리거 다섯 개가 붙어 있다. claim 토큰, 발송 기록, 멱등 영수증, 전이 의도, 부모 기장, 결과 관측, 직접 진행, 모니터 회차, 깨우기 의도가 모두 따로 있다([데이터](data.md#매니저-작업-db-sqlite)).
+  - 밖으로 보이는 개체는 task·turn 둘인데, 그 뒤에 `sp_work_*` 테이블 30개 가까이와 트리거 세 개가 붙어 있다. claim 토큰, 발송 기록, 멱등 영수증, 부모 기장, 결과 관측, 직접 진행, 모니터 회차, 깨우기 의도가 모두 따로 있다([데이터](data.md#매니저-작업-db-sqlite)).
   - 한 작업에 대한 쓰기가 세 갈래 CAS(작업 `version`·`turn_version`·`book_version`)로 나뉜다. 어느 쓰기가 어느 카운터를 잡는지 알아야 경합을 이해할 수 있다.
   - 같은 레코드를 쓰는 쪽이 넷이다 — 모니터 레인의 도구, 직접 진행 중인 부모 레인, 사람 요청 경로, 디버그 원시 SQL.
-  - 계약이 PR마다 덧붙여졌다(AC-N9~N17, #274·#284·#291·#294·#303·#306). 그래서 한 판단이 여러 파일에 흩어져 있다. 예를 들어 "이 작업을 완료할 수 있는가"는 `session_work_transitions.go`, `session_work_review.go`, `session_work_completion.go`, `session_work_terminal.go`를 함께 읽어야 한다.
+  - 계약이 PR마다 덧붙여졌다(AC-N9~N17, #274·#284·#291·#294·#303·#306). 그래서 한 판단이 여러 파일에 흩어져 있다. 예를 들어 검토를 닫는 판단은 `session_work_review.go`, `session_work_tasks.go`(`refuseToLeaveReviewWithoutTheRequest`), `session_work_views.go`(요청 접수)를 함께 읽어야 한다. 2026-12-12에 AC-N15(사건 표·증거 검사·전이 트리거)를 걷어내 그 판단 하나는 줄었다.
 - **종류**: 본질적 — 사람의 요청과 여러 에이전트 턴 사이에서 "한 번만", "증거 위에서만"을 지킨다 / 우연적 — 계약 변경이 쌓이며 테이블·파일·주석이 늘었다
-- **이해하려면**: [작업 기록](glossary.md#작업-기록-work-records), [db MCP 공통 계약](interfaces/work.md#db-mcp-공통-계약), [상태 전이 이벤트](interfaces/work.md#상태-전이-이벤트), [매니저 작업 DB](data.md#매니저-작업-db-sqlite), `docs/manager-work-system-contract.md`, `docs/monitor-task-round.md`
+- **이해하려면**: [작업 기록](glossary.md#작업-기록-work-records), [db MCP 공통 계약](interfaces/work.md#db-mcp-공통-계약), [상태 이동](interfaces/work.md#상태-이동), [매니저 작업 DB](data.md#매니저-작업-db-sqlite), `docs/manager-work-system-contract.md`, `docs/monitor-task-round.md`
 - **바꿀 때 주의**:
   - 부모 세션이 쓰는 스킬(`plugin-marketplace`의 `task-session-lifecycle`·`task-monitoring-lifecycle` 계열)이 도구 이름·인자·거절 문장에 기댄다. 깨우기 프롬프트는 그쪽 `review-request-wake.md`가 인용한다(`wakeDeliveryPrompt` 주석). 바꾸면 그쪽도 바꿔야 한다.
-  - 원장 이동 시절의 흔적이 코드에 남아 있다. 호출처가 없는 함수 `recordWorkMigrationStep`·`adoptMonitorRow`·`monitorAdoptionRefusals`·`legacyLedgerTaskWrite`·`legacyLedgerOwnedWrite`·`workTransitionHistory`가 있고, `workArgs`의 `Paths`·`AllEligible`은 없어진 백업 도구의 인자다. 없는 파일(`session_work_retire.go`, `session_work_adopt.go`, `session_work_state.go`, `session_work_backups.go`)을 가리키는 주석도 있다. 주석만 믿고 이 흔적이 살아 있다고 보면 안 된다.
-  - `docs/manager-work-system-contract.md`는 스키마 버전 4를 "이 이미지가 쓰는 버전"이라고 적지만, 코드는 5를 쓴다(#294).
+  - 원장 이동 시절의 흔적이 코드에 남아 있다. 호출처가 없는 함수 `recordWorkMigrationStep`·`adoptMonitorRow`·`monitorAdoptionRefusals`·`legacyLedgerTaskWrite`·`legacyLedgerOwnedWrite`가 있고, `workArgs`의 `Paths`·`AllEligible`은 없어진 백업 도구의 인자다. 없는 파일(`session_work_retire.go`, `session_work_adopt.go`, `session_work_state.go`, `session_work_backups.go`)을 가리키는 주석도 있다. 주석만 믿고 이 흔적이 살아 있다고 보면 안 된다.
 - **신호**: 비테스트 11,622줄(도메인 전체 14,245줄), 최근 400개 커밋에서 변경 130회(파일 합계). 가장 긴 파일은 `session_work_review.go` 1,261줄, `session_work.go` 1,050줄
 
-## 작업 상태 전이 펜스
+## 검토 트리거와 옛 상태 해석
 
-- **위치**: `data-plane/cmd/agent/session_work_transitions.go` `workTransitions`, `recordWorkTransition`, `workEventForGenericWrite`, `requireGenericWriteEvidence` · 트리거 `workTransitionIntentDDL`, `session_work_open_decision.go` `workReviewDecisionDDL`
+- **위치**: `data-plane/cmd/agent/session_work_open_decision.go` `workReviewDecisionDDL`, `blockedTechnicalWaitSQL`, `legacyDecisionPredicate` · `session_work_review.go` `readTechnicalWait` · `session_work_tasks.go` `refuseToLeaveReviewWithoutTheRequest`
 - **왜 복잡한가**:
-  - 같은 규칙을 두 겹으로 지킨다. Go는 "이 사건이 표에 있고, 증거가 이 작업·이 턴·이 버전의 것인가"를 본다. SQLite 트리거는 "상태 변경마다 같은 트랜잭션의 의도 행이 있는가"만 본다.
-  - `task_put` 하나가 출발·도착 상태 쌍으로 사건(`create`·`amend`·`claim`·`hold`·`complete`·`cancel`)을 추론하고, 사건마다 다른 증거를 요구한다. `claim`은 최신 지시·살아 있는 claim·`dispatched` 발송·관측된 접수 seq를, `complete`는 지금 결과 턴에 묶인 완료 확인을 요구한다.
-  - 검토 중인 작업은 트리거 둘이 더 지킨다. 턴 추가를 막는 트리거와 질문·선택지 변경을 막는 트리거다. 이 둘의 SQL이 옛 `blocked` 행을 해석하는 Go 코드(`readTechnicalWait`, 옛 결정 판정)를 SQL로 다시 옮겨 적은 것이다(`blockedTechnicalWaitSQL`, `legacyDecisionPredicate`, 공백 집합 `workSpaceSQL`).
-- **종류**: 본질적 — 쓰는 쪽이 여럿인 상태를 서버가 결정한다 / 우연적 — 같은 판정이 Go와 SQL에 두 번 있다
-- **이해하려면**: [전이 이벤트](glossary.md#전이-이벤트-work-event), [상태 전이 이벤트](interfaces/work.md#상태-전이-이벤트), [전이 의도](data.md#전이-의도), [검토](glossary.md#검토-review), [기술적 대기](glossary.md#기술적-대기-technical-wait)
+  - 검토 중인 작업은 트리거 둘이 지킨다. 턴 추가를 막는 트리거와 질문·선택지 변경을 막는 트리거다. 이 둘의 SQL이 옛 `blocked` 행을 해석하는 Go 코드(`readTechnicalWait`, 옛 결정 판정)를 SQL로 다시 옮겨 적은 것이다(`blockedTechnicalWaitSQL`, `legacyDecisionPredicate`, 공백 집합 `workSpaceSQL`).
+  - 상태 이동 자체는 제약이 거의 없다(2026-12-12, AC-N15 퇴역). 그래서 검토에 걸린 규칙 — `review`를 떠나는 길은 사람의 요청뿐, 열린 검토 기록은 `task_put`으로 버려지지 않음 — 이 상태를 지키는 거의 유일한 서버 쪽 울타리다.
+- **종류**: 본질적 — 사람의 판단을 기다리는 동안 기록을 지킨다 / 우연적 — 같은 판정이 Go와 SQL에 두 번 있다
+- **이해하려면**: [상태 이동](interfaces/work.md#상태-이동), [검토](glossary.md#검토-review), [기술적 대기](glossary.md#기술적-대기-technical-wait), [스키마 버전](data.md#스키마-버전)
 - **바꿀 때 주의**:
-  - 트리거 본문은 DB에 저장된 텍스트라서, Go 상수를 바꿔도 이미 만들어진 슬롯의 트리거는 바뀌지 않는다. `CREATE TRIGGER IF NOT EXISTS`는 있는 것을 덮지 않는다. 트리거를 바꾸려면 스키마 버전을 올리고, 그 단계에서 명시적으로 다시 만들어야 한다.
+  - 트리거 본문은 DB에 저장된 텍스트라서, Go 상수를 바꿔도 이미 만들어진 슬롯의 트리거는 바뀌지 않는다. `CREATE TRIGGER IF NOT EXISTS`는 있는 것을 덮지 않는다. 트리거를 바꾸거나 없애려면 스키마 버전을 올리고, 그 단계에서 명시적으로 다시 만들거나 지워야 한다 — 전이 펜스를 걷은 버전 6 단계(`workTransitionFenceDrops`)가 그 예다.
   - `readTechnicalWait`의 판정을 바꾸면 `blockedTechnicalWaitSQL`도 같이 바꿔야 한다. 둘이 어긋나면 화면이 보여 주는 상태와 트리거가 판정하는 상태가 달라진다.
-  - 새 상태 쓰기 경로를 만들면 반드시 `recordWorkTransition`을 거쳐야 한다. 거치지 않으면 트리거가 SQLite `ABORT`로 막고, 그 메시지는 `translateWorkTransitionAbort`가 옮긴 것만 밖으로 나간다.
-- **신호**: 전이 표 12행, 트리거 5개, #284·#291·#294가 세 번 연속 이 규칙을 바꿨다
+- **신호**: 트리거 3개, #284·#291·#294가 세 번 연속 이 규칙을 바꿨고 2026-12-12에 #291의 울타리를 걷었다
 
 ## 표시 상태와 저장 상태
 

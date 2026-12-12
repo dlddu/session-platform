@@ -3,7 +3,7 @@
 이 도메인 **안쪽**에서 이해하기 어렵거나 잘못 고치기 쉬운 지점을 적는다. 도메인 전체에 걸친 항목은 레포 수준 [복잡성](../complexity.md)에 이미 있으므로 다시 적지 않고 링크한다.
 
 - [매니저 작업 체계](../complexity.md#매니저-작업-체계) — 테이블 30개 가까이, CAS 세 갈래, 같은 레코드를 쓰는 쪽 넷, 이관 흔적
-- [작업 상태 전이 펜스](../complexity.md#작업-상태-전이-펜스) — Go와 트리거 두 겹, 트리거 본문은 DB에 저장된 텍스트
+- [검토 트리거와 옛 상태 해석](../complexity.md#검토-트리거와-옛-상태-해석) — Go와 트리거 두 겹, 트리거 본문은 DB에 저장된 텍스트
 - [표시 상태와 저장 상태](../complexity.md#표시-상태와-저장-상태) — 옛 `blocked` 해석, 필터는 해석 뒤에 자른다
 - [사람 요청 저장과 모니터 깨우기](../complexity.md#사람-요청-저장과-모니터-깨우기)
 
@@ -32,20 +32,20 @@
 
 ## 기록과 전이가 서로를 부른다
 
-- **위치**: `session_work_tasks.go` `putWorkTask`·`listWorkTasks` · `session_work_turns.go` `patchWorkTurn` · `session_work_transitions.go` · `session_work_review.go` · `session_work_views.go` `workStatusAsShown`
+- **위치**: `session_work_tasks.go` `putWorkTask`·`listWorkTasks` · `session_work_turns.go` `patchWorkTurn` · `session_work_review.go` · `session_work_views.go` `workStatusAsShown`
 - **왜 복잡한가**:
     - 작업·턴 기록 → 상태 전이 참조가 28개, 그 반대가 7개다.
-        - 기록의 쓰기 함수는 전이 영역의 판정(`workEventForGenericWrite`, `requireGenericWriteEvidence`, `resolveWorkTaskAnswer`)을 부른다.
+        - 기록의 쓰기 함수는 전이 영역의 판정(`resolveWorkTaskAnswer`, 검토 기록 읽기)을 부른다. 사건 판정(`workEventForGenericWrite` 등)은 2026-12-12에 걷어냈다.
         - 전이 영역의 검토 함수는 기록의 행 읽기·턴 쓰기(`loadWorkTurn`, `encodeWorkChoices`, `requireWorkTaskVersion`)를 부른다.
     - 한 규칙이 세 파일 묶음에 걸친다. 예를 들어 "이 작업을 `planned`로 받을 수 있는가"는 세 곳을 함께 읽어야 한다.
         - 세션 밖 경로의 `workStatusAsShown`
         - 그 함수가 묻는 전이 영역의 `resolveWorkTaskAnswer`
         - 기록이 쓰는 후보 SQL `unknownWorkCandidates`(세션 밖 경로에 있다)
-    - 상태 이름 상수는 전이 영역(`session_work_transitions.go`)에, 상태 목록 `workStatuses`는 저장소(`session_work.go`)에 있다.
+    - 상태 이름 상수는 전이 영역(`session_work_review.go`, `session_work_request_decisions.go`)에, 상태 목록 `workStatuses`는 저장소(`session_work.go`)에 있다.
 - **종류**: 우연적 — 기록 모양(합의 레코드)과 상태 규칙(AC-N13·N15)이 다른 시기에 덧붙여졌다
-- **이해하려면**: [작업 읽기·쓰기](interfaces/records.md#작업-읽기쓰기), [task_put이 고르는 사건](interfaces/transitions.md#task_put이-고르는-사건), [표시 상태 해석](interfaces/transitions.md#표시-상태-해석), [workStatusAsShown](interfaces/outside.md#workstatusasshown)
+- **이해하려면**: [작업 읽기·쓰기](interfaces/records.md#작업-읽기쓰기), [task_put의 상태 쓰기](interfaces/transitions.md#task_put의-상태-쓰기), [표시 상태 해석](interfaces/transitions.md#표시-상태-해석), [workStatusAsShown](interfaces/outside.md#workstatusasshown)
 - **바꿀 때 주의**:
-    - 상태를 더하거나 빼면 바꿀 곳이 넷이다: `workStatuses`, 이름 상수, `workTransitions` 표, `workStatusCandidates`·`unknownWorkCandidates`의 SQL.
+    - 상태를 더하거나 빼면 바꿀 곳이 셋이다: `workStatuses`, 이름 상수, `workStatusCandidates`·`unknownWorkCandidates`의 SQL.
     - control plane의 `session.WorkStatuses`도 같이 바꾼다(`control-plane/internal/session/work.go`).
 - **신호**: 상태 전이·검토·종단 6개 파일 3,085줄(가장 큰 영역), `session_work_review.go` 1,261줄
 
@@ -71,7 +71,7 @@
 
 ## 거절이 세 층에서 나온다
 
-- **위치**: `manager_work_db_mcp.go` `callTool`(레인 가드) · `session_work.go` `callWork`(인자) · `session_work_direct.go` `checkDirectWrite` · `session_work_transitions.go` `recordWorkTransition` · 트리거(`translateWorkTransitionAbort`)
+- **위치**: `manager_work_db_mcp.go` `callTool`(레인 가드) · `session_work.go` `callWork`(인자) · `session_work_direct.go` `checkDirectWrite` · `session_work_tasks.go` `refuseToLeaveReviewWithoutTheRequest`
 - **왜 복잡한가**: 같은 "부모가 이 작업을 못 쓴다"도 어느 층에서 거절됐는지에 따라 모양이 다르다.
 
 | 층 | 언제 | 모양 |
@@ -79,13 +79,12 @@
 | 레인 가드 | 인자를 읽기 전, 호출 이름만으로 | JSON-RPC 오류(`jsonRPCInvalidParams`) |
 | 인자 검사 | 도구 스키마 | 도구 결과 `isError: true`, `invalid_argument` 한 문장("invalid work arguments") |
 | 직접 진행 경계 | 트랜잭션 안, 작업을 읽은 뒤 | `workError{conflict}`, 다음 호출을 이름으로 안내 |
-| 전이 펜스 | 트랜잭션 안, 사건과 증거 | `workError{conflict}`, `workTransitionAdvice`가 열린 이동을 안내 |
-| 트리거 | Go를 거치지 않은 상태 변경 | SQLite `ABORT`를 `translateWorkTransitionAbort`가 번역 |
+| 검토 울타리 | 트랜잭션 안, 표시 상태와 열린 검토를 읽은 뒤 | `workError{conflict}`, 검토를 닫는 호출을 이름으로 안내 |
 
 인자 검사 층은 어느 필드가 틀렸는지 말하지 않는다. 다른 층은 문장으로 다음 행동을 가르친다.
 
 - **종류**: 본질적 — 판정에 필요한 사실이 층마다 다르다(이름만 / 행까지)
-- **이해하려면**: [한 호출이 지나는 길](domain-map.md#한-호출이-지나는-길), [checkDirectWrite](interfaces/parent.md#checkdirectwrite), [recordWorkTransition](interfaces/transitions.md#recordworktransition)
+- **이해하려면**: [한 호출이 지나는 길](domain-map.md#한-호출이-지나는-길), [checkDirectWrite](interfaces/parent.md#checkdirectwrite), [task_put의 상태 쓰기](interfaces/transitions.md#task_put의-상태-쓰기)
 - **바꿀 때 주의**: 거절 문장은 레포 밖 매니저 스킬이 읽고 따른다([레포 밖 계약 상대](external-dependencies.md#레포-밖-계약-상대)). 문장을 바꾸는 것은 계약 변경이다.
 
 ## 회차 실행 허가가 발송 경로에 끼어 있다
@@ -125,10 +124,9 @@
 
 ## 표에는 있지만 쓰이지 않는 것
 
-- **위치**: `session_work_transitions.go` `workTransitions`의 `hold` 행 · `session_work_guard.go` `workGuardConflict` · `session_work_monitor.go` `adoptMonitorRow` · `session_work.go` `recordWorkMigrationStep`
+- **위치**: `session_work_guard.go` `workGuardConflict` · `session_work_monitor.go` `adoptMonitorRow` · `session_work.go` `recordWorkMigrationStep`
 - **왜 복잡한가**:
-    - 사건 표에 `hold`(`running` → `running`, 기술적 대기)가 있지만 고르는 코드가 없다. `workEventForGenericWrite`는 같은 상태를 `amend`로 고른다. 기술적 대기는 지금 기장 `details.technical_wait`로만 남는 것으로 보인다. **확인 필요**
     - `book_version` 충돌 문장(`workGuardConflict`)이 다시 읽으라고 안내하는 도구는 `work_legacy_get`이다. 이 이름은 `task_book_get`으로 바뀌었고, 옛 이름은 "후속 도구 안내"로만 답한다.
     - 그 밖의 이관 흔적은 레포 수준 [매니저 작업 체계](../complexity.md#매니저-작업-체계)의 "바꿀 때 주의"에 있다.
 - **종류**: 우연적
-- **이해하려면**: [recordWorkTransition](interfaces/transitions.md#recordworktransition), [CAS 카운터](interfaces/store.md#cas-카운터)
+- **이해하려면**: [CAS 카운터](interfaces/store.md#cas-카운터)

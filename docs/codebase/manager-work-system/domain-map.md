@@ -10,7 +10,7 @@ data plane 코드는 Go 패키지 하나(`data-plane/cmd/agent`, `package main`)
 |---|---|---|---|
 | [저장소·도구 표면](interfaces/store.md) | DB 열기, 스키마 게이트, 도구 목록과 호출 분배, 호출 하나 = 트랜잭션 하나, 멱등 영수증, CAS 카운터, 모든 영역이 쓰는 공용 타입·오류 | `manager_work_db_mcp.go`, `session_work.go`, `session_work_guard.go`, `session_work_records.go`, `session_work_tools.go` | [매니저 작업 DB](glossary.md#매니저-작업-db-manager-work-db), [스키마 게이트](glossary.md#스키마-게이트-schema-gate), [멱등 영수증](glossary.md#멱등-영수증-receipt) |
 | [작업·턴 기록](interfaces/records.md) | `sp_work_tasks`·`sp_work_turns`의 읽기·쓰기, 페이지, 턴 점유와 발송 기록, 선택지 모양 | `session_work_tasks.go`, `session_work_turns.go`, `session_work_choices.go` | [작업 기록](glossary.md#작업-기록-work-records), [턴](glossary.md#작업-기록의-턴-work-turn), [claim 토큰](glossary.md#claim-토큰-claim-token), [발송 기록](glossary.md#발송-기록-dispatch), [선택지](glossary.md#선택지-choice) |
-| [상태 전이·검토·종단](interfaces/transitions.md) | 사건 표와 전이 의도, 표시 상태 해석, 검토 세 호출, 완료 확인, 취소 백필, 이 영역의 트리거 | `session_work_transitions.go`, `session_work_review.go`, `session_work_open_decision.go`, `session_work_review_turn_validation.go`, `session_work_completion.go`, `session_work_cancel.go` | [전이 이벤트](glossary.md#전이-이벤트-work-event), [작업 상태](glossary.md#작업-상태-work-status), [검토](glossary.md#검토-review), [완료 확인](glossary.md#완료-확인-completion-check), [기술적 대기](glossary.md#기술적-대기-technical-wait) |
+| [상태 전이·검토·종단](interfaces/transitions.md) | 상태 쓰기와 검토 울타리, 표시 상태 해석, 검토 세 호출, 완료 확인, 취소 백필, 이 영역의 트리거 | `session_work_request_decisions.go`, `session_work_review.go`, `session_work_open_decision.go`, `session_work_review_turn_validation.go`, `session_work_completion.go`, `session_work_cancel.go` | [작업 상태](glossary.md#작업-상태-work-status), [검토](glossary.md#검토-review), [완료 확인](glossary.md#완료-확인-completion-check), [기술적 대기](glossary.md#기술적-대기-technical-wait) |
 | [결과 수거](interfaces/results.md) | 작업자 접수·final 관측, 배정 증거를 에이전트에서 가져와 트랜잭션에 싣기, 결과에 내놓은 선택지·결정·완료 결과 기록 | `session_work_terminal.go`, `session_work_remote_receipt.go`, `session_work_parent_reply.go` | [결과 관측](glossary.md#결과-관측-observed-turn), [턴](glossary.md#작업-기록의-턴-work-turn) |
 | [부모 기장·직접 진행](interfaces/parent.md) | 작업 옆 부모 부기, 턴·작업의 출처, 직접 진행 지목·반납과 쓰기 경계 | `session_work_parent.go`, `session_work_direct.go` | [부모 기장](glossary.md#부모-기장-task-book), [직접 진행](glossary.md#직접-진행-direct-hold) |
 | [레인·인계](interfaces/lanes.md) | 레인 역할과 주소, 부모 → 모니터 인계(`lane_ask`·`lane_answer`), 사이드카가 보는 모니터 레인 | `manager_lane.go`, `session_work_lane.go` | [레인](glossary.md#레인-lane), [인계](glossary.md#인계-handover) |
@@ -97,7 +97,7 @@ graph LR
 | 저장소 → 결과 수거 | 함수 호출 (증거 수거, DDL) | [증거 수거](interfaces/results.md#증거-수거), [checkObservedPatch](interfaces/results.md#checkobservedpatch) |
 | 저장소 → 세션 밖 경로 | 함수 호출 (HTTP 경로 장착) | [사이드카 작업 보기](interfaces/outside.md#사이드카-작업-보기) |
 | 저장소 → 스케줄러 | 함수 호출 | [httpSchedulerAgent](interfaces/scheduler.md#httpscheduleragent) (`managerWorkDB.parentAgent` 필드 타입) |
-| 작업·턴 기록 → 상태 전이 | 함수 호출 | [recordWorkTransition](interfaces/transitions.md#recordworktransition), [task_put이 고르는 사건](interfaces/transitions.md#task_put이-고르는-사건), [표시 상태 해석](interfaces/transitions.md#표시-상태-해석), [검토 기록 읽기](interfaces/transitions.md#검토-기록-읽기), [턴 질문·발송 검증](interfaces/transitions.md#턴-질문발송-검증) |
+| 작업·턴 기록 → 상태 전이 | 함수 호출 | [task_put의 상태 쓰기](interfaces/transitions.md#task_put의-상태-쓰기), [표시 상태 해석](interfaces/transitions.md#표시-상태-해석), [검토 기록 읽기](interfaces/transitions.md#검토-기록-읽기), [턴 질문·발송 검증](interfaces/transitions.md#턴-질문발송-검증) |
 | 상태 전이 → 작업·턴 기록 | 함수 호출 | [작업 읽기·쓰기](interfaces/records.md#작업-읽기쓰기), [턴 읽기·쓰기](interfaces/records.md#턴-읽기쓰기), [선택지 모양](interfaces/records.md#선택지-모양) |
 | 작업·턴 기록 → 결과 수거 | 함수 호출 | [관측 기록](interfaces/results.md#관측-기록), [증거 수거](interfaces/results.md#증거-수거) |
 | 상태 전이 → 결과 수거 | 함수 호출 | [결과 턴과 결정](interfaces/results.md#결과-턴과-결정), [관측 기록](interfaces/results.md#관측-기록) |
@@ -105,7 +105,7 @@ graph LR
 | 작업·턴 기록 → 모니터 회차 | 함수 호출 | [guardRoundDispatch](interfaces/monitor.md#guardrounddispatch), [roundEffects](interfaces/monitor.md#roundeffects) |
 | 작업·턴 기록·상태 전이 → 세션 밖 경로 | 함수 호출 | [workStatusAsShown](interfaces/outside.md#workstatusasshown) |
 | 세션 밖 경로 → 작업·턴 기록 | 함수 호출 | [작업 읽기·쓰기](interfaces/records.md#작업-읽기쓰기), [턴 읽기·쓰기](interfaces/records.md#턴-읽기쓰기) |
-| 세션 밖 경로 → 상태 전이 | 함수 호출 | [recordWorkTransition](interfaces/transitions.md#recordworktransition), [표시 상태 해석](interfaces/transitions.md#표시-상태-해석), [검토 기록 읽기](interfaces/transitions.md#검토-기록-읽기) |
+| 세션 밖 경로 → 상태 전이 | 함수 호출 | [표시 상태 해석](interfaces/transitions.md#표시-상태-해석), [검토 기록 읽기](interfaces/transitions.md#검토-기록-읽기) |
 | 세션 밖 경로 → 부모 기장 | 함수 호출 | [턴 출처](interfaces/parent.md#턴-출처) |
 | 세션 밖 경로 → 결과 수거 | 함수 호출 | [결과 턴과 결정](interfaces/results.md#결과-턴과-결정) (`bindSubmittedResult`) |
 | 세션 밖 경로 → 레인·인계 | 함수 호출 (루프백 HTTP 클라이언트) | [monitorLaneClient](interfaces/lanes.md#monitorlaneclient) |

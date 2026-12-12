@@ -45,8 +45,6 @@
 // the cancellation backfill follows, for the same reason: this runs over work a
 // person already has.
 //
-// Review submission, claim and completion have distinct evidence requirements (docs/manager-work-system-contract.md, AC-N15).
-//
 // None of the three touches a turn's `request`, `instruction`, `response` or
 // `explanation`, and none closes a turn: the exchanges are what happened, and a
 // status move does not rewrite how the task got here. What a review replaces is
@@ -155,23 +153,13 @@ type workReviewOutcome struct {
 	// Accepted says the final result was accepted. Only a completion reads it,
 	// and only `true` completes.
 	Accepted *bool `json:"accepted,omitempty"`
-	// AcceptedTurnID is the turn carrying the person's own submitted request
-	// that *is* the acceptance. Required by a completion, and checked rather
-	// than trusted: it has to be this task's **latest** request turn.
-	//
-	// The boolean above was not enough, and #150 measured why — a writer that
-	// set `accepted: true` completed a task whose person had actually rejected
-	// the result on their last message. "Accepted" is a fact about what they
-	// said, so it is read from what they said: naming an older turn is refused,
-	// which means a rejection that arrived after the acceptance cannot be
-	// stepped over.
-	AcceptedTurnID *int64 `json:"accepted_turn_id,omitempty"`
-	// AcceptedRequest is that turn's stored request, verbatim. Naming the turn
-	// was not enough — it is the latest turn whether they accepted, held,
-	// rejected or asked for something else, so an id match said nothing about
-	// *what* they said (#150). Echoing it puts the sentence the completion
-	// claims to be acting on into the call, where the server compares it with
-	// what is stored and a reader of the history can see it.
+	// AcceptedTurnID and AcceptedRequest name the person's request that
+	// accepted the result, as the monitor read it. Optional, and recorded on
+	// the closed review entry for a reader rather than checked: the checks that
+	// read the acceptance back from the stored request went with the
+	// transition events (AC-N15, retired). They stay on the input so a caller
+	// that still sends them is not refused as carrying unknown fields.
+	AcceptedTurnID  *int64 `json:"accepted_turn_id,omitempty"`
 	AcceptedRequest string `json:"accepted_request,omitempty"`
 	// CompletionCriteria is the task's own completion criteria, echoed back
 	// verbatim. It is how "the criteria were met" is a statement about *these*
@@ -214,7 +202,7 @@ func reviewToolDefinitions() []map[string]any {
 			"name": taskReviewOpenTool,
 			"description": "Moves a task to review because something has come up that only the person can settle, and records it on the turn you are in: the exact target, how far the decision reaches, the official approval route, the question they can answer and what you saw that made it necessary. " +
 				"One call, one transaction — the question and the status cannot land apart. " +
-				"Ask from running. From planned only the outstanding, unapplied question on its official receipt can be reopened. Correcting completed requires the latest correct choice on that completed result; use task-id/turn/result-turn-id as its target. " +
+				"A finished task (" + workStatusCompleted + " or " + workStatusCancelled + ") is not asked about again: a correction or a follow-up is new work, written as a new task. " +
 				"Asking the same thing again is not a second review: a call naming the same target, scope and route while that review is still open answers already_open and writes nothing, so a retry or a fresh request from the person never stacks approvals. A different decision while one is open is a conflict. " +
 				"This is not for a technical wait. A CI run in flight or a retry the policy already allows is not a question for anybody — it stays running, with its owner, due and retry recorded in " +
 				taskBookPutTool + " under details." + workTechnicalWaitKey + ".",
@@ -234,7 +222,7 @@ func reviewToolDefinitions() []map[string]any {
 			"description": "Moves a task to running once the person you were waiting on has submitted their request and you have read what came back: the decision is actually in force and there is more for the work to do. " +
 				"It does not take a task out of review, and calling it on a task still shown at review is a conflict — the one thing that leaves review is that person's own submitted request, which receives the task as " + workStatusPlanned + " in the transaction that stores their words. This call is what you do next, on a task that already left review that way and still carries the open record. " +
 				"So: pressing a choice fills a draft, submitting it becomes the next turn and moves the task to " + workStatusPlanned + ", and this is the separate third step where you say you have read it. A draft, a deferral, an approval granted somewhere else and a result somebody accepted are none of them that submission — record those beside the open question with " + taskBookPutTool + " or turn_patch and wait for it. " +
-				"The submitted request turn must be claimed, dispatched and carry the worker\u0027s observed intake sequence. outcome.evidence names what confirmed the decision is in force. " +
+				"outcome.evidence names what confirmed the decision is in force — the status that appeared, the permission that now answers, the run that went green — and a resume that names nothing is refused: this platform cannot see out there, so the confirmation has to come from whoever did. " +
 				"outcome.remaining says what is left; a task with nothing left is finished rather than resumed, so that is " + taskReviewCompleteTool + ". " +
 				"The turns are left exactly as they are: the question stays asked and the exchanges stay as they happened. What this review was about goes onto details." + workReviewHistoryKey + " with the confirmation beside it.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
@@ -251,8 +239,8 @@ func reviewToolDefinitions() []map[string]any {
 		{
 			"name": taskReviewCompleteTool,
 			"description": "Completes a task once the person you were waiting on has submitted their request and what came back is the accepted final result with nothing left. " +
-				"Only running work may complete. Submission of an accept choice moves review to planned, never completed. Take the receipt via " + taskReviewResumeTool + " after its actual dispatch and intake, collect its final and end, then complete against the accepted result turn. Free text and receipts without a bound result are not terminal decisions. " +
-				"First record the verifier’s completion_check on the accepted result turn using task_book_put. Every one of these has to hold: outcome.accepted is true (the final result was accepted), outcome.completion_criteria repeats the task's own criteria verbatim (so \"the criteria were met\" is about these criteria and not about what you remember — a mismatch is refused), outcome.remaining is empty, no request is still open on any turn, and no decision is left unapplied. " +
+				"It is not a way out of review: calling it on a task still shown at review is a conflict, because the one thing that leaves review is that person's own submitted request, which receives the task as " + workStatusPlanned + " in the transaction that stores their words. It runs on a task that already left review that way and still carries the open record, or on running work whose review " + taskReviewResumeTool + " already took on — and it cannot follow the submission directly, since the request turn their words arrived on has to be closed first (turn_patch). " +
+				"Every one of these has to hold: outcome.accepted is true (the final result was accepted), outcome.completion_criteria repeats the task's own criteria verbatim (so \"the criteria were met\" is about these criteria and not about what you remember — a mismatch is refused), outcome.remaining is empty, no request is still open on any turn, and no decision is left unapplied. " +
 				"It closes the open review rather than requiring one to have been closed already — the person accepting the result is what settles the decision they were asked about, and outcome.evidence has to say how that acceptance was observed. " +
 				"A task that records no completion criteria cannot be completed this way: write them with task_put first, because there is otherwise nothing to have met. " +
 				"The ordinary pre-approved path is untouched — a task that never needed anybody's judgement still goes planned → running → completed with task_put.",
@@ -261,13 +249,13 @@ func reviewToolDefinitions() []map[string]any {
 				"expected_version":      integer(1),
 				"expected_book_version": integer(1),
 				"outcome": outcome(map[string]any{
-					"accepted":            map[string]any{"type": "boolean", "description": "The final result was accepted. Only true completes, and true on its own does not — the acceptance is read from accepted_turn_id and accepted_request."},
-					"accepted_turn_id":    integer(1),
-					"accepted_request":    map[string]any{"type": "string", "description": "The person's own submitted request, verbatim, from the turn named by accepted_turn_id. Checked against what is stored: a completion that cannot echo what they actually said is not reading their acceptance."},
+					"accepted":            map[string]any{"type": "boolean", "description": "The final result was accepted. Only true completes."},
+					"accepted_turn_id":    map[string]any{"type": "integer", "minimum": 1, "maximum": requestSafeInt, "description": "Optional: the turn carrying the person's request that accepted the result. Recorded on the closed review for a reader; not checked."},
+					"accepted_request":    map[string]any{"type": "string", "description": "Optional: that turn's request, as you read it. Recorded on the closed review for a reader; not checked."},
 					"evidence":            map[string]any{"type": "string", "description": "How that acceptance was observed. Required — a submitted sentence, a deferral or an approval that was never applied is not an acceptance. The submission is what makes this call reachable at all; the acceptance is a separate observation on top of it."},
 					"completion_criteria": map[string]any{"type": "string", "description": "The task's own completion_criteria, verbatim."},
 					"remaining":           map[string]any{"type": "string", "description": "What is left. Must be empty or absent."},
-				}, []string{"accepted", "accepted_turn_id", "accepted_request", "evidence", "completion_criteria"}),
+				}, []string{"accepted", "evidence", "completion_criteria"}),
 			}, "required": []string{"task_id", "request_id", "expected_version", "expected_book_version", "outcome"},
 				"additionalProperties": false},
 		},
@@ -310,16 +298,6 @@ func validateReviewTool(name string, a workArgs) error {
 				"which is " + taskReviewCompleteTool)
 		}
 		return nil
-	}
-	if a.Outcome.AcceptedTurnID == nil || *a.Outcome.AcceptedTurnID < 1 {
-		return bad("outcome.accepted_turn_id must be the turn carrying the person's own " +
-			"submitted request that accepts the result — a boolean on its own is the writer's " +
-			"word for what somebody else said")
-	}
-	if strings.TrimSpace(a.Outcome.AcceptedRequest) == "" {
-		return bad("outcome.accepted_request must be that turn's request verbatim — naming the " +
-			"turn is not enough, because it is the latest turn whether they accepted, held or " +
-			"asked for something else")
 	}
 	if a.Outcome.Accepted == nil || !*a.Outcome.Accepted {
 		return bad("outcome.accepted must be true — a result that was not accepted is not a completion")
@@ -491,7 +469,7 @@ func openTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 			"and ask there")
 	}
 	open, found := openReviewOf(details)
-	if found && openShown != workStatusPlanned {
+	if found {
 		if sameReviewSubject(open, a.Review) {
 			answer, answerErr := resolveWorkTaskAnswer(ctx, tx, task)
 			if answerErr != nil {
@@ -516,20 +494,6 @@ func openTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 	if turn.Question != nil {
 		return nil, workFail("conflict", "that turn already asks a question — a person was shown it, "+
 			"so it is not rewritten here")
-	}
-	source := task
-	source.Status = openShown
-	needsPerson := openShown == workStatusRunning
-	if openShown == workStatusPlanned && found {
-		_, decided, err := decisionOfTurn(ctx, tx, turn.ID)
-		if err != nil {
-			return nil, err
-		}
-		applied, known := open["applied"].(bool)
-		needsPerson = !decided && known && !applied && sameReviewSubject(open, a.Review)
-	}
-	if err := checkReviewAskSource(ctx, tx, source, turn.ID, a.Review, needsPerson); err != nil {
-		return nil, err
 	}
 	if _, _, err = requireWorkTaskVersion(ctx, tx, a.TaskID, *a.ExpectedVersion, a.ExpectedTurnVersion); err != nil {
 		return nil, err
@@ -570,8 +534,7 @@ func openTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 	if err = writeReviewDetails(ctx, tx, a.TaskID, details); err != nil {
 		return nil, err
 	}
-	moved, err := setWorkTaskStatus(ctx, tx, task, openShown, workStatusReview, workEventAsk,
-		workTransitionEvidence{turnID: a.TurnID, note: "review opened"}, now)
+	moved, err := setWorkTaskStatus(ctx, tx, task, workStatusReview, now)
 	if err != nil {
 		return nil, err
 	}
@@ -629,6 +592,9 @@ func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time,
 			"record those beside the question with "+taskBookPutTool+" or turn_patch and wait for it"+
 			legacyBasisSuffix(task, effective, basis))
 	}
+	// Completing running work whose review was already resumed is the one
+	// case that needs no open record: the person's request was read when it
+	// was resumed, and what is being settled now is the result.
 	if !hasOpen && !(shown == workStatusRunning && to == workStatusCompleted) {
 		return nil, workFail("conflict", "this task is at "+effective+
 			" and carries no open review, so there is no question here for this call to settle — "+
@@ -675,37 +641,6 @@ func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time,
 		if err = requireCompletableTask(ctx, tx, task, a.Outcome); err != nil {
 			return nil, err
 		}
-		if shown != workStatusRunning {
-			return nil, workFail("conflict", "take the submitted request before completing its result")
-		}
-		result, err := terminalDecisionResult(ctx, tx, task.ID, workDecisionAccept)
-		if err != nil {
-			return nil, err
-		}
-		if err = requireObservedEnd(ctx, tx, task.ID, *a.Outcome.AcceptedTurnID); err != nil {
-			return nil, err
-		}
-		if err = requireNoOutstandingAssignment(ctx, tx, task.ID); err != nil {
-			return nil, err
-		}
-		if err = rememberCompletedResult(ctx, tx, task.ID, result, task.Version+1); err != nil {
-			return nil, err
-		}
-	} else {
-		latestRequest, _, _, err := latestRequestTurnOf(ctx, tx, task.ID)
-		if err != nil {
-			return nil, err
-		}
-		_, latest, err := workTurnTail(ctx, tx, task.ID)
-		if err != nil {
-			return nil, err
-		}
-		if latest == nil || latest.ID != latestRequest {
-			return nil, workFail("conflict", "take this review's submitted request, not another turn")
-		}
-		if err = requireGenericWriteEvidence(ctx, tx, task, workEventClaim); err != nil {
-			return nil, err
-		}
 	}
 	entry := map[string]any{
 		"closed_at": workNow(now), "to_status": to,
@@ -716,6 +651,12 @@ func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time,
 	}
 	if a.Outcome.Accepted != nil {
 		entry["accepted"] = *a.Outcome.Accepted
+	}
+	if a.Outcome.AcceptedTurnID != nil {
+		entry["accepted_turn_id"] = *a.Outcome.AcceptedTurnID
+	}
+	if a.Outcome.AcceptedRequest != "" {
+		entry["accepted_request"] = a.Outcome.AcceptedRequest
 	}
 	// A legacy row carries no recorded review, so what is kept is the reading
 	// that got it here: the stored word and the field that decided. Without
@@ -742,12 +683,7 @@ func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time,
 	if err = writeReviewDetails(ctx, tx, a.TaskID, details); err != nil {
 		return nil, err
 	}
-	closeEvent := workEventResume
-	if to == workStatusCompleted {
-		closeEvent = workEventAcceptAndComplete
-	}
-	moved, err := setWorkTaskStatus(ctx, tx, task, shown, to, closeEvent,
-		workTransitionEvidence{note: "review " + string(closeEvent)}, now)
+	moved, err := setWorkTaskStatus(ctx, tx, task, to, now)
 	if err != nil {
 		return nil, err
 	}
@@ -788,72 +724,6 @@ func reviewAnsweredByARequest(ctx context.Context, tx *sql.Tx, taskID string, op
 // the task's own, nothing is left, and no request is still waiting for an
 // answer.
 func requireCompletableTask(ctx context.Context, tx *sql.Tx, task workTask, outcome *workReviewOutcome) error {
-	// The acceptance, read from what the person actually said last. Three
-	// questions, and each of them is one a writer cannot answer for them:
-	// is there a submitted request on this task at all, is the turn named
-	// *that* request, and is it the latest one — so a rejection that arrived
-	// after an earlier acceptance cannot be stepped over by naming the older
-	// turn (#150's second false positive).
-	if outcome.AcceptedTurnID != nil {
-		latest, author, found, err := latestRequestTurnOf(ctx, tx, task.ID)
-		if err != nil {
-			return err
-		}
-		if !found {
-			return workFail("conflict",
-				"no submitted request on this task, so there is nothing here that accepted "+
-					"anything — the acceptance a completion names is the person's own stored request")
-		}
-		if *outcome.AcceptedTurnID != latest {
-			return workFail("conflict", fmt.Sprintf(
-				"outcome.accepted_turn_id is turn %d, and this task's latest submitted request is "+
-					"turn %d (from %s) — a completion reads the acceptance from what they said "+
-					"last, so naming an earlier turn would step over whatever came after it",
-				*outcome.AcceptedTurnID, latest, author))
-		}
-		// And what they said has to be what the completion says they said. The
-		// id matched whether they accepted, held, rejected or asked for
-		// something else, so the sentence is compared with the stored one —
-		// byte for byte, not by looking for words that read like approval.
-		// Keyword matching would be the server guessing at natural language,
-		// and a writer that cannot quote the person is a writer that is not
-		// reading them.
-		stored, err := storedRequestOfTurn(ctx, tx, task.ID, latest)
-		if err != nil {
-			return err
-		}
-		// The decision the person took, recorded when they took it. This is the
-		// check the verbatim echo could not be: a rejection is the latest turn
-		// and its text is there to copy, so quoting it proved only that the
-		// writer could read. A choice they were offered, with the action the
-		// monitor declared on it, is a fact about what they decided.
-		decision, decided, err := decisionOfTurn(ctx, tx, latest)
-		if err != nil {
-			return err
-		}
-		if !decided {
-			return workFail("conflict", fmt.Sprintf(
-				"turn %d carries no decision — it is the person's own words (free text), or a "+
-					"sentence that was offered without an action, and neither settles this "+
-					"result. What they asked for is the next thing to do: claim the work, run it "+
-					"and complete it on the outcome, or ask them again with choices that say "+
-					"what taking them decides", latest))
-		}
-		if decision.Action != workDecisionAccept {
-			return workFail("conflict", fmt.Sprintf(
-				"turn %d is a %q decision, not an acceptance — a completion may only stand on %q. "+
-					"Their answer is what to do next, not a result to finish on",
-				latest, decision.Action, workDecisionAccept))
-		}
-		if outcome.AcceptedRequest != stored {
-			return workFail("conflict", fmt.Sprintf(
-				"outcome.accepted_request is not turn %d's request verbatim — stored is %q. "+
-					"A completion acts on what the person actually submitted, so it has to be "+
-					"able to quote it; if that sentence is not an acceptance of this result, this "+
-					"task is not finished and what they asked for is the next thing to do",
-				latest, stored))
-		}
-	}
 	if task.CompletionCriteria == nil || strings.TrimSpace(*task.CompletionCriteria) == "" {
 		return workFail("conflict", "this task records no completion criteria, so there is nothing to have met — "+
 			"write them with task_put first")
@@ -889,20 +759,13 @@ func taskOpenRequestCount(ctx context.Context, tx *sql.Tx, taskID string) (int, 
 // setWorkTaskStatus writes one status under the version the caller held. The
 // expected version is in the WHERE clause and the row count is checked, so a
 // status move is the same single-winner swap task_put is.
-func setWorkTaskStatus(
-	ctx context.Context, tx *sql.Tx, task workTask, shown, status string,
-	event workEvent, evidence workTransitionEvidence, now time.Time,
-) (workTask, error) {
-	if err := recordWorkTransition(ctx, tx, task, shown, event, status,
-		task.Version+1, evidence, now); err != nil {
-		return workTask{}, err
-	}
+func setWorkTaskStatus(ctx context.Context, tx *sql.Tx, task workTask, status string, now time.Time) (workTask, error) {
 	stamp := workNow(now)
 	result, err := tx.ExecContext(ctx,
 		"UPDATE sp_work_tasks SET status=?,version=?,updated_at=? WHERE id=? AND version=?",
 		status, task.Version+1, stamp, task.ID, task.Version)
 	if err != nil {
-		return workTask{}, translateWorkTransitionAbort(err)
+		return workTask{}, err
 	}
 	changed, err := result.RowsAffected()
 	if err != nil {

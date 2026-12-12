@@ -89,7 +89,10 @@ func resultCheckArgs(t *testing.T, s *managerWorkDB, id string, turn int64, key 
 			"completion_check": map[string]any{"result_turn_id": turn, "completion_criteria": task["completion_criteria"], "evidence": "Compared the collected result to the recorded criterion."}}}
 }
 
-func TestCompletionCheckRequiresASeparateResultJudgement(t *testing.T) {
+// A completion check is the verifier's judgement on one collected result,
+// written with task_book_put and validated there. Completing a task no longer
+// requires one: the status is written with the version the writer holds.
+func TestCompletionCheckIsValidatedWhereItIsWritten(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	const id = "verified-result"
 	newWorkTask(t, s, id, "seed", nil)
@@ -97,10 +100,9 @@ func TestCompletionCheckRequiresASeparateResultJudgement(t *testing.T) {
 	mustWork(t, s, "task_put", terminalTaskPut(t, s, id, "start", workStatusRunning))
 	turn := int64(mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)["id"].(float64))
 	closeCollected(t, s, id, turn, answer)
-	finish := terminalTaskPut(t, s, id, "finish", workStatusCompleted)
-	wantWorkCode(t, s, "task_put", finish, "conflict")
 	check := resultCheckArgs(t, s, id, turn, "verify")
 	record := check["record"].(map[string]any)
+	finish := terminalTaskPut(t, s, id, "finish", workStatusCompleted)
 	finish["record"] = record
 	wantWorkCode(t, s, "task_put", finish, "invalid_argument")
 	delete(finish, "record")
@@ -109,13 +111,10 @@ func TestCompletionCheckRequiresASeparateResultJudgement(t *testing.T) {
 	wantWorkCode(t, s, taskBookPutTool, check, "conflict")
 	details["remaining"] = []any{}
 	mustWork(t, s, taskBookPutTool, check)
-	bookWithDetails(t, s, id, "followup", map[string]any{"criteria_met": true, "remaining": []any{"verify diff"}})
-	wantWorkCode(t, s, "task_put", finish, "conflict")
-	bookWithDetails(t, s, id, "cleared", map[string]any{"criteria_met": true, "remaining": []any{}})
-	wantWorkCode(t, s, "task_put", finish, "conflict")
-	mustWork(t, s, taskBookPutTool, resultCheckArgs(t, s, id, turn, "verify-again"))
 	mustWork(t, s, "task_put", finish)
-	mustWork(t, s, "task_put", finish)
+	if got := storedStatusOf(t, s, id); got != workStatusCompleted {
+		t.Fatalf("status = %q, want completed", got)
+	}
 }
 
 func TestReviewChoiceTextMustIdentifyOneOfferedAction(t *testing.T) {

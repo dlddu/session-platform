@@ -24,7 +24,6 @@ func TestTerminalCancelAndMetadataAmend(t *testing.T) {
 	_, book := taskGuardsOf(t, s, id)
 	mustWork(t, s, taskReviewResumeTool, map[string]any{"task_id": id, "expected_version": taskVersionOf(t, s, id), "expected_book_version": book, "request_id": "cancel-taken", "outcome": map[string]any{"evidence": "cancel choice received", "remaining": "stop the work"}})
 	closeCollected(t, s, id, receipt, result)
-	wantWorkCode(t, s, taskReviewCompleteTool, completeArgs(t, s, id, receipt, "이 결과의 작업을 취소합니다"), "conflict")
 	bookWithDetails(t, s, id, "stop", map[string]any{"cancelled": true})
 	mustWork(t, s, "task_put", terminalTaskPut(t, s, id, "cancel", workStatusCancelled))
 	update := terminalTaskPut(t, s, id, "retitle", workStatusCancelled)
@@ -89,76 +88,4 @@ func TestAmbiguousTerminalChoiceRollsBackSubmission(t *testing.T) {
 	if got := submitRequest(t, h, "pick", id, "Proceed", nil); got != http.StatusCreated {
 		t.Fatalf("free text with rolled-back request ID returned %d", got)
 	}
-}
-
-func TestUnappliedReviewReopensOnlyItsSubmittedSubject(t *testing.T) {
-	s, _ := newTestManagerWorkDB(t)
-	const id = "pending-access"
-	newWorkTask(t, s, id, "seed", nil)
-	claimAndDispatch(t, s, id)
-	turn := mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)["id"]
-	open := func(key string, offered any, review map[string]any) map[string]any {
-		tv, bv := taskGuardsOf(t, s, id)
-		return map[string]any{"task_id": id, "turn_id": offered, "request_id": key, "expected_version": taskVersionOf(t, s, id), "expected_turn_version": tv, "expected_book_version": bv, "review": review}
-	}
-	review := repoApproval()
-	wantWorkCode(t, s, taskReviewOpenTool, open("fresh", turn, review), "conflict")
-	mustWork(t, s, "task_put", terminalTaskPut(t, s, id, "start", workStatusRunning))
-	mustWork(t, s, taskReviewOpenTool, open("ask", turn, review))
-	if got := submitRequest(t, workViewHandler(t, s), "access-request", id, "I requested access", nil); got != http.StatusCreated {
-		t.Fatal(got)
-	}
-	receipt := latestRequestTurn(t, s, id)
-	different := repoApproval()
-	different["target"] = "another repository"
-	wantWorkCode(t, s, taskReviewOpenTool, open("different", receipt, different), "conflict")
-	if taskStatusOf(t, s, id) != workStatusPlanned {
-		t.Fatal("refusal changed receipt status")
-	}
-	mustWork(t, s, taskReviewOpenTool, open("reopen", receipt, review))
-	if taskStatusOf(t, s, id) != workStatusReview {
-		t.Fatal("submitted pending permission did not reopen")
-	}
-}
-
-func TestSubmittedAcceptanceCannotCloseALaterResult(t *testing.T) {
-	s, _ := newTestManagerWorkDB(t)
-	const id = "later-result"
-	const words = "이대로 마무리해 주세요"
-	h := workViewHandler(t, s)
-	offered := terminalFixture(t, s, h, id)
-	if got := submitRequest(t, h, "accept-first", id, words, &offered); got != http.StatusCreated {
-		t.Fatal(got)
-	}
-	receipt := latestRequestTurn(t, s, id)
-	answer := collectAssignedTurn(t, s, id, receipt)
-	_, book := taskGuardsOf(t, s, id)
-	mustWork(t, s, taskReviewResumeTool, map[string]any{"task_id": id, "expected_version": taskVersionOf(t, s, id), "expected_book_version": book, "request_id": "resume", "outcome": map[string]any{"evidence": "worker took acceptance", "remaining": "compare the reports"}})
-	closeCollected(t, s, id, receipt, answer)
-	next := mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": "new-assignment", "turn": map[string]any{"instruction": "compare the updated report"}})["turn"].(map[string]any)
-	newer := int64(next["id"].(float64))
-	closeCollected(t, s, id, newer, collectAssignedTurn(t, s, id, newer))
-	get := func() map[string]any { return mustWork(t, s, "task_get", map[string]any{"id": id}) }
-	before := get()
-	wantWorkCode(t, s, taskReviewCompleteTool, completeArgs(t, s, id, receipt, words), "conflict")
-	if !reflect.DeepEqual(before, get()) {
-		t.Fatal("completion aimed at a different result changed the task")
-	}
-}
-
-func TestAnotherTurnsExplanationCannotFinishCollectedWork(t *testing.T) {
-	s, _ := newTestManagerWorkDB(t)
-	const id = "separate-explanation"
-	newWorkTask(t, s, id, "seed", nil)
-	answer := claimAndDispatch(t, s, id)
-	worker := mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)
-	mustWork(t, s, "task_put", terminalTaskPut(t, s, id, "start", workStatusRunning))
-	mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": "note", "turn": map[string]any{"explanation": "The parent explained progress.", "ended_at": "2026-11-30T00:01:00Z"}})
-	wantWorkCode(t, s, "task_put", terminalTaskPut(t, s, id, "uncollected", workStatusCompleted), "conflict")
-	if taskStatusOf(t, s, id) != workStatusRunning {
-		t.Fatal("unrelated note finished the assignment")
-	}
-	closeCollected(t, s, id, int64(worker["id"].(float64)), answer)
-	mustWork(t, s, taskBookPutTool, resultCheckArgs(t, s, id, int64(worker["id"].(float64)), "verify-result"))
-	mustWork(t, s, "task_put", terminalTaskPut(t, s, id, "collected", workStatusCompleted))
 }

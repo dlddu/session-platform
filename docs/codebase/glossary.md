@@ -72,7 +72,7 @@
 
 ## 매니저 작업 체계 (Manager work system)
 
-- **정의**: codex-manager 세션에서 사람이 맡긴 일을 [매니저 작업 DB](#매니저-작업-db-manager-work-db)에 작업(task)·턴(turn)으로 기록하고, 부모·모니터 두 [레인](#레인-lane)이 그 기록을 나눠 쓰며 [전이 이벤트](#전이-이벤트-work-event)로만 진행시키는 체계 전체. 레인 인계, [모니터 회차](#모니터-회차-monitor-round), 잔류 파드 회수, [스케줄](#스케줄-schedule)까지 포함한다.
+- **정의**: codex-manager 세션에서 사람이 맡긴 일을 [매니저 작업 DB](#매니저-작업-db-manager-work-db)에 작업(task)·턴(turn)으로 기록하고, 부모·모니터 두 [레인](#레인-lane)이 그 기록을 나눠 쓰며 진행시키는 체계 전체. 레인 인계, [모니터 회차](#모니터-회차-monitor-round), 잔류 파드 회수, [스케줄](#스케줄-schedule)까지 포함한다.
 - **도메인**: 매니저 작업 체계 — 전체 항목은 [매니저 작업 체계 용어집](manager-work-system/glossary.md#매니저-작업-체계-manager-work-system)
 
 ## 매니페스트 (Manifest)
@@ -249,10 +249,11 @@
 - **정의**: 작업이 어디에 있는가. `planned`(받았고 아직 아무도 안 잡음) · `running` · `review`(사람의 판단 대기) · `completed`(완료 기준 충족) · `cancelled`(그만둠). 읽을 때만 `unknown`이 나올 수 있다.
 - **도메인**: 매니저 작업 체계 — 전체 항목은 [매니저 작업 체계 용어집](manager-work-system/glossary.md#작업-상태-work-status)
 
-## 전이 이벤트 (Work event)
+## 전이 이벤트 (Work event, 퇴역)
 
-- **정의**: 작업 상태를 움직이는 사건. 상태는 호출자가 고르는 값이 아니라 `create`·`claim`·`ask`·`receive_request`·`resume`·`complete` 같은 사건의 결과다.
-- **도메인**: 매니저 작업 체계 — 전체 항목은 [매니저 작업 체계 용어집](manager-work-system/glossary.md#전이-이벤트-work-event)
+- **정의**: 2026-12-12에 걷어낸 개념. 작업 상태를 `create`·`claim`·`receive_request` 같은 사건의 결과로만 바꾸던 AC-N15의 장치다. 지금 상태는 쓰는 쪽이 version CAS 아래 쓴 값이다.
+- **도메인**: 매니저 작업 체계
+- **코드 이름**: 없다. 옛 이름과 걷어내는 마이그레이션은 [매니저 작업 체계 용어집](manager-work-system/glossary.md#전이-이벤트-work-event-퇴역)에 있다.
 
 ## 접근 요청 (Access request)
 

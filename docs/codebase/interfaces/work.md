@@ -27,7 +27,7 @@
     - 사람이 판단해야 하면 [task_review_open](#task_review_opentask_review_resumetask_review_complete)으로 `review`에 넣고, 질문과 선택지를 내놓는다(`ask`).
 6. **사람의 제출** — 앱이 [POST /work/requests](#post-workrequests)로 요청을 저장한다. 한 트랜잭션에서 다음이 일어난다.
     - 새 턴이 생긴다.
-    - 작업이 `review`에서 `planned`로 접수된다(`receive_request`).
+    - 작업이 `review`에서 `planned`로 접수된다(`receiveRequestOnReviewTask`).
     - 고른 선택지에 `action`이 있으면 결정이 기록된다.
     - 깨우기 의도가 기록된다.
 
@@ -41,7 +41,7 @@
 - 취소(`cancel`)
 - 부모가 한 작업을 직접 쓰는 [직접 진행](#task_direct_claimtask_direct_releasetask_direct_get)
 
-상태 이동 전체는 [상태 전이 이벤트](#상태-전이-이벤트)에 있다.
+상태 이동 전체는 [상태 이동](#상태-이동)에 있다.
 
 ## db MCP
 
@@ -104,59 +104,34 @@
 ## task_put·task_delete
 
 - **방식**: MCP 도구 (쓰기)
-- **코드 위치**: `session_work_tasks.go` `putWorkTask`, `deleteWorkTask`, 전이 판정 `session_work_transitions.go` `workEventForGenericWrite`, `requireGenericWriteEvidence`, `recordWorkTransition`
+- **코드 위치**: `session_work_tasks.go` `putWorkTask`, `deleteWorkTask`, 검토 이탈 가드 `refuseToLeaveReviewWithoutTheRequest`
 - **소비**: 모니터 레인과 레인 하나인 매니저. `task_put`은 직접 진행 중인 작업에 한해 부모 레인도 쓴다. `task_delete`는 부모 레인이 부를 수 없다
 - **입력**: `task_put {id, request_id, expected_version, task{session_id, title, description, completion_criteria, status}}` — 전체 교체라서 다섯 필드가 모두 필수이고, `expected_version: 0`이 생성이다. `task_delete {id, request_id, expected_version}`
 - **출력**: `task_put` → `{task}`(별칭이 적용되면 `alias_applied: "blocked"`) · `task_delete` → `{id, version, deleted: true}`
 - **실패**:
   - 버전이 맞지 않으면 `conflict`다.
   - 지운 id로 다시 만들면 `conflict`다(`sp_work_retired`).
-  - 전이 표에 없는 상태 쌍은 거절되고, 거절 메시지가 그 이동을 하는 도구 이름을 알려 준다(`workTransitionAdvice`).
   - 표시상 `review`인 작업을 떠나는 쓰기는 모두 거절된다. `planned`·`unknown`으로 가는 쓰기도 마찬가지다(`refuseToLeaveReviewWithoutTheRequest`).
   - `task_put`에 기장(`record`)을 함께 실으면 거절된다.
 - **지켜야 할 조건**:
-  - 새 작업은 `planned`로만 만든다.
-  - `planned → running`(`claim`)에는 이 작업 턴의 최신 지시, 살아 있는 claim, `dispatched` 발송 기록, 관측된 접수 seq가 모두 있어야 한다.
-  - `running → completed`(`complete`)에는 직전 `task_book_put`의 완료 확인이 지금 결과 턴과 원래 완료 기준에 묶여 있어야 한다.
-  - `task_delete`는 턴과 결과 관측 레코드를 지우고 id를 은퇴시킨다. 기장·전이 의도·턴 옆 부기·영수증은 지우지 않는다([데이터](../data.md#작업과-턴)).
-- **사용 용어**: [전이 이벤트](../glossary.md#전이-이벤트-work-event), [완료 확인](../glossary.md#완료-확인-completion-check)
+  - 상태는 version CAS 아래 쓴 값 그대로다. 서버는 영역 안의 낱말(`workStatuses`, 별칭 `blocked`)인지만 본다. 새 작업도 어느 상태로든 만들 수 있다.
+  - 열린 검토 기록이 있는 작업은 `running`·`completed`로 옮길 수 없다. 검토 호출이 닫는다.
+  - 표시된 상태를 그대로 다시 쓰면 디스크의 옛 바이트(`blocked`, 이 이미지가 모르는 값)를 지키고, 답은 표시 상태로 한다.
+  - `task_delete`는 턴과 결과 관측 레코드를 지우고 id를 은퇴시킨다. 기장·턴 옆 부기·영수증은 지우지 않는다([데이터](../data.md#작업과-턴)).
+- **사용 용어**: [작업 상태](../glossary.md#작업-상태-work-status), [검토](../glossary.md#검토-review)
 
-## 상태 전이 이벤트
+## 상태 이동
 
-상태는 호출자가 고르는 값이 아니라 **일어난 사건의 결과**다(AC-N15). 아래 표는 `session_work_transitions.go` `workTransitions`를 그대로 옮긴 것이고, "출발"은 표시 상태 기준이다.
+상태는 쓰는 쪽이 쓴 값이다. 2026-12-12에 AC-N15의 사건 표·사건별 증거 검사·전이 의도 테이블·트리거를 모두 걷어냈고, 스키마 버전 6이 그 울타리를 지운 모양이다([데이터](../data.md#매니저-작업-db-sqlite)). 남은 제약은 사건이 아니라 검토의 것이다.
 
-```mermaid
-stateDiagram-v2
-  [*] --> planned: create
-  planned --> running: claim · resume
-  running --> running: hold
-  planned --> review: ask
-  running --> review: ask
-  review --> planned: receive_request (사람의 제출)
-  running --> completed: complete · accept_and_complete
-  planned --> cancelled: cancel
-  running --> cancelled: cancel
-  completed --> cancelled: cancel_backfill
-```
-
-| 이벤트 | 출발 → 도착 | 누가 일으키나 | 경로 |
-|---|---|---|---|
-| `create` | (없음) → `planned` | 모니터 | `task_put` (`expected_version: 0`) |
-| `amend` | 아무 상태 → 그대로 | 버전을 쥔 쓰기 | `task_put` |
-| `claim` | `planned` → `running` | 모니터(배정) | `task_put` |
-| `hold` | `running` → `running` | 모니터(기술적 대기 기록) | `task_put` |
-| `ask` | `planned`·`running` → `review` | 모니터 | `task_review_open` |
-| `receive_request` | `review` → `planned` | 사람의 제출 | 요청 경로(`POST /work/requests`)만. 어떤 도구도 못 일으킨다 |
-| `resume` | `planned` → `running` | 모니터 | `task_review_resume` |
-| `complete` | `running` → `completed` | 검증자 | `task_put` |
-| `accept_and_complete` | `running` → `completed` | 검증자 | `task_review_complete` |
-| `cancel` | `planned`·`running` → `cancelled` | 모니터 | `task_put` (제출된 `cancel` 결정 + 기장의 취소 진술) |
-| `cancel_backfill` | `completed` → `cancelled` | 일회성 백필 | `task_cancel_backfill` |
-
-- **두 겹의 확인**:
-  - Go 쪽은 사건이 표에 있는지, 증거가 **이** 작업·턴·버전의 것인지 본다.
-  - SQLite 쪽은 `sp_work_transition_intent` 행이 없는 상태 변경을 트리거로 막는다([데이터](../data.md#전이-의도)). 그래서 원시 SQL이나 이 코드를 거치지 않는 쓰기도 실패한다.
-- `unknown`은 어떤 사건도 쓰지 않는다. 이 이미지가 해석하지 못하는 값을 읽을 때 나오는 답일 뿐이다. `cancelled`에서 나가는 사건은 없다.
+| 이동 | 경로 | 남은 제약 |
+|---|---|---|
+| 아무 상태 → 아무 상태 | `task_put` | version CAS. 표시상 `review`이면 거절, 열린 검토 기록이 있으면 `running`·`completed` 거절 |
+| → `review` | `task_review_open` | 지금 열린 턴, 끝난 작업(`completed`·`cancelled`)은 거절 |
+| `review` → `planned` | 요청 경로(`POST /work/requests`)만 | 사람이 요청을 제출한 트랜잭션에서 접수된다(`receiveRequestOnReviewTask`) |
+| → `running` | `task_review_resume` | 열린 검토 뒤에 저장된 요청 |
+| → `completed` | `task_review_complete` | 열린 검토가 있거나 이미 재개된 `running`, 원래 기준 인용, 열린 요청 없음 |
+| `completed` → `cancelled` | `task_cancel_backfill` | 기장의 구조화된 취소 진술 |
 
 ## turn_append·turn_patch·turn_list
 
@@ -215,15 +190,15 @@ stateDiagram-v2
 ## task_review_open·task_review_resume·task_review_complete
 
 - **방식**: MCP 도구
-- **코드 위치**: `session_work_review.go` `openTaskReview`, `closeTaskReview`, `requireCompletableTask`, 질문 출처 검사 `session_work_review_turn_validation.go` `checkReviewAskSource`
+- **코드 위치**: `session_work_review.go` `openTaskReview`, `closeTaskReview`, `requireCompletableTask`, `reviewAnsweredByARequest`
 - **소비**: 모니터 레인과 레인 하나인 매니저. 부모 레인은 직접 진행 중에도 부를 수 없다
 - **입력**:
   - `task_review_open {task_id, request_id, turn_id, expected_version, expected_turn_version, expected_book_version, review{target, scope, route, question, basis, choices}}`
-  - `resume`·`complete`: `{task_id, request_id, expected_version, expected_book_version, outcome}` — `outcome`은 `evidence`, `remaining`, `accepted`, `accepted_turn_id`, `accepted_request`, `completion_criteria`
+  - `resume`·`complete`: `{task_id, request_id, expected_version, expected_book_version, outcome}` — `outcome`은 `evidence`, `remaining`, `accepted`, `completion_criteria`. `accepted_turn_id`·`accepted_request`는 선택이고 닫힌 검토 이력에 적힐 뿐 대조하지 않는다
 - **전이**:
-  - `open`: `running → review`(`ask`). `planned`에서는 공식 요청 접수로 받은 같은 미적용 주제만 다시 연다. `completed`·`cancelled`는 `conflict`로 거절한다. 사람에게 질문·선택지를 내놓는 길은 이 호출 하나다.
-  - `resume`: `planned → running`.
-  - `complete`: `running → completed`.
+  - `open`: `→ review`. 열린 검토가 있으면 같은 주제는 `already_open`, 다른 주제는 `conflict`다. `completed`·`cancelled`는 `conflict`로 거절한다. 사람에게 질문·선택지를 내놓는 길은 이 호출 하나다.
+  - `resume`: `planned → running`. 열린 검토 뒤에 저장된 요청이 있어야 한다.
+  - `complete`: `→ completed`. 열린 검토가 있거나 이미 재개된 `running` 작업이어야 하고, 원래 기준을 그대로 인용하며 열린 요청 턴이 없어야 한다. 완료 확인은 요구하지 않는다.
 - **실패**:
   - 같은 대상·범위·경로를 다시 열면 `already_open`이고, 다른 질문이 겹치면 `conflict`다.
   - 선택지에는 보낼 수 있는 문장이 하나 이상 있어야 한다. "직접 입력" 자리표시만 있으면 거절된다(`isFreeInputPlaceholder`).
@@ -426,7 +401,7 @@ stateDiagram-v2
 - **한 트랜잭션에서 일어나는 일**:
   1. 레인 짝이 있으면, 작업이 사람의 판단을 기다리던 중이었는지 저장 **전에** 판정한다.
   2. 고른 선택지라면 지금 검토가 내놓은 턴의 문장과 정확히 맞는지 본다.
-  3. 표시상 `review`인 작업이면 `planned`로 받는다(`receive_request`, 작업 버전 상승).
+  3. 표시상 `review`인 작업이면 `planned`로 받는다(작업 버전 상승).
   4. 요청 문장으로 새 턴을 덧붙이고 출처(`app_request`, 호출자 id, author)를 기록한다.
   5. 선택지에 `action`이 있으면 결정(`sp_work_request_decision`)을 기록한다.
   6. 턴 카운터를 올리고, 해당하면 깨우기 의도를 남긴다.
