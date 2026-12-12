@@ -331,14 +331,12 @@ func parseTurnTicket(raw string) (n uint64, thisRun bool, err error) {
 	return n, epoch == agentEpoch, nil
 }
 
-// turnTicketAnswer is what a receipt resolves to.
 type turnTicketAnswer struct {
 	Ticket string `json:"ticket"`
 	State  string `json:"state"`
 	Epoch  string `json:"epoch"`
 	// Seq is the turn in the conversation, 0 before it started.
 	Seq int `json:"seq"`
-	// Status is the turn's end status once it is done.
 	Status string `json:"status,omitempty"`
 	// Response is that turn's own output, and only that turn's: the bytes the
 	// scrollback holds between this turn's output marker and its end marker.
