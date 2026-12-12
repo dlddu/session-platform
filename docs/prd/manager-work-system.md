@@ -6,8 +6,8 @@
 >
 > 📌 **분리 (2026-12-10, 사용자 결정)**: 이 AC 들은 `agent-auth-pool.md` 에 AC-N7~N17 로 쌓여 왔다. 인증 풀(슬롯·임대·반납·로그인)과
 > 따로 읽히도록 이 문서로 옮겼고, **내용은 바꾸지 않았다**. 코드·테스트·주석·`doc-tracker/` 가 이미 이 번호로 가리키므로 **AC 번호
-> (AC-N7~N17)와 테스트 시나리오 번호(6~14)를 그대로 둔다**. AC-N10(옛 원장 퇴역)은 옮기기 전부터 본문에 없었다 — 퇴역 경위는
-> [매니저 작업 체계 계약](../manager-work-system-contract.md)에 있다. 이 문서 안에서 AC-N1~N6 은 [`agent-auth-pool.md`](agent-auth-pool.md) 의 AC 다.
+> (AC-N7~N17)와 테스트 시나리오 번호(6~14)를 그대로 둔다**. AC-N10(옛 원장 퇴역)은 옮기기 전까지 본문이 없었으나 **2026-12-12 에 이 문서에 본문을 세웠다** — 그때까지 퇴역 경위는
+> [매니저 작업 체계 계약](../manager-work-system-contract.md)에만 있었다. 이 문서 안에서 AC-N1~N6 은 [`agent-auth-pool.md`](agent-auth-pool.md) 의 AC 다.
 >
 > 📌 **보완 (2026-12-10)**: [설계 문서](../design/manager-work-system.md)를 그리며 본문과 코드를 대조하자 두 가지가 어긋나 있었다.
 > ① AC-N7 1~5번·AC-N8 1·2·5~7번·AC-N9 3·5~7번은 스키마 버전 3에서 원장과 함께 **제거된** 테이블·도구·라우트를 설명한다.
@@ -110,6 +110,16 @@
 - **달성 가치**: V3(장기 세션), V1
 - **구체화 대상**: AC-N6(매니저 작업 DB와 읽기 전용 뷰)·AC-N7(사용자 요청)·AC-N8(선택지·이력) — 같은 경로의 기록을 합의한 두 엔터티로 옮기고, 그 경로를 그대로 유지한 것
 - **검증 방법**: 데이터 플레인 단위 테스트로 합의한 컬럼이 **정확히 그 컬럼인 것**·task/turn CRUD와 version CAS·은퇴·DB 전역 턴 순서·열린 턴 큐·동시 쓰기의 단일 승자·replay·인자 검증·상위 스키마 버전 거절을 확인하고(`data-plane/cmd/agent/session_work_test.go`), 마이그레이션은 dry run이 아무것도 바꾸지 않는 것·원장이 적은 것만 옮기는 것·작업 시각이 기록된 이력에서 오는 것·살아 있는 선택지가 최신 턴에 붙는 것·빠진 레거시 행·손상된 DB 거절·멱등과 재개·펜스가 쓰기를 거절하는 것·스냅샷 없는 펜스 거절·사용자 테이블 불변·**원장이 롤백을 위해 그대로 남는 것**을 확인한다(`data-plane/cmd/agent/session_work_migrate_test.go`). 커토버는 앱 쪽에서 원장 쓰기 거절·읽기 유지·투영된 페이지와 요청→턴 경로·낡은 턴의 선택지 거절로 확인한다(같은 파일). 스냅샷 경로는 로컬 SQLite 파일로 시험하며 **슬롯 저장소에서의 배포 복원 리허설은 주장하지 않는다** — 그것은 머지·배포 뒤 검증이다.
+
+### AC-N10: 옛 원장은 없다 — 퇴역한 이름은 후속을 말하며 거절한다
+- **설명**: 2026-11-21 창(#260·#261)이 세션 DB의 **원장 서브시스템 통째로**를 걷어냈다. 원장 표(`sp_ledger_*`)와 그 도구(`ledger_get/list/put/delete`·`ledger_choices_put/clear`·`ledger_requests_list/claim/dispatch/ack`·`ledger_events_list`), 이관 도구(`work_migrate`·`work_migration_report`·`work_rollback_export`), 이관이 남긴 전환 기록(`sp_work_migration`·`sp_work_task_legacy`·`sp_work_turn_legacy`)과 `sp_work_meta.state`, 그리고 그 라우트(`/session-db/ledger/*`·`/ledger/*`·`GET /api/v1/sessions/{id}/ledger/*`)가 함께 사라졌다.
+  1. **퇴역한 이름은 "unknown tool" 이 아니다.** 옛 `tools/list` 를 들고 있던 부모가 그 이름을 부르면, 그 자리를 대신할 **도구 이름을 담은 거절**이 돌아온다 — `ledger_get`·`ledger_list` → `task_get, task_list and turn_list` · `ledger_put`·`ledger_delete` → `task_put and task_delete, or monitor_put/monitor_delete for a monitoring loop` · `ledger_choices_put`·`ledger_choices_clear` → `turn_patch with choices` · `ledger_requests_list` → `turn_list with open=true` · `ledger_requests_claim`·`ledger_requests_ack` → `turn_patch` · `ledger_requests_dispatch` → `turn_dispatch` · `ledger_events_list` → `turn_list — a task's turns are its history` · `work_legacy_get`·`work_legacy_put` → `task_book_get`·`task_book_put` · 이관·퇴역 도구(`work_migrate`·`work_migration_report`·`work_rollback_export`·`work_retire`·`work_state`·`work_backups`·`work_backups_prune`) → 「이 이미지는 이관을 하지 않는다 — 작업 기록이 곧 기록이다」(`data-plane/cmd/agent/session_work.go` `workRemovedTools`).
+  2. **어떤 이름도 다른 이름 아래로 되살아나지 않는다.** 한 사이드카가 내놓는 도구 목록은 살아 있는 도구 목록과 **글자 하나 다르지 않고**(`task_get`·`task_list`·`task_put`·`task_delete`·`turn_append`·`turn_patch`·`turn_list`·`turn_dispatch`·`task_book_get`·`task_book_put`·`monitor_get`·`monitor_list`·`monitor_put`·`monitor_delete`·`task_review_open`·`task_review_resume`·`task_review_complete`·`task_cancel_backfill`) 그 설명 어디에도 퇴역한 이름이 적혀 있지 않다 — 다른 이름으로 되살아난 도구가 광고되지 않는다(`data-plane/cmd/agent/manager_work_db_mcp_test.go` `workToolNames` · `data-plane/cmd/agent/session_work_transition_test.go`).
+  3. **퇴역한 경로에는 경로도 없다.** `GET /api/v1/sessions/{id}/ledger/tasks`·`GET /api/v1/sessions/{id}/ledger/tasks/{taskID}/events`·`POST /api/v1/sessions/{id}/ledger/tasks/{taskID}/requests` 는 등록되지 않았다 — 그 주소는 404로 답한다. 그 자리를 대신하는 살아 있는 표면은 작업 기록 읽기다(`GET /api/v1/sessions/{id}/work/tasks`·`GET /api/v1/sessions/{id}/work/tasks/{taskID}/turns`·`POST /api/v1/sessions/{id}/work/tasks/{taskID}/requests` · AC-N9 4-2번).
+  4. **사람이 읽는 작업 이력은 그 작업의 턴들이다.** 옛 원장 이벤트 줄(`task_created`·`request_stored` 같은 종류)은 더는 없다 — 새 작업의 이력은 그 턴들이고, 옮겨진 작업의 원장 이력도 갈 곳이 없다(AC-N8·AC-N9 4-2번).
+- **달성 가치**: V3(장기 세션), V1
+- **구체화 대상**: AC-N6(매니저 작업 DB와 읽기 전용 뷰)·AC-N9(작업 기록) — 그 자리에 남은 것과 걷힌 것을 함께 정한다
+- **검증 방법**: 데이터 플레인 단위 테스트로 ① 그 창이 남긴 도구(`work_retire`·`work_state`·`work_backups`·`work_backups_prune`·`work_migrate`·`work_migration_report`·`work_rollback_export`)가 **어떤 이름으로도 목록에 없고** 부를 수 없다는 것, ② 그 이름을 부르면 "unknown tool" 이 **아니라** 거절문이 그 자리를 대신할 도구 이름을 담아 답한다는 것(그리고 그 답이 또 다른 죽은 이름을 가리키지 않는 것), ③ 한 사이드카의 `tools/list` 가 살아 있는 도구 목록과 **글자 하나 다르지 않고** 그 설명 어디에도 퇴역한 이름이 없다는 것, ④ `/api/v1/sessions/{id}/ledger/tasks`·`/ledger/tasks/{taskID}/events`·`/ledger/tasks/{taskID}/requests` 가 404임을 확인한다(`data-plane/cmd/agent/session_work_transition_test.go` · `data-plane/cmd/agent/session_work_test.go` · `control-plane/internal/api/work_request_test.go`).
 
 ### AC-N11: 매니저 파드의 두 레인 — 사람과 말하는 부모, 작업을 움직이는 모니터
 - **설명**: `codex-manager` 세션 하나는 **사람의 채팅**과 **그 뒤의 작업**을 함께 맡는데, 그 둘은 타이밍이 맞지 않는다 — 부모는 사람에게 답을 쓰는 데 1분을 쓸 수 있어야 하고, 그 사이 벌여 둔 작업은 자기 시계(예약된 확인·회수할 결과·옮길 원장 행)로 돌봐야 한다. **턴은 직렬**이므로 대화 하나로는 둘을 못 한다. 그래서 파드가 **대화를 둘** 돌린다. 각 레인은 온전한 에이전트 워크로드다 — 자기 대화·자기 큐와 직렬 워커·자기 출력 버퍼(따라서 **자기 커서**)·자기 관리 설정과 도구 표면. 공유하는 것은 파드와 슬롯뿐이고, **서로의 대화는 보이지 않으며** 부모가 긴 답을 쓰는 동안 모니터의 워커가 멈추지 않는다.

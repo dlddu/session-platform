@@ -38,10 +38,10 @@
 - **기대 결과**: (a) 턴이 시작될 때 HOME에 같은 내용이 있다. 슬롯에 파일이 없으면 HOME의 것도 지워진다. (b) 1초 안에, 그리고 턴 끝에 슬롯이 새 내용이다. (c) 턴 끝에 슬롯의 파일도 없다. (d) 아카이브에 HOME의 로그인 파일이 없다. (e) 슬롯 파일 유무가 `signedIn`으로 나온다
 - **검증 AC**: AC-N4
 
-### 시나리오 5: `codex-manager` 슬롯은 로그인과 매니저 작업 DB로 나뉘고, 매니저 작업 DB는 사이드카 MCP로만 닿으며 기본 표면은 원장뿐이다
+### 시나리오 5: `codex-manager` 슬롯은 로그인과 매니저 작업 DB로 나뉘고, 매니저 작업 DB는 사이드카 MCP로만 닿으며 기본 표면은 작업 기록뿐이다
 - **사전 조건**: `codex-chat` 풀이 있는 SUT(`CODEX_CHAT_AUTH_SLOTS` ≥ 1)와 그 클러스터의 kube 접근
 - **실행 단계**: (a) `codex-manager` 세션을 만들고 그 워크로드 파드를 조회한다 → (b) 사이드카의 `/manager-work-db/mcp`에 `tools/list`를 부르고, 이어 `raw_exec`를 불러 본다 → (c) 배포가 `manager-work-db-raw-sql: debug`를 준 사이드카에서 `raw_exec`로 테이블을 만들고 행을 넣은 뒤 `raw_query`로 읽는다 → (d) 없는 테이블을 `raw_query`한다 → (e) 세션을 지우고 같은 슬롯을 받은 새 `codex-manager` 세션에서 (c)의 읽기를 다시 한다
-- **기대 결과**: (a) PVC 볼륨은 슬롯 `<네임스페이스>-codex-chat-auth-<i>` 하나다. 주 컨테이너는 subPath `auth`를 `/var/run/session-platform/auth-slot`에, `k3s-mcp-proxy`는 subPath `db`를 `/var/run/session-platform/manager-work-db`에 마운트하고, 슬롯 전체를 마운트하는 것은 초기화 컨테이너 `slot-init`뿐이다. 주 컨테이너는 `MANAGER_WORK_DB_MCP_URL=http://127.0.0.1:8093/manager-work-db/mcp`를 받고 `MANAGER_WORK_DB_DIR`·`MANAGER_WORK_DB_RAW_SQL`은 받지 않는다 — 그 스위치는 사이드카에만 ConfigMap 키 참조로 붙는다. (b) 도구 목록은 `ledger_get`·`ledger_list`·`ledger_put`·`ledger_delete` 넷뿐이고, `raw_exec` 호출은 `MANAGER_WORK_DB_RAW_SQL`을 가리키는 오류로 거절된다. (c) `rowsAffected`가 1이고 넣은 행이 돌아온다. (d) `isError` 도구 결과에 SQLite의 메시지가 있다. (e) 앞 세션이 넣은 행이 그대로 있다
+- **기대 결과**: (a) PVC 볼륨은 슬롯 `<네임스페이스>-codex-chat-auth-<i>` 하나다. 주 컨테이너는 subPath `auth`를 `/var/run/session-platform/auth-slot`에, `k3s-mcp-proxy`는 subPath `db`를 `/var/run/session-platform/manager-work-db`에 마운트하고, 슬롯 전체를 마운트하는 것은 초기화 컨테이너 `slot-init`뿐이다. 주 컨테이너는 `MANAGER_WORK_DB_MCP_URL=http://127.0.0.1:8093/manager-work-db/mcp`를 받고 `MANAGER_WORK_DB_DIR`·`MANAGER_WORK_DB_RAW_SQL`은 받지 않는다 — 그 스위치는 사이드카에만 ConfigMap 키 참조로 붙는다. (b) 도구 목록은 `task_get`·`task_list`·`task_put`·`task_delete`·`turn_append`·`turn_patch`·`turn_list`·`turn_dispatch`·`task_book_get`·`task_book_put`·`monitor_get`·`monitor_list`·`monitor_put`·`monitor_delete`·`task_review_open`·`task_review_resume`·`task_review_complete`·`task_cancel_backfill` 이고 **원장 도구(`ledger_get/list/put/delete`)는 목록에 없다**(AC-N10), `raw_exec` 호출은 `MANAGER_WORK_DB_RAW_SQL`을 가리키는 오류로 거절된다. (c) `rowsAffected`가 1이고 넣은 행이 돌아온다. (d) `isError` 도구 결과에 SQLite의 메시지가 있다. (e) 앞 세션이 넣은 행이 그대로 있다
 - **검증 AC**: AC-N6
 
 > 📌 매니저 작업 체계 시나리오(6~14)는 2026-12-10 PRD 분리와 함께 [`manager-work-system.md`](manager-work-system.md) 로 옮겼다. 번호는 그대로다.
