@@ -418,7 +418,6 @@ func TestWorkRefusedRequestLeavesAReviewTaskInReview(t *testing.T) {
 	openOneReview(t, s, "task-review", "current", repoApproval())
 	before := taskTurnCount(t, s, "task-review")
 
-	// A pick from the screen the task has moved past.
 	_, _, err := storeWorkRequest(t, s, "req-stale", "task-review", "A 안으로 해 주세요", &staleTurn)
 	var known workError
 	if !asWorkError(err, &known) || known.Code != "stale_choice" {

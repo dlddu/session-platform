@@ -942,9 +942,7 @@ func TestOnlyTheStatusesThatWaitOnAPersonAreHandedOver(t *testing.T) {
 // ordinary requests on a received task — which the approved contract says are
 // found by the monitor's own round, not woken for
 // (TestNothingIsHandedOverForARequestNobodyWasWaitingOn). Where nothing moves
-// the status, all of them are owed one. Both are correct, and an earlier version
-// of this test asserted the second as though it were the only answer — which
-// passed alone and failed the moment the two changes met.
+// the status, all of them are owed one.
 //
 // The claim is what rules out the duplicate half. It is a conditional update
 // (`claimWakeIntent`), so of two passes reaching for the same row only one
@@ -1048,12 +1046,7 @@ func TestConcurrentRequestsOnOneTaskAreNeverLostAndNeverHandedOverTwice(t *testi
 // receipt leaves it: moved off review, in place, with nothing else touched.
 //
 // This is the *input state* of the unit under test below, not a reconstruction
-// of a contract after the fact. An earlier version of this file wrote this
-// column after the storing transaction had already committed and called that a
-// test of the receipt race; it was not, and it passed while the real
-// combination lost every request. The real sequencing — the receipt moving the
-// task inside the same transaction, before the handover is noted — belongs to
-// the other change and is verified by integrating the two trees, not here.
+// of a contract after the fact.
 // TestTheHandoverIsDecidedOnTheStatusTheRequestWasSentFrom pins the one thing
 // that made the real combination lose every request: the decision is an
 // argument, settled before the store, and noteRequestWake must not re-derive it
