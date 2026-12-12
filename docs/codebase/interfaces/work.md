@@ -2,6 +2,8 @@
 
 이 도메인이 다른 도메인에 내주는 것을 적는다. 계약의 배경과 이유는 `docs/manager-work-system-contract.md`(영문 설계 계약)와 `docs/monitor-task-round.md`에 있고, 여기는 코드에서 확인한 모양만 옮긴다.
 
+도메인 안쪽(하위 영역 9개가 서로 무엇을 주고받는지)은 [매니저 작업 체계 확대판](../manager-work-system/index.md)에 있다.
+
 서버가 도는 곳은 두 군데다.
 
 - **루프백 사이드카**: codex-manager 파드의 `k3s-mcp-proxy` 컨테이너. `withManagerWorkDBMCP`(`data-plane/cmd/agent/manager_work_db_mcp.go`)가 K3s MCP proxy 앞에 매니저 작업 DB MCP와 작업 보기 경로를 끼우고, `withScheduler`(`scheduler.go`)가 스케줄러를 끼운다. 매니저 작업 DB 파일은 이 컨테이너만 마운트한다(`control-plane/internal/adapter/k8s/auth_pool.go` `attachManagerWorkDB`).

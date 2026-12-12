@@ -6,6 +6,7 @@
 - [용어집](glossary.md) · [도메인 관계도](domain-map.md)
 - 인터페이스: [진입점·테넌시](interfaces/entry.md) · [세션 수명주기](interfaces/lifecycle.md) · [워크로드 실행](interfaces/workload.md) · [자격 증명·플러그인 사이드카](interfaces/sidecars.md) · [승인 게이트·세션 MCP](interfaces/approval-gate.md) · [매니저 작업 체계](interfaces/work.md)
 - [데이터](data.md) · [외부 의존성](external-dependencies.md) · [복잡성](complexity.md)
+- 도메인 확대판: [매니저 작업 체계](manager-work-system/index.md) — 도메인 안쪽 하위 영역 9개의 용어·관계·인터페이스·데이터·복잡성. 이 도메인 용어의 전체 항목은 그쪽 [용어집](manager-work-system/glossary.md)에 있다
 
 ## 마지막 점검
 
