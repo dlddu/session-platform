@@ -114,7 +114,8 @@
   토큰 없는 호출은 운영자다(`apps/session-platform/tenants.yaml`). 이 길을 막는 것은 `shell`(egress 정책
   `shell-workload-egress`)과 게이트 타입(AC-F2 egress 허용 목록)뿐이고, `claude-code`·`codex-manager`·`codex-task`
   파드에는 egress 정책이 없다 — 이 파드 안의 에이전트가 운영자로 control plane API 를 부를 수 있다
-  (2026-12-12 설정으로 판정, 실측은 안 함).
+  (2026-12-12 설정으로 판정, 실측은 안 함). 2026-12-12 소유자가 이 길을 **수용된 위험**으로 두기로 했다 —
+  사유와 다시 꺼낼 때의 출발점은 상태 추적 2026-12 판 「수용된 위험」.
   (b) `shell_security.go` — `client_orchestrator.go` 의 `shell` 분기에서 부른다.
 - **리팩토링 제안**: (a) 둘 중 하나 — ① 모든 워크로드 파드에 traefik·control plane 으로 가는 egress 를 막는 정책을
   건다(`shell-workload-egress` 를 타입 공통으로, C6 의 카탈로그 필드로 선언). ② 내부 게이트웨이에서 토큰 없는 호출을
