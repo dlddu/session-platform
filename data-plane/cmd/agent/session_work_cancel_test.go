@@ -501,7 +501,10 @@ func TestCancelledIsReachedFromLiveWorkByTheOrdinaryWriteOnly(t *testing.T) {
 
 	newWorkTask(t, s, "planned-row", "new-planned", nil)
 	bookWithDetails(t, s, "planned-row", "cancel-from-planned", map[string]any{"cancelled": true})
-	wantWorkCode(t, s, "task_put", terminalTaskPut(t, s, "planned-row", "cancel-planned", workStatusCancelled), "conflict")
+	mustWork(t, s, "task_put", terminalTaskPut(t, s, "planned-row", "cancel-planned", workStatusCancelled))
+	if got := storedStatusOf(t, s, "planned-row"); got != workStatusCancelled {
+		t.Fatalf("planned work called off by the ordinary write = %q, want cancelled", got)
+	}
 
 	// The parent's own write does, with the version it read.
 	_, received := resumeOneReview(t, s, "task-live", "cancel-choice", "취소 선택을 확인했다", "작업을 취소하고 기록한다")

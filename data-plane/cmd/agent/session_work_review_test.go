@@ -1359,7 +1359,7 @@ func TestWorkLegacyBlockedSurvivesReopeningTheSlot(t *testing.T) {
 	})
 	before := mustWork(t, first, "task_list", map[string]any{"limit": 100})
 	versionBefore := workRow(t, first, "SELECT version AS v FROM sp_work_meta")["v"]
-	if versionBefore != int64(workSchemaVersionEnforced) {
+	if versionBefore != int64(workSchemaVersionUnfenced) {
 		t.Fatalf("after v3 migration: schema %v", versionBefore)
 	}
 	first.Close()
@@ -1717,12 +1717,6 @@ func TestWorkStatusWriteWillNotOrphanAnOpenReview(t *testing.T) {
 	// a stored request legitimately puts such a task, the other is where it is.
 	if _, code := put(workStatusPlanned, "again-planned"); code != "" {
 		t.Fatalf("task_put → planned over an open review = %q", code)
-	}
-	// Unknown is read-only. Reopening a question needs the formal writer.
-	for _, to := range []string{"unknown", workStatusReview} {
-		if _, code := put(to, "bare-"+to); code != "conflict" {
-			t.Fatalf("bare receipt -> %s = %q", to, code)
-		}
 	}
 	_, settled := resumeOneReview(t, s, "task-a", "settle", "권한이 붙었다", "구현을 올린다")
 	latest := mustWork(t, s, "task_get", map[string]any{"id": "task-a"})["latest_turn"].(map[string]any)

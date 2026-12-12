@@ -9,7 +9,7 @@
 
 ## 한눈에 보기
 
-매니저 작업 체계는 `codex-manager` 슬롯의 매니저 작업 DB(SQLite) 안에 사람이 맡긴 일을 **작업(task)과 턴(turn)** 으로 남기고, 그 상태를 **사건(event)** 으로만 움직이는 체계다. 흐름은 셋이 맞물린다. 부모 레인이 사람의 말을 모니터 레인에 넘기고, 모니터 레인이 작업을 등록·배정·수거·완료하며, 사람은 앱에서 요청을 제출해 검토 중인 작업을 다시 움직인다. 데이터는 합의한 두 테이블(`sp_work_tasks`·`sp_work_turns`)이 중심이고, 그 옆에 전이 의도·멱등 영수증·턴 부기·부모 기장·결과 관측·직접 진행·깨우기 의도가 **같은 트랜잭션**으로 붙는다. 이 문서는 현재 코드(스키마 버전 5) 기준이고, 새로 만들 테이블은 없다.
+매니저 작업 체계는 `codex-manager` 슬롯의 매니저 작업 DB(SQLite) 안에 사람이 맡긴 일을 **작업(task)과 턴(turn)** 으로 남기고, 그 상태를 version CAS 아래 움직이는 체계다. 흐름은 셋이 맞물린다. 부모 레인이 사람의 말을 모니터 레인에 넘기고, 모니터 레인이 작업을 등록·배정·수거·완료하며, 사람은 앱에서 요청을 제출해 검토 중인 작업을 다시 움직인다. 데이터는 합의한 두 테이블(`sp_work_tasks`·`sp_work_turns`)이 중심이고, 그 옆에 멱등 영수증·턴 부기·부모 기장·결과 관측·직접 진행·깨우기 의도가 **같은 트랜잭션**으로 붙는다. 이 문서는 현재 코드(스키마 버전 6) 기준이고, 새로 만들 테이블은 없다. 2026-12-12에 AC-N15(상태 전이 사건)가 퇴역해 사건 표·전이 의도·전이 트리거가 없어졌다.
 
 ---
 
@@ -28,7 +28,7 @@
 | AC-N12 | 취소 — 끝난 작업의 둘째 이름이고, 근거는 구조화된 것만 쓴다 | 2.8 |
 | AC-N13 | 사람이 판단하는 상태는 `review` 하나다 | 2.5, 2.9 |
 | AC-N14 | 사람이 답하면 그 작업의 모니터 레인이 그 자리에서 안다 | 2.2, 2.6 |
-| AC-N15 | 상태를 쓰는 것은 사건이다 — 서버가 결정하는 전이와 payload 검증 | 2.3, 2.4, 2.5, 2.8 |
+| AC-N15 | 상태를 쓰는 것은 사건이다 — **2026-12-12 퇴역**. 지금은 쓰는 쪽이 쓴 상태와 검토 울타리 | 2.3, 2.4, 2.5, 2.8 |
 | AC-N16 | 분리된 모니터가 지금 무엇을 하고 있는지, 세션 밖에서 읽힌다 | 2.6 |
 | AC-N17 | 사람이 지목한 한 작업은 부모 레인이 직접 쓴다 | 2.7 |
 
@@ -75,8 +75,7 @@ sequenceDiagram
         SC-->>AG: 409 task_closed 또는 stale_choice (롤백, 턴 없음)
     else 저장 가능
         opt 표시 상태가 review
-            SC->>DB: 전이 의도 INSERT (receive_request, review→planned)
-            SC->>DB: 작업 status=planned, version+1
+            SC->>DB: 작업 status=planned, version+1 (WHERE status=review)
         end
         SC->>DB: 턴 INSERT (request, requested_at) + 출처 INSERT (app_request, id, author)
         opt 고른 선택지에 action이 있음
@@ -104,7 +103,7 @@ sequenceDiagram
 1~3. 작업 id는 경로에만 있어 본문으로 다른 작업을 겨눌 수 없다. `author`는 인증 경계에서 호출자가 얻은 값이고 권한을 주지 않는다. 저장은 접근으로 세지 않고 스냅샷을 복원하지 않으며 턴을 시작하지 않는다.
 5. 알릴지와 접수할지는 저장 **전의** 표시 상태로 정한다. 옛 이미지가 남긴 `blocked` 행도 읽기 경로(`workStatusAsShown`)가 답하는 값을 따른다.
 6. 선택지를 실은 요청은 그 문장이 **지금** 검토가 내놓은 선택지와 정확히 맞을 때만 저장된다. 자유 입력은 이 검사를 받지 않는다.
-7~8. 상태 이동은 전이 의도 행이 먼저 있어야 트리거를 통과한다. 사람이 일으킬 수 있는 사건은 `receive_request` 하나다.
+7~8. 접수는 읽은 표시 상태와 version을 WHERE에 넣은 UPDATE 한 문장이다. 그 사이 작업이 움직였으면 conflict로 되돌린다. `review`를 떠나는 길은 이것 하나다.
 9. 턴과 출처가 함께 쓰이고, 출처의 유니크 키 `(origin, source_id)`가 재시도를 두 번째 턴으로 만들지 않는다.
 10. 결정 행은 `action`이 선언된 선택지를 골랐을 때만 생긴다.
 12. 깨우기 의도는 턴과 같은 커밋에 있으므로 "아무도 모르는 요청"이 남지 않는다.
@@ -135,8 +134,7 @@ sequenceDiagram
     M->>SC: task_put {expected_version: 0, status: planned}
     rect rgb(238, 242, 248)
     Note over SC,DB: 한 트랜잭션
-    SC->>DB: 전이 의도 INSERT (create, →planned)
-    SC->>DB: 작업 INSERT (트리거: planned이고 의도가 있어야 함)
+    SC->>DB: 작업 INSERT
     SC->>DB: 영수증 INSERT (request_id, 지문, 응답)
     end
     SC-->>M: {task}
@@ -157,7 +155,7 @@ sequenceDiagram
 
 1. 레인의 역할은 인자가 아니라 MCP 주소(`/manager-work-db/mcp/lane/<role>/<incarnation>`)가 정한다. 그 주소는 플랫폼이 부팅마다 다시 쓰는 관리 설정에 있어 모델이 바꿀 수 없다.
 2~5. 접수 번호는 레인이 큐에 넣는 잠금 안에서 발급한다. 큐에 들어가지 못한 요청에는 번호가 없다. 같은 `request_id`·같은 원문의 재전송은 처음 번호를 돌려주고 프롬프트를 다시 올리지 않는다. 이 기억은 사이드카 메모리(최대 256개)에만 있다.
-6~10. 새 작업은 `create` 사건으로 `planned`에서만 태어난다. 쓰기 도구는 `request_id`와 `expected_version`을 받고, 같은 id·같은 인자면 처음 커밋된 답을 돌려준다.
+6~10. 새 작업은 보통 `planned`로 만든다(서버는 상태가 영역 안의 낱말인지만 본다). 쓰기 도구는 `request_id`와 `expected_version`을 받고, 같은 id·같은 인자면 처음 커밋된 답을 돌려준다.
 11~12. 턴 쓰기는 작업 `version`을 올리지 않고 `turn_version`과 `updated_at`만 움직인다. 앱이 보는 선택지가 작업 version에 묶여 있어서, 일상 부기가 화면을 무효로 만들면 안 되기 때문이다.
 13~16. `lane_answer`는 그 턴의 상태와 답만 준다. 결과의 보관소는 원장이고, 접수 번호와 답은 그 런 안에서만 뜻이 있다.
 17~18. 같은 파드·같은 DB이므로 부모는 현재 원장을 모니터에게 묻지 않고 직접 읽는다.
@@ -166,9 +164,9 @@ sequenceDiagram
 
 ### 2.4 배정·수거·완료 — 기승인 정상 경로
 
-> 다루는 범위: AC-N9 2번 · AC-N13 10번 · AC-N15 3·4·6·8번
+> 다루는 범위: AC-N9 2번 · AC-N13 10번
 
-사람의 판단이 필요 없는 일은 `planned → running → completed`로 간다. 각 상태 쓰기는 `task_put` 하나지만, 서버는 그 사건이 **실제로 일어났는지**를 이 작업·이 턴의 증거로 확인한다.
+사람의 판단이 필요 없는 일은 `planned → running → completed`로 간다. 각 상태 쓰기는 `task_put` 하나다. 서버는 version과 검토 울타리만 보고, 배정·수거·완료 확인은 모니터가 기록으로 남기는 규약이다(AC-N15 퇴역).
 
 ```mermaid
 sequenceDiagram
@@ -188,26 +186,16 @@ sequenceDiagram
     SC->>AG: GET /turn (이 배정의 접수 증거)
     SC->>DB: 결과 관측 INSERT (sp_work_observed_turn), 트리거가 그때의 완료 기준 복사
     M->>SC: task_put {status: running}
-    rect rgb(238, 242, 248)
-    Note over SC,DB: claim 사건 — 최신 지시·살아 있는 claim·dispatched·관측된 접수 seq 확인
-    SC->>DB: 전이 의도 INSERT (claim, planned→running), status 갱신
-    end
+    SC->>DB: status=running, version+1
     W-->>M: 작업 종료
     M->>SC: turn_patch {response, ended_at}
     SC->>DB: 관측된 final과 같을 때만 기록
     M->>SC: task_book_put {completion_check, criteria_met: true, remaining: []}
     SC->>DB: 기장 갱신, 완료 확인 INSERT (sp_work_result_check·sp_work_check_source)
     M->>SC: task_put {status: completed}
-    rect rgb(238, 242, 248)
-    Note over SC,DB: complete 사건 — 결과 턴·원래 기준·검증 기록·미처리 없음 재확인
-    SC->>DB: 전이 의도 INSERT (complete, running→completed), status 갱신
-    SC->>DB: 완료 결과 기록 (sp_work_completed_result)
-    end
-    alt 증거가 빠짐 또는 다른 작업·턴의 증거
-        SC-->>M: conflict — 이동을 실제로 나르는 호출을 이름으로 안내 (전부 롤백)
-    end
-    alt 디버그 raw SQL로 status만 UPDATE
-        DB-->>SC: 트리거 ABORT (의도 없는 상태 이동)
+    SC->>DB: status=completed, version+1
+    alt version이 그 사이 움직임
+        SC-->>M: conflict — 다시 읽어라 (전부 롤백)
     end
 ```
 
@@ -216,16 +204,16 @@ sequenceDiagram
 1~2. 턴을 잡으면 `claim_token`이 발급된다. 이후 발송 기록은 이 토큰을 가진 쪽만 쓸 수 있다.
 3~6. 발송 기록은 바깥 행동 **전에** `intended`로, 보낸 뒤 `dispatched`로 남긴다. `dispatched`를 `intended`로 되돌릴 수 없고, 같은 키의 대상을 바꿀 수 없다. 다른 키로 다시 보내려면 `observed: not_accepted`로 앞 시도가 닿지 않았음을 밝혀야 한다.
 7~9. 접수 증거는 모델이 적은 값이 아니라 사이드카가 에이전트의 `/turn`에서 직접 가져온 것이다. 관측 행이 생길 때 그 시점의 완료 기준이 고정되어, 나중에 작업 설명을 고쳐도 그 결과가 답하던 질문은 바뀌지 않는다.
-10~11. `claim`은 배정의 네 증거가 같은 배정에 속할 때만 열린다. 추가 착수 승인이나 토큰을 요구하지 않는다.
+10~11. `running` 쓰기는 version만 맞으면 된다. 배정 증거(지시·claim·발송·접수 seq)는 턴 부기에 남지만 상태 쓰기가 그것을 요구하지는 않는다.
 13~14. 턴의 `response`는 관측된 final과 같아야 한다. 끝난 턴의 원문 넷(`request`·`instruction`·`response`·`explanation`)은 그 뒤로 고치지 않는다.
-15~16. 완료 확인은 검증자가 결과 턴·원래 기준·근거를 기장에 쓰는 것이다. 기장 쓰기는 작업 `version`을 움직이지 않는다.
-17~19. 완료는 현재 결과·최신 검증·원래 기준·미처리 요청·질문·배정을 다시 확인한다.
+15~16. 완료 확인은 검증자가 결과 턴·원래 기준·근거를 기장에 쓰는 것이다. 쓸 때 관측된 결과와 그때의 기준에 맞는지 검증된다. 기장 쓰기는 작업 `version`을 움직이지 않는다.
+17~18. 완료 쓰기는 완료 확인을 요구하지 않는다(AC-N15 퇴역). 완료 확인은 읽는 사람을 위한 판정 기록으로 남는다.
 
-**예외 처리**: 증거가 없거나 다른 작업·턴·version의 것이면 conflict이고 작업·턴·기장 변경과 영수증이 모두 되돌려진다. Go 계층을 거치지 않은 상태 변경(raw SQL, 미래의 writer)은 SQLite 트리거가 ABORT하고, 사이드카는 그것을 읽을 수 있는 거절로 번역한다. 의도 행은 주장된 사건의 기록이지, 바깥에서 실제로 일어났다는 증명이 아니다.
+**예외 처리**: version이 맞지 않으면 conflict이고 작업·턴·기장 변경과 영수증이 모두 되돌려진다. 상태 변경을 막는 트리거는 없다 — 버전 4·5 슬롯에 있던 전이 트리거는 버전 6으로 올릴 때 지운다.
 
 ### 2.5 검토 열기와 닫기
 
-> 다루는 범위: AC-N8 1~4번 · AC-N13 4·5·9·11·12번 · AC-N15 5번
+> 다루는 범위: AC-N8 1~4번 · AC-N13 4·5·9·11·12번
 
 사람의 판단이 필요한 작업은 `review`로 가고, 질문과 보낼 선택지가 **같은 턴에** 함께 기록된다. `review`를 떠나는 길은 사람의 제출 하나이고, 모니터는 제출로 `planned`가 된 **뒤에** 근거를 대고 닫는다.
 
@@ -240,7 +228,7 @@ sequenceDiagram
     rect rgb(238, 242, 248)
     Note over SC,DB: 한 트랜잭션
     SC->>DB: 같은 target·scope·route가 열려 있는지 확인
-    SC->>DB: 전이 의도 INSERT (ask, running→review)
+    SC->>DB: status=review, version+1
     SC->>DB: 턴에 질문(축자)·선택지 기록, 기장 details.review 기록
     end
     SC-->>M: review 열림
@@ -250,12 +238,12 @@ sequenceDiagram
     M->>SC: task_review_resume {outcome{evidence, remaining}}
     rect rgb(238, 242, 248)
     Note over SC,DB: 열린 리뷰 이후 app_request 턴이 있어야 함
-    SC->>DB: 전이 의도 INSERT (resume, planned→running)
+    SC->>DB: status=running, version+1
     SC->>DB: 이전 검토를 details.review_history로 옮김 (from_status 기록)
     end
     opt 수락이 제출됨
-        M->>SC: task_review_complete {accepted_turn_id, accepted_request, completion_criteria, evidence}
-        SC->>DB: 전이 의도 INSERT (accept_and_complete, running→completed), 리뷰 닫기
+        M->>SC: task_review_complete {accepted, completion_criteria, evidence}
+        SC->>DB: status=completed, version+1, 리뷰 닫기
     end
     alt 같은 승인을 다시 묻음
         SC-->>M: already_open (아무것도 쓰지 않음, 카운터 불변)
@@ -268,14 +256,14 @@ sequenceDiagram
 
 **단계 설명**
 
-1~5. 검토는 `running`에서 연다(`ask`). `planned`에서는 제출로 받은 같은 미적용 사안만 다시 열고, `completed`·`cancelled`에서는 열지 않는다 — 정정은 새 작업이다(2026-12-11). 질문은 꾸미지 않고 그대로 저장하고, 선택지에는 보낼 문장이 적어도 하나 있어야 한다. 사람에게 묻는 길은 이 호출 하나다 — 일반 턴 쓰기는 질문·선택지를 비우는 것만 할 수 있다.
+1~5. 검토는 살아 있는 작업에서 연다. 열린 검토가 있으면 같은 사안은 `already_open`, 다른 사안은 conflict이고, `completed`·`cancelled`에서는 열지 않는다 — 정정은 새 작업이다(2026-12-11). 질문은 꾸미지 않고 그대로 저장하고, 선택지에는 보낼 문장이 적어도 하나 있어야 한다. 사람에게 묻는 길은 이 호출 하나다 — 일반 턴 쓰기는 질문·선택지를 비우는 것만 할 수 있다.
 4. 한 작업에 사람이 들고 있는 열린 결정은 하나다. 다른 결정을 물으면 conflict다.
 6~7. 선택지는 권한이 아니라 보낼 문장이다. 누르는 것은 요청 칸을 채우는 것이고, 제출해야 턴이 된다.
 7. 제출은 2.2 흐름 그대로다. 검토 중인 작업에는 트리거(`sp_work_review_refuses_turn`)가 턴 추가를 막으므로, 접수가 먼저 일어난 뒤 턴이 쓰인다.
 8~10. 재개는 무엇으로 확인했는지(`evidence`)와 남은 일(`remaining`)을 요구한다. 판정은 상태 낱말이 아니라 **열린 기록**이다 — 표시상 `review`가 아니면서 열린 리뷰를 든 작업에서 돈다.
-11~12. 수락 완료는 최신 요청 턴의 `accept` 결정, 원문·완료 기준의 축자 일치, 남은 일·미결 요청·열린 질문 없음을 모두 요구한다.
+11~12. 수락 완료는 열린 검토가 있거나 이미 재개된 `running` 작업에서, `accepted: true`·수락 근거·완료 기준의 축자 인용·빈 남은 일·미결 요청 없음을 요구한다. `accepted_turn_id`·`accepted_request`는 선택이고 닫힌 검토 이력에 적힐 뿐 대조하지 않는다(AC-N15 퇴역).
 
-**예외 처리**: CI 대기처럼 정책상 자동 재시도가 허용된 기술 대기는 `review`가 아니라 `running`에 머문다(`hold`, 기장의 `details.technical_wait`에 owner·due·retry). 열린 리뷰가 있는 작업에 bare `task_put`이 쓸 수 있는 상태는 허용목록(`planned`·`review`·`unknown`)뿐이다.
+**예외 처리**: CI 대기처럼 정책상 자동 재시도가 허용된 기술 대기는 `review`가 아니라 `running`에 머문다(기장의 `details.technical_wait`에 owner·due·retry). 열린 리뷰가 있는 작업에 bare `task_put`이 쓸 수 있는 상태는 허용목록(`planned`·`review`·`unknown`)뿐이다.
 
 ### 2.6 깨우기 재전달과 모니터 관측
 
@@ -374,7 +362,7 @@ sequenceDiagram
 
 ### 2.8 취소와 취소 백필
 
-> 다루는 범위: AC-N12 · AC-N15 2번
+> 다루는 범위: AC-N12
 
 취소는 `completed`의 변종이 아니라 따로 이름 붙은 종단 상태다. 정상 경로는 사람의 취소 결정 위에서 모니터가 쓰고, 일회성 백필은 상태가 없던 시절 기장에만 적힌 취소를 옮긴다.
 
@@ -388,15 +376,12 @@ sequenceDiagram
     U->>SC: 취소 선택지 제출 (2.2) — 결정 action=cancel 기록
     M->>SC: task_book_put {details.cancellation: {...}}
     M->>SC: task_put {status: cancelled}
-    rect rgb(238, 242, 248)
-    Note over SC,DB: cancel 사건 — 최신 cancel 결정 + 구조화된 중단 진술
-    SC->>DB: 전이 의도 INSERT (cancel), status=cancelled
+    SC->>DB: status=cancelled, version+1
     Note over DB: 열린 턴·발송 기록은 그대로 둔다
-    end
     M->>SC: task_cancel_backfill {request_id, after_id?, limit?, dry_run?}
     loop 페이지의 각 작업
         alt completed이고 details.cancelled=true 또는 details.cancellation 객체
-            SC->>DB: 전이 의도 INSERT (cancel_backfill), status=cancelled
+            SC->>DB: status=cancelled (WHERE version·status)
             SC->>DB: 제목의 [취소] 접두 제거, 원래 제목 INSERT (sp_work_task_title_original)
         else 살아 있는 상태, 어긋난 근거, 읽을 수 없는 기장
             SC->>SC: refused (사유와 상태)
@@ -407,8 +392,8 @@ sequenceDiagram
 
 **단계 설명**
 
-1~3. 취소는 사람이 해당 결과에 대해 제출한 최신 `cancel` 결정과 기장의 구조화된 중단 진술을 모두 요구한다.
-4. 취소는 작업이 어디서 멈췄는지만 말한다. 아무도 답하지 않은 요청은 실제로 일어난 일이므로 열린 턴을 닫지 않는다. `cancelled`에서 나가는 사건은 없다.
+1~3. 취소는 `task_put`으로 쓴다. 기장의 구조화된 중단 진술과 사람의 `cancel` 결정은 모니터가 남기는 기록이고, 상태 쓰기가 그것을 요구하지는 않는다(AC-N15 퇴역).
+4. 취소는 작업이 어디서 멈췄는지만 말한다. 아무도 답하지 않은 요청은 실제로 일어난 일이므로 열린 턴을 닫지 않는다. 끝난 작업은 요청을 받지 않고 검토로 다시 열리지 않는다.
 5~7. 백필의 근거는 두 가지뿐이다. 산문과 제목의 `[취소]` 접두는 근거가 아니다. 명시적 `false`는 진술이므로 아무것도 하지 않는다.
 8. `planned`·`running`·`review` 작업은 근거가 있어도 쓰지 않는다. 거기 적힌 취소는 요청된 것이고 효력이 정해지지 않았다.
 
@@ -468,7 +453,6 @@ sequenceDiagram
 ```mermaid
 erDiagram
     sp_work_tasks ||--o{ sp_work_turns : "턴"
-    sp_work_tasks ||..o{ sp_work_transition_intent : "상태 사건"
     sp_work_tasks ||..o| sp_work_task_guard : "턴·기장 카운터"
     sp_work_tasks ||..o| sp_work_task_book : "부모 기장"
     sp_work_tasks ||..o| sp_work_task_origin : "출처"
@@ -493,11 +477,6 @@ erDiagram
         TEXT choices "JSON"
         TEXT started_at
         TEXT ended_at
-    }
-    sp_work_transition_intent {
-        TEXT task_id PK
-        INTEGER to_version PK
-        TEXT event "create·claim·ask·receive_request 등"
     }
     sp_work_task_guard {
         TEXT task_id PK
@@ -644,20 +623,9 @@ erDiagram
 | started_at | TEXT | | 점유된 시각. 직접 진행 인계가 바꾸지 않는다 |
 | ended_at | TEXT | | 있으면 끝난 턴. 끝난 턴의 원문 넷은 고치지 않는다 |
 
-#### sp_work_transition_intent — 전이 의도 (기존)
+#### sp_work_transition_intent — 전이 의도 (퇴역)
 
-상태 이동 하나마다 사건 이름과 증거 한 줄. 트리거가 이 행 없는 상태 변경을 ABORT한다.
-읽고 쓰는 흐름: 2.2 (7단계), 2.3 (7단계), 2.4 (11·18단계), 2.5 (3·9·12단계), 2.8 (4·6단계)
-
-| 컬럼 | 타입 | 제약 | 설명 |
-|---|---|---|---|
-| task_id | TEXT | PK | |
-| from_status | TEXT | | 생성이면 null |
-| to_status | TEXT | NOT NULL | |
-| to_version | INTEGER | PK | 같은 version의 둘째 의도는 PK 충돌로 경합을 드러낸다 |
-| event | TEXT | NOT NULL | `create`·`amend`·`claim`·`hold`·`ask`·`receive_request`·`resume`·`complete`·`accept_and_complete`·`cancel`·`cancel_backfill`. 옛 이미지가 쓴 `correct` 행은 이력으로 남는다 |
-| evidence | TEXT | | 증거 (JSON) |
-| recorded_at | TEXT | NOT NULL | |
+버전 4·5 슬롯에만 있던 테이블. 상태 이동 하나마다 사건 이름과 증거 한 줄을 남기고, 트리거 둘이 이 행 없는 상태 변경을 ABORT했다. 2026-12-12에 AC-N15와 함께 퇴역했고, 버전 6으로 올릴 때 트리거와 함께(행째) 지운다(`session_work.go` `workTransitionFenceDrops`).
 
 #### sp_work_receipts · sp_work_retired — 멱등 영수증과 은퇴 id (기존)
 
@@ -816,15 +784,15 @@ erDiagram
 
 - **DB는 세션이 아니라 슬롯의 것이다.** 채팅 세션을 지우고 다시 만들어도 같은 슬롯에 앉으면 같은 DB를 이어 쓴다. DB는 세션 아카이브 밖에 있다.
 - **외래 키는 셋뿐이다** — 턴 → 작업, 완료 확인 → 결과 관측, 근거 → 완료 확인(뒤의 둘은 CASCADE). 나머지 부기는 id를 값으로만 들고, 함께 지우는 일은 `task_delete` 코드가 맡는다.
-- **삭제는 작업 행·턴·결과 관측·턴 카운터만 지운다.** 기장·전이 의도·턴 옆 부기(점유·발송·출처·결정·깨우기)·직접 진행 이력·영수증은 남는다. 남은 부기는 지워진 턴 id를 가리키지만, 턴 id는 다시 쓰이지 않으므로 충돌하지 않는다. 작업 id는 `sp_work_retired`로 영구 은퇴한다.
+- **삭제는 작업 행·턴·결과 관측·턴 카운터만 지운다.** 기장·턴 옆 부기(점유·발송·출처·결정·깨우기)·직접 진행 이력·영수증은 남는다. 남은 부기는 지워진 턴 id를 가리키지만, 턴 id는 다시 쓰이지 않으므로 충돌하지 않는다. 작업 id는 `sp_work_retired`로 영구 은퇴한다.
 - **CAS 카운터는 셋이다.** 작업 `version`(상태·`task_put`·검토 세 호출), `turn_version`(턴 쓰기), `book_version`(기장 쓰기). 턴과 기장 쓰기가 작업 version을 올리지 않아, 일상 부기가 앱에 보이는 선택지를 무효로 만들지 않는다.
-- **상태 이동에는 사건이 있어야 한다.** 트리거 `sp_work_tasks_insert_is_planned`·`sp_work_tasks_status_needs_an_event`가 의도 행 없는 INSERT·status UPDATE를 ABORT한다. 같은 상태 갱신(`amend`)은 사건 없이 된다. 의도 테이블은 버전 4에서 빈 채로 시작했고 백필하지 않았다.
+- **상태는 쓰는 쪽이 쓴 값이다.** 2026-12-12에 전이 펜스(`sp_work_transition_intent`, 트리거 `sp_work_tasks_insert_is_planned`·`sp_work_tasks_status_needs_an_event`)를 걷어냈다. 남은 제약은 version CAS와 검토 울타리(`review`를 떠나는 길은 요청 접수, 열린 검토 기록은 버려지지 않음)다. 표시된 상태를 그대로 다시 쓰는 갱신은 디스크의 옛 바이트를 지킨다.
 - **검토 중인 작업은 트리거로도 보호된다.** `sp_work_review_refuses_turn`은 검토 중 작업에 턴 추가를 막고, `sp_work_review_preserves_offer`는 사람이 제출하기 전 열린 질문·선택지 변경을 막는다.
 - **완료 기준은 관측 시점에 고정된다.** `sp_work_capture_result_criteria` 트리거가 결과 관측 행이 생길 때 그 작업의 완료 기준을 복사한다.
 - **쥔 직접 진행은 슬롯에 많아야 하나다** — 부분 유니크 색인이 보장한다. 반납해도 행은 남는다.
 - **밖으로 나가는 개체는 작업과 턴 둘뿐이다.** claim 토큰·operation key·발송 상태·부모 기장은 어떤 읽기 경로에도 나가지 않는다. 기장에는 녹취·자격 증명·로그인 코드를 넣지 않는다.
 - **영수증과 은퇴 id에는 TTL이 없다.** 지우는 코드가 없고 슬롯의 저장 예산을 함께 쓴다.
-- **스키마 버전.** 새 슬롯은 5로 만든다. 2는 전환 기록 테이블을 지우고 3으로, 3·4는 빠진 테이블·트리거를 만들고 5로 한 번 올린다. 옛 원장(`sp_ledger_*`)이 하나라도 남은 슬롯과 모르는 버전은 거절한다. `sp_work_direct`는 버전을 올리지 않고 `CREATE TABLE IF NOT EXISTS`로 덧붙였다.
+- **스키마 버전.** 새 슬롯은 6으로 만든다. 2는 전환 기록 테이블을 지우고 3으로, 3·4·5는 빠진 테이블을 만들고 전이 펜스를 지운 뒤 6으로 한 번 올린다. 옛 원장(`sp_ledger_*`)이 하나라도 남은 슬롯과 모르는 버전은 거절한다. `sp_work_direct`는 버전을 올리지 않고 `CREATE TABLE IF NOT EXISTS`로 덧붙였다.
 - **범위 밖.** 모니터 루프·회차 테이블(`sp_work_monitor`, `sp_work_round*`)은 [모니터 회차](../monitor-task-round.md)의 것이라 이 ERD에 넣지 않았다. 레인 인계 기억(`lane_ask`의 `request_id` → 접수 번호)과 레인의 최근 활동은 메모리에만 있어 DB 엔티티가 아니다.
 
 ---
@@ -834,7 +802,7 @@ erDiagram
 | 질문 | 영향 범위 | PRD 보완 필요 | 상태 |
 |---|---|---|---|
 | Q1. PRD 본문의 일부가 은퇴한 원장 경로를 설명한다. AC-N7 1~5번(`sp_ledger_user_requests`, `ledger_requests_claim`·`dispatch`·`ack`, `/session-db/ledger/requests`), AC-N8 5~7번(`sp_ledger_task_events`, `ledger_events_list`, `/ledger/events`), AC-N9 3·4·6·7번(`work_migrate`, `sp_work_migration`, `sp_work_*_legacy`)은 스키마 버전 3에서 테이블과 도구가 모두 제거됐다. 지금 같은 일은 턴과 출처(`app_request`), 턴 부기, `turn_dispatch`가 한다. 은퇴 사실은 [매니저 작업 체계 계약](../manager-work-system-contract.md)과 코드에만 있고 PRD에는 없다(AC-N10 본문도 없다). | AC-N7·N8·N9, 2.2·2.3·2.4, 턴 부기 엔티티 | 예 | 닫힘 — 2026-12-10 PRD 의 AC-N7·N8·N9 에 보완 단락 |
-| Q2. 작업 이력을 사람이 읽는 길이 바뀌었다. AC-N8은 작업별 이력 줄(`task_created`·`request_stored` 등)을 약속했지만 지금은 턴 목록과 출처가 그 역할을 하고, 전이 의도 테이블을 밖에서 읽는 도구가 없다(`workTransitionHistory`는 호출처가 없다). PRD 에는 지금의 상태를 적었다. 남은 것은 상태 이동 이력을 앱에 따로 보여 줄지의 결정이다. | AC-N8, AC-N15, `sp_work_transition_intent` | 반영함 — 노출 여부는 결정 필요 | 열림 |
+| Q2. 작업 이력을 사람이 읽는 길이 바뀌었다. AC-N8은 작업별 이력 줄(`task_created`·`request_stored` 등)을 약속했지만 지금은 턴 목록과 출처가 그 역할을 하고, 상태 이동 이력은 남지 않는다(전이 의도 테이블은 AC-N15와 함께 2026-12-12 퇴역). | AC-N8, AC-N15 | 반영함 | 닫힘 — 2026-12-12 상태 이동 이력을 남기지 않기로 함(AC-N15 퇴역) |
 | Q3. 세션 밖 작업 경로 넷(`/work/tasks`·`turns`·`requests`·`monitor`)이 `control-plane/api/openapi.yaml`에 없다. 지금 모양의 정본은 `control-plane/internal/session/work.go`·`work_monitor.go` 타입이다. | 2.2·2.6·2.9 | 아니오 | 열림 |
 | Q4. AC-N13 9번은 `task_review_open`이 `completed`를 포함한 **어떤 출발 상태도** 받는다고 하지만, AC-N15 3번과 현재 코드는 `running`(그리고 같은 미적용 사안의 `planned`, 제출된 `correct` 결정 위의 `completed`)으로 좁혔다. 두 AC 중 어느 쪽이 현재 계약인지 PRD에 적어야 한다. | AC-N13·N15, 2.5 | 예 | 닫힘 — 2026-12-10 AC-N13 9번에 보완(AC-N15 가 대체) |
 | Q5. 멱등 영수증·은퇴 id·남은 부기에 TTL과 정리 코드가 없어 슬롯 저장 예산을 계속 쓴다. 보존 기간과 정리 주체를 정해야 한다. | `sp_work_receipts`, `sp_work_retired`, 턴 부기 | 아니오 | 열림 |
@@ -846,4 +814,5 @@ erDiagram
 |---|---|---|
 | v0.1 | 2026-12-10 | 초안 작성 — PRD AC-N7~N17 기준, 스키마 버전 5 코드 기준 |
 | v0.2 | 2026-12-10 | PRD 보완 반영 — Q1·Q4 닫힘, Q2 를 노출 여부 결정으로 좁힘, Q6(테스트 시나리오 6~8 퇴역 경로) 추가 |
+| v0.4 | 2026-12-12 | AC-N15 퇴역 반영 — 사건 표·전이 의도·전이 트리거 제거, 상태 쓰기는 version CAS와 검토 울타리만, 스키마 버전 6, Q2 닫힘 |
 | v0.3 | 2026-12-11 | 사용자 결정 반영 — 사람에게 묻는 것은 검토뿐(일반 턴 쓰기는 질문·선택지를 비우기만), 끝난 작업은 검토를 열지 않고 요청도 받지 않는다(`task_closed`), `correct` 사건·결정 제거, `cancel` 은 `planned`·`running` 에서만 |

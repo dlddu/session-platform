@@ -20,14 +20,13 @@
     - 기록: `putWorkTask`, `touchWorkTask`, `deleteWorkTask`
     - 전이: `setWorkTaskStatus`, `writeCancelledTask`
     - 밖: 요청 접수 `receiveRequestOnReviewTask`
-    - 상태를 바꾸는 쓰기는 모두 같은 트랜잭션에서 `recordWorkTransition`을 먼저 부르고, 트리거가 그렇지 않은 쓰기를 막는다. 그래서 위험으로 보지 않는다.
+    - 세 영역 모두 version을 WHERE에 넣은 같은 모양의 UPDATE로 쓴다. 2026-12-12에 전이 펜스(의도 행·트리거)를 걷어냈으므로, 어느 상태로 옮길지는 쓰는 쪽의 규약이다. 검토를 떠나는 길만 요청 접수로 정해져 있다.
 - `sp_work_turns`의 전이 쪽 쓰기는 검토를 열 때 질문·선택지를 턴에 적는 것이다. 사람이 제출하기 전 그 칸을 바꾸는 것은 트리거 `sp_work_review_preserves_offer`가 막는다.
 
 ### 상태 사건과 카운터
 
 | 테이블 | 정의 | 쓰기 | 지우기 | 읽기 | 상세 |
 |---|---|---|---|---|---|
-| `sp_work_transition_intent` | 전이 | 전이 | — | 전이 | [전이 의도](../data.md#전이-의도) |
 | `sp_work_task_guard` | 저장소 | 저장소, 밖 | 저장소 | 모니터 | [작업과 턴](../data.md#작업과-턴) |
 | `sp_work_receipts` | 저장소 | 저장소, 모니터(회수) | 모니터(회수) | 저장소, 모니터 | [멱등 영수증과 은퇴 id](../data.md#멱등-영수증과-은퇴-id) |
 | `sp_work_meta` | 저장소 | 저장소 | — | 저장소 | [스키마 버전](../data.md#스키마-버전) |

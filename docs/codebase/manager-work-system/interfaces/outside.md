@@ -32,7 +32,7 @@
 - **방식**: 함수 호출 (한 트랜잭션)
 - **코드 위치**: `session_work_http.go` `managerWorkDB.storeWorkRequest`, `workRequestBody` · `session_work_views.go` `storeRequestAsTurn`, `receiveRequestOnReviewTask`, `requestReceivesTheTask`, `checkRequestChoiceTurn`
 - **부르는 다른 하위 영역** (모두 `workTx` 하나 안에서):
-    - 상태 전이: `requestAwaitedPersonsJudgement`가 표시 상태를 저장 **전에** 읽는다. `receiveRequestOnReviewTask`는 `recordWorkTransition(receive_request)`을 부른다. `openReviewTarget`도 쓴다.
+    - 상태 전이: `requestAwaitedPersonsJudgement`가 표시 상태를 저장 **전에** 읽는다. `receiveRequestOnReviewTask`는 표시 상태를 WHERE에 넣은 UPDATE로 `planned`를 쓴다. `openReviewTarget`도 쓴다.
     - 선택지 확인: `checkRequestChoiceTurn` — 고른 선택지가 지금 검토의 것인지 본다.
     - 작업·턴 기록: `insertWorkTurn`, `touchWorkTask`
     - 저장소: `turn_version`을 직접 올린다(`UPDATE sp_work_task_guard`)

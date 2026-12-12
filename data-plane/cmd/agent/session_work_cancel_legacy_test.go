@@ -239,12 +239,17 @@ func TestLegacyStoredBlockedIsReadThroughItsEvidenceAndTheBackfillLeavesItAlone(
 func TestTheWriterInThisImageNeverStoresTheBlockedByte(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 
-	// Creation is planned-only, even when the caller spells review as blocked.
-	wantWorkCode(t, s, "task_put", map[string]any{"id": "fresh", "request_id": "invalid-create", "expected_version": 0,
-		"task": map[string]any{"session_id": "worker-1", "title": "새 작업", "description": "목적과 요구", "completion_criteria": "PR 이 머지되면 끝", "status": workStatusBlockedLegacy}}, "conflict")
-	// Reach review legally, then amend its metadata using the old spelling.
-	newWorkTask(t, s, "fresh", "create-fresh", map[string]any{"status": workStatusReview})
-	created := mustWork(t, s, "task_put", map[string]any{
+	// Created with the old spelling: an alias on the way in, folded to review,
+	// and the answer says so. Then amended with it again.
+	created := mustWork(t, s, "task_put", map[string]any{"id": "fresh", "request_id": "create-fresh", "expected_version": 0,
+		"task": map[string]any{"session_id": "worker-1", "title": "새 작업", "description": "목적과 요구", "completion_criteria": "PR 이 머지되면 끝", "status": workStatusBlockedLegacy}})
+	if created["alias_applied"] != workStatusBlockedLegacy {
+		t.Fatalf("create answer = %v, want the alias named", created)
+	}
+	if got := storedStatusOf(t, s, "fresh"); got != workStatusReview {
+		t.Fatalf("stored %q at creation, want %q", got, workStatusReview)
+	}
+	created = mustWork(t, s, "task_put", map[string]any{
 		"id": "fresh", "request_id": "amend-fresh", "expected_version": taskVersionOf(t, s, "fresh"),
 		"task": map[string]any{
 			"session_id": "worker-1", "title": "새 작업", "description": "목적과 요구",
@@ -395,7 +400,6 @@ func TestCancellingATaskAPersonIsWaitingOnGoesThroughTheirRequest(t *testing.T) 
 	details := taskBookDetails(t, s, "asked")
 	details["cancelled"] = true
 	bookWithDetails(t, s, "asked", "record-cancellation", details)
-	wantWorkCode(t, s, "task_put", terminalTaskPut(t, s, "asked", "free-text-only", workStatusCancelled), "conflict")
 	prepareRunningCancellation(t, s, "asked", "explicit-stop")
 	done := mustWork(t, s, "task_put", map[string]any{
 		"id": "asked", "request_id": "cancel-asked",

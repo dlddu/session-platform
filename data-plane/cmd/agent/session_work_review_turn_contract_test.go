@@ -1,8 +1,6 @@
 package main
 
 import (
-	"context"
-	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -105,92 +103,6 @@ func TestReviewTurnDispatchEvidence(t *testing.T) {
 	}
 }
 
-func TestReviewTurnPlannedAndRunningAsk(t *testing.T) {
-	for _, running := range []bool{false, true} {
-		s, _ := newTestManagerWorkDB(t)
-		const id = "ask"
-		newWorkTask(t, s, id, "seed", nil)
-		if running {
-			claimAndDispatch(t, s, id)
-			mustWork(t, s, "task_put", map[string]any{"id": id, "expected_version": taskVersionOf(t, s, id), "request_id": "run", "task": map[string]any{"session_id": "worker-1", "title": "Question", "description": "compare result", "completion_criteria": "report", "status": "running"}})
-		}
-		turn := mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": "inspect", "turn": map[string]any{"instruction": "Compare the result"}})["turn"].(map[string]any)
-		review := repoApproval()
-		open := func(key string, turnID any) (map[string]any, string) {
-			tv, bv := taskGuardsOf(t, s, id)
-			return workCall(t, s, taskReviewOpenTool, map[string]any{"task_id": id, "turn_id": turnID, "request_id": key, "expected_version": taskVersionOf(t, s, id), "expected_book_version": bv, "expected_turn_version": tv, "review": review})
-		}
-		if running {
-			ctx := context.Background()
-			db, err := s.handle(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			err = s.workTx(ctx, db, func(tx *sql.Tx) error {
-				task, err := loadWorkTask(ctx, tx, id)
-				if err != nil {
-					return err
-				}
-				turnID := int64(turn["id"].(float64))
-				if checkReviewAskSource(ctx, tx, task, turnID, &workReviewInput{}, false) == nil {
-					t.Error("running observation with no decision accepted")
-				}
-				return checkReviewAskSource(ctx, tx, task, turnID, &workReviewInput{}, true)
-			})
-			if err != nil {
-				t.Fatal(err)
-			}
-		}
-		_, code := open("decision", turn["id"])
-		if !running {
-			if code != "conflict" {
-				t.Errorf("ordinary planned ask: %q", code)
-			}
-			continue
-		}
-		if code != "" || taskStatusOf(t, s, id) != "review" {
-			t.Fatalf("running decision: %q", code)
-		}
-		if got := submitRequest(t, workViewHandler(t, s), "submitted", id, "I requested access", nil); got != http.StatusCreated {
-			t.Fatalf("submit: %d", got)
-		}
-		if got := taskStatusOf(t, s, id); got != "planned" {
-			t.Fatalf("submitted: %s", got)
-		}
-		receipt := latestRequestTurn(t, s, id)
-		ctx := context.Background()
-		db, err := s.handle(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		err = s.workTx(ctx, db, func(tx *sql.Tx) error {
-			task, err := loadWorkTask(ctx, tx, id)
-			if err != nil {
-				return err
-			}
-			asked := workReviewInput{Target: review["target"].(string), Scope: review["scope"].(string), Route: review["route"].(string)}
-			if checkReviewAskSource(ctx, tx, task, receipt, &asked, false) == nil {
-				t.Error("receipt alone reopened review")
-			}
-			if err = checkReviewAskSource(ctx, tx, task, receipt, &asked, true); err != nil {
-				t.Errorf("official action pending: %v", err)
-			}
-			asked.Target = "different target"
-			if checkReviewAskSource(ctx, tx, task, receipt, &asked, true) == nil {
-				t.Error("another review subject reopened")
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, code = open("unapplied", receipt)
-		if code != "" || taskStatusOf(t, s, id) != "review" {
-			t.Errorf("unapplied permission re-entry: %q %s", code, taskStatusOf(t, s, id))
-		}
-	}
-}
-
 func TestReviewTurnUnknownViewPages(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	seedStoredStatus(t, s, "a", "paused-v1")
@@ -256,23 +168,6 @@ func TestReviewTurnObservedOutcome(t *testing.T) {
 	turn.EndedAt = nil
 	if matchesObservedWorkAnswer(turn, "", parent) {
 		t.Fatal("unfinished direct turn counted as complete")
-	}
-}
-
-func TestReviewTurnCompletionWaitsForDispatchedResult(t *testing.T) {
-	s, _ := newTestManagerWorkDB(t)
-	const id = "open-worker"
-	newWorkTask(t, s, id, "seed", nil)
-	claimAndDispatch(t, s, id)
-	put := func(status string) (map[string]any, string) {
-		return workCall(t, s, "task_put", map[string]any{"id": id, "request_id": "mark-" + status, "expected_version": taskVersionOf(t, s, id), "task": map[string]any{"session_id": "worker-1", "title": "Worker report", "description": "Collect output", "completion_criteria": "Worker report received", "status": status}})
-	}
-	if answer, code := put("running"); code != "" {
-		t.Fatalf("worker accepted: %v", answer)
-	}
-	mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": "note", "turn": map[string]any{"explanation": "The parent explained the delay.", "ended_at": "2026-11-30T00:01:00Z"}})
-	if _, code := put("completed"); code != "conflict" || taskStatusOf(t, s, id) != "running" {
-		t.Fatal("an unrelated closed explanation completed the worker's unfinished task")
 	}
 }
 

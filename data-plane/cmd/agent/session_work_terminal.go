@@ -98,16 +98,6 @@ func checkObservedPatch(ctx context.Context, tx *sql.Tx, a workArgs) error {
 	return nil
 }
 
-func requireNoOutstandingAssignment(ctx context.Context, tx *sql.Tx, taskID string) error {
-	var outstanding bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sp_work_turns t JOIN sp_work_turn_admin a ON a.turn_id=t.id
-	WHERE t.task_id=? AND t.ended_at IS NULL)`, taskID).Scan(&outstanding)
-	if err == nil && outstanding {
-		return workFail("conflict", "a dispatched assignment still lacks its end")
-	}
-	return err
-}
-
 func observeDirectWorkAnswer(ctx context.Context, tx *sql.Tx, taskID string, turnID int64, answer turnTicketAnswer) error {
 	if answer.Ticket == "" || answer.State != turnTicketDone || answer.Status != "ok" || answer.EndedAt == "" || strings.TrimSpace(answer.Response) == "" {
 		return workFail("conflict", "no final answer on the parent's observed ticket")
@@ -322,13 +312,4 @@ func terminalDecisionResult(ctx context.Context, tx *sql.Tx, taskID, action stri
 		return 0, workFail("conflict", "no verified result was bound when the request was received")
 	}
 	return result, nil
-}
-
-func rememberCompletedResult(ctx context.Context, tx *sql.Tx, taskID string, result, version int64) error {
-	if err := requireCompletionCheck(ctx, tx, taskID, result); err != nil {
-		return err
-	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO sp_work_completed_result(task_id,result_turn_id,task_version) VALUES(?,?,?)
-	ON CONFLICT(task_id) DO UPDATE SET result_turn_id=excluded.result_turn_id,task_version=excluded.task_version`, taskID, result, version)
-	return err
 }

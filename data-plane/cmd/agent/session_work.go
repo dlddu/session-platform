@@ -139,7 +139,7 @@ CREATE TABLE IF NOT EXISTS sp_work_request_wake (
 	recorded_at TEXT NOT NULL,
 	claimed_at TEXT NOT NULL
 );
-` + workTransitionIntentDDL + workObservationDDL + workCompletionDDL + workReviewDecisionDDL + workDirectDDL
+` + workObservationDDL + workCompletionDDL + workReviewDecisionDDL + workDirectDDL
 
 // The records that existed only to manage the move onto the work records, and
 // that this image removes once a slot is past it: the step logs of the
@@ -195,12 +195,12 @@ const (
 	// with the rest of the transition's bookkeeping and the version is the whole
 	// answer.
 	workSchemaVersionFinal = 3
-	// workSchemaVersionEnforced is the version this image writes and reads: the
-	// work records with the transition fence beside them (AC-N15,
-	// session_work_transitions.go). The step up from workSchemaVersionFinal adds
-	// the intent table and the two triggers, and is taken once, on open.
+	// workSchemaVersionStatusFence and workSchemaVersionEnforced are the
+	// versions an earlier image wrote: the work records with the transition
+	// fence beside them (AC-N15, retired). That image's step up from
+	// workSchemaVersionFinal added the intent table and the two triggers.
 	//
-	// The bump is the compatibility story, not an afterthought. The triggers
+	// That bump was the compatibility story, not an afterthought. The triggers
 	// refuse a status change with no recorded event — which is every status
 	// change an image without this file makes. Left at version 3 such an image
 	// would keep writing and start failing on a constraint it has never heard
@@ -210,7 +210,29 @@ const (
 	// this shape. Fail closed, early, and for a reason a reader can act on.
 	workSchemaVersionStatusFence = 4
 	workSchemaVersionEnforced    = 5
+	// workSchemaVersionUnfenced is the version this image writes and reads: the
+	// work records with the transition fence taken away again. The step up from
+	// any of 3, 4 or 5 drops the intent table and its two triggers
+	// (workTransitionFenceDrops) and is taken once, on open, in the caller's
+	// transaction.
+	//
+	// The bump is the same compatibility story told the other way round. An
+	// image that still has the fence would recreate the triggers on its next
+	// open and then refuse every status move this image makes without an
+	// intent row. At version 6 it fails on the schema gate instead, on the
+	// first call, rather than half-way through somebody's write.
+	workSchemaVersionUnfenced = 6
 )
+
+// workTransitionFenceDrops removes what AC-N15 added to a slot: the two
+// triggers that aborted a status change with no recorded event, and the intent
+// table they read. The intent rows go with it — they were a record of moves
+// checked by a rule that no longer exists, and nothing reads them.
+var workTransitionFenceDrops = []string{
+	"DROP TRIGGER IF EXISTS sp_work_tasks_insert_is_planned",
+	"DROP TRIGGER IF EXISTS sp_work_tasks_status_needs_an_event",
+	"DROP TABLE IF EXISTS sp_work_transition_intent",
+}
 
 const (
 	// workTitleMax and the bounds below exist for the reason the ledger's do: a
@@ -554,7 +576,7 @@ func isWorkLedgerWrite(name string) bool {
 // so the part that is still refused on the lane in front of the arguments:
 // deleting a task retires its id for good, the monitoring rows and the
 // cancellation scan are not about one task at all, and the three review calls
-// are where a person's judgement is recorded, which AC-N15 entitles to the
+// are where a person's judgement is recorded, which belongs to the
 // monitor.
 func isLaneOnlyLedgerWrite(name string) bool {
 	return isWorkLedgerWrite(name) && !isDirectUnlockedWrite(name)
@@ -681,7 +703,7 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionEnforced)
+		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionUnfenced)
 		return err
 	}
 	var version int
@@ -694,25 +716,25 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	// are never in this statement, so the step below cannot be undone by the
 	// next open recreating them as empty ones.
 	switch version {
-	case workSchemaVersionEnforced:
+	case workSchemaVersionUnfenced:
 		_, err := tx.ExecContext(ctx, workSchemaLive)
 		return err
-	case workSchemaVersionFinal, workSchemaVersionStatusFence:
-		// A slot this image's predecessor wrote: the records are already the
-		// right shape and the only thing missing is the fence. Creating it and
-		// writing the version is one transaction with the caller's own work, so
-		// a crash leaves either the old shape or the new one and never a
-		// half-fenced database.
-		//
-		// Nothing is backfilled. The intent table starts empty on purpose: it
-		// records events from here on, and inventing rows for moves this image
-		// never saw would be writing a history nobody observed. A task whose
-		// status predates the fence is read exactly as before — the triggers
-		// only ask about a status that is *changing*.
+	case workSchemaVersionFinal, workSchemaVersionStatusFence, workSchemaVersionEnforced:
+		// A slot this image's predecessors wrote: the records are already the
+		// right shape, and from version 4 on they carry the transition fence
+		// this image no longer has. Dropping it and writing the version is one
+		// transaction with the caller's own work, so a crash leaves the fenced
+		// shape or the unfenced one and never a database whose triggers demand
+		// an intent table that is gone.
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionEnforced)
+		for _, statement := range workTransitionFenceDrops {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return err
+			}
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionUnfenced)
 		return err
 	case workSchemaVersionRetired:
 		// A slot an older image retired: its records are already the work

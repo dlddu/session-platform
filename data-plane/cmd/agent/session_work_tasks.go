@@ -284,76 +284,40 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 		if retired != 0 {
 			return nil, workFail("conflict", "deleted task ID cannot be reused")
 		}
-		// A new task is `planned`. The app's request route leaves turns on tasks
-		// that already exist, so whoever writes a task down has not started it:
-		// a creation that landed on `running` would say somebody claimed work in
-		// the same breath as inventing it, and one that landed on `completed`
-		// would record a result for work that never ran (product state diagram,
-		// 「→ planned」; audit 358).
-		if status != workStatusPlanned {
-			return nil, workFail("conflict",
-				"a new task is written at "+workStatusPlanned+", and this asked for "+status+
-					" — a task is claimed, asked about, finished or called off by an event on a task "+
-					"that already exists, and each of those checks something a creation cannot")
-		}
 		task := workTask{
 			ID: a.ID, SessionID: a.Task.SessionID, Title: *a.Task.Title,
 			Description: a.Task.Description, CompletionCriteria: a.Task.CompletionCriteria,
 			Status: status, Version: 1, CreatedAt: &stamp, UpdatedAt: &stamp,
-		}
-		if err := recordWorkTransition(ctx, tx, task, "", workEventCreate, status,
-			task.Version, workTransitionEvidence{note: "task written down"}, now); err != nil {
-			return nil, err
 		}
 		_, err := tx.ExecContext(ctx,
 			"INSERT INTO sp_work_tasks ("+workTaskColumns+") VALUES (?,?,?,?,?,?,?,?,?)",
 			task.ID, task.SessionID, task.Title, task.Description, task.CompletionCriteria,
 			task.Status, task.Version, task.CreatedAt, task.UpdatedAt)
 		if err != nil {
-			return nil, translateWorkTransitionAbort(err)
+			return nil, err
 		}
 		return workTaskPutAnswer(task, aliased), nil
 	}
 	if *a.ExpectedVersion == 0 || *a.ExpectedVersion != current.Version {
 		return nil, workFail("conflict", "expected_version does not match")
 	}
-	// Which event this write is depends on where the task is and where it is
-	// going, and the table decides whether that event may run at all. The
-	// generic writer is deliberately limited to the events that need no evidence
-	// beyond the version it already holds: the same-status amend, the claim, the
-	// hold, the completion of pre-approved work, and calling work off. Asking a
-	// person something and settling what they said are the three review calls,
-	// because those carry evidence this call has no field for.
+	// The status is what this write says it is. Which moves to make is the
+	// monitor's convention; the one move fenced here is leaving `review`,
+	// which only the person's stored request does (AC-N7 7번).
+	if err := refuseToLeaveReviewWithoutTheRequest(ctx, tx, current, status); err != nil {
+		return nil, err
+	}
+	// A write that leaves the status where the reader saw it keeps the byte on
+	// disk. A legacy `blocked` row is shown as review or running, and a value
+	// this image cannot place is shown as unknown; writing the shown word back
+	// while correcting a title would erase the only record of what was stored.
 	shown, err := workStatusAsShown(ctx, tx, current)
 	if err != nil {
 		return nil, err
 	}
-	event, eventKnown := workEventForGenericWrite(shown, status)
-	if event != workEventAmend {
-		if (current.SessionID == nil) != (a.Task.SessionID == nil) || (current.SessionID != nil && *current.SessionID != *a.Task.SessionID) {
-			return nil, workFail("conflict", "do not replace the assigned session in a status transition")
-		}
-		if err := refuseToLeaveReviewWithoutTheRequest(ctx, tx, current, status); err != nil {
-			return nil, err
-		}
-	}
-	if !eventKnown {
-		return nil, workFail("conflict",
-			"no event takes a task from "+shown+" to "+status+" through task_put"+
-				workTransitionAdvice(shown, status))
-	}
-	if err := recordWorkTransition(ctx, tx, current, shown, event, status,
-		current.Version+1, workTransitionEvidence{note: "task_put"}, now); err != nil {
-		return nil, err
-	}
-	if err := requireGenericWriteEvidence(ctx, tx, current, event); err != nil {
-		return nil, err
-	}
-	if event == workEventAmend {
+	keepsStoredByte := status == shown && current.Status != shown
+	if status == shown {
 		status = current.Status
-	}
-	if event == workEventComplete && (current.CompletionCriteria == nil || *current.CompletionCriteria != *a.Task.CompletionCriteria) {
-		return nil, workFail("conflict", "complete against the criteria already recorded on the task")
 	}
 	task := workTask{
 		ID: a.ID, SessionID: a.Task.SessionID, Title: *a.Task.Title,
@@ -370,7 +334,7 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 		task.SessionID, task.Title, task.Description, task.CompletionCriteria, task.Status,
 		task.Version, task.UpdatedAt, a.ID, *a.ExpectedVersion)
 	if err != nil {
-		return nil, translateWorkTransitionAbort(err)
+		return nil, err
 	}
 	changed, err := result.RowsAffected()
 	if err != nil {
@@ -380,13 +344,14 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 		return nil, workFail("conflict", "expected_version does not match")
 	}
 	answer := workTaskPutAnswer(task, aliased)
-	if event == workEventAmend && status != shown {
-		view, err := resolveWorkTaskAnswer(ctx, tx, task)
-		if err != nil {
-			return nil, err
-		}
-		answer["task"] = view
+	if !keepsStoredByte {
+		return answer, nil
 	}
+	view, err := resolveWorkTaskAnswer(ctx, tx, task)
+	if err != nil {
+		return nil, err
+	}
+	answer["task"] = view
 	return answer, nil
 }
 
