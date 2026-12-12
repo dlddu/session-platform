@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 |---|---|
-| 상태 | 초안 (v0.6) |
+| 상태 | 초안 (v0.7) |
 | 작성자 | Claude |
 | 최종 수정 | 2026-12-12 |
 | 기준 PRD | [prd/manager-work-system.md](../prd/manager-work-system.md) (AC-N7~N17) |
@@ -401,7 +401,7 @@ sequenceDiagram
 
 > 다루는 범위: AC-N9 4-2번 · AC-N13 1·3번
 
-앱은 세션을 깨우지 않고 작업과 턴을 읽는다. 옛 낱말 `blocked`로 저장된 행은 디스크를 고치지 않고 근거로 판정해 답한다.
+앱은 세션을 깨우지 않고 작업과 턴을 읽는다. 이 이미지가 모르는 값으로 저장된 행(옛 `blocked` 포함)은 디스크를 고치지 않고 `unknown`으로 답한다.
 
 ```mermaid
 sequenceDiagram
@@ -431,7 +431,7 @@ sequenceDiagram
 
 **단계 설명**
 
-2. control plane은 `blocked`를 `review`로 바꿔 보내지 않는다. 옛 데이터 플레인에서는 `blocked`가 아직 제 상태이기 때문이다.
+2. control plane은 영역 밖 상태 필터를 400으로 거절한다. 퇴역한 `blocked`도 그렇다.
 4~5. 필터는 판정 **뒤의** 상태로 고른다. 상태들은 작업 집합을 분할하므로 하나씩 훑으면 모든 작업을 한 번씩 본다. 스캔 상한에 걸린 짧은 페이지도 커서를 들고 돌아온다.
 6. claim 토큰·operation key·발송 상태·부모 기장은 이 경로에 없다. 부모가 다른 시스템에 넘긴 것은 사람이 읽는 기록이 아니다.
 11. `before_turn_id`를 주면 최신부터 주고 `order: "desc"`가 붙는다. `origin`은 세션이 쓴 턴이면 비어 있고, 검토 답변이면 `review_answer`, 버전 7 전 같은 경로가 저장한 턴이면 `app_request`, 옛 원장에서 옮긴 턴이면 `user_request`다.
@@ -595,7 +595,7 @@ erDiagram
 | title | TEXT | NOT NULL | 512바이트 이하 |
 | description | TEXT | | 8,192바이트 이하 |
 | completion_criteria | TEXT | | 완료 기준. 8,192바이트 이하 |
-| status | TEXT | NOT NULL | `planned`·`running`·`review`·`completed`·`cancelled`. 옛 행에는 `blocked`가 남을 수 있다 |
+| status | TEXT | NOT NULL | `planned`·`running`·`review`·`completed`·`cancelled`. 옛 행에는 퇴역한 `blocked`가 남을 수 있고 `unknown`으로 읽는다 |
 | version | INTEGER | NOT NULL | 상태가 바뀔 때만 오른다. `task_put`·검토 세 호출의 CAS 값 |
 | created_at | TEXT | | |
 | updated_at | TEXT | | 턴이 추가되면 움직인다. null이면 기록 없음 |
@@ -815,4 +815,5 @@ erDiagram
 | v0.4 | 2026-12-12 | AC-N15 퇴역 반영 — 사건 표·전이 의도·전이 트리거 제거, 상태 쓰기는 version CAS와 검토 울타리만, 스키마 버전 6, Q2 닫힘 |
 | v0.5 | 2026-12-12 | 사용자 결정 반영 — 사람의 쓰기를 「검토 답변」이라 부르고 `review` 작업만 받는다(`not_in_review`). 경로 `.../review-answers`(옛 `.../requests` 호환), 출처 `review_answer`, 테이블 `sp_work_review_answer_decision`·`sp_work_review_answer_wake`, 스키마 버전 7 |
 | v0.6 | 2026-12-12 | 사용자 결정 반영 — 기술적 대기(`details.technical_wait`) 퇴역. 옛 `blocked` 행은 언제나 `review`, CI 대기의 재시도는 모니터 판단 |
+| v0.7 | 2026-12-12 | 사용자 결정 반영 — `blocked` 별칭 퇴역. 입력은 거절, 저장된 옛 행은 `unknown` |
 | v0.3 | 2026-12-11 | 사용자 결정 반영 — 사람에게 묻는 것은 검토뿐(일반 턴 쓰기는 질문·선택지를 비우기만), 끝난 작업은 검토를 열지 않고 요청도 받지 않는다(`task_closed`), `correct` 사건·결정 제거, `cancel` 은 `planned`·`running` 에서만 |

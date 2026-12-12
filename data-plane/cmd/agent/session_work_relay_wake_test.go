@@ -920,7 +920,7 @@ func TestTheHandoverCanOnlyReachThisPodsOwnMonitorLane(t *testing.T) {
 // whole status domain, so a status added later cannot start waking the monitor
 // by accident.
 func TestOnlyTheStatusesThatWaitOnAPersonAreHandedOver(t *testing.T) {
-	waiting := map[string]bool{"review": true, "blocked": true}
+	waiting := map[string]bool{"review": true}
 	for _, status := range workStatuses {
 		if got := taskAwaitsPersonsJudgement(status); got != waiting[status] {
 			t.Errorf("taskAwaitsPersonsJudgement(%q) = %v, want %v", status, got, waiting[status])
@@ -1164,7 +1164,7 @@ func TestTheHandoverIsDecidedOnTheStatusTheRequestWasSentFrom(t *testing.T) {
 // which is then also what is shown.
 func TestTheAwaitedJudgementIsReadFromTheReadPathNotTheStoredByte(t *testing.T) {
 	db, _, _ := newWakeTestSlot(t)
-	waiting := map[string]bool{"review": true, "blocked": true}
+	waiting := map[string]bool{"review": true}
 	handle, err := db.handle(context.Background())
 	if err != nil {
 		t.Fatal(err)

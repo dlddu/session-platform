@@ -7,18 +7,14 @@ import (
 	"testing"
 )
 
-// This file is the merge increment between the fold (#284) and the one-off
-// cancel status (#274). Both changes touch the same word from opposite ends:
-// the fold stops `blocked` being a status and turns it into an input alias and
-// an output classification, while the one-off adds a terminal status and a
-// backfill that walks every existing row. The question they share is what a
-// `blocked` byte on disk means to the backfill, and it has two answers that
-// must not be mistaken for each other:
+// What a `blocked` byte on disk means to the cancellation backfill, now that
+// the word is retired. It has two answers that must not be mistaken for each
+// other:
 //
-//   - a byte an older image wrote, which is read through the evidence and left
-//     alone; and
+//   - a byte an older image wrote, which reads as unknown and is left alone;
+//     and
 //   - what the writer in this image does when it is handed the word today,
-//     which is to store review and never the byte.
+//     which is to refuse it.
 //
 // One test each, because a single test over both would pass while either half
 // was wrong.
@@ -33,13 +29,13 @@ func legacyBlockedFixture(t *testing.T, s *managerWorkDB) {
 	// SQL reaches for them.
 
 	// Waiting on a person, with no basis recorded. The commonest old row.
-	seedStoredStatus(t, s, "old-silent", workStatusBlockedLegacy)
+	seedStoredStatus(t, s, "old-silent", legacyBlockedWord)
 	seedTaskBook(t, s, "old-silent", map[string]any{"note": "승인 기다리는 중"})
 
 	// Waiting on a machine, said in the technical wait shape an earlier image
 	// read as running. That reading is retired, so it is review like any other
 	// legacy row, and the key stays in the book untouched.
-	seedStoredStatus(t, s, "old-wait", workStatusBlockedLegacy)
+	seedStoredStatus(t, s, "old-wait", legacyBlockedWord)
 	seedTaskBook(t, s, "old-wait", map[string]any{
 		"technical_wait": map[string]any{
 			"owner": "ci", "due": "2026-11-28T10:00:00Z", "retry": true,
@@ -50,7 +46,7 @@ func legacyBlockedFixture(t *testing.T, s *managerWorkDB) {
 	// row where the two changes actually collide: the statement is structured,
 	// so the backfill can read it, and the task is live, so it must not act on
 	// it.
-	seedStoredStatus(t, s, "old-asked-off", workStatusBlockedLegacy)
+	seedStoredStatus(t, s, "old-asked-off", legacyBlockedWord)
 	seedTaskBook(t, s, "old-asked-off", map[string]any{
 		"cancelled": true,
 		"note":      "사용자가 그만하자고 했는데 아직 확정은 아님",
@@ -58,7 +54,7 @@ func legacyBlockedFixture(t *testing.T, s *managerWorkDB) {
 
 	// A machine wait that also carries the statement — refused for the same
 	// reason, reported under the status it is shown at rather than the byte.
-	seedStoredStatus(t, s, "old-wait-off", workStatusBlockedLegacy)
+	seedStoredStatus(t, s, "old-wait-off", legacyBlockedWord)
 	seedTaskBook(t, s, "old-wait-off", map[string]any{
 		"cancelled": true,
 		"technical_wait": map[string]any{
@@ -97,20 +93,20 @@ func TestLegacyStoredBlockedIsReadThroughItsEvidenceAndTheBackfillLeavesItAlone(
 	s, _ := newTestManagerWorkDB(t)
 	legacyBlockedFixture(t, s)
 
-	// What the reader sees. The byte is answered beside the status rather than
-	// as it, so neither the old word nor the resolved one is lost.
+	// What the reader sees. The retired word is a status this image does not
+	// know, so it reads as unknown with the byte answered beside it.
 	shown := map[string]string{
-		"old-silent":    workStatusReview,
-		"old-wait":      workStatusReview,
-		"old-asked-off": workStatusReview,
-		"old-wait-off":  workStatusReview,
+		"old-silent":    "unknown",
+		"old-wait":      "unknown",
+		"old-asked-off": "unknown",
+		"old-wait-off":  "unknown",
 	}
 	for id, want := range shown {
 		task := mustWork(t, s, "task_get", map[string]any{"id": id})["task"].(map[string]any)
 		if task["status"] != want {
 			t.Fatalf("%s is shown at %v, want %s", id, task["status"], want)
 		}
-		if task["stored_status"] != workStatusBlockedLegacy {
+		if task["stored_status"] != legacyBlockedWord {
 			t.Fatalf("%s stored_status = %v, want the old byte reported", id, task["stored_status"])
 		}
 		if basis, _ := task["status_basis"].(string); basis == "" {
@@ -179,12 +175,12 @@ func TestLegacyStoredBlockedIsReadThroughItsEvidenceAndTheBackfillLeavesItAlone(
 		// byte too, so they are not left looking for a status the task does not
 		// report any more.
 		for id, wantShown := range map[string]string{
-			"old-asked-off": workStatusReview, "old-wait-off": workStatusReview,
+			"old-asked-off": "unknown", "old-wait-off": "unknown",
 		} {
 			reason := refused[id]["reason"].(string)
-			if !strings.Contains(reason, wantShown) || !strings.Contains(reason, workStatusBlockedLegacy) {
+			if !strings.Contains(reason, wantShown) || !strings.Contains(reason, legacyBlockedWord) {
 				t.Fatalf("run %d refusal for %s = %q, want %s and the %s byte named",
-					i, id, reason, wantShown, workStatusBlockedLegacy)
+					i, id, reason, wantShown, legacyBlockedWord)
 			}
 		}
 	}
@@ -227,92 +223,25 @@ func TestLegacyStoredBlockedIsReadThroughItsEvidenceAndTheBackfillLeavesItAlone(
 	}
 }
 
-// TestTheWriterInThisImageNeverStoresTheBlockedByte is the second half: the
-// word handed to the writer today. It does not check that `blocked` is
-// *accepted* — the fold's own tests do that — it checks what ends up on disk
-// and what the reader is told, which is the part the one-off then has to read.
-func TestTheWriterInThisImageNeverStoresTheBlockedByte(t *testing.T) {
+// TestTheWriterInThisImageRefusesTheBlockedWord is the second half: the
+// retired word handed to the writer today is refused like any word outside the
+// domain, and nothing reaches the table.
+func TestTheWriterInThisImageRefusesTheBlockedWord(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
-
-	// Created with the old spelling: an alias on the way in, folded to review,
-	// and the answer says so. Then amended with it again.
-	created := mustWork(t, s, "task_put", map[string]any{"id": "fresh", "request_id": "create-fresh", "expected_version": 0,
-		"task": map[string]any{"session_id": "worker-1", "title": "새 작업", "description": "목적과 요구", "completion_criteria": "PR 이 머지되면 끝", "status": workStatusBlockedLegacy}})
-	if created["alias_applied"] != workStatusBlockedLegacy {
-		t.Fatalf("create answer = %v, want the alias named", created)
-	}
-	if got := storedStatusOf(t, s, "fresh"); got != workStatusReview {
-		t.Fatalf("stored %q at creation, want %q", got, workStatusReview)
-	}
-	created = mustWork(t, s, "task_put", map[string]any{
-		"id": "fresh", "request_id": "amend-fresh", "expected_version": taskVersionOf(t, s, "fresh"),
-		"task": map[string]any{
-			"session_id": "worker-1", "title": "새 작업", "description": "목적과 요구",
-			"completion_criteria": "PR 이 머지되면 끝", "status": workStatusBlockedLegacy,
-		},
-	})
-	if created["alias_applied"] != workStatusBlockedLegacy {
-		t.Fatalf("create answer = %v, want the alias named", created)
-	}
-	if got := storedStatusOf(t, s, "fresh"); got != workStatusReview {
-		t.Fatalf("stored %q, want %q: the byte must not reach the table", got, workStatusReview)
-	}
-
-	// The same alias is accepted on the review raised by a question on running work.
-
+	core := map[string]any{"session_id": "worker-1", "title": "새 작업", "description": "목적과 요구",
+		"completion_criteria": "PR 이 머지되면 끝", "status": legacyBlockedWord}
 	newWorkTask(t, s, "moved", "create-moved", map[string]any{"status": workStatusRunning})
-	openOneReview(t, s, "moved", "moved", repoApproval())
-	put := mustWork(t, s, "task_put", map[string]any{
-		"id": "moved", "request_id": "put-moved", "expected_version": taskVersionOf(t, s, "moved"),
-		"task": map[string]any{
-			"session_id": "worker-1", "title": "작업 '하나'", "description": "목적과 요구",
-			"completion_criteria": "PR 이 머지되면 끝", "status": workStatusBlockedLegacy,
-		},
-	})
-	if put["alias_applied"] != workStatusBlockedLegacy {
-		t.Fatalf("put answer = %v, want the alias named", put)
+	wantWorkCode(t, s, "task_put", map[string]any{"id": "fresh", "request_id": "create-fresh",
+		"expected_version": 0, "task": core}, "invalid_argument")
+	if got := workRow(t, s, "SELECT count(*) AS n FROM sp_work_tasks WHERE id=?", "fresh")["n"]; got != int64(0) {
+		t.Fatalf("a refused create left %v rows", got)
 	}
-	if got := storedStatusOf(t, s, "moved"); got != workStatusReview {
-		t.Fatalf("stored %q after a put, want %q", got, workStatusReview)
+	wantWorkCode(t, s, "task_put", map[string]any{"id": "moved", "request_id": "put-moved",
+		"expected_version": taskVersionOf(t, s, "moved"), "task": core}, "invalid_argument")
+	if got := storedStatusOf(t, s, "moved"); got != workStatusRunning {
+		t.Fatalf("stored %q after a refused put, want %q untouched", got, workStatusRunning)
 	}
-
-	// The evidence route is for old bytes only. A task the writer put at review
-	// through the alias is shown at review and carries no stored byte and no
-	// basis, *even with a machine wait written beside it* — because there is no
-	// byte left to resolve. This is the line that would blur if the alias were
-	// stored and resolved later instead of folded on the way in.
-	seedTaskBook(t, s, "moved", map[string]any{
-		"technical_wait": map[string]any{
-			"owner": "ci", "due": "2026-11-28T10:00:00Z", "retry": true,
-		},
-	})
-	task := mustWork(t, s, "task_get", map[string]any{"id": "moved"})["task"].(map[string]any)
-	if task["status"] != workStatusReview {
-		t.Fatalf("moved is shown at %v, want review: the word was folded, not stored", task["status"])
-	}
-	if task["stored_status"] != nil || task["status_basis"] != nil {
-		t.Fatalf("moved = %v, want no stored byte and no basis to resolve", task)
-	}
-
-	// And so the one-off sees review, not the byte: a row written today is a
-	// live review row with nothing legacy about it. With a statement beside it
-	// it is refused under review alone, with no older-image note, because no
-	// older image was involved.
-	bookWithDetails(t, s, "fresh", "book-fresh", map[string]any{"cancelled": true})
-	answer := mustWork(t, s, taskCancelBackfillTool, map[string]any{"request_id": "live-1"})
-	if written := backfilled(t, answer, "cancelled"); len(written) != 0 {
-		t.Fatalf("wrote %v, want nothing: review is live", written)
-	}
-	reason := backfilled(t, answer, "refused")["fresh"]["reason"].(string)
-	if !strings.Contains(reason, workStatusReview) {
-		t.Fatalf("refusal = %q, want review named", reason)
-	}
-	if strings.Contains(reason, "older image") {
-		t.Fatalf("refusal = %q, want no legacy note: the row was written by this image", reason)
-	}
-	if got := storedStatusOf(t, s, "fresh"); got != workStatusReview {
-		t.Fatalf("stored %q after the backfill, want %q untouched", got, workStatusReview)
-	}
+	wantWorkCode(t, s, "task_list", map[string]any{"status": legacyBlockedWord}, "invalid_argument")
 }
 
 // TestCancellingATaskAPersonIsWaitingOnGoesThroughTheirRequest is the third

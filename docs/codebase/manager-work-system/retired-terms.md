@@ -27,4 +27,14 @@
 - **퇴역**: 2026-12-12, 사용자 결정. 실패한 검사를 다시 돌릴지는 모니터가 관측한 실행을 보고 판단하고, 같은 head의 재시도 횟수는 실행 이력으로 제한한다. 퇴역 시점 운영 슬롯에 `blocked` 행은 없었다.
 - **코드 이름**: 없다. 옛 코드는 `session_work_review.go`의 `readTechnicalWait`·`technicalWait`·`hasRetryCondition`·`workTechnicalWaitKey`와 `session_work_open_decision.go`의 `blockedTechnicalWaitSQL`·`workSpaceSQL`이었다. 2026-12-12 전 이미지가 만든 슬롯의 턴 트리거(`sp_work_review_refuses_turn`)에는 그 SQL이 남아 있다.
 - **혼동 주의**: 기장에 `technical_wait` 키가 적힌 작업이 남아 있을 수 있다. 플랫폼은 그 키를 읽지 않고 지우지도 않는다. CI를 기다리는 작업을 `review`에 두지 않는다는 규칙은 그대로다 — 아무에게도 묻는 것이 아니므로 작업은 `running`에 머문다.
-- **지금은**: 옛 `blocked` 행은 언제나 [검토](glossary.md#검토-review)로 해석한다([표시 상태 해석](interfaces/transitions.md#표시-상태-해석)). 재시도 판단은 매니저 스킬의 몫이다.
+- **지금은**: 재시도 판단은 매니저 스킬의 몫이다. 옛 `blocked` 행도 2026-12-12에 퇴역해 `unknown`으로 읽힌다([blocked](#blocked-작업-상태)).
+
+## blocked (작업 상태)
+
+- **정의**: 사람이 정해 줘야 움직이는 작업을 가리키던 옛 상태. `review`와 같은 사실을 다른 이름으로 말해서, AC-N13이 `review`로 합치고 입력에서는 별칭(`task_put`·필터·HTTP 질의가 받아 `review`로 읽음), 출력에서는 근거로 판정하는 낱말로 남겼다.
+- **도메인**: 매니저 작업 체계
+- **퇴역**: 2026-12-12, 사용자 결정. 퇴역 시점 운영 슬롯에 그 낱말로 저장된 행은 없었다. 앱(PocketAide)은 이 낱말을 보내지 않는다.
+- **코드 이름**: 없다. 옛 코드는 data plane `session_work_review.go`의 `workStatusBlockedLegacy`·`workTaskInputStatus`·`resolveWorkStatus`·`legacyBasisSuffix`·`taskHasOpenQuestion`, 응답 칸 `alias_applied`, control plane `session/work.go`의 `WorkStatusBlockedLegacy`·`IsWorkStatusFilter`였다.
+- **혼동 주의**: 2026-12-12 전 이미지가 만든 슬롯의 검토 트리거에는 `blocked`를 `review`처럼 막는 본문이 남아 있다(`CREATE TRIGGER IF NOT EXISTS`). 다르게 답할 행이 없어서 그대로 둔다.
+- **지금은**: 입력의 `blocked`는 영역 밖 상태처럼 `invalid_argument`(HTTP 400)로 거절한다. 그 낱말로 저장된 옛 행은 이 이미지가 모르는 값처럼 `unknown`으로 답하고, `stored_status: "blocked"`를 함께 싣는다([표시 상태 해석](interfaces/transitions.md#표시-상태-해석)).
+
