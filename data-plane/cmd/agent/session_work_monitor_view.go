@@ -169,7 +169,6 @@ type monitorActivityView struct {
 	Truncated  bool              `json:"truncated,omitempty"`
 }
 
-// monitorLaneView is the whole answer.
 type monitorLaneView struct {
 	// Paired is whether this session runs a monitor lane at all. False is not a
 	// degraded pair: it is a manager with one conversation, which is every
@@ -185,7 +184,6 @@ type monitorLaneView struct {
 // tests cannot disagree with this file about the spelling.
 const monitorActivityScope = "this_lane_run"
 
-// serveWorkMonitor answers where the monitor lane stands.
 func (s *managerWorkDB) serveWorkMonitor(w http.ResponseWriter, r *http.Request) {
 	if !workViewPreamble(w, r, "the monitor lane view") {
 		return
