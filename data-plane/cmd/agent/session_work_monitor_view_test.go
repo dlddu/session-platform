@@ -89,8 +89,6 @@ func monitorOneHandover(
 	return wakeStoredTurnID(t, answer)
 }
 
-// monitorOneQueueRow writes one handover row directly.
-//
 // Only the two bound tests use it. Their claim is about the shape of the answer
 // when there are more rows than one read carries, and reaching that many rows
 // through real requests would need that many tasks walked through their events

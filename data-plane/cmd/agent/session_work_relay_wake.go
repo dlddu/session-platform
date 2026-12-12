@@ -131,11 +131,10 @@ type workRequestRelay struct {
 	Attempts int64 `json:"attempts"`
 }
 
-// wakesMonitorLane reports whether this sidecar has a monitor lane to hand
-// anything to. A manager running one lane has none, and that is not a degraded
-// mode: the single lane is the one that reads the records, so there is nobody to
-// notify. Handing the request to the parent instead would be answering a
-// question nobody asked, so nothing is recorded and nothing is reported.
+// A manager running one lane has none, and that is not a degraded mode: the
+// single lane is the one that reads the records, so there is nobody to notify.
+// Handing the request to the parent instead would be answering a question nobody
+// asked, so nothing is recorded and nothing is reported.
 func (s *managerWorkDB) wakesMonitorLane() bool { return s.monitorLane != nil }
 
 // taskAwaitsPersonsJudgement reports whether a task was waiting on the person
@@ -251,9 +250,6 @@ func noteRequestWake(
 	return err == nil, err
 }
 
-// relayRequestWake hands over what is waiting and reports what became of this
-// request's own handover.
-//
 // It runs after the storing transaction has committed, never inside it: the hop
 // is a network call, and holding the slot's single connection across one would
 // stop every other reader of this database for its duration.
@@ -415,9 +411,9 @@ func wakeDeliveryPrompt(intent workWakeIntent, attempt int64) string {
 		"round is unchanged and this does not replace it — do not add a schedule for it."
 }
 
-// wakeDeliveryID names one handover across its re-deliveries. It is the turn,
-// because the turn is what is being handed over: an id that changed per attempt
-// would make two deliveries of one request look like two requests.
+// It is the turn, because the turn is what is being handed over: an id that
+// changed per attempt would make two deliveries of one request look like two
+// requests.
 func wakeDeliveryID(turnID int64) string { return "wake-" + strconv.FormatInt(turnID, 10) }
 
 // openWakeIntents is every other handover this pass may act on, oldest turn
@@ -452,10 +448,8 @@ func openWakeIntents(ctx context.Context, tx *sql.Tx, except int64, now time.Tim
 	return out, rows.Err()
 }
 
-// claimWakeIntent takes one waiting row for a hop and returns the attempt
-// number that hop is. One conditional UPDATE, so two passes holding the same
-// row cannot both get through: reading the state and then writing it would let
-// them.
+// One conditional UPDATE, so two passes holding the same row cannot both get
+// through: reading the state and then writing it would let them.
 //
 // The claim is honoured for workWakeClaimLease and then it is not, because the
 // alternative is a row that one dead process owns for ever. A row that was
@@ -529,7 +523,6 @@ func dropWakeIntent(ctx context.Context, tx *sql.Tx, turnID int64) error {
 	return err
 }
 
-// readWakeIntent reads one row by the turn it names.
 func readWakeIntent(ctx context.Context, tx *sql.Tx, turnID int64) (workWakeIntent, bool, error) {
 	var intent workWakeIntent
 	err := tx.QueryRowContext(ctx,
