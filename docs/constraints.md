@@ -4,8 +4,8 @@
 > 「어디까지 허용되는가」를 정한다. 가치는 계속 모든 문서의 최상위 판단 기준이고, 제약은 그 안에서 해법의
 > 범위를 좁힌다. AC 와 달리 제약은 우선순위를 조정해 미룰 수 없고, 한 번 통과로 끝나지 않고 계속 지켜져야 한다.
 >
-> 📌 **신설 (2026-12-08)**: 이미 AC·수동 승인 정책·코드 주석에 흩어져 있던 경계 넷을 저장소 소유자가 골라
-> 제약으로 올렸다. 각 제약의 **세부 경계는 그 출처 문서가 그대로 정한다** — 여기에 옮겨 적지 않는다
+> 📌 **신설 (2026-12-08, 2026-12-12 보강)**: AC·수동 승인 정책·코드 주석에 흩어져 있던 경계 넷(C1~C4)에
+> 더해, 코드를 리팩토링하듯 읽어 찾은 후보 가운데 셋(C5~C7)을 저장소 소유자가 골라 제약으로 올렸다. 각 제약의 **세부 경계는 그 출처 문서가 그대로 정한다** — 여기에 옮겨 적지 않는다
 > (사본을 두면 낡는다). 이 문서가 정하는 것은 그 경계가 **제품 전체에 걸친다**는 사실과, 누가 완화를
 > 결정하는지, 무엇이 그것을 지키는지다.
 >
@@ -19,6 +19,9 @@
 - **적용 범위**: `전체`는 지금 있는 모든 워크로드 타입과 앞으로 생길 타입이다. PRD 는 `전체` 제약을
   `적용 제약`에 다시 적지 않아도 충돌 검사 대상이 된다.
 - **검증 방식**: 테스트 문서의 시나리오(`검증 제약` 줄)와 CI·수동 승인 같은 상시 검사.
+- **강제 지점**: 이 경계를 실제로 지키는 코드·설정 위치. 흩어져 있으면 모두 적고, 빠진 경로도 함께 적는다.
+- **리팩토링 제안**: 강제 지점을 한 곳으로 모으거나 빠진 경로를 메우는 변경. 해소되면 지운다.
+  제안은 문서 작업의 몫이 아니다 — 코드 변경은 따로 요청해 별도 PR 로 한다.
 
 현재 상태(검증·충돌)는 이 문서가 아니라 [상태 추적](./doc-tracker/index.md)의 가장 최근 월 파일에 있다.
 
@@ -37,6 +40,8 @@
 - **검증 방식**: 상시 검사 — CI 단위 테스트 `data-plane/cmd/agent/prompt_harness_guard_test.go`
   (`TestNoPromptHarnessInPlatformSources`, `TestToolDescriptionsStateFunctionOnly`) 외 AC-A5 「자동화」 목록.
   시나리오 — [test/architecture.md](./test/architecture.md) 시나리오 4.
+- **강제 지점**: 한 곳 — 플랫폼 소스 전체를 훑는 가드 테스트. 어디에 문장을 넣든 CI 가 막는다.
+- **리팩토링 제안**: 없음. 다른 제약이 닮아야 할 본보기다(경계 하나 = 자동 검사 하나).
 
 ### C2: 이미 쓰인 데이터는 새 이미지가 읽는다
 - **종류**: 기술
@@ -51,6 +56,12 @@
 - **검증 방식**: 상시 검사 — 해당 경로 변경을 사람 눈에 올리는 `review/manual-approval`(MA4). 이 게이트는 호환
   여부를 **판정하지 않는다**. 자동 검사는 일부뿐이다 — 인증 풀 세션 DB 의 옛 이미지 행 읽기
   (`data-plane/cmd/agent/session_work_review_test.go`). 시나리오 없음.
+- **강제 지점**: 없음 — 형식을 쓰는 곳(`control-plane/internal/adapter/configmap/store.go`,
+  `data-plane/cmd/agent/state_archive.go`, `control-plane/internal/adapter/checkpointstore/`, 허용목록 SQLite,
+  세션 DB)마다 각자 옛 형식을 읽는지에 맡겨져 있다.
+- **리팩토링 제안**: 저장 형식마다 **옛 이미지가 쓴 픽스처**(ConfigMap JSON·아카이브 tar·매니페스트·SQLite)를
+  레포에 고정해 두고 새 코드가 그것을 읽는지 단언하는 테스트 하나로 묶는다. 형식을 바꾸는 PR 은 새 픽스처를
+  더하고 옛 픽스처를 지우지 않는다.
 
 ### C3: 플랫폼 자격 증명은 에이전트가 도는 컨테이너와 출력에 나타나지 않는다
 - **종류**: 규제·보안
@@ -70,6 +81,13 @@
   시나리오 — [test/claude-code-workload.md](./test/claude-code-workload.md) 시나리오 7,
   [test/approval-gate.md](./test/approval-gate.md) 시나리오 2-1·8,
   [test/codex-workload.md](./test/codex-workload.md) 시나리오 2.
+- **강제 지점**: 타입마다 따로 — 파드 조립(`control-plane/internal/adapter/k8s/client_orchestrator.go` 의
+  타입별 `switch`, `codex.go`, `minimax_code.go`)이 어느 컨테이너에 어떤 Secret 을 넣을지 각자 정하고,
+  에이전트의 기동 거부 검사(`claudePlatformFromEnv`)가 주 컨테이너 쪽을 한 번 더 막는다.
+  **빠진 경로**: `claude-code` `subscription` 모드는 주 컨테이너에 `oauth-token` 을 넣는다(AC-E7).
+- **리팩토링 제안**: 「Secret 을 받을 수 있는 컨테이너」를 파드 조립의 한 함수(또는 타입 카탈로그의 필드)로 모으고,
+  모든 타입·모드의 파드 스펙을 만들어 주 컨테이너에 플랫폼 Secret 참조가 없음을 단언하는 테스트 하나를 둔다.
+  `subscription` 은 그 단언의 명시적 예외로 남기거나(완화) 프록시 뒤로 옮긴다(구현 변경) — 소유자 결정.
 
 ### C4: 워크로드는 플랫폼과 클러스터를 건드리지 못한다
 - **종류**: 규제·보안
@@ -87,7 +105,71 @@
   `control-plane/test/client_orchestrator_test.go`(셸 컨테이너의 보안 설정 단언).
   시나리오 — [test/approval-gate.md](./test/approval-gate.md) 시나리오 2(게이트 타입 워크로드 파드의 egress 차단 실측).
   정적 `control-plane-ingress` 정책의 집행은 자동 검사가 없다(2026-11-01 운영 실측 1회).
+- **강제 지점**: (a) `deploy/base/network-policy.yaml` 한 곳. (b) `control-plane/internal/adapter/k8s/shell_security.go`
+  — `client_orchestrator.go` 의 `shell` 분기에서만 부른다. **빠진 경로**: `claude-code`·`codex-manager`·
+  `codex-task`·`minimax-code` 의 주 컨테이너(Dockerfile 에 `USER` 없음 → root).
+- **리팩토링 제안**: 보안 설정을 타입 분기 안이 아니라 주 컨테이너를 만드는 공통 경로에서 항상 적용하고,
+  예외가 필요하면 타입 카탈로그의 필드로 선언한다(C6 과 같은 변경). 모든 타입의 파드 스펙에 대해
+  non-root·권한 상승 불가·capability 제거를 단언하는 테스트를 둔다.
+
+### C5: 세션 레코드는 CAS 저장소로만 쓴다
+- **종류**: 기술
+- **경계**: 세션 상태 레코드(세션 ConfigMap)와 그 잠금(Lease)을 만들고·고치고·지우는 코드는
+  `control-plane/internal/adapter/configmap/store.go` 의 저장소 메서드뿐이다. 다른 패키지는 Kubernetes 클라이언트로
+  세션 ConfigMap 을 직접 쓰지 않는다.
+- **근거**: V5(세션 상태 일관성) — 레코드 쓰기가 한 곳의 비교 후 교체(CAS)와 Lease 를 거쳐야 동시 요청이 서로의
+  전이를 덮어쓰지 않는다. 지금 코드는 이 규칙을 지키고 있지만 어디에도 적혀 있지 않다.
+- **소유자**: dlddu
+- **적용 범위**: 전체
+- **검증 방식**: 없음 — `test / envtest (real-apiserver CAS/Lease)` 는 저장소 **안의** CAS 동작을 검사할 뿐,
+  저장소를 **우회하는** 쓰기를 잡지 못한다.
+- **강제 지점**: 한 곳 — `configmap/store.go`(Create·Update·Delete 와 Lease). 2026-12-12 기준 다른 패키지의
+  `ConfigMaps(...)` 호출은 `api/monitor_reclaim.go` 의 다른 객체 읽기(Get) 하나뿐이다.
+- **리팩토링 제안**: `configmap` 패키지 밖에서 `CoreV1().ConfigMaps(...).Create/Update/Patch/Delete` 를 부르면
+  실패하는 정적 테스트(소스 스캔) 하나.
+
+### C6: 워크로드 타입의 속성은 타입 카탈로그 한 곳에서 선언한다
+- **종류**: 기술
+- **경계**: 워크로드 타입마다 다른 동작은 `control-plane/internal/session/workload_catalog.go` 의
+  `workloadTypeCatalog` 에 필드로 선언하고, 다른 코드는 타입 이름이 아니라 그 필드를 읽는다.
+  새 타입을 더하는 변경은 카탈로그 항목 하나와 그 필드가 가리키는 구현만으로 끝난다.
+- **근거**: V8(작업 환경 선택) — 타입이 늘어날수록 타입 이름을 비교하는 분기가 흩어지면, 새 타입이 보안 설정·자격 증명
+  배치 같은 공통 보장(C3·C4)을 빠뜨린다. 카탈로그 주석이 이미 「타입 추가는 여기에 더하는 것」이라고 적고,
+  공개 속성(모델·플러그인·입력 방식·추론 수준·승인 게이트)은 그렇게 되어 있다.
+- **소유자**: dlddu
+- **적용 범위**: 전체
+- **검증 방식**: 상시 검사 — CI 단위 테스트 `control-plane/internal/session/workload_catalog_test.go`
+  (`TestWorkloadTypeCatalogMatchesValidation` 등 — 카탈로그와 검증 함수가 어긋나지 않음).
+- **강제 지점**: 공개 속성은 카탈로그 한 곳. **빠진 경로**: 파드 모양은 `control-plane/internal/adapter/k8s/` 에서
+  타입 이름을 직접 비교한다 — `client_orchestrator.go` 6곳(사이드카 구성 `switch`, 인증 슬롯, 서비스 어카운트 토큰),
+  `auth_pool.go` 3곳, `minimax_code.go` 2곳, `codex.go` 1곳, `shell_security.go` 1곳.
+- **리팩토링 제안**: 파드 모양을 정하는 속성(보안 프로필, 사이드카 묶음, 서비스 어카운트 토큰 마운트, 인증 슬롯 사용,
+  egress 정책)을 카탈로그 필드(또는 카탈로그와 짝을 이루는 표 하나)로 옮기고, 어댑터는 그 필드로 분기한다.
+  어댑터에서 `session.WorkloadType…` 상수를 비교하면 실패하는 정적 테스트로 되돌아감을 막는다.
+
+### C7: 테넌트는 다른 테넌트의 세션에 닿지 못한다
+- **종류**: 규제·보안
+- **경계**: 세션 id 를 받는 모든 공개 API 경로(`/api/v1/sessions/{id}…`)는 호출자가 그 세션을 볼 수 있을 때만
+  답하고, 다른 테넌트·무소속 세션은 없는 세션과 똑같이(404) 답한다. 세부 규칙은
+  AC-K2([prd/multitenancy.md](./prd/multitenancy.md))가 정한다.
+- **근거**: AC-K2(멀티테넌시). 한 경로라도 빠지면 다른 테넌트가 세션 id 존재를 알거나 그 세션을 조작한다.
+- **소유자**: dlddu
+- **적용 범위**: 전체
+- **검증 방식**: 상시 검사 — CI 단위 테스트가 다른 테넌트 호출을 404 로 단언한다. 2026-12-12 기준 20개 경로 중
+  17개가 단언되고, 그 단언은 7개 테스트 파일(`tenancy_test.go`·`work_request_test.go`·`questions_test.go`·
+  `tool_approvals_test.go`·`recover_test.go`·`plugin_refresh_test.go`·`github_credentials_test.go`)에
+  흩어져 있다. **단언이 없는 경로**: `steer`, `lanes`, `work/monitor`.
+  시나리오 — [test/multitenancy.md](./test/multitenancy.md) 시나리오 2.
+- **강제 지점**: 20곳 — `control-plane/internal/api/` 의 핸들러마다 `authorizeSession`·`authorizedCaller` 를 직접 부르고,
+  `recover` 는 매니페스트의 소속을 직접 비교한다. 등록 시점에 강제하는 장치는 없어 새 경로가 호출을 빠뜨려도
+  컴파일·테스트가 통과한다.
+- **리팩토링 제안**: `{id}` 경로를 인가 래퍼로 감싸 등록하고(이미 `repo-access` 가 `ra.admin`·`ra.helper` 래퍼를 쓴다),
+  등록된 mux 경로를 열거해 모든 `{id}` 경로에 다른 테넌트 404 를 단언하는 표 테스트 하나로 흩어진 단언을 모은다.
 
 ## 변경 기록
 - 2026-12-08 C1~C4 신설 — 저장소 소유자가 후보 넷을 모두 제약으로 올리고 소유자를 dlddu 로 정했다.
   신설 시점의 충돌(C3·C4)은 상태 추적 2026-12 판 「제약 충돌」에 있다.
+- 2026-12-12 C5~C7 신설과 C1~C4 보강 — 코드를 리팩토링하듯 읽어 찾은 후보 10개 가운데 저장소 소유자가 셋(CAS 저장소로만
+  쓰기, 타입 속성은 카탈로그 한 곳, 테넌트 격리)을 골랐다. 고르지 않은 후보(요청 본문 상한, 회차 입출력 상한,
+  세션 간 에이전트 포트 차단, 컨테이너 CPU·메모리 상한, 동시 세션 수 상한, 삭제 세션 데이터 보존 기간,
+  HTTP 호출 기한)는 제약이 아니다. 모든 제약에 `강제 지점`·`리팩토링 제안`을 붙였다.

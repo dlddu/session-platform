@@ -8,10 +8,12 @@
 ## 검증 대상 제약
 
 - C1: 플랫폼은 모델 입력에 자기 문장을 넣지 않는다 ([제약 문서](../constraints.md))
+- C6: 워크로드 타입의 속성은 타입 카탈로그 한 곳에서 선언한다 ([제약 문서](../constraints.md))
 
 ## 상시 검사
 
 - C1: CI 단위 테스트 `data-plane/cmd/agent/prompt_harness_guard_test.go`(`TestNoPromptHarnessInPlatformSources`, `TestToolDescriptionsStateFunctionOnly`) — 플랫폼 소스에 지시 키·시스템 프롬프트 덧붙이기·`CLAUDE.md`·`AGENTS.md`·MCP `instructions`가 없고 도구 설명에 지시 문장이 없음
+- C6: CI 단위 테스트 `control-plane/internal/session/workload_catalog_test.go`(`TestWorkloadTypeCatalogMatchesValidation` 등) — 카탈로그와 타입 검증·모델·플러그인·승인 게이트 판정이 어긋나지 않음. 파드 모양의 타입 분기는 검사 대상이 아니다(제약 문서 C6 「빠진 경로」)
 
 ## 테스트 시나리오
 
