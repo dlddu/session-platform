@@ -1,6 +1,6 @@
 # 용어집
 
-영문 용어를 먼저, 그다음 가나다순으로 적는다. 지금 코드에 없는 매니저 작업 체계의 옛 용어는 [퇴역 용어](manager-work-system/retired-terms.md)에 있다.
+영문 용어를 먼저, 그다음 가나다순으로 적는다. 지금 쓰지 않는 매니저 작업 체계의 옛 용어는 [퇴역 용어](manager-work-system/retired-terms.md)에 있다.
 
 ## claim 토큰 (Claim token)
 
@@ -209,11 +209,6 @@
 - **정의**: 세션 워크로드를 실제로 실행하는 data plane 파드. 세션마다 정확히 하나다(AC-A2).
 - **도메인**: 세션 수명주기
 - **코드 이름**: 파드 역할 라벨 `k8s.PodRoleWorkload`, `session.Session.Pod`, `adapter/k8s/workload_pod.go`
-
-## 원장 (Ledger)
-
-- **정의**: 작업 기록 이전에 채팅 슬롯의 일을 담던 모양. 작업 문서 하나에 부모의 부기까지 넣었다(`sp_ledger_tasks` 등, 도구 `ledger_*`). 지금 이미지에는 없다.
-- **도메인**: 매니저 작업 체계 — 전체 항목은 [매니저 작업 체계 용어집](manager-work-system/glossary.md#원장-ledger)
 
 ## 유휴 회수 (Idle reaper)
 

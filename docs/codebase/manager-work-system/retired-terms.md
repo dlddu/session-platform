@@ -1,6 +1,6 @@
 # 매니저 작업 체계 — 퇴역 용어
 
-지금 코드에는 없지만 옛 문서·커밋·테스트 이름·주석 판정 원장에 남아 있는 용어를 모은다. 그런 이름을 보고 찾아왔을 때 무엇이었고 지금은 무엇이 그 자리를 맡는지 알 수 있게 하려는 파일이다. 지금 쓰는 용어는 [용어집](glossary.md)에 있다.
+지금은 쓰지 않지만 옛 문서·커밋·테스트 이름·주석 판정 원장에 남아 있는 용어를 모은다. 그런 이름을 보고 찾아왔을 때 무엇이었고 지금은 무엇이 그 자리를 맡는지 알 수 있게 하려는 파일이다. 지금 쓰는 용어는 [용어집](glossary.md)에 있다.
 
 ## 전이 이벤트 (Work event)
 
@@ -10,3 +10,12 @@
 - **코드 이름**: 없다. 옛 코드는 `session_work_transitions.go`(지금 `session_work_request_decisions.go`로 이름을 바꾸고 요청 결정 읽기만 남겼다)의 `workEvent`·`workTransitions`·`recordWorkTransition`, 테이블 `sp_work_transition_intent`와 트리거 둘이었다. 버전 4·5 슬롯은 열릴 때 그 테이블과 트리거를 지운다(`session_work.go` `workTransitionFenceDrops`)
 - **혼동 주의**: 옛 문서·테스트 이름·커밋에 `receive_request`·`accept_and_complete` 같은 사건 이름이 남아 있다. 지금 코드에는 없다.
 - **지금은**: 상태 쓰기는 [작업 상태](glossary.md#작업-상태-work-status), 검토를 떠나는 길과 열린 검토 기록의 보호는 [검토](glossary.md#검토-review) 항목이 설명한다. 퇴역 경위는 [PRD AC-N15](../../prd/manager-work-system.md)의 퇴역 단락에 있다.
+
+## 원장 (Ledger)
+
+- **정의**: 작업 기록 이전에 채팅 슬롯의 일을 담던 모양. 작업 문서 하나에 부모의 부기까지 넣었다(`sp_ledger_tasks` 등, 도구 `ledger_*`). 지금 이미지에는 없다.
+- **도메인**: 매니저 작업 체계
+- **퇴역**: 스키마 버전 3(AC-N10 — 원장을 작업 기록으로 옮기고 원장 테이블·도구를 지웠다)
+- **코드 이름**: 원장 자체는 없다. 남은 것은 원장 테이블이 남은 슬롯을 스키마 게이트가 거절하는 데 쓰는 이름 목록 `workLedgerTables`와, 옛 `ledger_*` 도구 호출에 대신 부를 도구를 알려 주는 `workRemovedTools`(`data-plane/cmd/agent/session_work.go`)뿐이다
+- **혼동 주의**: [매니저 작업 체계](glossary.md#매니저-작업-체계-manager-work-system)(옛 이름 "작업 원장")와 다르다. 코드 주석의 "the ledger"는 대개 이 옛 모양을 뜻한다. 옛 원장 테이블이 남은 슬롯은 서빙하지 않는다.
+- **지금은**: [작업 기록](glossary.md#작업-기록-work-records)(task·turn)과 [부모 기장](glossary.md#부모-기장-task-book)이 그 자리를 맡는다.

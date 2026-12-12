@@ -106,7 +106,7 @@ DB를 열고, 호출 하나를 트랜잭션 하나로 감싸고, 도구 이름�
     - 빈 DB에는 `workSchemaLive` 전체를 만들고 지금 버전(`workSchemaVersionEnforced`)을 적는다.
     - 지금 버전의 DB에도 **호출마다** `workSchemaLive`를 다시 실행한다. `CREATE ... IF NOT EXISTS`라서 있는 것은 그대로 두고, 버전을 올리지 않고 덧붙인 테이블(`sp_work_direct`)이 여기서 생긴다.
     - 모르는 버전은 거절하고 버전을 내리지 않는다.
-- **사용 용어**: [스키마 게이트](../glossary.md#스키마-게이트-schema-gate), [원장](../glossary.md#원장-ledger)
+- **사용 용어**: [스키마 게이트](../glossary.md#스키마-게이트-schema-gate), [원장](../retired-terms.md#원장-ledger)
 
 ## 멱등 영수증
 
