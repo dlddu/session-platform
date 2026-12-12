@@ -68,8 +68,6 @@ type githubCredentialsServer struct {
 	logger *slog.Logger
 }
 
-// runGitHubCredentialsMCP parses `github-credentials-mcp --k3s-mcp-url <u>
-// [--home <dir>]` and serves until stdin closes.
 func runGitHubCredentialsMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	var k3sURL, home string
 	for i := 0; i < len(args); i++ {
@@ -248,8 +246,6 @@ func githubCredentialsToolDefinitions() []map[string]any {
 	}}
 }
 
-// githubCredentialsResult is what the tool returns: the issued token's
-// metadata as the K3s MCP reported it, and where it now lives.
 type githubCredentialsResult struct {
 	ExpiresAt           string   `json:"expiresAt,omitempty"`
 	RepositorySelection string   `json:"repositorySelection,omitempty"`
