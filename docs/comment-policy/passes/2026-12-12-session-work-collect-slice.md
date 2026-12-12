@@ -1,4 +1,4 @@
-# 19차 판정 패스 — 세션 작업 수거·완료·종료 축 주석 필요성 판정 (2026-12-12)
+# 2026-12-12 세션 작업 수거·완료·종료 축 판정 패스 — 세션 작업 수거·완료·종료 축 주석 필요성 판정 (2026-12-12)
 
 범위는 원장 L 표의 6행 170줄이다 — `data-plane/cmd/agent/session_work_collect.go` 100줄 ·
 `session_work_collect_test.go` 25줄 · `session_work_completion.go` 20줄 ·
