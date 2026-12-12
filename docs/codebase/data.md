@@ -155,13 +155,12 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 ### 부모 기장
 
 - **테이블**: `sp_work_task_book (task_id, stage, owner, sessions JSON, details JSON)`, `sp_work_task_origin (task_id, origin)`, `sp_work_task_title_original (task_id, title, recorded_at)`
-- **스키마 위치**: `session_work_parent.go` `readWorkLegacy`, `putWorkLegacy`. 키 상수는 `session_work_review.go`(`review`, `review_history`, `technical_wait`)와 `session_work_cancel.go`(`cancelled`, `cancellation`)
+- **스키마 위치**: `session_work_parent.go` `readWorkLegacy`, `putWorkLegacy`. 키 상수는 `session_work_review.go`(`review`, `review_history`)와 `session_work_cancel.go`(`cancelled`, `cancellation`)
 - **소유 도메인**: 매니저 작업 체계
 - **담는 것**:
   - 합의된 작업에 없는 부모의 부기: 승인 범위, 보존 상태, 세션 관계(`workBookSession`: `id`, `ownership`, `purpose`, `nextOffset`, `seq`, `end_seq`, `cleanup`, `reason`, `next_action`).
   - `details`에서 코드가 읽는 키:
     - 열린 검토 `review`와 그 이력 `review_history`
-    - 기술적 대기 `technical_wait {owner, due, retry}`
     - 취소 진술 `cancelled`·`cancellation`
     - 완료 판정 `criteria_met`·`remaining`
     - 회차 비수락 증거 `round_nonacceptance`
@@ -289,7 +288,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 
 | 트리거 | 시점 | 막는 조건 | ABORT 메시지 |
 |---|---|---|---|
-| `sp_work_review_refuses_turn` | BEFORE INSERT ON `sp_work_turns` | 작업이 `review`이거나, `blocked`인데 기장이 [기술적 대기](glossary.md#기술적-대기-technical-wait)(`technical_wait`의 owner·due·retry가 모두 채워짐)로 읽히지 않는다 | review requires official request submission |
+| `sp_work_review_refuses_turn` | BEFORE INSERT ON `sp_work_turns` | 작업이 `review`이거나 `blocked`다. 2026-12-12 전 이미지가 만든 슬롯의 트리거는 기장에 [기술적 대기](manager-work-system/retired-terms.md#기술적-대기-technical-wait)가 적힌 `blocked` 행을 빼 준다 | review requires official request submission |
 | `sp_work_review_preserves_offer` | BEFORE UPDATE OF question, choices ON `sp_work_turns` | 검토 중(`review`·`blocked`)인 작업의 열린 질문 턴에서 질문이나 선택지를 바꾸려 한다. 그 선택지에 결정이 이미 있거나 뒤에 검토 답변 턴이 붙었으면 허용 | preserve the outstanding review question and choices |
 | `sp_work_capture_result_criteria` | AFTER INSERT ON `sp_work_observed_turn` | 막지 않는다. 그 작업의 지금 `completion_criteria`를 `sp_work_result_check`에 복사한다 | — |
 

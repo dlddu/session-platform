@@ -16,8 +16,8 @@
 - [데이터와 하위 영역](data.md) — 테이블마다 정의·쓰기·지우기·읽기 영역
 - [외부 의존성](external-dependencies.md) — SQLite, 루프백 에이전트, control plane 내부 API, 레포 밖 계약 상대
 - [복잡성](complexity.md) — 하위 영역 사이에서 생기는 어려운 지점
-- [용어집](glossary.md) — 이 도메인 용어 24개의 전체 항목. 사람이 보는 것 / 체계가 지키는 규칙 / 규칙을 지키는 장치 세 층으로 나누고 층 사이 사슬을 표로 이었다. 레포 [용어집](../glossary.md)에는 한 줄 정의와 링크만 남겼다
-- [퇴역 용어](retired-terms.md) — 지금 코드에는 없지만 옛 문서·커밋에 남은 용어(전이 이벤트, 원장)
+- [용어집](glossary.md) — 이 도메인 용어 23개의 전체 항목. 사람이 보는 것 / 체계가 지키는 규칙 / 규칙을 지키는 장치 세 층으로 나누고 층 사이 사슬을 표로 이었다. 레포 [용어집](../glossary.md)에는 한 줄 정의와 링크만 남겼다
+- [퇴역 용어](retired-terms.md) — 지금 코드에는 없지만 옛 문서·커밋에 남은 용어(전이 이벤트, 원장, 기술적 대기)
 
 이 도메인의 제품 문서는 [PRD](../../prd/manager-work-system.md), [설계(시퀀스·ERD)](../../design/manager-work-system.md), [계약](../../manager-work-system-contract.md)이다.
 

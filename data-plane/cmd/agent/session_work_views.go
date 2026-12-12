@@ -369,7 +369,7 @@ func projectUnknownWorkStatus(answer workTaskAnswer) workTaskAnswer {
 	return answer
 }
 
-// Exclude blocked separately: its existing resolver can only return review or running.
+// Exclude blocked separately: its resolver always answers review.
 func unknownWorkCandidates() (string, []any) {
 	args := []any{workStatusBlockedLegacy}
 	for _, s := range workStatuses {

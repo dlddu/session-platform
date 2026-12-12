@@ -19,3 +19,12 @@
 - **코드 이름**: 원장 자체는 없다. 남은 것은 원장 테이블이 남은 슬롯을 스키마 게이트가 거절하는 데 쓰는 이름 목록 `workLedgerTables`와, 옛 `ledger_*` 도구 호출에 대신 부를 도구를 알려 주는 `workRemovedTools`(`data-plane/cmd/agent/session_work.go`)뿐이다
 - **혼동 주의**: [매니저 작업 체계](glossary.md#매니저-작업-체계-manager-work-system)(옛 이름 "작업 원장")와 다르다. 코드 주석의 "the ledger"는 대개 이 옛 모양을 뜻한다. 옛 원장 테이블이 남은 슬롯은 서빙하지 않는다.
 - **지금은**: [작업 기록](glossary.md#작업-기록-work-records)(task·turn)과 [부모 기장](glossary.md#부모-기장-task-book)이 그 자리를 맡는다.
+
+## 기술적 대기 (Technical wait)
+
+- **정의**: 이미 허락된 기계적 대기(CI 실행, 정책상 허용된 재시도)를 부모 기장 `details.technical_wait`에 담당·기한·재시도 조건(`owner`·`due`·`retry`) 세 가지로 적어 두는 진술. 플랫폼은 옛 이미지가 `blocked`로 쓴 행에 세 가지가 다 적혀 있으면 그 행을 `running`으로 해석했다.
+- **도메인**: 매니저 작업 체계
+- **퇴역**: 2026-12-12, 사용자 결정. 실패한 검사를 다시 돌릴지는 모니터가 관측한 실행을 보고 판단하고, 같은 head의 재시도 횟수는 실행 이력으로 제한한다. 퇴역 시점 운영 슬롯에 `blocked` 행은 없었다.
+- **코드 이름**: 없다. 옛 코드는 `session_work_review.go`의 `readTechnicalWait`·`technicalWait`·`hasRetryCondition`·`workTechnicalWaitKey`와 `session_work_open_decision.go`의 `blockedTechnicalWaitSQL`·`workSpaceSQL`이었다. 2026-12-12 전 이미지가 만든 슬롯의 턴 트리거(`sp_work_review_refuses_turn`)에는 그 SQL이 남아 있다.
+- **혼동 주의**: 기장에 `technical_wait` 키가 적힌 작업이 남아 있을 수 있다. 플랫폼은 그 키를 읽지 않고 지우지도 않는다. CI를 기다리는 작업을 `review`에 두지 않는다는 규칙은 그대로다 — 아무에게도 묻는 것이 아니므로 작업은 `running`에 머문다.
+- **지금은**: 옛 `blocked` 행은 언제나 [검토](glossary.md#검토-review)로 해석한다([표시 상태 해석](interfaces/transitions.md#표시-상태-해석)). 재시도 판단은 매니저 스킬의 몫이다.

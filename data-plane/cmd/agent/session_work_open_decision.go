@@ -20,27 +20,15 @@ const legacyDecisionPredicate = `
  AND NOT EXISTS (SELECT 1 FROM json_each(b.details,'$.review_history') h
    WHERE json_extract(CASE WHEN h.type='object' THEN h.value END,'$.turn_id')=t.id)`
 
-// A blocked row can still be active technical work. Match the historical
-// resolver: only a stated owner, due and retry, without an open review or an
-// unclosed question, qualify. Invalid or absent bookkeeping states no wait.
-const blockedTechnicalWaitSQL = `EXISTS (
- SELECT 1 FROM sp_work_task_book b WHERE b.task_id=w.id AND json_valid(b.details)
- AND NOT (json_type(b.details,'$.review') IS 'object' AND json_type(b.details,'$.review.applied') IS NOT 'true')
- AND NOT EXISTS (SELECT 1 FROM sp_work_turns t WHERE t.task_id=w.id AND t.question IS NOT NULL AND t.ended_at IS NULL)
- AND json_type(b.details,'$.technical_wait.owner')='text' AND trim(json_extract(b.details,'$.technical_wait.owner'),` + workSpaceSQL + `)!=''
- AND json_type(b.details,'$.technical_wait.due')='text' AND trim(json_extract(b.details,'$.technical_wait.due'),` + workSpaceSQL + `)!=''
- AND CASE json_type(b.details,'$.technical_wait.retry')
- WHEN 'true' THEN 1 WHEN 'text' THEN trim(json_extract(b.details,'$.technical_wait.retry'),` + workSpaceSQL + `)!=''
- WHEN 'object' THEN EXISTS(SELECT 1 FROM json_each(b.details,'$.technical_wait.retry')) ELSE 0 END)`
-
-// Unicode White_Space, the set strings.TrimSpace uses in readTechnicalWait.
-const workSpaceSQL = "char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)"
-
+// A legacy `blocked` row reads as review (resolveWorkStatus), so it refuses a
+// plain turn the same way. A slot whose trigger an older image created keeps
+// that body, which let a blocked row with a stated technical wait through; no
+// such row is written any more.
 const workReviewDecisionDDL = `
 CREATE TRIGGER IF NOT EXISTS sp_work_review_refuses_turn
 BEFORE INSERT ON sp_work_turns
 WHEN EXISTS(SELECT 1 FROM sp_work_tasks w WHERE w.id=NEW.task_id
- AND (w.status='review' OR (w.status='blocked' AND NOT ` + blockedTechnicalWaitSQL + `)))
+ AND w.status IN ('review','blocked'))
 BEGIN SELECT RAISE(ABORT,'review requires a submitted review answer'); END;
 CREATE TRIGGER IF NOT EXISTS sp_work_review_preserves_offer
 BEFORE UPDATE OF question,choices ON sp_work_turns

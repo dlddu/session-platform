@@ -9,7 +9,7 @@
 | 층 | 누가 쓰는 말인가 | 답하는 질문 | 용어 |
 |---|---|---|---|
 | 1층 | 사람(앱 사용자)과 매니저가 함께 | 무슨 일이 어디까지 왔고, 내가 무엇을 할 수 있나 | [작업 기록](#작업-기록-work-records), [작업 기록의 턴](#작업-기록의-턴-work-turn), [작업 상태](#작업-상태-work-status), [검토](#검토-review), [검토 답변](#검토-답변-review-answer), [선택지](#선택지-choice) |
-| 2층 | 매니저 세션(부모·모니터 레인)과 플랫폼 | 누가 기록을 쓰고, 상태는 어떻게 움직이고, 결과는 어떻게 믿나 | [레인](#레인-lane), [인계](#인계-handover), [직접 진행](#직접-진행-direct-hold), [기술적 대기](#기술적-대기-technical-wait), [결과 관측](#결과-관측-observed-turn), [완료 확인](#완료-확인-completion-check), [깨우기](#깨우기-request-wake), [모니터 회차](#모니터-회차-monitor-round) |
+| 2층 | 매니저 세션(부모·모니터 레인)과 플랫폼 | 누가 기록을 쓰고, 상태는 어떻게 움직이고, 결과는 어떻게 믿나 | [레인](#레인-lane), [인계](#인계-handover), [직접 진행](#직접-진행-direct-hold), [결과 관측](#결과-관측-observed-turn), [완료 확인](#완료-확인-completion-check), [깨우기](#깨우기-request-wake), [모니터 회차](#모니터-회차-monitor-round) |
 | 3층 | 코드와 DB | 재시작·동시 쓰기·재시도에도 그 규칙이 어떻게 지켜지나 | [매니저 작업 DB](#매니저-작업-db-manager-work-db), [스키마 게이트](#스키마-게이트-schema-gate), [멱등 영수증](#멱등-영수증-receipt), [claim 토큰](#claim-토큰-claim-token), [발송 기록](#발송-기록-dispatch), [부모 기장](#부모-기장-task-book), [회차 실행 허가](#회차-실행-허가-round-permit), [모니터 루프](#모니터-루프-monitor-row), [스케줄](#스케줄-schedule) |
 
 [매니저 작업 체계](#매니저-작업-체계-manager-work-system)는 세 층 전체를 가리키는 이름이라 층에 넣지 않았다.
@@ -25,7 +25,7 @@
 | [검토 답변](#검토-답변-review-answer) | [깨우기](#깨우기-request-wake), 검토 접수(`review` → `planned`) | 깨우기 의도 행, [레인](#레인-lane)의 큐 |
 | [선택지](#선택지-choice) | [결과 관측](#결과-관측-observed-turn) — 결과에 낸 선택지는 그 결과의 접수 번호와 묶인다 | 결정 기록(`sp_work_review_answer_decision`) |
 | [작업 기록의 턴](#작업-기록의-턴-work-turn) | [인계](#인계-handover), [결과 관측](#결과-관측-observed-turn), [완료 확인](#완료-확인-completion-check) | [claim 토큰](#claim-토큰-claim-token), [발송 기록](#발송-기록-dispatch), [회차 실행 허가](#회차-실행-허가-round-permit) |
-| [작업 기록](#작업-기록-work-records) | [레인](#레인-lane)(누가 쓰나), [직접 진행](#직접-진행-direct-hold)(쓰기 권리를 옮긴다), [기술적 대기](#기술적-대기-technical-wait) | [매니저 작업 DB](#매니저-작업-db-manager-work-db), [멱등 영수증](#멱등-영수증-receipt), [부모 기장](#부모-기장-task-book) |
+| [작업 기록](#작업-기록-work-records) | [레인](#레인-lane)(누가 쓰나), [직접 진행](#직접-진행-direct-hold)(쓰기 권리를 옮긴다) | [매니저 작업 DB](#매니저-작업-db-manager-work-db), [멱등 영수증](#멱등-영수증-receipt), [부모 기장](#부모-기장-task-book) |
 | (모니터가 일을 돌본다는 사실) | [모니터 회차](#모니터-회차-monitor-round) | [모니터 루프](#모니터-루프-monitor-row), [스케줄](#스케줄-schedule), [회차 실행 허가](#회차-실행-허가-round-permit) |
 
 작업 기록 이전의 모양인 [원장](retired-terms.md#원장-ledger)은 [퇴역 용어](retired-terms.md)에 있다.
@@ -73,7 +73,7 @@
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [상태 전이·검토·종단](interfaces/transitions.md)
 - **코드 이름**: `task_review_open`·`task_review_resume`·`task_review_complete` (`data-plane/cmd/agent/session_work_review.go`), `workReviewInput`, 기장 키 `details.review`·`details.review_history`
-- **혼동 주의**: 옛 상태 `blocked`는 `review`로 합쳐졌다(AC-N13). 입력에서는 별칭으로 받고, 저장된 옛 행은 읽을 때 `review` 또는 `running`으로 해석한다. CI의 사람 승인(`review/manual-approval`, `docs/review-policy.md`)이나 코드 리뷰와는 관계없다.
+- **혼동 주의**: 옛 상태 `blocked`는 `review`로 합쳐졌다(AC-N13). 입력에서는 별칭으로 받고, 저장된 옛 행은 읽을 때 `review`로 해석한다. CI의 사람 승인(`review/manual-approval`, `docs/review-policy.md`)이나 코드 리뷰와는 관계없다.
 
 ### 검토 답변 (Review answer)
 
@@ -116,14 +116,6 @@
 - **하위 영역**: [부모 기장·직접 진행](interfaces/parent.md)
 - **코드 이름**: 도구 `task_direct_claim`·`task_direct_release`·`task_direct_get` (`data-plane/cmd/agent/session_work_direct.go`), 테이블 `sp_work_direct`, `directUnlockedWrites`
 - **혼동 주의**: 옮겨 가는 것은 쓰기 다섯 가지(`task_put`, `turn_append`, `turn_patch`, `turn_dispatch`, `task_book_put`)뿐이다. 삭제·검토·모니터 행·취소 백필은 여전히 모니터의 몫이다. 이 DB 밖에서는 아무 권한도 주지 않는다. 옛 슬롯에는 같은 뜻이 기장의 `details.direct_execution`으로 남아 있을 수 있다.
-
-### 기술적 대기 (Technical wait)
-
-- **정의**: 이미 허락된 기계적 대기(CI 실행, 정책상 허용된 재시도). 아무에게도 묻는 것이 아니므로 작업은 `running`에 머문다. 담당·기한·재시도 조건 세 가지를 모두 적어야 대기로 인정된다.
-- **도메인**: 매니저 작업 체계
-- **하위 영역**: [상태 전이·검토·종단](interfaces/transitions.md)
-- **코드 이름**: 기장 키 `details.technical_wait {owner, due, retry}`, `readTechnicalWait` (`session_work_review.go`), SQL `blockedTechnicalWaitSQL` (`session_work_open_decision.go`)
-- **혼동 주의**: 옛 `blocked` 행을 `running`으로 해석하는 유일한 근거다. 세 사실 중 하나라도 빠지면 `review`로 해석한다.
 
 ### 결과 관측 (Observed turn)
 
@@ -201,7 +193,7 @@
 
 ### 부모 기장 (Task book)
 
-- **정의**: 작업 하나 옆에 부모가 두는 부기. 승인 범위, 작업 세션과의 관계와 커서, 보존·취소 진술, 기술적 대기, 열린 검토와 그 이력, 완료 확인을 담는다. 합의된 작업·턴에는 이 열이 없다.
+- **정의**: 작업 하나 옆에 부모가 두는 부기. 승인 범위, 작업 세션과의 관계와 커서, 보존·취소 진술, 열린 검토와 그 이력, 완료 확인을 담는다. 합의된 작업·턴에는 이 열이 없다.
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [부모 기장·직접 진행](interfaces/parent.md)
 - **코드 이름**: 도구 `task_book_get`·`task_book_put` (`data-plane/cmd/agent/session_work_parent.go`), 테이블 `sp_work_task_book`, Go 타입 `workLegacyInput`·`workLegacyRecord`, 인자 이름 `record`

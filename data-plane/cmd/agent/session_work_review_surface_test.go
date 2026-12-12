@@ -163,52 +163,34 @@ func TestTheReviewSurfaceDoesNotPromiseADirectExitFromReview(t *testing.T) {
 	}
 }
 
-// TestALegacyTechnicalWaitIsRefusedUnderTheStatusItIsShownAt pins the other text
-// a reader is handed on this path: the refusal's own basis note. A legacy
-// `blocked` row carrying a technical wait reads as `running`, and the note used
-// to say the basis read it "as review" — the opposite of the classification it
-// was explaining.
-func TestALegacyTechnicalWaitIsRefusedUnderTheStatusItIsShownAt(t *testing.T) {
+// TestALegacyRowIsRefusedUnderTheStatusItIsShownAt pins the other text a
+// reader is handed on this path: the refusal's own basis note names the status
+// the row is shown at. A legacy `blocked` row reads as `review` whatever its
+// book says, a retired technical wait key included.
+func TestALegacyRowIsRefusedUnderTheStatusItIsShownAt(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	seedStoredStatus(t, s, "wait", workStatusBlockedLegacy)
 	seedStoredStatus(t, s, "silent", workStatusBlockedLegacy)
 	newWorkTask(t, s, "anchor", "seed-anchor", map[string]any{"status": workStatusRunning})
 
 	seedTaskBook(t, s, "wait", map[string]any{
-		workTechnicalWaitKey: map[string]any{
+		"technical_wait": map[string]any{
 			"owner": "ci", "due": "2026-11-28T10:00:00Z", "retry": true,
 		},
 	})
-	if got := taskStatusOf(t, s, "wait"); got != workStatusRunning {
-		t.Fatalf("the technical wait is shown at %q, want running", got)
-	}
-	answer, code := workCall(t, s, taskReviewResumeTool,
-		closingArgs(t, s, taskReviewResumeTool, "wait", "wait-resume"))
-	if code != "conflict" {
-		t.Fatalf("resume on a task with no open review = %s %v, want conflict", code, answer)
-	}
-	reason := answer["error"].(string)
-	if !strings.Contains(reason, "reads it as "+workStatusRunning) {
-		t.Errorf("the basis note does not name the status the row is shown at: %q", reason)
-	}
-	if strings.Contains(reason, "reads it as "+workStatusReview) {
-		t.Errorf("the basis note still says review for a technical wait: %q", reason)
-	}
-
-	// A legacy row with no statement reads as review, and there the note does say
-	// review — so the fix is the resolved status travelling through, not the word
-	// being swapped for another constant.
 	seedTaskBook(t, s, "silent", map[string]any{"note": "승인 기다리는 중"})
-	if got := taskStatusOf(t, s, "silent"); got != workStatusReview {
-		t.Fatalf("the silent legacy row is shown at %q, want review", got)
-	}
-	quiet, code := workCall(t, s, taskReviewResumeTool,
-		closingArgs(t, s, taskReviewResumeTool, "silent", "silent-resume"))
-	if code != "conflict" {
-		t.Fatalf("resume on a shown-review legacy row = %s %v, want conflict", code, quiet)
-	}
-	if reason := quiet["error"].(string); !strings.Contains(reason, "reads it as "+workStatusReview) {
-		t.Errorf("the silent legacy row's note = %q, want review named", reason)
+	for _, id := range []string{"wait", "silent"} {
+		if got := taskStatusOf(t, s, id); got != workStatusReview {
+			t.Fatalf("legacy row %s is shown at %q, want review", id, got)
+		}
+		answer, code := workCall(t, s, taskReviewResumeTool,
+			closingArgs(t, s, taskReviewResumeTool, id, id+"-resume"))
+		if code != "conflict" {
+			t.Fatalf("resume on legacy row %s = %s %v, want conflict", id, code, answer)
+		}
+		if reason := answer["error"].(string); !strings.Contains(reason, "reads it as "+workStatusReview) {
+			t.Errorf("legacy row %s note = %q, want review named", id, reason)
+		}
 	}
 }
 
