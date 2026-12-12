@@ -89,9 +89,6 @@ func putStatusArgs(task map[string]any, id, requestID, title string) map[string]
 	}
 }
 
-// TestDirectMovesOneTasksWritesAndLeavesEveryOtherAlone is the single-writer
-// property, which is the whole point: the right to write one task moves to the
-// parent lane, it is never held twice, and no other task changes hands (AC-N17).
 func TestDirectMovesOneTasksWritesAndLeavesEveryOtherAlone(t *testing.T) {
 	db, parent, monitor := newLaneTestDB(t)
 	selected := seedDirectTask(t, db, monitor, "task-a")
@@ -114,14 +111,12 @@ func TestDirectMovesOneTasksWritesAndLeavesEveryOtherAlone(t *testing.T) {
 		t.Fatalf("first generation = %v, want 1", hold["generation"])
 	}
 
-	// The parent now writes the selected task.
 	renamed := mustDirectWork(t, db, parent, "task_put",
 		putStatusArgs(selected, "task-a", "p-1", "부모가 직접 쓴 제목"))["task"].(map[string]any)
 	if renamed["title"] != "부모가 직접 쓴 제목" {
 		t.Fatalf("the parent's write did not land: %v", renamed)
 	}
 
-	// And the monitor does not — on this task, and on this task only.
 	denied, code := directWork(t, db, monitor, "task_put",
 		putStatusArgs(renamed, "task-a", "m-1", "모니터가 끼어든 제목"))
 	if code != "conflict" {
@@ -174,8 +169,6 @@ func TestDirectUnlocksFiveWritesAndNoMore(t *testing.T) {
 	}
 }
 
-// TestOnlyOneDirectIsHeldAtATime: the second selection is refused by name, and
-// the database itself holds the invariant rather than the Go check alone.
 func TestOnlyOneDirectIsHeldAtATime(t *testing.T) {
 	db, parent, monitor := newLaneTestDB(t)
 	first := seedDirectTask(t, db, monitor, "task-a")
@@ -222,7 +215,6 @@ func TestDirectClaimInheritsWorkAlreadyInFlight(t *testing.T) {
 	})["turn"].(map[string]any)
 	turnID := int64(turn["id"].(float64))
 
-	// The monitor takes the turn and records that an assignment went out.
 	taken := mustDirectWork(t, db, monitor, "turn_patch", map[string]any{
 		"task_id": "task-a", "request_id": "m-take", "turn_id": turnID,
 		"turn": map[string]any{"started_at": "2026-12-03T10:00:00Z", "session_seq": 7},
@@ -249,8 +241,6 @@ func TestDirectClaimInheritsWorkAlreadyInFlight(t *testing.T) {
 	if int64(got["turn_id"].(float64)) != turnID || got["had_claim"] != true {
 		t.Fatalf("the open turn did not come back as taken: %v", got)
 	}
-	// What already left is reported, so the parent continues it rather than
-	// dispatching a second time.
 	if got["operation_key"] != "op-1" || got["operation_target"] != "worker-1" ||
 		got["dispatch_state"] != dispatchDispatched {
 		t.Fatalf("the dispatch record was not handed over: %v", got)
@@ -291,8 +281,6 @@ func TestDirectClaimInheritsWorkAlreadyInFlight(t *testing.T) {
 	}
 }
 
-// TestDirectClaimReplaysRatherThanSelectingTwice: a lost reply costs a repeated
-// call and never a second generation or a second token.
 func TestDirectClaimReplaysRatherThanSelectingTwice(t *testing.T) {
 	db, parent, monitor := newLaneTestDB(t)
 	task := seedDirectTask(t, db, monitor, "task-a")
@@ -348,7 +336,6 @@ func TestDirectSurvivesTheParentRestarting(t *testing.T) {
 		t.Fatalf("re-selecting a held task under a new selection_id = %q, want conflict", code)
 	}
 
-	// The restarted lane reads what it is holding, then takes it up again.
 	restarted := laneCaller(laneParent, "parent-run-2")
 	read := mustDirectWork(t, db, restarted, directGetTool, map[string]any{})["direct"].(map[string]any)
 	if read["selection_id"] != "sel-1" {
@@ -382,8 +369,6 @@ func TestDirectSurvivesTheParentRestarting(t *testing.T) {
 	}
 }
 
-// TestDirectReleaseIsRecordedAndCompareAndSwapped: handing a task back is a
-// compare-and-swap, it says what was left open, and it survives the next claim
 // as its own generation instead of being overwritten by it.
 func TestDirectReleaseIsRecordedAndCompareAndSwapped(t *testing.T) {
 	db, parent, monitor := newLaneTestDB(t)
@@ -431,8 +416,6 @@ func TestDirectReleaseIsRecordedAndCompareAndSwapped(t *testing.T) {
 		t.Fatalf("a second release = %q, want conflict", code)
 	}
 
-	// The right went back: the monitor writes this task again and the parent
-	// does not.
 	after := mustDirectWork(t, db, monitor, "task_get", map[string]any{"id": "task-a"})["task"].(map[string]any)
 	mustDirectWork(t, db, monitor, "task_put", putStatusArgs(after, "task-a", "m-after", "모니터가 이어서"))
 	reread := mustDirectWork(t, db, monitor, "task_get", map[string]any{"id": "task-a"})["task"].(map[string]any)
@@ -459,9 +442,6 @@ func TestDirectReleaseIsRecordedAndCompareAndSwapped(t *testing.T) {
 	}
 }
 
-// TestDirectKeepsOneTaskOffTheHandover: the one way to get the work done twice
-// is to select a task and hand it over as well, so that is refused — and
-// handing over any other task is untouched.
 func TestDirectKeepsOneTaskOffTheHandover(t *testing.T) {
 	db, parent, monitor := newLaneTestDB(t)
 	// A stub monitor lane, so "the handover was refused" and "the handover had
@@ -538,8 +518,6 @@ func TestDirectKeepsOneTaskOffTheHandover(t *testing.T) {
 	}
 }
 
-// TestTheMonitorReadsWhichTaskToSkip: the read is how a round learns what is
-// not its to write, and taking or handing back a selection is not the monitor's
 // to call at all.
 func TestTheMonitorReadsWhichTaskToSkip(t *testing.T) {
 	db, parent, monitor := newLaneTestDB(t)
@@ -580,8 +558,6 @@ func TestTheMonitorReadsWhichTaskToSkip(t *testing.T) {
 		"task-a", "single-1", "단일 레인이 쓴 제목"))
 }
 
-// TestDirectToolsValidateTheirArguments: the selection's own arguments are
-// checked before anything is read, so a malformed call is never half a move.
 func TestDirectToolsValidateTheirArguments(t *testing.T) {
 	db, parent, monitor := newLaneTestDB(t)
 	task := seedDirectTask(t, db, monitor, "task-a")
@@ -624,7 +600,6 @@ func TestDirectToolsValidateTheirArguments(t *testing.T) {
 	}); code != "not_found" {
 		t.Fatalf("releasing an unselected task = %q, want not_found", code)
 	}
-	// Nothing was selected by any of it.
 	if rows := workRow(t, db, "SELECT count(*) AS n FROM sp_work_direct"); rows["n"].(int64) != 0 {
 		t.Fatalf("a refused call left %v direct-hold rows behind", rows["n"])
 	}
