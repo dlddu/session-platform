@@ -24,8 +24,8 @@ func TestAVersionSixSlotStepsToTheReviewAnswerNames(t *testing.T) {
 
 	mustWork(t, s, "task_list", map[string]any{})
 
-	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionCollected {
-		t.Fatalf("version = %d, want %d", v, workSchemaVersionCollected)
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionVerdict {
+		t.Fatalf("version = %d, want %d", v, workSchemaVersionVerdict)
 	}
 	for _, pair := range workReviewAnswerRenames {
 		if n := workRow(t, s, "SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name=?", pair[0])["n"].(int64); n != 0 {

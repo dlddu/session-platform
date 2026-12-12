@@ -142,7 +142,7 @@ CREATE TABLE IF NOT EXISTS sp_work_review_answer_wake (
 	recorded_at TEXT NOT NULL,
 	claimed_at TEXT NOT NULL
 );
-` + workCompletionCheckDDL + workReviewDecisionDDL + workDirectDDL
+` + workCompletionVerdictDDL + workReviewDecisionDDL + workDirectDDL
 
 // The records that existed only to manage the move onto the work records, and
 // that this image removes once a slot is past it: the step logs of the
@@ -250,6 +250,16 @@ const (
 	// observed rows on every result it reads and would refuse every collected
 	// turn, so it is stopped at the schema gate on its first call instead.
 	workSchemaVersionCollected = 8
+	// workSchemaVersionVerdict is the version this image writes and reads: the
+	// monitor's completion verdict, kept under its name and required by every
+	// write into completed (2026-12-12). The step up from 8 renames the table
+	// that held it (upgradeToVerdict); older slots land here from
+	// upgradeToCollected, which already writes the renamed table.
+	//
+	// The bump is fail-closed again: an image that knows version 8 would look
+	// for the old table and complete tasks with no verdict, so it is stopped at
+	// the schema gate on its first call instead.
+	workSchemaVersionVerdict = 9
 )
 
 // workObservationDrops removes what the observed-turn arrangement kept beside
@@ -753,7 +763,7 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionCollected)
+		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionVerdict)
 		return err
 	}
 	var version int
@@ -766,9 +776,11 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	// are never in this statement, so the step below cannot be undone by the
 	// next open recreating them as empty ones.
 	switch version {
-	case workSchemaVersionCollected:
+	case workSchemaVersionVerdict:
 		_, err := tx.ExecContext(ctx, workSchemaLive)
 		return err
+	case workSchemaVersionCollected:
+		return upgradeToVerdict(ctx, tx)
 	case workSchemaVersionReviewAnswer:
 		// The previous image's slot: results observed beside the turns rather
 		// than written on them. Carrying them over and dropping the record is

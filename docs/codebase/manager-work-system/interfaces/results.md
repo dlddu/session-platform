@@ -37,14 +37,14 @@
     - 배정 없는 요청 턴의 `ended_at`은 쓰지 않는다. 비우는 것(요청을 다시 여는 것)은 된다.
     - `turn_append`는 `response`를 받지 않는다.
     - 거절은 `invalid_argument`이고 `turn_collect`를 이름으로 댄다.
-    - 결과 턴이 다시 열리거나(`ended_at` 비우기) 반납되면(`started_at` 비우기) 그 턴을 가리키던 [완료 확인](../glossary.md#완료-확인-completion-check)이 지워진다.
+    - 결과 턴이 다시 열리거나(`ended_at` 비우기) 반납되면(`started_at` 비우기) 그 턴을 가리키던 [완료 판정](../glossary.md#완료-판정-completion-verdict)이 지워진다.
 
 ## 결과 턴과 결정
 
 - **방식**: 함수 호출
 - **코드 위치**: `session_work_collect.go` `requireCollectedResult` · `session_work_terminal.go` `workAssignment`, `workResultTarget`, `captureLaneAssignment`, `currentResultTurn`, `terminalDecisionResult`
 - **소비 하위 영역**:
-    - 상태 전이: 검토 열기(결과를 끝내는 선택지의 대상 턴에 수거된 결과가 있어야 한다 — 닫히지 않아도 된다), 완료 확인 기록(수거되고 닫힌 결과 턴, 수락 결정의 결과 턴 대조)
+    - 상태 전이: 검토 열기(결과를 끝내는 선택지의 대상 턴에 수거된 결과가 있어야 한다 — 닫히지 않아도 된다), 완료 판정 기록(수거되고 닫힌 결과 턴, 마지막 결과 뒤에 답하지 않은 요청이 없음)
     - 레인·인계: `captureLaneAssignment`는 부모 레인이 작업·턴을 대고 `lane_ask`를 부를 때 모니터 레인을 작업자로 보는 배정을 읽는다. 발송 대상이 모니터 레인의 쓰기 주소이고 `dispatch_state='intended'`인 최신 열린 턴만 받는다.
 - **지켜야 할 조건**:
     - 결과 턴은 배정 턴(영수증·seq·`response`가 있음)이거나, 부모 답으로 닫힌 요청 턴(`explanation`·`ended_at`이 있고 seq·`response`가 없음)이다. 판정·결정에 쓸 때는 닫혀 있어야 한다.

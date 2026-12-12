@@ -12,7 +12,7 @@ import (
 // resultLanes drives one task through the monitor and parent lanes the way the
 // monitor's model would: write the task, hand the assignment to a worker
 // through the parent, collect what came back, close the turn and record the
-// verifier's completion check.
+// monitor's completion verdict.
 type resultLanes struct {
 	t               *testing.T
 	monitor, parent func(string, map[string]any) map[string]any
@@ -137,5 +137,5 @@ func (h resultLanes) verify(a resultAssignment, final map[string]any) {
 	details["criteria_met"], details["remaining"] = true, []string{}
 	h.monitor("task_book_put", map[string]any{"task_id": a.id, "request_id": a.key + "-verify", "expected_book_version": book["book_version"],
 		"record": map[string]any{"stage": book["stage"], "owner": book["owner"], "sessions": book["sessions"], "details": details,
-			"completion_check": map[string]any{"result_turn_id": a.turn, "completion_criteria": criteria, "evidence": fmt.Sprintf("Ticket %s returned the exact assigned instruction: %s", final["ticket"], a.prompt)}}})
+			"completion_verdict": map[string]any{"result_turn_id": a.turn, "completion_criteria": criteria, "evidence": fmt.Sprintf("Ticket %s returned the exact assigned instruction: %s", final["ticket"], a.prompt)}}})
 }

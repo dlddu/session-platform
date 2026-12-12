@@ -23,7 +23,7 @@
     5. `task_put {status: "running"}`을 부른다. 서버는 version만 본다.
 4. **수거** — 작업자가 끝나면 [turn_collect](#turn_collect)를 다시 부른다. 사이드카가 final 원문을 `response`에 쓰고, `close: true`면 작업자의 끝 시각으로 턴을 닫는다. 모델은 이 값을 넘기지 않는다(AC-N18).
 5. **완료 또는 검토**:
-    - 사람의 판단이 필요 없으면 [task_book_put](#task_book_gettask_book_put)에 완료 확인을 쓰고 `task_put {status: "completed"}`(`complete`)를 부른다.
+    - 사람의 판단이 필요 없으면 [task_book_put](#task_book_gettask_book_put)에 완료 판정을 쓰고 `task_put {status: "completed"}`(`complete`)를 부른다. 판정이 없으면 완료 쓰기는 `conflict`다.
     - 사람이 판단해야 하면 [task_review_open](#task_review_opentask_review_resumetask_review_complete)으로 `review`에 넣고, 질문과 선택지를 내놓는다(`ask`).
 6. **[검토 답변](../glossary.md#검토-답변-review-answer)** — 앱이 [POST /work/review-answers](#post-workreview-answers)로 사람의 답을 저장한다. `review`인 작업만 받는다. 한 트랜잭션에서 다음이 일어난다.
     - 새 턴이 생긴다.
@@ -116,7 +116,7 @@
   - 상태는 version CAS 아래 쓴 값 그대로다. 서버는 영역 안의 낱말(`workStatuses`)인지만 본다. 새 작업도 어느 상태로든 만들 수 있다.
   - 열린 검토 기록이 있는 작업은 `running`·`completed`로 옮길 수 없다. 검토 호출이 닫는다.
   - 표시된 상태를 그대로 다시 쓰면 디스크의 옛 바이트(이 이미지가 모르는 값)를 지키고, 답은 표시 상태로 한다.
-  - `task_delete`는 턴과 완료 확인을 지우고 id를 은퇴시킨다. 기장·턴 옆 부기·영수증은 지우지 않는다([데이터](../data.md#작업과-턴)).
+  - `task_delete`는 턴과 완료 판정을 지우고 id를 은퇴시킨다. 기장·턴 옆 부기·영수증은 지우지 않는다([데이터](../data.md#작업과-턴)).
 - **사용 용어**: [작업 상태](../glossary.md#작업-상태-work-status), [검토](../glossary.md#검토-review)
 
 ## 상태 이동
@@ -189,17 +189,17 @@
 ## task_book_get·task_book_put
 
 - **방식**: MCP 도구
-- **코드 위치**: `session_work_parent.go` `readWorkLegacy`, `putWorkLegacy`, 완료 확인 `session_work_completion.go` `recordCompletionCheck`
+- **코드 위치**: `session_work_parent.go` `readWorkLegacy`, `putWorkLegacy`, 완료 판정 `session_work_completion.go` `recordCompletionVerdict`·`bookVerdict`
 - **소비**: 읽기는 모든 레인. 쓰기는 모니터 레인과 레인 하나인 매니저, 직접 진행 중이면 부모 레인도 쓴다
-- **입력**: `task_book_get {task_id}` · `task_book_put {task_id, request_id, expected_book_version, record{stage, owner, sessions[], details{}, completion_check?}}`
-- **출력**: `{task_id, kind, legacy_status, stage, owner, sessions, details, task_version, book_version, completion_check?, action_intents?}`
+- **입력**: `task_book_get {task_id}` · `task_book_put {task_id, request_id, expected_book_version, record{stage, owner, sessions[], details{}, completion_verdict?}}` — 옛 필드 이름 `completion_check`도 받는다
+- **출력**: `{task_id, kind, legacy_status, stage, owner, sessions, details, task_version, book_version, completion_verdict?, action_intents?}`
 - **지켜야 할 조건**:
   - 기장은 합의된 작업·턴에 없는 부모의 부기를 담는다 — 승인 범위, 세션 관계와 커서(`nextOffset`·`seq`·`end_seq`), 보존 상태, 취소 진술, 열린 검토와 그 이력.
   - 쓰기는 전체 교체다. 다만 열린 검토(`details.review`)와 그 이력은 쓰기에서 빠져도 보존된다(`preserveOpenDecision`).
   - JSON으로 읽을 수 없는 기장은 그대로 두고, 그 위에 쓰는 것을 거절한다.
-  - `completion_check {result_turn_id, completion_criteria, evidence}`는 검증자의 판정이다. 완료 호출이 받아들이려면 `details.criteria_met=true`와 `details.remaining=[]`를 함께 써야 한다.
+  - `completion_verdict {result_turn_id, completion_criteria, evidence}`는 모니터의 완료 판정이다. `details.criteria_met=true`와 `details.remaining=[]`를 함께 써야 받아들여지고, 완료로 들어가는 쓰기가 이것을 요구한다. 두 이름이 함께 와서 다르면 `invalid_argument`다.
   - 녹취·자격 증명·로그인 코드는 넣지 않는다(`docs/manager-work-system-contract.md`).
-- **사용 용어**: [부모 기장](../glossary.md#부모-기장-task-book), [완료 확인](../glossary.md#완료-확인-completion-check)
+- **사용 용어**: [부모 기장](../glossary.md#부모-기장-task-book), [완료 판정](../glossary.md#완료-판정-completion-verdict)
 
 ## task_review_open·task_review_resume·task_review_complete
 
@@ -208,11 +208,11 @@
 - **소비**: 모니터 레인과 레인 하나인 매니저. 부모 레인은 직접 진행 중에도 부를 수 없다
 - **입력**:
   - `task_review_open {task_id, request_id, turn_id, expected_version, expected_turn_version, expected_book_version, review{target, scope, route, question, basis, choices}}`
-  - `resume`·`complete`: `{task_id, request_id, expected_version, expected_book_version, outcome}` — `outcome`은 `evidence`, `remaining`, `accepted`, `completion_criteria`. `accepted_turn_id`·`accepted_request`는 선택이고 닫힌 검토 이력에 적힐 뿐 대조하지 않는다
+  - `resume`·`complete`: `{task_id, request_id, expected_version, expected_book_version, outcome}` — `outcome`은 `evidence`, `remaining`, `completion_criteria`. `accepted`·`accepted_turn_id`·`accepted_request`는 선택이고 닫힌 검토 이력에 적힐 뿐 대조하지 않는다(`accepted: false`만 거절)
 - **전이**:
   - `open`: `→ review`. 열린 검토가 있으면 같은 주제는 `already_open`, 다른 주제는 `conflict`다. `completed`·`cancelled`는 `conflict`로 거절한다. 사람에게 질문·선택지를 내놓는 길은 이 호출 하나다.
   - `resume`: `planned → running`. 열린 검토 뒤에 저장된 요청이 있어야 한다.
-  - `complete`: `→ completed`. 열린 검토가 있거나 이미 재개된 `running` 작업이어야 하고, 원래 기준을 그대로 인용하며 열린 요청 턴이 없어야 한다. 완료 확인은 요구하지 않는다.
+  - `complete`: `→ completed`. 열린 검토가 있거나 이미 재개된 `running` 작업이어야 하고, 원래 기준을 그대로 인용하며 열린 요청 턴이 없고, 모니터의 완료 판정이 있어야 한다(AC-N19). 사람이 고른 선택이 `accept`인지는 읽지 않는다.
 - **실패**:
   - 같은 대상·범위·경로를 다시 열면 `already_open`이고, 다른 질문이 겹치면 `conflict`다.
   - 선택지에는 보낼 수 있는 문장이 하나 이상 있어야 한다. "직접 입력" 자리표시만 있으면 거절된다(`isFreeInputPlaceholder`).

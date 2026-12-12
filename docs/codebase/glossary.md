@@ -104,7 +104,7 @@
 
 ## 부모 기장 (Task book)
 
-- **정의**: 작업 하나 옆에 부모가 두는 부기. 승인 범위, 작업 세션과의 관계와 커서, 보존·취소 진술, 열린 검토와 그 이력, 완료 확인을 담는다.
+- **정의**: 작업 하나 옆에 부모가 두는 부기. 승인 범위, 작업 세션과의 관계와 커서, 보존·취소 진술, 열린 검토와 그 이력, 완료 판정을 담는다.
 - **도메인**: 매니저 작업 체계 — 전체 항목은 [매니저 작업 체계 용어집](manager-work-system/glossary.md#부모-기장-task-book)
 
 ## 사이드카 (Sidecar)
@@ -181,10 +181,10 @@
 - **코드 이름**: `writeStateArchive` (`data-plane/cmd/agent/state_archive.go`), S3 키 `sessions/<id>/checkpoint.tar` (`session.ArchiveKey`), 타입별 게이트 `*_ARCHIVE_ENABLED`
 - **혼동 주의**: 셸 아카이브는 홈 디렉터리와 스크롤백만 남긴다. 되살린 셸은 같은 홈에서 새로 시작한 셸이라 프로세스·환경 변수·cwd는 없다(AC-D4).
 
-## 완료 확인 (Completion check)
+## 완료 판정 (Completion verdict)
 
-- **정의**: 검증자가 수거된 결과 하나를 그 작업의 지금 완료 기준에 비춰 본 판정. 기장 쓰기(`task_book_put`)에 `record.completion_check`로 남긴다.
-- **도메인**: 매니저 작업 체계 — 전체 항목은 [매니저 작업 체계 용어집](manager-work-system/glossary.md#완료-확인-completion-check)
+- **정의**: 모니터가 수거되어 닫힌 결과 하나를 작업에 지금 적힌 완료 기준에 비춰 만족한다고 판정하고, 결과·기준·근거와 함께 기록한 뒤, 그 기록을 조건으로 작업을 `completed`로 닫는 것. 기장 쓰기(`task_book_put`)에 `record.completion_verdict`로 남긴다. 옛 이름 「완료 판정」은 [퇴역 용어](manager-work-system/retired-terms.md#완료-판정-completion-verdict)에 있다.
+- **도메인**: 매니저 작업 체계 — 전체 항목은 [매니저 작업 체계 용어집](manager-work-system/glossary.md#완료-판정-completion-verdict)
 
 ## 운영자 (Operator)
 

@@ -38,6 +38,15 @@
 - **혼동 주의**: 2026-12-12 전 이미지가 만든 슬롯의 검토 트리거에는 `blocked`를 `review`처럼 막는 본문이 남아 있다(`CREATE TRIGGER IF NOT EXISTS`). 다르게 답할 행이 없어서 그대로 둔다.
 - **지금은**: 입력의 `blocked`는 영역 밖 상태처럼 `invalid_argument`(HTTP 400)로 거절한다. 그 낱말로 저장된 옛 행은 이 이미지가 모르는 값처럼 `unknown`으로 답하고, `stored_status: "blocked"`를 함께 싣는다([표시 상태 해석](interfaces/transitions.md#표시-상태-해석)).
 
+## 완료 확인 (Completion check)
+
+- **정의**: 지금의 [완료 판정](glossary.md#완료-판정-completion-verdict)이 2026-12-12 전까지 쓰던 이름. 검증자가 수거된 결과 하나를 작업의 완료 기준에 비춰 본 판정이었고, AC-N15가 퇴역한 뒤로는 완료 전이가 이것을 요구하지 않아 읽는 사람을 위한 기록으로만 남아 있었다.
+- **도메인**: 매니저 작업 체계
+- **퇴역**: 2026-12-12, AC-N19 신설(스키마 버전 9). 「확인」이 통과할 수도 실패할 수도 있는 검사처럼 읽혀 애매하다는 문제 제기에서 개념부터 다시 맞추고 용어를 정했다 — 행위·기록·완료 전이를 함께 담고, 완료의 조건으로 되살렸다.
+- **코드 이름**: 옛 이름은 필드 `completion_check`, 테이블 `sp_work_completion_check`, `workCompletionCheck`·`recordCompletionCheck`·`workCompletionCheckDDL`이었다. 버전 8 슬롯은 열릴 때 표 이름을 바꾸고(`session_work_collect.go` `upgradeToVerdict`), `task_book_put`은 옛 필드 이름도 입력으로 받는다(`bookVerdict`).
+- **혼동 주의**: 화면 여정의 「삭제 완료 확인」(`STP-delete-settled`)은 세션 삭제가 끝났는지 보는 단계로, 이 용어와 관계없다.
+- **지금은**: [완료 판정](glossary.md#완료-판정-completion-verdict). 경위는 [PRD AC-N19](../../prd/manager-work-system.md)에 있다.
+
 ## 결과 관측 (Observed turn)
 
 - **정의**: 작업자 세션이나 부모 레인이 낸 결과를 사이드카가 에이전트의 `/turn`에서 직접 가져와 턴 옆 별도 행에 남긴 기록. 모델은 같은 값(접수 seq·final·끝 시각)을 `turn_patch`로 턴에 옮겨 적었고, 서버는 그 값이 이 행과 글자·시각 하나까지 같아야 받아들였다. 행이 생길 때 트리거가 그 시점의 완료 기준을 복사했고, 결과에 낸 선택지·사람의 결정·완료 때의 결과도 이 행에 기대 따로 적혔다.

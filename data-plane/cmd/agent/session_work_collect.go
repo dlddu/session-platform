@@ -531,9 +531,11 @@ func addWorkReceiptColumn(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// upgradeToCollected is the step to workSchemaVersionCollected, in the
-// caller's transaction: a crash leaves the observed shape or the collected
-// one, never half of each.
+// upgradeToCollected is the step past the observed shape, in the caller's
+// transaction: a crash leaves the observed shape or the collected one, never
+// half of each. It lands on workSchemaVersionVerdict rather than stopping at
+// workSchemaVersionCollected, because the verdicts it carries over go straight
+// into the table under its current name.
 func upgradeToCollected(ctx context.Context, tx *sql.Tx) error {
 	if err := addWorkReceiptColumn(ctx, tx); err != nil {
 		return err
@@ -544,7 +546,36 @@ func upgradeToCollected(ctx context.Context, tx *sql.Tx) error {
 	if err := collapseWorkObservation(ctx, tx); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionCollected)
+	_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionVerdict)
+	return err
+}
+
+// upgradeToVerdict is the step from workSchemaVersionCollected: the table
+// that held the verdict as a completion check takes its name, ahead of
+// workSchemaLive so that statement does not create an empty one beside it. A
+// slot holding both was written by something this schema did not write, and
+// that is a refusal rather than a guess about which rows win.
+func upgradeToVerdict(ctx context.Context, tx *sql.Tx) error {
+	oldPresent, err := workTableExists(ctx, tx, "sp_work_completion_check")
+	if err != nil {
+		return err
+	}
+	if oldPresent {
+		newPresent, err := workTableExists(ctx, tx, "sp_work_completion_verdict")
+		if err != nil {
+			return err
+		}
+		if newPresent {
+			return workFail("schema_version", "both sp_work_completion_check and sp_work_completion_verdict exist; nothing was read or changed")
+		}
+		if _, err := tx.ExecContext(ctx, "ALTER TABLE sp_work_completion_check RENAME TO sp_work_completion_verdict"); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionVerdict)
 	return err
 }
 
@@ -558,7 +589,8 @@ func upgradeToCollected(ctx context.Context, tx *sql.Tx) error {
 //     the turn, are written on it — which is what turn_collect would do; the
 //     receipts it would read them from are gone with the pod the image change
 //     restarted. Open turns stay open.
-//   - Each task's latest completion check with evidence is kept.
+//   - Each task's latest judgement with evidence is kept as its completion
+//     verdict.
 //
 // What is not carried over is a copy: the criteria captured beside each
 // observation, the offered result and the decided basis. Nothing reads them.
@@ -592,7 +624,7 @@ func collapseWorkObservation(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 		if checks {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO sp_work_completion_check(task_id,result_turn_id,criteria,evidence)
+			if _, err := tx.ExecContext(ctx, `INSERT INTO sp_work_completion_verdict(task_id,result_turn_id,criteria,evidence)
 			 SELECT r.task_id,r.turn_id,r.criteria,r.evidence FROM sp_work_result_check r
 			 WHERE r.evidence IS NOT NULL AND r.criteria IS NOT NULL
 			 AND r.turn_id=(SELECT max(x.turn_id) FROM sp_work_result_check x WHERE x.task_id=r.task_id AND x.evidence IS NOT NULL)

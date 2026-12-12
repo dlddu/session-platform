@@ -50,7 +50,7 @@ func TestTerminalCompletedResultIsNotReopened(t *testing.T) {
 	record := mustWork(t, s, "task_get", map[string]any{"id": id})
 	result := int64(record["latest_turn"].(map[string]any)["id"].(float64))
 	closeCollected(t, s, id, result, answer)
-	mustWork(t, s, taskBookPutTool, resultCheckArgs(t, s, id, result, "verify-report"))
+	mustWork(t, s, taskBookPutTool, resultVerdictArgs(t, s, id, result, "verify-report"))
 	mustWork(t, s, "task_put", terminalTaskPut(t, s, id, "done", workStatusCompleted))
 	wantWorkCode(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": result, "request_id": "offer-correction", "turn": map[string]any{
 		"question": "Does this report need correction?", "choices": []any{map[string]any{"label": "Correct report", "request_text": "Correct the report"}}}}, "invalid_argument")

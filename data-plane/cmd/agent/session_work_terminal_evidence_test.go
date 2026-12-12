@@ -189,8 +189,8 @@ func TestFreeTextIsReceivedButIsNotADecision(t *testing.T) {
 	answer, code := workCall(t, s, taskReviewCompleteTool,
 		completeArgs(t, s, "freetext", latest, sameWords))
 	if code != "conflict" {
-		t.Fatalf("completing on free text = %s %v, want conflict — the same words typed by hand "+
-			"are a request, not a choice they were offered and took", code, answer)
+		t.Fatalf("completing right after free text = %s %v, want conflict — their words are an "+
+			"unanswered request and nobody has judged the result", code, answer)
 	}
 }
 

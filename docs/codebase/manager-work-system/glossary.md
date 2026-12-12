@@ -9,7 +9,7 @@
 | 층 | 누가 쓰는 말인가 | 답하는 질문 | 용어 |
 |---|---|---|---|
 | 1층 | 사람(앱 사용자)과 매니저가 함께 | 무슨 일이 어디까지 왔고, 내가 무엇을 할 수 있나 | [작업 기록](#작업-기록-work-records), [작업 기록의 턴](#작업-기록의-턴-work-turn), [작업 상태](#작업-상태-work-status), [검토](#검토-review), [검토 답변](#검토-답변-review-answer), [선택지](#선택지-choice) |
-| 2층 | 매니저 세션(부모·모니터 레인)과 플랫폼 | 누가 기록을 쓰고, 상태는 어떻게 움직이고, 결과는 어떻게 믿나 | [레인](#레인-lane), [인계](#인계-handover), [직접 진행](#직접-진행-direct-hold), [수거](#수거-collection), [완료 확인](#완료-확인-completion-check), [깨우기](#깨우기-request-wake), [모니터 회차](#모니터-회차-monitor-round) |
+| 2층 | 매니저 세션(부모·모니터 레인)과 플랫폼 | 누가 기록을 쓰고, 상태는 어떻게 움직이고, 결과는 어떻게 믿나 | [레인](#레인-lane), [인계](#인계-handover), [직접 진행](#직접-진행-direct-hold), [수거](#수거-collection), [완료 판정](#완료-판정-completion-verdict), [깨우기](#깨우기-request-wake), [모니터 회차](#모니터-회차-monitor-round) |
 | 3층 | 코드와 DB | 재시작·동시 쓰기·재시도에도 그 규칙이 어떻게 지켜지나 | [매니저 작업 DB](#매니저-작업-db-manager-work-db), [스키마 게이트](#스키마-게이트-schema-gate), [멱등 영수증](#멱등-영수증-receipt), [claim 토큰](#claim-토큰-claim-token), [발송 기록](#발송-기록-dispatch), [부모 기장](#부모-기장-task-book), [회차 실행 허가](#회차-실행-허가-round-permit), [모니터 루프](#모니터-루프-monitor-row), [스케줄](#스케줄-schedule) |
 
 [매니저 작업 체계](#매니저-작업-체계-manager-work-system)는 세 층 전체를 가리키는 이름이라 층에 넣지 않았다.
@@ -24,7 +24,7 @@
 | [검토](#검토-review) | `task_review_open`으로 열고, 검토 답변이 `planned`로 받은 뒤 `resume`·`complete`로 닫는다 | [부모 기장](#부모-기장-task-book)의 `details.review` |
 | [검토 답변](#검토-답변-review-answer) | [깨우기](#깨우기-request-wake), 검토 접수(`review` → `planned`) | 깨우기 의도 행, [레인](#레인-lane)의 큐 |
 | [선택지](#선택지-choice) | [수거](#수거-collection) — 결과를 끝내는 선택지는 수거된 결과가 있는 턴에만 낸다 | 결정 기록(`sp_work_review_answer_decision`) |
-| [작업 기록의 턴](#작업-기록의-턴-work-turn) | [인계](#인계-handover), [수거](#수거-collection), [완료 확인](#완료-확인-completion-check) | [claim 토큰](#claim-토큰-claim-token), [발송 기록](#발송-기록-dispatch), [회차 실행 허가](#회차-실행-허가-round-permit) |
+| [작업 기록의 턴](#작업-기록의-턴-work-turn) | [인계](#인계-handover), [수거](#수거-collection), [완료 판정](#완료-판정-completion-verdict) | [claim 토큰](#claim-토큰-claim-token), [발송 기록](#발송-기록-dispatch), [회차 실행 허가](#회차-실행-허가-round-permit) |
 | [작업 기록](#작업-기록-work-records) | [레인](#레인-lane)(누가 쓰나), [직접 진행](#직접-진행-direct-hold)(쓰기 권리를 옮긴다) | [매니저 작업 DB](#매니저-작업-db-manager-work-db), [멱등 영수증](#멱등-영수증-receipt), [부모 기장](#부모-기장-task-book) |
 | (모니터가 일을 돌본다는 사실) | [모니터 회차](#모니터-회차-monitor-round) | [모니터 루프](#모니터-루프-monitor-row), [스케줄](#스케줄-schedule), [회차 실행 허가](#회차-실행-허가-round-permit) |
 
@@ -123,15 +123,15 @@
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [결과 수거](interfaces/results.md)
 - **코드 이름**: 도구 `turn_collect` (`data-plane/cmd/agent/session_work_collect.go` `collectWorkTurn`·`recordWorkerResult`·`recordParentReply`·`closeStoredResult`), 읽기 `readCollectEvidence`·`readWorkerReceipt`·`readParentReply`, 모니터 레인 배정은 `lane_answer`가 같은 `recordWorkerResult`로 수거한다(`session_work_lane.go`). 영수증과 작업자 끝 시각은 `sp_work_turn_admin.ticket`·`worker_ended_at`
-- **혼동 주의**: 수거는 결과를 **적는** 일이고, 그 결과가 기준을 만족하는지는 [완료 확인](#완료-확인-completion-check)이 따로 판정한다. 수거한 칸(`response`, 배정 턴의 `session_seq`·`ended_at`, 요청을 닫는 `ended_at`)은 `turn_patch`가 쓰지 못한다. 옛 이름 [결과 관측](retired-terms.md#결과-관측-observed-turn)은 결과를 턴 옆 별도 행에 적어 두고 모델이 옮겨 적은 값과 대조하던 방식이다.
+- **혼동 주의**: 수거는 결과를 **적는** 일이고, 그 결과가 기준을 만족하는지는 [완료 판정](#완료-판정-completion-verdict)이 따로 판정한다. 수거한 칸(`response`, 배정 턴의 `session_seq`·`ended_at`, 요청을 닫는 `ended_at`)은 `turn_patch`가 쓰지 못한다. 옛 이름 [결과 관측](retired-terms.md#결과-관측-observed-turn)은 결과를 턴 옆 별도 행에 적어 두고 모델이 옮겨 적은 값과 대조하던 방식이다.
 
-### 완료 확인 (Completion check)
+### 완료 판정 (Completion verdict)
 
-- **정의**: 검증자가 수거된 결과 하나를 그 작업의 완료 기준에 비춰 본 판정. 기장 쓰기(`task_book_put`)에 `record.completion_check`로 남긴다. 쓸 때 수거되고 닫힌 결과 턴인지, 기준이 작업에 **지금** 적힌 그대로인지 검증되지만, 완료 전이가 이것을 요구하지는 않는다(AC-N15 퇴역, 2026-12-12).
+- **정의**: 모니터가 수거되어 닫힌 결과 턴 하나를 작업에 지금 적힌 완료 기준에 비춰 **만족한다고 판정하고**, 그 판정을 결과·기준·근거와 함께 **기록한 뒤**, 그 기록을 조건으로 작업을 **`completed`로 닫는 것**까지 묶은 개념. 기장 쓰기(`task_book_put`)에 `record.completion_verdict`로 남기고, `task_put`·`task_review_complete`로 `completed`에 들어가는 쓰기가 이것을 요구한다(AC-N19, 2026-12-12). 판정하는 쪽은 언제나 모니터 하나이고, 만족한다는 판정만 담는다.
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [상태 전이·검토·종단](interfaces/transitions.md)
-- **코드 이름**: `workCompletionCheck {result_turn_id, completion_criteria, evidence}`, `recordCompletionCheck` (`data-plane/cmd/agent/session_work_completion.go`), 테이블 `sp_work_completion_check`(작업마다 마지막 판정 하나)
-- **혼동 주의**: 기준은 복사해 두지 않는다. 결과를 받은 뒤 작업의 완료 기준을 고치면 판정은 고친 기준으로 해야 하고, 옛 기준을 인용하면 거절된다(버전 8, AC-N18 8번). 버전 7까지는 결과를 관측할 때 트리거가 그때의 기준을 복사해 두었다.
+- **코드 이름**: `workCompletionVerdict {result_turn_id, completion_criteria, evidence}`, `recordCompletionVerdict`·`requireCompletionVerdict`·`bookVerdict` (`data-plane/cmd/agent/session_work_completion.go`), 테이블 `sp_work_completion_verdict`(작업마다 마지막 판정 하나)
+- **혼동 주의**: [검토](#검토-review)에서 사람이 고른 「수락」·[결정](#선택지-choice)은 판정이 아니다 — 모니터가 읽고 판정의 근거로 삼을 뿐 플랫폼은 그 선택을 읽지 않는다. [수거](#수거-collection)는 결과를 적기만 하고, 기장의 `criteria_met`은 근거 없는 충족 플래그다. 작업 상태 `completed`는 이 판정을 거쳐 들어가는 상태 이름이고, `completion_criteria`(완료 기준)는 판정이 대 보는 잣대다. 기준은 복사해 두지 않으므로 결과를 받은 뒤 기준을 고치면 고친 기준으로 판정한다(AC-N18 8번). 옛 이름 「완료 판정」(`completion_verdict`, `sp_work_completion_verdict`)은 [퇴역 용어](retired-terms.md#완료-판정-completion-verdict)에 있고, 옛 필드 이름은 입력으로만 아직 받는다.
 
 ### 깨우기 (Request wake)
 
@@ -193,7 +193,7 @@
 
 ### 부모 기장 (Task book)
 
-- **정의**: 작업 하나 옆에 부모가 두는 부기. 승인 범위, 작업 세션과의 관계와 커서, 보존·취소 진술, 열린 검토와 그 이력, 완료 확인을 담는다. 합의된 작업·턴에는 이 열이 없다.
+- **정의**: 작업 하나 옆에 부모가 두는 부기. 승인 범위, 작업 세션과의 관계와 커서, 보존·취소 진술, 열린 검토와 그 이력, 완료 판정을 담는다. 합의된 작업·턴에는 이 열이 없다.
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [부모 기장·직접 진행](interfaces/parent.md)
 - **코드 이름**: 도구 `task_book_get`·`task_book_put` (`data-plane/cmd/agent/session_work_parent.go`), 테이블 `sp_work_task_book`, Go 타입 `workLegacyInput`·`workLegacyRecord`, 인자 이름 `record`
