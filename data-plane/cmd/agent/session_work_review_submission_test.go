@@ -198,20 +198,18 @@ func TestShownReviewMetaUpdatesAreNotRefused(t *testing.T) {
 	}
 }
 
-// A legacy row whose bookkeeping states a pre-approved technical wait is shown
-// as `running`, not as review — so the guard is not its business and the
-// ordinary moves still work on it.
-func TestLegacyTechnicalWaitIsNotFencedAsReview(t *testing.T) {
+// A legacy row whose bookkeeping states a technical wait in the shape an
+// earlier image read as `running` is review now: the key no longer resumes
+// anything, so the review guard holds the row like any other legacy one and the
+// key itself is left where it was.
+func TestALegacyTechnicalWaitKeyNoLongerResumesTheRow(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	seedStoredStatus(t, s, "task-wait", workStatusBlockedLegacy)
 	newWorkTask(t, s, "task-live", "c0", nil)
-	seedTaskBook(t, s, "task-wait", map[string]any{
-		workTechnicalWaitKey: map[string]any{
-			"owner": "ci", "due": "2026-11-30T14:00:00Z", "retry": true,
-		},
-	})
-	if got := taskStatusOf(t, s, "task-wait"); got != workStatusRunning {
-		t.Fatalf("a stated technical wait is shown as %q, want running", got)
+	wait := map[string]any{"owner": "ci", "due": "2026-11-30T14:00:00Z", "retry": true}
+	seedTaskBook(t, s, "task-wait", map[string]any{"technical_wait": wait})
+	if got := taskStatusOf(t, s, "task-wait"); got != workStatusReview {
+		t.Fatalf("a legacy row with a technical wait is shown as %q, want review", got)
 	}
 	moved, code := workCall(t, s, "task_put", map[string]any{
 		"id": "task-wait", "request_id": "wait-done", "expected_version": taskVersionOf(t, s, "task-wait"),
@@ -221,8 +219,15 @@ func TestLegacyTechnicalWaitIsNotFencedAsReview(t *testing.T) {
 			"status": workStatusCompleted,
 		},
 	})
-	if code != "" || moved["task"].(map[string]any)["status"] != workStatusCompleted {
-		t.Fatalf("a technical wait could not be completed: %q %v", code, moved)
+	if code == "" {
+		t.Fatalf("a legacy row shown at review was completed by a plain put: %v", moved)
+	}
+	if got := storedStatusOf(t, s, "task-wait"); got != workStatusBlockedLegacy {
+		t.Fatalf("the refused put moved the stored byte to %q", got)
+	}
+	kept, _ := taskBookDetails(t, s, "task-wait")["technical_wait"].(map[string]any)
+	if kept["owner"] != "ci" {
+		t.Fatalf("the technical wait key was not left in the book: %v", kept)
 	}
 }
 

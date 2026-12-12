@@ -220,14 +220,12 @@ task_id=<작업 id> turn_id=<턴 id> delivery=wake-<턴 id> attempt=<n>
 
 판정은 **읽기 경로**(`readWorkTask`)의 `status` 에 묻는다. 저장된 바이트가
 아니라 **사람이 누를 때 화면에서 본 낱말**이 전달을 빚지게 하는 것이기
-때문이다. 덤으로, 이 이미지가 직접 쓰지 않는 낱말 — 옛 행의 `blocked` 가
-사람의 판단인지 기술 대기인지 — 의 분류는 **그 접힘이 사는 곳에서** 풀리고
-여기서 다시 적지 않는다. 접힘이 없는 트리에서는 저장된 낱말이 곧 보이는
+때문이다. 덤으로, 이 이미지가 직접 쓰지 않는 낱말 — 옛 행의 `blocked` — 의
+분류는 **그 접힘이 사는 곳에서** 풀리고 여기서 다시 적지 않는다. 접힘이 없는 트리에서는 저장된 낱말이 곧 보이는
 낱말이라 같은 질문이 같은 답을 준다.
 
 따라서 **「`planned` 이면 깨운다」도, 「`blocked` 이면 깨운다」도 아니다**:
-접수된 작업에 뒤이어 오는 요청은 깨우지 않고(정기 회차가 찾는다), 기술 대기로
-판정되는 옛 행도 깨우지 않는다. 같은 id 의 재전송은 — 영수증이 이미 그 작업을
+접수된 작업에 뒤이어 오는 요청은 깨우지 않는다(정기 회차가 찾는다). 같은 id 의 재전송은 — 영수증이 이미 그 작업을
 옮겨 놓았더라도 — 그 턴에 남은 **의도 행**으로 답한다. 상태가 아니라 행이
 기록이다.
 
@@ -428,10 +426,9 @@ task_review_complete({task_id, request_id, expected_version, expected_book_versi
 - **세 가지는 별개다**: 선택지를 누르는 것(초안 채움) → 사용자가 제출(요청 경로로
   **턴 하나**, 상태 불변) → 모니터가 읽고 확인한 뒤 `task_review_resume`.
 - **기술 대기는 running 에 머문다.** CI 진행 중이거나 정책상 재시도 가능한 대기는
-  아무에게도 질문이 아니다. 그 근거는 `task_book_put` 의 `details` 에
-  `technical_wait: {owner, due, retry}` 로 **세 가지를 전부** 적는다 — 셋이 다
-  있는 구조화된 statement 만 옛 `blocked` 행을 `running` 으로 읽는다. 하나라도
-  빠지거나 산문이면 `review` 로 읽히고 근거가 무엇이 없는지 말해 준다.
+  아무에게도 질문이 아니다. 다시 돌릴지는 모니터가 관측한 실행을 보고 판단한다.
+  *(2026-12-12 퇴역 — 기장의 `technical_wait: {owner, due, retry}` 는 더 이상 읽지
+  않고, 옛 `blocked` 행은 언제나 `review` 로 읽힌다. PRD [manager-work-system.md](prd/manager-work-system.md) AC-N13 보완.)*
 - **보존**: 덮는 승인 기록은 `details.review_history` 에 **누적**되고, 레거시 행을
   resume/complete 하면 **저장된 낱말과 그 근거**가 그 항목에 들어간다. 턴의
   `request`·`instruction`·`response`·`explanation`·`ended_at` 은 어느 호출도
@@ -444,4 +441,4 @@ task_review_complete({task_id, request_id, expected_version, expected_book_versi
 | `status: "blocked"` 를 쓰던 자리 | 지우지 않아도 동작한다(별칭). 새로 쓰는 코드는 `review` | `data-plane/cmd/agent/session_work_review.go` |
 | 상태 분기에서 `blocked`·`review` 를 둘 다 보던 자리 | `review` 하나. `stored_status` 가 있으면 옛 행이라는 뜻이고 `status_basis` 가 판정 근거다 | 같은 파일 |
 | `task_put` 으로 review 를 쓰던 자리 | `task_review_open`·`task_review_resume`·`task_review_complete` | 같은 파일 |
-| CI·재시도 대기를 막힌 것으로 적던 자리 | `running` 유지 + `details.technical_wait: {owner, due, retry}` | `session_work_parent.go` |
+| CI·재시도 대기를 막힌 것으로 적던 자리 | `running` 유지. 재시도는 모니터가 관측으로 판단한다(`details.technical_wait` 는 2026-12-12 퇴역) | `session_work_review.go` |

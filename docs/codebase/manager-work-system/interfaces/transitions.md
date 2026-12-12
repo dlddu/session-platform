@@ -29,18 +29,18 @@
 ## 표시 상태 해석
 
 - **방식**: 함수 호출
-- **코드 위치**: `session_work_review.go` `resolveWorkTaskAnswer`, `resolveWorkStatus`, `workTaskAnswer`, `workTaskInputStatus`, `readTechnicalWait`, `taskHasOpenQuestion`, `legacyBasisSuffix`
+- **코드 위치**: `session_work_review.go` `resolveWorkTaskAnswer`, `resolveWorkStatus`, `workTaskAnswer`, `workTaskInputStatus`, `taskHasOpenQuestion`, `legacyBasisSuffix`
 - **소비 하위 영역**: 작업·턴 기록(읽기·쓰기 전부), 세션 밖 경로(`workStatusAsShown`이 이 함수에 묻는다), 모니터 회차, 이 영역
 - **출력**: `workTaskAnswer` — 합의 컬럼과 해석된 상태. 디스크 값을 해석해야 했을 때만 `stored_status`와 `status_basis`가 붙는다.
 - **지켜야 할 조건**:
-    - 옛 `blocked` 행은 다음 순서로 따져 `review` 또는 `running`이 된다.
+    - 옛 `blocked` 행은 언제나 `review`다. 근거(`status_basis`)는 다음 순서로 고른다.
         1. 열린 검토
         2. 닫히지 않은 질문
-        3. `technical_wait`의 owner·due·retry 세 사실
-        4. 아무 진술 없음
+        3. 아무 진술 없음
+    - 기장의 `technical_wait`는 읽지 않는다([기술적 대기](../retired-terms.md#기술적-대기-technical-wait), 2026-12-12 퇴역).
     - 이 이미지가 모르는 값은 `unknown`으로 투영한다.
     - 같은 규칙의 SQL 사본이 [트리거](#이-영역의-ddl)에 있다.
-- **사용 용어**: [기술적 대기](../glossary.md#기술적-대기-technical-wait), [검토](../glossary.md#검토-review)
+- **사용 용어**: [검토](../glossary.md#검토-review)
 
 ## 상태 상수와 필터
 
@@ -123,5 +123,5 @@
 - **소비 하위 영역**: 저장소(`workSchemaLive`)
 - **지켜야 할 조건**:
     - 트리거 본문은 DB에 저장된 텍스트다. Go 상수를 바꿔도 이미 만들어진 슬롯에는 반영되지 않는다.
-    - 검토 트리거 둘은 [표시 상태 해석](#표시-상태-해석)의 판정을 SQL로 다시 적은 것이다(`blockedTechnicalWaitSQL`, `legacyDecisionPredicate`).
+    - 검토 트리거 둘은 [표시 상태 해석](#표시-상태-해석)을 따라 옛 `blocked` 행을 `review`처럼 막는다. 질문·선택지 트리거는 옛 결정 판정을 SQL로 다시 적었다(`legacyDecisionPredicate`).
     - 더 자세한 내용은 [검토 트리거와 옛 상태 해석](../../complexity.md#검토-트리거와-옛-상태-해석)에 있다.

@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 |---|---|
-| 상태 | 초안 (v0.5) |
+| 상태 | 초안 (v0.6) |
 | 작성자 | Claude |
 | 최종 수정 | 2026-12-12 |
 | 기준 PRD | [prd/manager-work-system.md](../prd/manager-work-system.md) (AC-N7~N17) |
@@ -261,7 +261,7 @@ sequenceDiagram
 8~10. 재개는 무엇으로 확인했는지(`evidence`)와 남은 일(`remaining`)을 요구한다. 판정은 상태 낱말이 아니라 **열린 기록**이다 — 표시상 `review`가 아니면서 열린 리뷰를 든 작업에서 돈다.
 11~12. 수락 완료는 열린 검토가 있거나 이미 재개된 `running` 작업에서, `accepted: true`·수락 근거·완료 기준의 축자 인용·빈 남은 일·미결 요청 없음을 요구한다. `accepted_turn_id`·`accepted_request`는 선택이고 닫힌 검토 이력에 적힐 뿐 대조하지 않는다(AC-N15 퇴역).
 
-**예외 처리**: CI 대기처럼 정책상 자동 재시도가 허용된 기술 대기는 `review`가 아니라 `running`에 머문다(기장의 `details.technical_wait`에 owner·due·retry). 열린 리뷰가 있는 작업에 bare `task_put`이 쓸 수 있는 상태는 허용목록(`planned`·`review`·`unknown`)뿐이다.
+**예외 처리**: CI 대기처럼 아무에게도 묻는 것이 아닌 기다림은 `review`가 아니라 `running`에 머문다. 기다리는 동안 다시 돌릴지는 모니터가 관측한 실행을 보고 판단한다(기장의 `details.technical_wait`는 2026-12-12 퇴역). 열린 리뷰가 있는 작업에 bare `task_put`이 쓸 수 있는 상태는 허용목록(`planned`·`review`·`unknown`)뿐이다.
 
 ### 2.6 깨우기 재전달과 모니터 관측
 
@@ -483,7 +483,7 @@ erDiagram
     }
     sp_work_task_book {
         TEXT task_id PK
-        TEXT details "JSON: review·technical_wait·cancellation 등"
+        TEXT details "JSON: review·cancellation 등"
     }
     sp_work_task_origin {
         TEXT task_id PK
@@ -717,7 +717,7 @@ erDiagram
 | | stage | TEXT | NOT NULL | |
 | | owner | TEXT | NOT NULL | |
 | | sessions | TEXT | NOT NULL | JSON. 세션 관계 64개까지 |
-| | details | TEXT | NOT NULL | JSON, 64KiB까지. 코드가 읽는 키: `review`·`review_history`·`technical_wait`·`cancelled`·`cancellation`·`criteria_met`·`remaining` 등 |
+| | details | TEXT | NOT NULL | JSON, 64KiB까지. 코드가 읽는 키: `review`·`review_history`·`cancelled`·`cancellation`·`criteria_met`·`remaining` 등 |
 | sp_work_task_origin | task_id | TEXT | PK | |
 | | origin | TEXT | NOT NULL | `ledger` — 옛 원장에서 온 작업 |
 | sp_work_task_title_original | task_id | TEXT | PK | |
@@ -814,4 +814,5 @@ erDiagram
 | v0.2 | 2026-12-10 | PRD 보완 반영 — Q1·Q4 닫힘, Q2 를 노출 여부 결정으로 좁힘, Q6(테스트 시나리오 6~8 퇴역 경로) 추가 |
 | v0.4 | 2026-12-12 | AC-N15 퇴역 반영 — 사건 표·전이 의도·전이 트리거 제거, 상태 쓰기는 version CAS와 검토 울타리만, 스키마 버전 6, Q2 닫힘 |
 | v0.5 | 2026-12-12 | 사용자 결정 반영 — 사람의 쓰기를 「검토 답변」이라 부르고 `review` 작업만 받는다(`not_in_review`). 경로 `.../review-answers`(옛 `.../requests` 호환), 출처 `review_answer`, 테이블 `sp_work_review_answer_decision`·`sp_work_review_answer_wake`, 스키마 버전 7 |
+| v0.6 | 2026-12-12 | 사용자 결정 반영 — 기술적 대기(`details.technical_wait`) 퇴역. 옛 `blocked` 행은 언제나 `review`, CI 대기의 재시도는 모니터 판단 |
 | v0.3 | 2026-12-11 | 사용자 결정 반영 — 사람에게 묻는 것은 검토뿐(일반 턴 쓰기는 질문·선택지를 비우기만), 끝난 작업은 검토를 열지 않고 요청도 받지 않는다(`task_closed`), `correct` 사건·결정 제거, `cancel` 은 `planned`·`running` 에서만 |

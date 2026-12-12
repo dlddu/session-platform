@@ -146,10 +146,7 @@ func (s *managerWorkDB) wakesMonitorLane() bool { return s.monitorLane != nil }
 //
 // `blocked` is here because it is the same fact under the older word — the
 // status domain carries both (session_work.go), and the readers above this
-// treat the old one as an alias for `review`. A row that the review record
-// resolves to `running` on evidence (AC-N13's technical_wait) can therefore
-// still be delivered; that costs one prompt the monitor no-ops on after reading
-// the task, and it is the safe direction to be wrong in. Keep this predicate
+// treat the old one as an alias for `review`. Keep this predicate
 // the single place that decides, so the two words cannot drift apart here.
 func taskAwaitsPersonsJudgement(status string) bool {
 	return status == "review" || status == "blocked"
@@ -171,8 +168,7 @@ func taskAwaitsPersonsJudgement(status string) bool {
 // with, so its `status` is the word the person was actually looking at when they
 // pressed send, and a handover is owed for what they saw. It also means the
 // classification of a word this image does not itself write — an older row's
-// `blocked` standing either for a person's judgement or for a technical wait —
-// is resolved wherever that fold lives, and is not restated here. Where no fold
+// `blocked` — is resolved wherever that fold lives, and is not restated here. Where no fold
 // exists, the stored word is what is shown, and this asks the same question of
 // it.
 //

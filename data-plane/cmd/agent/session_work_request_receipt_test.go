@@ -261,7 +261,7 @@ func TestReviewAnswerOnAnOldImagesRowFollowsWhatTheApiAnswers(t *testing.T) {
 	seedV4ReviewSchema(t, s)
 	workExec(t, s, `INSERT INTO sp_work_turns(task_id,question,explanation,choices,requested_at) VALUES(?,?,?,?,?)`,
 		"old-review", "승인할까요?", "권한이 없어 더 나아가지 못했습니다", `[{"label":"승인","request_text":"승인했어요"},{"label":"보류","request_text":"조금 더 보고 결정할게요"}]`, "2026-11-28")
-	// A pre-approved technical wait, stated with the three facts such a wait has.
+	// The retired technical wait key, in the shape an earlier image read as running.
 	seedOldImageBook(t, s, "old-wait", map[string]any{
 		"technical_wait": map[string]any{
 			"owner": "ci", "due": "2026-11-28T10:00:00Z",

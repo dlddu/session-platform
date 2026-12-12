@@ -35,9 +35,8 @@
 7. **재개와 완료** — 모니터가 제출된 턴을 처리하고 [task_review_resume](#task_review_opentask_review_resumetask_review_complete)으로 `running`에 되돌린다. 수락이 제출되면 `task_review_complete`(`accept_and_complete`)로 끝낸다.
 8. **백스톱** — 예약된 반복 프롬프트([scheduler MCP](#scheduler-mcp))가 모니터를 깨우면 [모니터 회차 도구](#모니터-회차-도구)로 모든 작업과 미결 요청을 훑는다.
 
-갈래는 셋이다. 끝난 작업(`completed`·`cancelled`)은 다시 열리지 않는다 — 정정은 새 작업이다(2026-12-11).
+갈래는 둘이다. 끝난 작업(`completed`·`cancelled`)은 다시 열리지 않는다 — 정정은 새 작업이다(2026-12-11).
 
-- 기술적 대기(`hold`, 기장의 `technical_wait`)
 - 취소(`cancel`)
 - 부모가 한 작업을 직접 쓰는 [직접 진행](#task_direct_claimtask_direct_releasetask_direct_get)
 
@@ -95,11 +94,11 @@
 - **입력**: `task_get {id}` · `task_list {status?, session_id?, after_id?, limit?}`. `session_id: "none"`은 배정되지 않은 작업이다. `status: "blocked"`는 `review`와 같은 것을 고른다
 - **출력**: `task_get` → `{task, turns_total, turn_version, book_version, latest_turn?, action_intents?, original_title?}` · `task_list` → `{tasks, next_cursor}`
 - **지켜야 할 조건**:
-  - `task.status`는 **표시 상태**다. 옛 이미지가 `blocked`로 저장한 행은 증거에 따라 `review` 또는 `running`으로 해석되고, 그때만 `stored_status`·`status_basis`가 붙는다.
+  - `task.status`는 **표시 상태**다. 옛 이미지가 `blocked`로 저장한 행은 `review`로 해석되고, 그때만 `stored_status`·`status_basis`가 붙는다.
   - 상태 필터는 해석한 **뒤에** 자른다. 그래서 짧은 쪽에도 커서가 올 수 있으니, 빈 커서가 나올 때까지 읽는다. 쪽은 스냅샷이 아니므로 id로 중복을 걸러 낸다.
   - `latest_turn`은 검토 중이면 열린 검토가 가리키는 턴이다(`workDecisionTail`). 시간 순서상 마지막 턴과 다를 수 있다.
   - `turn_version`·`book_version`은 쓰기 전에 잡아야 하는 카운터라서 읽기 응답에 함께 실린다.
-- **사용 용어**: [작업 상태](../glossary.md#작업-상태-work-status), [기술적 대기](../glossary.md#기술적-대기-technical-wait)
+- **사용 용어**: [작업 상태](../glossary.md#작업-상태-work-status)
 
 ## task_put·task_delete
 
@@ -180,7 +179,7 @@
 - **입력**: `task_book_get {task_id}` · `task_book_put {task_id, request_id, expected_book_version, record{stage, owner, sessions[], details{}, completion_check?}}`
 - **출력**: `{task_id, kind, legacy_status, stage, owner, sessions, details, task_version, book_version, completion_check?, action_intents?}`
 - **지켜야 할 조건**:
-  - 기장은 합의된 작업·턴에 없는 부모의 부기를 담는다 — 승인 범위, 세션 관계와 커서(`nextOffset`·`seq`·`end_seq`), 보존 상태, 취소 진술, 기술적 대기, 열린 검토와 그 이력.
+  - 기장은 합의된 작업·턴에 없는 부모의 부기를 담는다 — 승인 범위, 세션 관계와 커서(`nextOffset`·`seq`·`end_seq`), 보존 상태, 취소 진술, 열린 검토와 그 이력.
   - 쓰기는 전체 교체다. 다만 열린 검토(`details.review`)와 그 이력은 쓰기에서 빠져도 보존된다(`preserveOpenDecision`).
   - JSON으로 읽을 수 없는 기장은 그대로 두고, 그 위에 쓰는 것을 거절한다.
   - `completion_check {result_turn_id, completion_criteria, evidence}`는 검증자의 판정이다. 완료 호출이 받아들이려면 `details.criteria_met=true`와 `details.remaining=[]`를 함께 써야 한다.

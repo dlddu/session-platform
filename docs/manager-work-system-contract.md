@@ -478,27 +478,23 @@ things:
   checked rather than taken on trust. There is no migration, no schema change
   and no new table.
 
-**The resolution is not a blanket mapping.** One word covered two different
-things, and flattening them either invents a decision for a person who has none
-to make, or quietly resumes work nobody approved. In order:
+**Every legacy row resolves to `review`.** Nothing is resumed on the strength
+of an old row. The basis names what keeps it there, in order:
 
-1. Two statements that disagree → `review`. A disagreement is not a tie to
-   break.
-2. A recorded, unsettled decision (`details.review`) → `review`.
-3. A question on a turn nobody has closed → `review`. What the person was
-   actually shown is plainer evidence than any bookkeeping.
-4. A `details.technical_wait` that is not the shape a wait has to be → `review`,
-   and the basis says what is missing.
-5. A `details.technical_wait` that states all three facts a wait has — `owner`,
-   `due` and a `retry` condition — → `running`. This is the only way to
-   `running`.
-6. Silence → `review`. This is the ambiguous case: nothing is resumed on the
-   strength of a row that explains nothing, no question is invented for it, and
-   the basis says there was none.
+1. A recorded, unsettled decision (`details.review`).
+2. A question on a turn nobody has closed. What the person was actually shown
+   is plainer evidence than any bookkeeping.
+3. Silence: no question is invented for the row, and the basis says there was
+   none.
 
-Prose is not a statement, a string that reads like an approval is not one, and a
-malformed statement is reported rather than guessed at — the rule the
-cancellation backfill follows, for the same reason.
+> **Retired 2026-12-12 (user decision): the technical wait.** A legacy row whose
+> book stated `details.technical_wait` with an `owner`, a `due` and a `retry`
+> condition used to resolve to `running`. That reading is gone: whether a failed
+> check is worth running again is for the monitor to judge on the run it
+> observes, and no production slot held a `blocked` row when it was retired. The
+> key is neither read nor removed where a book still carries it. Slots whose
+> turn trigger an earlier image created keep that trigger's exception for such a
+> row.
 
 **The status filter selects on the status a reader sees.** That cannot be one
 SQL predicate without the query and the resolution drifting apart, so the query
@@ -539,7 +535,7 @@ cannot orphan an open review. The review calls use the following evidence.
 
 | Call | Transition | Evidence |
 | --- | --- | --- |
-| `task_review_open` | `→ review` | On the current open turn record the target, scope, route, basis, full decision question and at least one sendable choice. A technical wait stays running. While a review is still open the same subject answers `already_open` and a different one conflicts. A `completed` or `cancelled` task is refused with `conflict` — a correction is new work. |
+| `task_review_open` | `→ review` | On the current open turn record the target, scope, route, basis, full decision question and at least one sendable choice. A wait on a machine stays running. While a review is still open the same subject answers `already_open` and a different one conflicts. A `completed` or `cancelled` task is refused with `conflict` — a correction is new work. |
 | `task_review_resume` | `planned → running` | A request stored after the review was opened. Record the applicable decision in `outcome.evidence` and the work left in `outcome.remaining`. |
 | `task_review_complete` | `→ completed` | A task that still carries the open review (after the person's request), or running work whose review was already resumed. Supply `accepted=true`, acceptance evidence, the original completion criteria verbatim and empty remaining work; no request turn may still be open. `outcome.accepted_turn_id` and `outcome.accepted_request` are optional and recorded on the closed review for a reader. |
 
@@ -558,11 +554,11 @@ flag anywhere that could read as "this task may not start".
 Three things stay separate: pressing an offered choice fills a draft (it is a
 sentence, not a permission), submitting it becomes the next turn and receives a task shown in review as
 `planned`, and the monitor reading what came back and confirming the
-prerequisites is the call above. A pre-approved technical wait — a CI run in
-flight, a retry the policy already allows — stays `running`, because it is
-nobody's question; its owner, due and retry condition live in
-`details.technical_wait`, written through `task_book_put`, whose lane moves
-neither the task's version nor the turn lane's.
+prerequisites is the call above. A wait on a machine — a CI run in flight, a
+retry the policy already allows — stays `running`, because it is nobody's
+question. Whether to run a failed check again is the monitor's judgement on the
+run it observes; the platform keeps no statement of it (the
+`details.technical_wait` reading was retired on 2026-12-12).
 
 What a review replaces is kept rather than overwritten: the previous review goes
 onto `details.review_history` with the confirmation beside it, and for a legacy
@@ -1071,11 +1067,9 @@ actually holds, and only then assign the work. So:
   `running`, `completed` or `unknown` is left as it is, so a request stored on
   work that is already running or finished cannot send it backwards. A row an
   older image stored under a word this image does not write follows the same
-  rule on the answer rather than on the byte: one that is read as a decision
-  somebody has to settle is received, and one that is read as a pre-approved
-  technical wait keeps running with only the request stored. **Which of the two
-  it is is not decided here** — this path asks the read path and copies none of
-  its classification. A replay of an id already stored answers from the
+  rule on the answer rather than on the byte: it is read as `review` and is
+  received. **That reading is not decided here** — this path asks the read path
+  and copies none of its classification. A replay of an id already stored answers from the
   turn that is there and never re-moves the status, which is what keeps a late
   retry of an answer the app never saw from pulling a task the monitor has since
   taken back into the queue.

@@ -24,26 +24,13 @@
 //     (`stored_status`, `status_basis`) so nobody has to take the resolution on
 //     trust.
 //
-// The resolution is deliberately not a blanket mapping. A slot holds two
-// different things under the one old word, and flattening them either invents a
-// decision for a person who has none to make, or quietly resumes work nobody
-// approved:
-//
-//   - **A person has to decide** → `review`. This is the default and the
-//     ambiguous case: a row whose bookkeeping says nothing at all is a row this
-//     code cannot explain, and the safe reading of "cannot explain" is that
-//     somebody should look.
-//   - **A pre-approved technical wait is running** → `running`, and only on a
-//     structured, explicit statement in the parent's own bookkeeping that names
-//     the three facts such a wait has: who owns it, when it is due, and what
-//     retry is allowed (`details.technical_wait`). A CI run in flight is not a
-//     question for anybody, and parking it in `review` would put a decision in
-//     front of a person that does not exist.
-//
-// Prose does not count, a string that reads like an approval does not count,
-// and a malformed statement is reported rather than guessed at — the same rule
-// the cancellation backfill follows, for the same reason: this runs over work a
-// person already has.
+// A legacy row resolves to `review`, always. An earlier version also read a
+// structured technical wait (`details.technical_wait`: owner, due, retry) as
+// `running`. That reading was retired on 2026-12-12: whether a failed check is
+// worth running again is for the monitor to judge on the run it observes, not
+// a statement written before the failure, and no slot held a legacy row that
+// needed it. What still varies is the basis, which names the open review or
+// the open question that keeps the row at review when there is one.
 //
 // None of the three touches a turn's `request`, `instruction`, `response` or
 // `explanation`, and none closes a turn: the exchanges are what happened, and a
@@ -95,10 +82,6 @@ const (
 	// agreed task gains no column (session_work_parent.go).
 	workReviewKey        = "review"
 	workReviewHistoryKey = "review_history"
-	// workTechnicalWaitKey is where a pre-approved technical wait is stated. It
-	// is the one statement that resolves a legacy `blocked` row to `running`,
-	// so its shape is checked rather than trusted.
-	workTechnicalWaitKey = "technical_wait"
 
 	// workReviewTextMax bounds one review's fields for the reason a task's text
 	// is bounded: the slot's storage budget is shared with the session's own
@@ -204,8 +187,7 @@ func reviewToolDefinitions() []map[string]any {
 				"One call, one transaction — the question and the status cannot land apart. " +
 				"A finished task (" + workStatusCompleted + " or " + workStatusCancelled + ") is not asked about again: a correction or a follow-up is new work, written as a new task. " +
 				"Asking the same thing again is not a second review: a call naming the same target, scope and route while that review is still open answers already_open and writes nothing, so a retry or a fresh request from the person never stacks approvals. A different decision while one is open is a conflict. " +
-				"This is not for a technical wait. A CI run in flight or a retry the policy already allows is not a question for anybody — it stays running, with its owner, due and retry recorded in " +
-				taskBookPutTool + " under details." + workTechnicalWaitKey + ".",
+				"This is not for a wait on a machine. A CI run in flight or a retry the policy already allows is not a question for anybody, and the task stays running.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 				"task_id": str(), "request_id": str(),
 				"turn_id":               integer(1),
@@ -961,19 +943,12 @@ func resolveWorkTaskAnswer(ctx context.Context, tx *sql.Tx, task workTask) (work
 //
 // A row this image wrote needs nothing decided: its status is the answer and
 // the basis is empty. A row an older image wrote as `blocked` is the whole
-// reason this function exists, and the order of the cases below is the
-// judgement:
+// reason this function exists. It is always answered as `review`; the order of
+// the cases below decides only which basis is named:
 //
-//  1. Two statements that disagree are a disagreement, not a tie to break.
-//     It goes to a person.
-//  2. A recorded, unsettled decision is a person's to make.
-//  3. A question asked on a turn nobody has closed is a person's to answer,
-//     whatever the bookkeeping says about waits.
-//  4. A technical wait that does not state what a wait has to state is not one
-//     this code will act on — it says so rather than resuming the work.
-//  5. A technical wait that states all three facts is a wait, not a question.
-//     This is the only way to `running`.
-//  6. Silence is the ambiguous case, and it goes to a person. Nothing is
+//  1. A recorded, unsettled decision is a person's to make.
+//  2. A question asked on a turn nobody has closed is a person's to answer.
+//  3. Silence is the ambiguous case, and it goes to a person too. Nothing is
 //     resumed on the strength of a row that explains nothing, and no question
 //     is invented for it either — the answer says there was no basis, which is
 //     the honest account of what this code found.
@@ -988,24 +963,15 @@ func resolveWorkStatus(ctx context.Context, tx *sql.Tx, task workTask) (string, 
 	if err != nil {
 		return "", "", err
 	}
-	_, reviewOpen := openReviewOf(details)
-	wait := readTechnicalWait(details)
+	if _, reviewOpen := openReviewOf(details); reviewOpen {
+		return workStatusReview, "details." + workReviewKey, nil
+	}
 	asked, err := taskHasOpenQuestion(ctx, tx, task.ID)
 	if err != nil {
 		return "", "", err
 	}
-	switch {
-	case reviewOpen && wait.present:
-		return workStatusReview, "details." + workReviewKey + " and details." + workTechnicalWaitKey +
-			" disagree, and a disagreement is for a person to settle", nil
-	case reviewOpen:
-		return workStatusReview, "details." + workReviewKey, nil
-	case asked:
+	if asked {
 		return workStatusReview, "a question on an open turn", nil
-	case wait.present && !wait.stated:
-		return workStatusReview, "details." + workTechnicalWaitKey + " " + wait.why, nil
-	case wait.stated:
-		return workStatusRunning, "details." + workTechnicalWaitKey, nil
 	}
 	return workStatusReview, "no recorded basis", nil
 }
@@ -1016,84 +982,8 @@ func legacyBasisSuffix(task workTask, resolved, basis string) string {
 	if task.Status != workStatusBlockedLegacy || basis == "" {
 		return ""
 	}
-	// The resolved status is passed in rather than assumed to be `review`. A
-	// technical wait on a legacy row reads as `running`, and a message that
-	// said `review` there told the caller the opposite of what the
-	// classification had just decided.
 	return fmt.Sprintf(" (this slot holds %q on it; %s is what reads it as %s)",
 		workStatusBlockedLegacy, basis, resolved)
-}
-
-// technicalWait is what one task's bookkeeping says about being in a
-// pre-approved technical wait: whether it says anything, whether what it says
-// is the shape a wait has to be, and why not when it is not.
-type technicalWait struct {
-	// present is a details.technical_wait key of any shape. Silence is the
-	// ordinary case — most tasks are not waiting on a machine.
-	present bool
-	// stated is a statement this code will act on: all three facts, each in the
-	// shape it has to be.
-	stated bool
-	// why is what is missing or wrong, for a reader of the basis.
-	why string
-}
-
-// readTechnicalWait reads the one statement that resolves a legacy `blocked`
-// row to `running`.
-//
-// The three facts are not decoration. A wait with no owner is one nobody will
-// come back to; a wait with no due is one that cannot be told from a wait that
-// has hung; and a wait with no retry condition is one where "try again" is a
-// guess rather than a policy. A row missing any of them is a row that cannot be
-// distinguished from work that quietly stopped, and this code will not call
-// that running.
-//
-// Nothing is interpreted. A string that reads like a wait is not an object, a
-// due date is not parsed into a time (that would be this code deciding what
-// "overdue" means on somebody else's work), and prose anywhere in details is
-// not a statement. Anything that is not the shape is reported and goes to a
-// person.
-func readTechnicalWait(details map[string]any) technicalWait {
-	raw, named := details[workTechnicalWaitKey]
-	if !named {
-		return technicalWait{}
-	}
-	stated, isObject := raw.(map[string]any)
-	if !isObject {
-		return technicalWait{present: true, why: "is not a JSON object, so the bookkeeping states nothing either way"}
-	}
-	missing := []string{}
-	for _, field := range []string{"owner", "due"} {
-		value, _ := stated[field].(string)
-		if strings.TrimSpace(value) == "" {
-			missing = append(missing, field)
-		}
-	}
-	if !hasRetryCondition(stated["retry"]) {
-		missing = append(missing, "retry")
-	}
-	if len(missing) != 0 {
-		return technicalWait{present: true,
-			why: "names no " + strings.Join(missing, ", ") + ", so it cannot be told from work that stopped"}
-	}
-	return technicalWait{present: true, stated: true}
-}
-
-// hasRetryCondition reports whether a retry condition is actually stated. The
-// three shapes it takes are the three a parent writes without ambiguity: `true`
-// for "the policy allows it", a sentence for one condition, and an object for a
-// condition with parts. `false` is a statement too — that no retry is allowed —
-// and a wait nobody may retry is one somebody has to look at.
-func hasRetryCondition(raw any) bool {
-	switch value := raw.(type) {
-	case bool:
-		return value
-	case string:
-		return strings.TrimSpace(value) != ""
-	case map[string]any:
-		return len(value) != 0
-	}
-	return false
 }
 
 // taskHasOpenQuestion reports whether a question is sitting on a turn nobody has

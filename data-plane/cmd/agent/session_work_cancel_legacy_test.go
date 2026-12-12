@@ -36,11 +36,12 @@ func legacyBlockedFixture(t *testing.T, s *managerWorkDB) {
 	seedStoredStatus(t, s, "old-silent", workStatusBlockedLegacy)
 	seedTaskBook(t, s, "old-silent", map[string]any{"note": "승인 기다리는 중"})
 
-	// Waiting on a machine, said in the structured shape. The fold reads this
-	// as running: there is no decision to put to anyone.
+	// Waiting on a machine, said in the technical wait shape an earlier image
+	// read as running. That reading is retired, so it is review like any other
+	// legacy row, and the key stays in the book untouched.
 	seedStoredStatus(t, s, "old-wait", workStatusBlockedLegacy)
 	seedTaskBook(t, s, "old-wait", map[string]any{
-		workTechnicalWaitKey: map[string]any{
+		"technical_wait": map[string]any{
 			"owner": "ci", "due": "2026-11-28T10:00:00Z", "retry": true,
 		},
 	})
@@ -57,14 +58,10 @@ func legacyBlockedFixture(t *testing.T, s *managerWorkDB) {
 
 	// A machine wait that also carries the statement — refused for the same
 	// reason, reported under the status it is shown at rather than the byte.
-	// The retry condition is a sentence rather than `true`, because that is the
-	// other shape a parent writes and it has to resolve the same way; `false`
-	// is deliberately not used here, since a wait nobody may retry is one
-	// somebody has to look at and so reads as review.
 	seedStoredStatus(t, s, "old-wait-off", workStatusBlockedLegacy)
 	seedTaskBook(t, s, "old-wait-off", map[string]any{
 		"cancelled": true,
-		workTechnicalWaitKey: map[string]any{
+		"technical_wait": map[string]any{
 			"owner": "ci", "due": "2026-11-28T10:00:00Z",
 			"retry": "CI 재시도 정책에 따라 두 번까지",
 		},
@@ -73,10 +70,8 @@ func legacyBlockedFixture(t *testing.T, s *managerWorkDB) {
 	// Turns the old rows had already taken. The backfill has no business
 	// touching any of them.
 	//
-	// Only the two person-waiting rows carry an unanswered question, and that is
-	// deliberate: a question on an open turn is read ahead of a machine wait, so
-	// hanging one on the machine-wait rows would quietly turn them into review
-	// rows and this fixture would stop covering running at all.
+	// Only the two person-waiting rows carry an unanswered question, so the
+	// machine-wait rows are the ones resolved with no recorded basis.
 	for _, id := range []string{"old-silent", "old-asked-off"} {
 		workExec(t, s,
 			`INSERT INTO sp_work_turns (task_id,request,question,choices,artifacts,requested_at)
@@ -106,9 +101,9 @@ func TestLegacyStoredBlockedIsReadThroughItsEvidenceAndTheBackfillLeavesItAlone(
 	// as it, so neither the old word nor the resolved one is lost.
 	shown := map[string]string{
 		"old-silent":    workStatusReview,
-		"old-wait":      workStatusRunning,
+		"old-wait":      workStatusReview,
 		"old-asked-off": workStatusReview,
-		"old-wait-off":  workStatusRunning,
+		"old-wait-off":  workStatusReview,
 	}
 	for id, want := range shown {
 		task := mustWork(t, s, "task_get", map[string]any{"id": id})["task"].(map[string]any)
@@ -184,7 +179,7 @@ func TestLegacyStoredBlockedIsReadThroughItsEvidenceAndTheBackfillLeavesItAlone(
 		// byte too, so they are not left looking for a status the task does not
 		// report any more.
 		for id, wantShown := range map[string]string{
-			"old-asked-off": workStatusReview, "old-wait-off": workStatusRunning,
+			"old-asked-off": workStatusReview, "old-wait-off": workStatusReview,
 		} {
 			reason := refused[id]["reason"].(string)
 			if !strings.Contains(reason, wantShown) || !strings.Contains(reason, workStatusBlockedLegacy) {
@@ -287,7 +282,7 @@ func TestTheWriterInThisImageNeverStoresTheBlockedByte(t *testing.T) {
 	// byte left to resolve. This is the line that would blur if the alias were
 	// stored and resolved later instead of folded on the way in.
 	seedTaskBook(t, s, "moved", map[string]any{
-		workTechnicalWaitKey: map[string]any{
+		"technical_wait": map[string]any{
 			"owner": "ci", "due": "2026-11-28T10:00:00Z", "retry": true,
 		},
 	})

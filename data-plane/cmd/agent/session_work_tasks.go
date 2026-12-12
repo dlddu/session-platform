@@ -419,10 +419,9 @@ func workTaskPutAnswer(task workTask, aliased bool) map[string]any {
 // What is **not** refused by ①, on purpose: a write that keeps the shown status
 // at `review` (correcting the title, the description, the completion criteria,
 // the session, or writing the alias) — that is bookkeeping about the question
-// rather than an answer to it; a task shown as anything else, including a legacy
-// row whose technical wait reads as `running`; and creating a task, which the
-// caller above returns before reaching here because a task that does not exist
-// has no question open on it.
+// rather than an answer to it; a task shown as anything else; and creating a
+// task, which the caller above returns before reaching here because a task that
+// does not exist has no question open on it.
 //
 // An earlier revision of this function only did ② and let `planned` and
 // `unknown` through — measured on this branch's own binary: with zero
