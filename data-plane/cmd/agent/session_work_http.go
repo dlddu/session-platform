@@ -176,11 +176,6 @@ func (s *managerWorkDB) storeReviewAnswer(
 		if storeErr != nil {
 			return storeErr
 		}
-		if !replayed && body.ChoiceTurnID != nil {
-			if err := bindSubmittedResult(ctx, tx, body.TaskID, stored.ID, *body.ChoiceTurnID, text); err != nil {
-				return err
-			}
-		}
 		// The intent to tell the monitor lane is written in the same
 		// transaction as the turn, so a crash between the two cannot leave a
 		// request nobody was told about (session_work_relay_wake.go), and a

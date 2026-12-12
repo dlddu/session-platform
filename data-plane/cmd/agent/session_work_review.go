@@ -496,7 +496,7 @@ func openTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 			if a.Review.Target != workResultTarget(task.ID, *a.TurnID) {
 				return nil, workFail("conflict", "terminal choices must name this result turn as their target")
 			}
-			if err := rememberResultOffer(ctx, tx, task.ID, *a.TurnID); err != nil {
+			if err := requireCollectedResult(ctx, tx, task.ID, *a.TurnID, false); err != nil {
 				return nil, err
 			}
 			break

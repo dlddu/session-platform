@@ -140,7 +140,7 @@ func readWorkLegacy(ctx context.Context, tx *sql.Tx, taskID string) (any, error)
 		}
 		record.BookVersion = book
 		var check workCompletionCheck
-		err = tx.QueryRowContext(ctx, "SELECT turn_id,criteria,evidence FROM sp_work_result_check WHERE task_id=? AND evidence IS NOT NULL ORDER BY turn_id DESC LIMIT 1", taskID).Scan(&check.ResultTurnID, &check.Criteria, &check.Evidence)
+		err = tx.QueryRowContext(ctx, "SELECT result_turn_id,criteria,evidence FROM sp_work_completion_check WHERE task_id=?", taskID).Scan(&check.ResultTurnID, &check.Criteria, &check.Evidence)
 		if err == nil {
 			record.CompletionCheck = &check
 		} else if !errors.Is(err, sql.ErrNoRows) {

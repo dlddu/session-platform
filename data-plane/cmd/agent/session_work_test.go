@@ -169,6 +169,9 @@ type fixtureWorkerAnswer struct {
 	acceptedAt time.Time
 	turnTicketAnswer
 	recordEnd func()
+	// close collects the turn with close=true, the way a monitor ends a turn
+	// whose result is in: the platform writes the worker's end on it.
+	close func()
 }
 
 // dispatchFixtureTurn records the assignment on this exact turn. Only the model
@@ -198,7 +201,7 @@ func dispatchFixtureTurnWithRetry(t *testing.T, slot *managerWorkDB, call func(s
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer handover.Close()
+	t.Cleanup(func() { handover.Close() })
 	handover.monitorLane = newMonitorLaneClient(target)
 	parent := laneCaller(laneParent, "fixture-parent")
 	write := func(name, step string, fields map[string]any) map[string]any {
@@ -241,15 +244,26 @@ func dispatchFixtureTurnWithRetry(t *testing.T, slot *managerWorkDB, call func(s
 	if err = json.Unmarshal(raw, &answer); err != nil || refusal != "" || answer.Ticket != ticket || answer.State != turnTicketDone || answer.Status != "ok" || answer.Seq < 1 || issued["accepted_seq"] != float64(answer.Seq) || answer.FinalAnswer != final || answer.EndedAt == "" {
 		t.Fatalf("worker collection %s/%d: %+v %s %v", id, turnID, answer, refusal, err)
 	}
-	write("turn_patch", "seq", map[string]any{"turn": map[string]any{"session_seq": answer.Seq}})
+	// Reading the answer collected it onto the turn: the receipt, the accepted
+	// seq and the final. Saying again that it went out restates the record.
+	if result["collected"] != collectedAnswered {
+		t.Fatalf("worker answer %s/%d was not collected onto its turn: %v", id, turnID, result)
+	}
 	dispatch(dispatchDispatched)
+	closeTurn := func() {
+		t.Helper()
+		closed, code := workCall(t, handover, turnCollectTool, map[string]any{"task_id": id, "turn_id": turnID, "close": true})
+		if code != "" || closed["collected"] != collectedClosed {
+			t.Fatalf("closing %s/%d: %s %v", id, turnID, code, closed)
+		}
+	}
 	return fixtureWorkerAnswer{acceptedAt, answer, func() {
 		book := call(taskBookGetTool, map[string]any{"task_id": id})
 		sessions := book["sessions"].([]any)
 		sessions = append(sessions, map[string]any{"id": target, "seq": answer.Seq, "end_seq": answer.Seq})
 		call(taskBookPutTool, map[string]any{"task_id": id, "expected_book_version": book["book_version"], "request_id": tag + "-end-cursor",
 			"record": map[string]any{"stage": book["stage"], "owner": book["owner"], "details": book["details"], "sessions": sessions}})
-	}}
+	}, closeTurn}
 }
 
 func takeTaskTurn(t *testing.T, s *managerWorkDB, id, tag string, turnID int64, instruction string) fixtureWorkerAnswer {
@@ -272,8 +286,7 @@ func takeWorkTurn(t *testing.T, s *managerWorkDB, id, tag string) (int64, fixtur
 func answerWorkTurn(t *testing.T, s *managerWorkDB, id, tag string, turnID int64, answer fixtureWorkerAnswer) {
 	t.Helper()
 	answer.recordEnd()
-	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turnID, "request_id": tag + "-answer",
-		"turn": map[string]any{"response": answer.FinalAnswer, "ended_at": answer.EndedAt}})
+	answer.close()
 }
 
 // putWorkTaskStatus moves one task with the ordinary writer, holding the version
@@ -473,15 +486,16 @@ func TestWorkTurnLifecycleAndOpenQueue(t *testing.T) {
 	if patched["request"] != "이거 해 줘" || patched["instruction"] != "담당 세션에게 전달한 지시" {
 		t.Fatalf("patched = %v", patched)
 	}
-	// Filling the answer in leaves the instruction given on the same turn.
-	answered := mustWork(t, s, "turn_patch", map[string]any{
+	// Explaining the answer leaves the instruction given on the same turn, and
+	// closing it writes the worker's end beside the answer already collected.
+	mustWork(t, s, "turn_patch", map[string]any{
 		"task_id": "task-a", "turn_id": turnID, "request_id": "p2", "expected_version": 1,
 		"turn": map[string]any{
-			"response": answer.FinalAnswer, "explanation": "부모의 사용자 설명",
-			"session_seq": answer.Seq, "artifacts": []any{"https://github.com/dlddu/x/pull/1"},
-			"ended_at": answer.EndedAt,
+			"explanation": "부모의 사용자 설명", "artifacts": []any{"https://github.com/dlddu/x/pull/1"},
 		},
-	})["turn"].(map[string]any)
+	})
+	answer.close()
+	answered := mustWork(t, s, "task_get", map[string]any{"id": "task-a"})["latest_turn"].(map[string]any)
 	if answered["instruction"] != "담당 세션에게 전달한 지시" {
 		t.Fatalf("answering cleared the instruction: %v", answered)
 	}

@@ -449,10 +449,6 @@ func (s *managerWorkDB) callTool(ctx context.Context, caller workCaller, params 
 	if call.Name == parentReplyTool && s.parentAgent != nil {
 		return s.directReplyContext(ctx, caller, call.Arguments)
 	}
-	if call.Name == "turn_patch" {
-		ctx = s.parentEvidence(ctx, call.Arguments)
-		ctx = s.remoteEvidence(ctx, caller, call.Arguments)
-	}
 	if isWorkTool(call.Name) {
 		return s.callWork(ctx, caller, call.Name, call.Arguments)
 	}

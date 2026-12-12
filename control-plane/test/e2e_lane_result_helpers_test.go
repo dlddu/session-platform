@@ -92,7 +92,12 @@ func (h resultLanes) collect(ctx context.Context, a resultAssignment, issued map
 			if _, err := time.Parse(time.RFC3339Nano, end); err != nil {
 				h.t.Fatalf("ticket end: %v", answer)
 			}
-			h.write(a.id, a.key+"-seq", "turn_patch", map[string]any{"turn_id": a.turn, "turn": map[string]any{"session_seq": seq}})
+			// Reading the answer collected it onto the turn: the receipt, the
+			// accepted seq and the final. Saying again that the work went out
+			// restates that record.
+			if answer["collected"] != "answered" {
+				h.t.Fatalf("lane_answer did not collect %s onto its turn: %v", ticket, answer)
+			}
 			h.dispatch(a, "dispatched")
 			h.t.Logf("task=%s turn=%v ticket=%s seq=%.0f ended_at=%s", a.id, a.turn, ticket, seq, end)
 			return answer
@@ -112,9 +117,11 @@ func (h resultLanes) close(a resultAssignment, answer map[string]any) {
 	}
 	sessions = append(sessions, map[string]any{"id": h.target, "seq": answer["seq"], "end_seq": answer["seq"]})
 	h.monitor("task_book_put", map[string]any{"task_id": a.id, "request_id": a.key + "-cursor", "expected_book_version": book["book_version"], "record": map[string]any{"owner": book["owner"], "stage": book["stage"], "details": book["details"], "sessions": sessions}})
-	closed := h.write(a.id, a.key+"-end", "turn_patch", map[string]any{"turn_id": a.turn, "turn": map[string]any{"ended_at": answer["ended_at"], "response": answer["final_answer"]}})["turn"].(map[string]any)
-	if closed["session_seq"] != answer["seq"] || closed["response"] != answer["final_answer"] || closed["ended_at"] != answer["ended_at"] {
-		h.t.Fatalf("collected result mutated: %v / %v", closed, answer)
+	// The platform closes the turn with the worker's own end; nothing is typed.
+	collected := h.monitor("turn_collect", map[string]any{"task_id": a.id, "turn_id": a.turn, "close": true})
+	closed := collected["turn"].(map[string]any)
+	if collected["collected"] != "closed" || closed["session_seq"] != answer["seq"] || closed["response"] != answer["final_answer"] || closed["ended_at"] != answer["ended_at"] {
+		h.t.Fatalf("collected result differs from the worker's own: %v / %v", collected, answer)
 	}
 }
 

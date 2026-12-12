@@ -525,16 +525,8 @@ func deleteWorkTask(ctx context.Context, tx *sql.Tx, a workArgs) (any, error) {
 	if _, err := tx.ExecContext(ctx, "DELETE FROM sp_work_turns WHERE task_id=?", a.ID); err != nil {
 		return nil, err
 	}
-	for _, statement := range []string{
-		"DELETE FROM sp_work_decided_basis WHERE receipt_id IN (SELECT receipt_id FROM sp_work_decided_result WHERE task_id=?)",
-		"DELETE FROM sp_work_decided_result WHERE task_id=?", "DELETE FROM sp_work_completed_result WHERE task_id=?", "DELETE FROM sp_work_observed_turn WHERE task_id=?",
-		"DELETE FROM sp_work_result_offer WHERE task_id=?",
-		"DELETE FROM sp_work_check_source WHERE result_turn_id IN (SELECT turn_id FROM sp_work_result_check WHERE task_id=?)",
-		"DELETE FROM sp_work_result_check WHERE task_id=?",
-	} {
-		if _, err := tx.ExecContext(ctx, statement, a.ID); err != nil {
-			return nil, err
-		}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM sp_work_completion_check WHERE task_id=?", a.ID); err != nil {
+		return nil, err
 	}
 	deleted, err := tx.ExecContext(ctx, "DELETE FROM sp_work_tasks WHERE id=? AND version=?", a.ID, current.Version)
 	if err != nil {

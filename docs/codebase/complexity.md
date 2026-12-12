@@ -15,7 +15,7 @@
 
 - **위치**: `data-plane/cmd/agent/session_work*.go`(비테스트 26개 파일), `manager_work_db_mcp.go`, control plane `internal/session/work.go`, `internal/service/manager.go`의 `Work*`, `internal/adapter/agent/work.go`
 - **왜 복잡한가**:
-  - 밖으로 보이는 개체는 task·turn 둘인데, 그 뒤에 `sp_work_*` 테이블 30개 가까이와 트리거 세 개가 붙어 있다. claim 토큰, 발송 기록, 멱등 영수증, 부모 기장, 결과 관측, 직접 진행, 모니터 회차, 깨우기 의도가 모두 따로 있다([데이터](data.md#매니저-작업-db-sqlite)).
+  - 밖으로 보이는 개체는 task·turn 둘인데, 그 뒤에 `sp_work_*` 테이블 30개 가까이와 트리거 세 개가 붙어 있다. claim 토큰, 발송 기록, 멱등 영수증, 부모 기장, 완료 확인, 직접 진행, 모니터 회차, 깨우기 의도가 모두 따로 있다([데이터](data.md#매니저-작업-db-sqlite)).
   - 한 작업에 대한 쓰기가 세 갈래 CAS(작업 `version`·`turn_version`·`book_version`)로 나뉜다. 어느 쓰기가 어느 카운터를 잡는지 알아야 경합을 이해할 수 있다.
   - 같은 레코드를 쓰는 쪽이 넷이다 — 모니터 레인의 도구, 직접 진행 중인 부모 레인, 검토 답변 경로, 디버그 원시 SQL.
   - 계약이 PR마다 덧붙여졌다(AC-N9~N17, #274·#284·#291·#294·#303·#306). 그래서 한 판단이 여러 파일에 흩어져 있다. 예를 들어 검토를 닫는 판단은 `session_work_review.go`, `session_work_tasks.go`(`refuseToLeaveReviewWithoutTheAnswer`), `session_work_views.go`(요청 접수)를 함께 읽어야 한다. 2026-12-12에 AC-N15(사건 표·증거 검사·전이 트리거)를 걷어내 그 판단 하나는 줄었다.
@@ -67,7 +67,7 @@
 
 - **위치**: `data-plane/cmd/agent/session_work_direct.go` `claimDirect`, `inheritDirectTurns`, `releaseDirect`, `checkDirectWrite` · `manager_work_db_mcp.go` `callTool`의 레인 거절 · `session_work.go` `isLaneOnlyLedgerWrite`
 - **왜 복잡한가**:
-  - 부모 레인이 쓸 수 있는가는 두 곳에서 갈린다. 직접 진행이 열 수 없는 도구는 인자를 읽기 전에 레인으로 거절한다. 여는 다섯 도구는 쓰기 트랜잭션 **안에서** 지목된 작업의 직접 진행 행을 읽고 판정한다. 그래서 부모의 도구 목록에는 실제로 거절될 수 있는 쓰기 도구가 보인다.
+  - 부모 레인이 쓸 수 있는가는 두 곳에서 갈린다. 직접 진행이 열 수 없는 도구는 인자를 읽기 전에 레인으로 거절한다. 여는 여섯 도구는 쓰기 트랜잭션 **안에서** 지목된 작업의 직접 진행 행을 읽고 판정한다. 그래서 부모의 도구 목록에는 실제로 거절될 수 있는 쓰기 도구가 보인다.
   - claim은 열린 턴의 claim 토큰을 다시 발급해 모니터의 토큰을 무효로 만든다. 그러나 `started_at`과 발송 기록은 그대로 두어, 이미 나간 배정을 다시 보내지 않게 한다.
   - 같은 `selection_id`로 다시 claim하면 부모 재시작으로 보고 세대를 유지한다. 다른 `selection_id`는 거절한다. 놓으면 행이 남고 다음 claim은 세대를 올린다.
   - 회차 쪽(`roundDirectOwner`)은 옛 슬롯의 기장 `details.direct_execution`과 새 `sp_work_direct`를 모두 읽는다.
@@ -75,17 +75,17 @@
 - **이해하려면**: [직접 진행](glossary.md#직접-진행-direct-hold), [claim 토큰](glossary.md#claim-토큰-claim-token), [task_direct_claim·task_direct_release·task_direct_get](interfaces/work.md#task_direct_claimtask_direct_releasetask_direct_get), [직접 진행](data.md#직접-진행)
 - **바꿀 때 주의**: `directUnlockedWrites`에 도구를 더하면 그 도구가 부모 목록에 나타나고 모니터 쪽 거절이 생긴다. 삭제·검토·모니터 행처럼 한 작업에 묶이지 않거나 사람의 판단을 기록하는 호출은 일부러 빠져 있다.
 
-## 결과 수거 증거 사슬
+## 결과 수거
 
-- **위치**: `data-plane/cmd/agent/session_work_terminal.go` `checkObservedPatch`, `observeWorkIntake`, `observeDirectWorkAnswer`, `bindSubmittedResult` · `session_work_remote_receipt.go` `workerReceiptIndex`, `managerWorkDB.remoteEvidence` · `session_work_parent_reply.go` `managerWorkDB.parentEvidence` · `session_work_completion.go` · `monitor_reclaim.go` `verifyTaskWorkerTurns`
+- **위치**: `data-plane/cmd/agent/session_work_collect.go` `readCollectEvidence`, `collectWorkTurn`, `recordWorkerResult`, `recordParentReply`, `refuseUncollectedFields` · `session_work_remote_receipt.go` `workerReceiptIndex` · `session_work_parent_reply.go` `managerWorkDB.directReplyContext` · `monitor_reclaim.go` `verifyTaskWorkerTurns`
 - **왜 복잡한가**:
-  - 작업자 결과를 턴에 적으려면 증거가 이어져야 한다 — 지시, claim 토큰, 발송 키·대상, 작업자의 접수 영수증과 seq, 같은 seq의 성공한 `final_answer`, 끝 시각.
-  - 이 증거는 모델이 넘긴 인자에서 오지 않는다. `turn_patch`가 들어오면 사이드카가 같은 파드 에이전트의 `/turn`에 물어 가져온다. 에이전트는 매니저 러너의 도구 이벤트(`session_write`·`session_read` 결과)를 `codex_stream.go`에서 분류해 메모리 색인에 남겨 둔다.
-  - 부모가 작업자 없이 직접 답한 경우는 `task_direct_reply_context` → 부모 발화의 final → `turn.explanation`이라는 다른 사슬이다.
+  - 작업자 결과는 사슬로 이어져야 한다 — 지시, claim 토큰, 발송 키·대상, 작업자의 접수 영수증과 seq, 같은 seq의 성공한 `final_answer`, 끝 시각.
+  - 이 값은 모델이 넘긴 인자에서 오지 않는다. `turn_collect`가 들어오면 사이드카가 같은 파드 에이전트의 `/turn`에 물어 가져와 턴에 직접 쓴다. 에이전트는 매니저 러너의 도구 이벤트(`session_write`·`session_read` 결과)를 `codex_stream.go`에서 분류해 메모리 색인에 남겨 둔다. 색인은 재시작하면 사라지므로 작업자 끝 시각은 발송 기록에 따로 남긴다.
+  - 부모가 작업자 없이 직접 답한 경우는 `task_direct_reply_context` → 부모 발화의 final → `turn.explanation`이라는 다른 사슬이다. 모니터 레인에 넘긴 배정은 `lane_answer`가 같은 쓰기로 수거한다.
   - 같은 사슬을 잔류 파드 회수 전 확인(`verifyTaskWorkerTurns`)이 SQL 한 문장으로 다시 검사한다.
-- **종류**: 본질적 — "작업자가 실제로 그렇게 답했다"를 모델의 말이 아니라 관측으로 세운다
-- **이해하려면**: [완료 확인](glossary.md#완료-확인-completion-check), [발송 기록](glossary.md#발송-기록-dispatch), [결과 관측과 완료 확인](data.md#결과-관측과-완료-확인), [turn_dispatch](interfaces/work.md#turn_dispatch), [턴](glossary.md#턴-turn)
-- **바꿀 때 주의**: 관리자 MCP 공급자(세션 MCP의 `session_write`·`session_read`)가 기본 응답에서 `ticket`·`accepted_seq`·`turn`을 빼면 증거 사슬이 끊긴다. 그러면 작업이 `running`·`completed`로 갈 수 없다. 이 의존은 컴파일로 드러나지 않는다(`docs/manager-work-system-contract.md` §Provider handoff). 증거 색인은 메모리에 있어 에이전트가 재시작하면 사라진다.
+- **종류**: 본질적 — "작업자가 실제로 그렇게 답했다"를 모델의 말이 아니라 플랫폼이 읽은 값으로 세운다. 2026-12-12(AC-N18) 전에는 모델이 같은 값을 옮겨 적고 서버가 따로 남긴 관측 행과 대조하는 우연적 복잡성이 더 있었다
+- **이해하려면**: [수거](glossary.md#수거-collection), [완료 확인](glossary.md#완료-확인-completion-check), [발송 기록](glossary.md#발송-기록-dispatch), [수거와 완료 확인](data.md#수거와-완료-확인), [turn_collect](interfaces/work.md#turn_collect), [턴](glossary.md#턴-turn)
+- **바꿀 때 주의**: 관리자 MCP 공급자(세션 MCP의 `session_write`·`session_read`)가 기본 응답에서 `ticket`·`accepted_seq`·`turn`을 빼면 영수증을 읽지 못해 수거가 거절된다. 이 의존은 컴파일로 드러나지 않는다(`docs/manager-work-system-contract.md` §Provider handoff). 수거한 칸을 쓰는 새 경로를 더하면 「쓰는 쪽은 플랫폼 하나」가 깨진다.
 
 ## 매니저 파드의 두 레인
 

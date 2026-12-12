@@ -37,11 +37,6 @@
 - **정의**: 작업이 검토에서 멈춰 있을 때 사람이 그 검토에 답하는 일과, 그 답이 작업의 다음 턴으로 저장되고 작업이 `planned`로 돌아가고 모니터가 깨는 경로 전체. 2026-12-12 전 이름은 "사람 요청".
 - **도메인**: 매니저 작업 체계 — 전체 항목은 [매니저 작업 체계 용어집](manager-work-system/glossary.md#검토-답변-review-answer)
 
-## 결과 관측 (Observed turn)
-
-- **정의**: 작업자 세션이나 부모 레인이 낸 결과를 사이드카가 에이전트의 `/turn`에서 직접 가져와 턴 옆에 남긴 기록. 모델이 넘긴 인자가 아니라 관측한 접수 번호·seq·final·끝 시각이다.
-- **도메인**: 매니저 작업 체계 — 전체 항목은 [매니저 작업 체계 용어집](manager-work-system/glossary.md#결과-관측-observed-turn)
-
 ## 공유 볼륨 (Shared volume)
 
 - **정의**: 승인 게이트를 쓰는 세션에서 워크로드 파드와 헬퍼 파드가 함께 마운트하는 ReadWriteMany 볼륨. 두 파드가 파일을 주고받는 자리다.
@@ -144,6 +139,11 @@
 - **코드 이름**: `session.State` — `StateActive`, `StateIdle`, `StateSnapshot` (`control-plane/internal/session/session.go`)
 - **혼동 주의**: `snapshot`은 상태 이름이자 동작(`Manager.Snapshot`, `POST .../snapshot`)이다. 동작의 결과로 상태가 `snapshot`이 된다.
 
+## 수거 (Collection)
+
+- **정의**: 턴에 돌아온 결과(작업자의 접수 번호·수락 seq·최종 답 원문, 또는 부모가 직접 답한 원문)를 플랫폼이 에이전트에게서 읽어 직접 턴에 쓰는 일. 모델은 옮겨 적지 않는다. 옛 이름 「결과 관측」은 [퇴역 용어](manager-work-system/retired-terms.md#결과-관측-observed-turn)에 있다.
+- **도메인**: 매니저 작업 체계 — 전체 항목은 [매니저 작업 체계 용어집](manager-work-system/glossary.md#수거-collection)
+
 ## 스냅샷 트랜잭션 (SnapshotTransaction)
 
 - **정의**: 세션을 얼리는 과정을 세대(generation)마다 `preparing → committing` 두 단계로 기록한 것. 세대와 소유자 fence가 먼저 저장된 뒤에야 아카이브를 받는다.
@@ -183,7 +183,7 @@
 
 ## 완료 확인 (Completion check)
 
-- **정의**: 검증자가 수거한 결과 하나를 원래 완료 기준에 비춰 본 판정. 기장 쓰기(`task_book_put`)에 `record.completion_check`로 남긴다.
+- **정의**: 검증자가 수거된 결과 하나를 그 작업의 지금 완료 기준에 비춰 본 판정. 기장 쓰기(`task_book_put`)에 `record.completion_check`로 남긴다.
 - **도메인**: 매니저 작업 체계 — 전체 항목은 [매니저 작업 체계 용어집](manager-work-system/glossary.md#완료-확인-completion-check)
 
 ## 운영자 (Operator)

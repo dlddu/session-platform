@@ -43,7 +43,7 @@
     - 부모가 쥔 작업에 옮겨지지 않는 쓰기: `task_direct_release`를 안내
     - 모니터가 부모가 쥔 작업을 씀
 - **지켜야 할 조건**:
-    - 옮겨 가는 쓰기는 다섯뿐이다: `task_put`, `turn_append`, `turn_patch`, `turn_dispatch`, `task_book_put`.
+    - 옮겨 가는 쓰기는 여섯뿐이다: `task_put`, `turn_append`, `turn_patch`, `turn_dispatch`, `turn_collect`, `task_book_put`.
     - 판정은 쓰기 자신의 트랜잭션 안에서 한다. 직접 진행 행이 읽기와 쓰기 사이에 바뀔 수 있어서다.
     - 레인 하나인 매니저(`caller.lane == ""`)와 작업을 대지 않는 호출은 검사하지 않는다.
 - **사용 용어**: [직접 진행](../glossary.md#직접-진행-direct-hold)

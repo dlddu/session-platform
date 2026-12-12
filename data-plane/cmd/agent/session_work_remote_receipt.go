@@ -1,14 +1,9 @@
 package main
 
 import (
-	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"io"
-	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 )
@@ -230,62 +225,4 @@ func (p *codexStreamProjector) workerToolEvent(event string, item codexStreamIte
 type collectedRemote struct {
 	assignment workAssignment
 	receipt    remoteReceipt
-}
-type remoteEvidenceKey struct{}
-
-func (s *managerWorkDB) remoteEvidence(ctx context.Context, caller workCaller, raw json.RawMessage) context.Context {
-	if s.parentAgent == nil {
-		return ctx
-	}
-	var patch struct {
-		TaskID string `json:"task_id"`
-		TurnID int64  `json:"turn_id"`
-		Turn   map[string]json.RawMessage
-	}
-	if json.Unmarshal(raw, &patch) != nil || (patch.Turn["session_seq"] == nil && patch.Turn["ended_at"] == nil && patch.Turn["response"] == nil) {
-		return ctx
-	}
-	db, err := s.handle(ctx)
-	if err != nil {
-		return ctx
-	}
-	var a workAssignment
-	err = db.QueryRowContext(ctx, `SELECT t.task_id,t.id,k.version,coalesce(k.session_id,''),t.instruction,c.claim_token,a.operation_key,a.operation_target
- FROM sp_work_turns t JOIN sp_work_tasks k ON k.id=t.task_id JOIN sp_work_turn_claim c ON c.turn_id=t.id JOIN sp_work_turn_admin a ON a.turn_id=t.id
- WHERE t.task_id=? AND t.id=? AND t.ended_at IS NULL AND t.instruction IS NOT NULL AND
- (a.operation_target=k.session_id OR a.operation_target='session/'||k.session_id)`, patch.TaskID, patch.TurnID).Scan(&a.TaskID, &a.TurnID, &a.Version, &a.SessionID, &a.Instruction, &a.ClaimToken, &a.OperationKey, &a.OperationTarget)
-	if err != nil {
-		return ctx
-	}
-	endpoint := s.parentAgent.laneBase(caller.lane) + agentTurnPath + "?assignment=" + url.QueryEscape(assignmentKey(a))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return ctx
-	}
-	resp, err := s.parentAgent.client.Do(req)
-	if err != nil {
-		return ctx
-	}
-	defer resp.Body.Close()
-	var r remoteReceipt
-	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, workTurnTextMax*8)).Decode(&r) != nil || r.Target != a.SessionID || r.Ticket == "" || r.AcceptedSeq <= 0 {
-		return ctx
-	}
-	return context.WithValue(ctx, remoteEvidenceKey{}, collectedRemote{a, r})
-}
-
-func (proof collectedRemote) record(ctx context.Context, tx *sql.Tx, input *workTurnInput) error {
-	if input.named("session_seq") && (input.SessionSeq == nil || *input.SessionSeq != int64(proof.receipt.AcceptedSeq)) {
-		return workFail("conflict", "session_seq differs from the worker's write receipt")
-	}
-	if proof.receipt.Turn == nil {
-		return nil
-	}
-	f := proof.receipt.Turn
-	if f.Ticket != proof.receipt.Ticket || f.Seq != proof.receipt.AcceptedSeq {
-		return workFail("conflict", "worker read does not match its receipt")
-	}
-	outcome := *f
-	outcome.Response = outcome.FinalAnswer
-	return observeWorkIntake(ctx, tx, proof.assignment, outcome)
 }

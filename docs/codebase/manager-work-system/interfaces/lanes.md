@@ -56,6 +56,6 @@
 - **지켜야 할 조건**:
     - `task_id`를 대면 두 가지를 먼저 본다.
         - [directRefusesHandover](parent.md#directrefuseshandover): 부모가 쥔 작업이면 거절한다.
-        - [captureLaneAssignment](results.md#관측-기록): 그 턴이 모니터 레인을 대상으로 한 `intended` 배정이어야 한다.
-    - 받아들여진 배정은 `lane_answer`에서 `observeWorkIntake`로 관측을 남긴다.
+        - [captureLaneAssignment](results.md#결과-턴과-결정): 그 턴이 모니터 레인을 대상으로 한 `intended` 배정이어야 한다.
+    - 받아들여진 배정은 `lane_answer`가 답하면서 그 턴에 수거한다(`recordWorkerResult`) — 모니터가 받으면 영수증과 seq를, 끝나면 final을 쓰고 답에 `collected`를 싣는다. 턴을 닫는 것은 `turn_collect`의 `close`다([turn_collect](results.md#turn_collect)).
 - **사용 용어**: [인계](../glossary.md#인계-handover)

@@ -55,18 +55,15 @@
 
 - `sp_work_task_book`의 전이 쪽 쓰기는 `details`만 바꾼다. stage·owner·sessions는 기장 영역만 쓴다. 둘 다 `book_version`을 잡는다.
 
-### 결과 관측과 완료 확인
+### 수거와 완료 확인
 
 | 테이블 | 정의 | 쓰기 | 지우기 | 읽기 | 상세 |
 |---|---|---|---|---|---|
-| `sp_work_observed_turn` | 결과 | 결과 | 기록(작업 삭제, `ended_at` 비우기) | 모니터, 전이 | [결과 관측과 완료 확인](../data.md#결과-관측과-완료-확인) |
-| `sp_work_result_offer` | 결과 | 결과 | 기록 | 전이 | 같음 |
-| `sp_work_decided_result`·`sp_work_decided_basis` | 결과 | 결과 | 결과(`checkObservedPatch`), 기록 | 결과, 기록 | 같음 |
-| `sp_work_completed_result` | 결과 | 결과 | 기록 | 결과, 기록 | 같음 |
-| `sp_work_result_check` | 전이 | 전이, 결과 | 기록 | 기장, 전이 | 같음 |
-| `sp_work_check_source` | 전이 | 전이 | 기록 | 전이 | 같음 |
+| `sp_work_turns`의 `response`·`session_seq`·`ended_at`(배정 턴), `explanation`·`ended_at`(부모가 답한 요청) | 기록 | 결과(`turn_collect`, `lane_answer`) | — | 모두 | [작업과 턴](../data.md#작업과-턴) |
+| `sp_work_turn_admin`의 `ticket`·`worker_ended_at` | 기록 | 결과 | 기록(다른 키로 다시 발송하면 비움) | 결과, 모니터, 회수 | [수거와 완료 확인](../data.md#수거와-완료-확인) |
+| `sp_work_completion_check` | 전이 | 전이 | 전이(남은 일이 생기면), 기록(작업 삭제, 결과 턴을 다시 열거나 반납) | 기장 | 같음 |
 
-- 기록의 지우기는 대부분 `deleteWorkTask`가 작업과 함께 지우는 것이다.
+- 버전 7까지 결과 영역이 쓰던 관측 묶음 일곱 테이블(`sp_work_observed_turn` 등)과 트리거는 버전 8에서 지웠다. 버전 7 이하 슬롯을 처음 열 때 결과 영역의 `collapseWorkObservation`이 옮기고 지운다.
 
 ### 직접 진행
 

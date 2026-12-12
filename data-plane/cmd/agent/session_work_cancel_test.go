@@ -30,8 +30,8 @@ func prepareRunningCancellation(t *testing.T, s *managerWorkDB, id, tag string) 
 	if taskTurnCount(t, s, id) != before+1 || taskStatusOf(t, s, id) != workStatusPlanned {
 		t.Fatalf("cancel request did not receive the task once: %+v", receipt)
 	}
-	decision := workRow(t, s, "SELECT result_turn_id FROM sp_work_decided_result WHERE task_id=? AND receipt_id=?", id, receipt.ID)
-	if decision["result_turn_id"] != turn {
+	decision := workRow(t, s, "SELECT choice_turn_id,action FROM sp_work_review_answer_decision WHERE turn_id=?", receipt.ID)
+	if decision["choice_turn_id"] != turn || decision["action"] != workDecisionCancel {
 		t.Fatalf("cancel receipt %d: %v", receipt.ID, decision)
 	}
 	_, answer := resumeOneReview(t, s, id, tag+"-resume", "취소 선택을 받았다", "요청대로 작업을 취소하고 닫는다")

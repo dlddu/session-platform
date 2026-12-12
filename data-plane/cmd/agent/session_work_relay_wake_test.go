@@ -246,14 +246,7 @@ func wakeTestTask(t *testing.T, db *managerWorkDB, id, status string) {
 		answer.recordEnd()
 		// A completion stands on what the work produced and on that turn being
 		// closed, so the fixture writes both the way the monitor would.
-		version, turnVersion, _ := cursors()
-		call("answer", "turn_patch", map[string]any{
-			"task_id": id, "turn_id": turnID, "request_id": "answer-" + id,
-			"expected_version": version, "expected_turn_version": turnVersion,
-			"turn": map[string]any{
-				"response": answer.FinalAnswer, "ended_at": answer.EndedAt,
-			},
-		})
+		answer.close()
 		recordFixtureCompletion(t, func(name string, args map[string]any) map[string]any { return call("verify", name, args) }, id, "verify-"+id, turnID, answer.turnTicketAnswer)
 		put("done", workStatusCompleted)
 		return

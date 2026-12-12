@@ -37,7 +37,6 @@
     - 작업·턴 기록: `insertWorkTurn`, `touchWorkTask`
     - 저장소: `turn_version`을 직접 올린다(`UPDATE sp_work_task_guard`)
     - 부모 기장: `recordTurnOrigin(review_answer, id, author)`, 재시도 찾기 `turnOfOriginSource`(옛 `app_request`도)
-    - 결과 수거: 선택지가 결과 턴의 것이면 `bindSubmittedResult`
     - 이 영역: 깨울 일이면 `noteReviewAnswerWake`
 - **출력**: 저장된 턴, `replayed`, 깨우기 결과(`relay`)
 - **실패**: 끝난 작업(`completed`·`cancelled`) `task_closed`(409), 검토 중이 아닌 작업 `not_in_review`(409), 지금 검토가 내놓지 않은 선택 `stale_choice`(409 — 검토 중이 아닌 작업에 보낸 선택도). 모두 턴을 남기지 않는다(`workViewStatus`). 컨트롤 플레인은 앞의 둘을 `session.ErrConflict`, 마지막을 `ErrWorkChoiceStale`로 옮긴다.
