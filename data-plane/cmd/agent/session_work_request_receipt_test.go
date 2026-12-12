@@ -234,17 +234,16 @@ func storedWordOf(t *testing.T, s *managerWorkDB, id string) string {
 // for it**, not the word on disk.
 //
 // That is one assertion with two true outcomes, and it is written that way on
-// purpose: whether a stored `blocked` row answers as `blocked` or is resolved
-// from the evidence beside it belongs to the status domain, and this test is
-// true on a tree that resolves it and on one that does not. What it fixes is
-// the part that is this path's own — the receipt follows the answer a person is
+// purpose: how a stored `blocked` row answers (today: unknown) belongs to the
+// status domain, and this test holds whichever way it answers. What it fixes
+// is the part that is this path's own — the receipt follows the answer a person is
 // looking at, the stored word is what the swap compares on, and nothing else
 // about the task moves either way.
 func TestReviewAnswerOnAnOldImagesRowFollowsWhatTheApiAnswers(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	for _, id := range []string{"old-review", "old-wait", "old-silent"} {
-		seedStoredStatus(t, s, id, workStatusBlockedLegacy)
+		seedStoredStatus(t, s, id, legacyBlockedWord)
 	}
 	// The namespace first, so the rows land in a database this image has already
 	// opened — which is what a slot that has been served looks like.
@@ -336,13 +335,14 @@ func TestReviewAnswerOnAnOldImagesRowFollowsWhatTheApiAnswers(t *testing.T) {
 		t.Fatalf("the recorded review and its route were dropped: %v", details)
 	}
 
-	// A refused store makes no transition on such a row either: the same id with
-	// different words is a conflict, and the task stays where the API had it.
+	// A row stored under the retired word reads as unknown, so nobody is being
+	// waited on there: a second try is refused the same way, and the task stays
+	// where the API had it.
 	shownNow, versionNow, turnsNow := apiAnswerFor(t, h, "old-review")
 	_, _, err := storeReviewAnswer(t, s, "req-old-review", "old-review", "다른 본문", nil)
 	var known workError
-	if !asWorkError(err, &known) || known.Code != "conflict" {
-		t.Fatalf("same id different words = %v, want conflict", err)
+	if !asWorkError(err, &known) || known.Code != "not_in_review" {
+		t.Fatalf("a second answer on a legacy row = %v, want not_in_review", err)
 	}
 	if a, b, c := apiAnswerFor(t, h, "old-review"); a != shownNow || b != versionNow || c != turnsNow {
 		t.Fatalf("a refusal moved something: %q/%d/%d -> %q/%d/%d", shownNow, versionNow, turnsNow, a, b, c)

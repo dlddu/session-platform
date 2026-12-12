@@ -24,19 +24,16 @@
     - 새 작업은 어느 상태로든 만들 수 있다. 이미 있는 작업은 version이 맞으면 어느 상태로든 옮길 수 있다 — 끝난 작업도 `task_put`으로는 다시 움직인다.
     - 표시상 `review`인 작업은 `review` 말고는 쓸 수 없다. 떠나는 길은 사람의 요청 저장뿐이다.
     - 열린 검토 기록이 있는 작업은 `running`·`completed`로 옮길 수 없다(`planned`·`review`·`unknown`은 질문을 열어 둔 채라 받는다). 검토 호출이 닫는다.
-    - 표시된 상태를 그대로 다시 쓰면 디스크의 옛 바이트를 지킨다(`blocked`, 이 이미지가 모르는 값). 이때 답은 표시 상태로 한다(`resolveWorkTaskAnswer`).
+    - 표시된 상태를 그대로 다시 쓰면 디스크의 옛 바이트(이 이미지가 모르는 값)를 지킨다. 이때 답은 표시 상태로 한다(`resolveWorkTaskAnswer`).
 
 ## 표시 상태 해석
 
 - **방식**: 함수 호출
-- **코드 위치**: `session_work_review.go` `resolveWorkTaskAnswer`, `resolveWorkStatus`, `workTaskAnswer`, `workTaskInputStatus`, `taskHasOpenQuestion`, `legacyBasisSuffix`
+- **코드 위치**: `session_work_review.go` `resolveWorkTaskAnswer`, `workTaskAnswer` · `session_work_views.go` `projectUnknownWorkStatus`
 - **소비 하위 영역**: 작업·턴 기록(읽기·쓰기 전부), 세션 밖 경로(`workStatusAsShown`이 이 함수에 묻는다), 모니터 회차, 이 영역
 - **출력**: `workTaskAnswer` — 합의 컬럼과 해석된 상태. 디스크 값을 해석해야 했을 때만 `stored_status`와 `status_basis`가 붙는다.
 - **지켜야 할 조건**:
-    - 옛 `blocked` 행은 언제나 `review`다. 근거(`status_basis`)는 다음 순서로 고른다.
-        1. 열린 검토
-        2. 닫히지 않은 질문
-        3. 아무 진술 없음
+    - 이 이미지가 모르는 값으로 저장된 행은 `unknown`이다. 옛 이미지가 쓴 `blocked`도 여기에 든다([blocked](../retired-terms.md#blocked-작업-상태), 2026-12-12 퇴역).
     - 기장의 `technical_wait`는 읽지 않는다([기술적 대기](../retired-terms.md#기술적-대기-technical-wait), 2026-12-12 퇴역).
     - 이 이미지가 모르는 값은 `unknown`으로 투영한다.
     - 같은 규칙의 SQL 사본이 [트리거](#이-영역의-ddl)에 있다.
@@ -123,5 +120,5 @@
 - **소비 하위 영역**: 저장소(`workSchemaLive`)
 - **지켜야 할 조건**:
     - 트리거 본문은 DB에 저장된 텍스트다. Go 상수를 바꿔도 이미 만들어진 슬롯에는 반영되지 않는다.
-    - 검토 트리거 둘은 [표시 상태 해석](#표시-상태-해석)을 따라 옛 `blocked` 행을 `review`처럼 막는다. 질문·선택지 트리거는 옛 결정 판정을 SQL로 다시 적었다(`legacyDecisionPredicate`).
+    - 검토 트리거 둘은 `review` 작업을 막는다. 질문·선택지 트리거는 옛 결정 판정을 SQL로 다시 적었다(`legacyDecisionPredicate`).
     - 더 자세한 내용은 [검토 트리거와 옛 상태 해석](../../complexity.md#검토-트리거와-옛-상태-해석)에 있다.

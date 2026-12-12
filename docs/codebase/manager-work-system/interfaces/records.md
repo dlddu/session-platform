@@ -22,11 +22,10 @@
 - **실패**: `not_found`, `conflict`(version 불일치, 은퇴한 id로 만들기), `invalid_argument`. 상태 이동을 막는 거절은 검토 울타리([task_put의 상태 쓰기](transitions.md#task_put의-상태-쓰기))의 문장 그대로다.
 - **지켜야 할 조건**:
     - `putWorkTask`의 상태 쓰기는 다음 순서를 거친다. 하나라도 거절하면 트랜잭션 전체가 되돌아간다.
-        1. `workTaskInputStatus` — 입력 상태(옛 `blocked` 별칭)를 푼다.
-        2. `workStatusAsShown` — 지금 표시 상태를 읽는다.
-        3. `refuseToLeaveReviewWithoutTheAnswer` — 검토 답변 없이 검토를 떠나는 쓰기와 열린 검토 기록을 버리는 쓰기를 막는다.
-        4. 요청한 상태가 표시 상태와 같으면 디스크의 옛 바이트를 지킨다.
-        5. version을 WHERE에 넣은 UPDATE 한 문장.
+        1. `workStatusAsShown` — 지금 표시 상태를 읽는다.
+        2. `refuseToLeaveReviewWithoutTheAnswer` — 검토 답변 없이 검토를 떠나는 쓰기와 열린 검토 기록을 버리는 쓰기를 막는다.
+        3. 요청한 상태가 표시 상태와 같으면 디스크의 옛 바이트를 지킨다.
+        4. version을 WHERE에 넣은 UPDATE 한 문장.
     - `listWorkTasks`의 상태 필터는 SQL로 자르지 않는다. 그 상태로 해석될 **수 있는** 행을 넓게 읽고(`workStatusCandidates`), 해석한 뒤 자른다. 그래서 짧은 페이지에도 커서가 붙을 수 있다.
     - `deleteWorkTask`가 지우는 것: 턴, 결과 관측 묶음(`sp_work_observed_turn`·`decided_result`·`decided_basis`·`completed_result`·`result_offer`·`result_check`·`check_source`), 작업 행, 턴·기장 카운터. 작업 id는 `sp_work_retired`에 넣는다. 부모 기장·턴 부기·직접 진행 이력은 남는다.
     - `touchWorkTask`는 `updated_at`만 바꾸고 `version`은 그대로 둔다.

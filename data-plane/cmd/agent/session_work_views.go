@@ -361,7 +361,7 @@ type workTurnView struct {
 }
 
 func projectUnknownWorkStatus(answer workTaskAnswer) workTaskAnswer {
-	if answer.Status != workStatusBlockedLegacy && !isWorkStatus(answer.Status) {
+	if !isWorkStatus(answer.Status) {
 		answer.StoredStatus = answer.Status
 		answer.Status = "unknown"
 		answer.StatusBasis = "unrecognized stored status"
@@ -369,9 +369,8 @@ func projectUnknownWorkStatus(answer workTaskAnswer) workTaskAnswer {
 	return answer
 }
 
-// Exclude blocked separately: its resolver always answers review.
 func unknownWorkCandidates() (string, []any) {
-	args := []any{workStatusBlockedLegacy}
+	args := []any{}
 	for _, s := range workStatuses {
 		if s != "unknown" {
 			args = append(args, s)

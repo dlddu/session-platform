@@ -91,10 +91,10 @@
 - **방식**: MCP 도구 (읽기)
 - **코드 위치**: `data-plane/cmd/agent/session_work_tasks.go` `readWorkTask`, `listWorkTasks`, 상태 해석 `session_work_review.go` `resolveWorkTaskAnswer`
 - **소비**: 모든 레인
-- **입력**: `task_get {id}` · `task_list {status?, session_id?, after_id?, limit?}`. `session_id: "none"`은 배정되지 않은 작업이다. `status: "blocked"`는 `review`와 같은 것을 고른다
+- **입력**: `task_get {id}` · `task_list {status?, session_id?, after_id?, limit?}`. `session_id: "none"`은 배정되지 않은 작업이다. 영역 밖 상태(퇴역한 `blocked` 포함)는 `invalid_argument`로 거절한다
 - **출력**: `task_get` → `{task, turns_total, turn_version, book_version, latest_turn?, action_intents?, original_title?}` · `task_list` → `{tasks, next_cursor}`
 - **지켜야 할 조건**:
-  - `task.status`는 **표시 상태**다. 옛 이미지가 `blocked`로 저장한 행은 `review`로 해석되고, 그때만 `stored_status`·`status_basis`가 붙는다.
+  - `task.status`는 **표시 상태**다. 이 이미지가 모르는 값으로 저장된 행(옛 `blocked` 포함)은 `unknown`으로 답하고, 그때만 `stored_status`·`status_basis`가 붙는다.
   - 상태 필터는 해석한 **뒤에** 자른다. 그래서 짧은 쪽에도 커서가 올 수 있으니, 빈 커서가 나올 때까지 읽는다. 쪽은 스냅샷이 아니므로 id로 중복을 걸러 낸다.
   - `latest_turn`은 검토 중이면 열린 검토가 가리키는 턴이다(`workDecisionTail`). 시간 순서상 마지막 턴과 다를 수 있다.
   - `turn_version`·`book_version`은 쓰기 전에 잡아야 하는 카운터라서 읽기 응답에 함께 실린다.
@@ -106,16 +106,16 @@
 - **코드 위치**: `session_work_tasks.go` `putWorkTask`, `deleteWorkTask`, 검토 이탈 가드 `refuseToLeaveReviewWithoutTheAnswer`
 - **소비**: 모니터 레인과 레인 하나인 매니저. `task_put`은 직접 진행 중인 작업에 한해 부모 레인도 쓴다. `task_delete`는 부모 레인이 부를 수 없다
 - **입력**: `task_put {id, request_id, expected_version, task{session_id, title, description, completion_criteria, status}}` — 전체 교체라서 다섯 필드가 모두 필수이고, `expected_version: 0`이 생성이다. `task_delete {id, request_id, expected_version}`
-- **출력**: `task_put` → `{task}`(별칭이 적용되면 `alias_applied: "blocked"`) · `task_delete` → `{id, version, deleted: true}`
+- **출력**: `task_put` → `{task}` · `task_delete` → `{id, version, deleted: true}`
 - **실패**:
   - 버전이 맞지 않으면 `conflict`다.
   - 지운 id로 다시 만들면 `conflict`다(`sp_work_retired`).
   - 표시상 `review`인 작업을 떠나는 쓰기는 모두 거절된다. `planned`·`unknown`으로 가는 쓰기도 마찬가지다(`refuseToLeaveReviewWithoutTheAnswer`).
   - `task_put`에 기장(`record`)을 함께 실으면 거절된다.
 - **지켜야 할 조건**:
-  - 상태는 version CAS 아래 쓴 값 그대로다. 서버는 영역 안의 낱말(`workStatuses`, 별칭 `blocked`)인지만 본다. 새 작업도 어느 상태로든 만들 수 있다.
+  - 상태는 version CAS 아래 쓴 값 그대로다. 서버는 영역 안의 낱말(`workStatuses`)인지만 본다. 새 작업도 어느 상태로든 만들 수 있다.
   - 열린 검토 기록이 있는 작업은 `running`·`completed`로 옮길 수 없다. 검토 호출이 닫는다.
-  - 표시된 상태를 그대로 다시 쓰면 디스크의 옛 바이트(`blocked`, 이 이미지가 모르는 값)를 지키고, 답은 표시 상태로 한다.
+  - 표시된 상태를 그대로 다시 쓰면 디스크의 옛 바이트(이 이미지가 모르는 값)를 지키고, 답은 표시 상태로 한다.
   - `task_delete`는 턴과 결과 관측 레코드를 지우고 id를 은퇴시킨다. 기장·턴 옆 부기·영수증은 지우지 않는다([데이터](../data.md#작업과-턴)).
 - **사용 용어**: [작업 상태](../glossary.md#작업-상태-work-status), [검토](../glossary.md#검토-review)
 
@@ -375,7 +375,7 @@
   - 해석된 상태라면 `stored_status`·`status_basis`
 - **지켜야 할 조건**:
   - `limit`이 1~100 밖이면 깎지 않고 400이다.
-  - `status`는 도메인 값과 별칭 `blocked`만 받는다. control plane은 별칭을 풀지 않고 그대로 넘긴다. 옛 이미지 슬롯에서는 `blocked`가 진짜 상태이기 때문이다.
+  - `status`는 도메인 값만 받는다. 퇴역한 `blocked`는 400이다.
 
 ### GET /work/turns
 

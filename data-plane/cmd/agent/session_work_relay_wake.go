@@ -142,14 +142,9 @@ func (s *managerWorkDB) wakesMonitorLane() bool { return s.monitorLane != nil }
 // who just wrote. Only then is there a monitor to unblock: a request on a task
 // that is planned, running or completed is an ordinary exchange the monitor
 // finds on its own round, and waking it for one would be the nagging this
-// avoids.
-//
-// `blocked` is here because it is the same fact under the older word — the
-// status domain carries both (session_work.go), and the readers above this
-// treat the old one as an alias for `review`. Keep this predicate
-// the single place that decides, so the two words cannot drift apart here.
+// avoids. Keep this predicate the single place that decides.
 func taskAwaitsPersonsJudgement(status string) bool {
-	return status == "review" || status == "blocked"
+	return status == workStatusReview
 }
 
 // reviewAnswerAwaitedPersonsJudgement answers whether the task a request is about to
@@ -166,15 +161,11 @@ func taskAwaitsPersonsJudgement(status string) bool {
 // The question is put to the **read path**, not to the status byte. readWorkTask
 // is what the `db` tool, the sidecar views and the control plane all answer
 // with, so its `status` is the word the person was actually looking at when they
-// pressed send, and a handover is owed for what they saw. It also means the
-// classification of a word this image does not itself write — an older row's
-// `blocked` — is resolved wherever that fold lives, and is not restated here. Where no fold
-// exists, the stored word is what is shown, and this asks the same question of
-// it.
+// pressed send, and a handover is owed for what they saw. A word this image
+// does not know is shown as unknown there, and is not restated here.
 //
 // The status is read as the JSON the read path serves on purpose: which struct
-// carries it is the status domain's business, and a tree that resolves an older
-// word answers with a richer record than one that does not.
+// carries it is the status domain's business.
 func reviewAnswerAwaitedPersonsJudgement(ctx context.Context, tx *sql.Tx, taskID string) (bool, error) {
 	answered, err := readWorkTask(ctx, tx, taskID)
 	if err != nil {

@@ -352,10 +352,9 @@ preserved verbatim beside it.
 two statuses that said one thing folded into one, and one status genuinely
 added. See
 [The one status a person's judgement owns](#the-one-status-a-persons-judgement-owns)
-for what happened to `blocked` and why nothing was renamed, and
+for what happened to `blocked` (folded into `review`, then retired), and
 [Cancelling a task](#cancelling-a-task) for why `cancelled` is its own status
-rather than a flavour of `completed`. The two are independent: `blocked` is an
-alias that is never stored, `cancelled` is a status that is only ever stored.
+rather than a flavour of `completed`.
 
 ### Cancelling a task
 
@@ -392,8 +391,8 @@ bookkeeping already says.
 
 **Only a task that had already stopped is written.** The rows this exists for
 are the ones sitting at `completed` while a status filter counted them as
-delivered. A task that is still live — `planned`, `running`, `blocked`, `review`,
-or a status this image does not know — is refused with its status in the reason,
+delivered. A task that is still live — `planned`, `running`, `review`, or a
+status this image does not know — is refused with its status in the reason,
 however plainly its bookkeeping states the cancellation: what is recorded there
 is a cancellation that was *asked for*, and whether it took effect is not
 settled. A scan is the wrong thing to settle it with, because the cost of being
@@ -460,6 +459,16 @@ one fact cost twice. A reader had to ask for both to see everything waiting on
 them, and a writer had to guess which one the other side would filter on. So
 there is one, and **no third name was introduced in its place**: no "waiting",
 no "held", no second chip beside it.
+
+> **Retired 2026-12-12 (user decision): the `blocked` alias.** What follows
+> until the next note is how the fold worked while `blocked` was still accepted.
+> It is no longer: a `status` filter, a `task_put`, the HTTP `?status=` query and
+> the control plane's filter refuse `blocked` like any word outside the domain
+> (`invalid_argument`, HTTP 400), and `task_put` answers no `alias_applied`. A
+> row an older image stored under the word reads as `unknown`, with
+> `stored_status: "blocked"` and the basis beside it — the same as any value
+> this image does not know. No production slot held such a row when it was
+> retired, and the app never sent the word.
 
 Folding is not renaming, and no row on disk was rewritten. `blocked` became two
 things:
@@ -571,10 +580,8 @@ and a write through it is refused: it may be the only copy of something.
 **What this does not claim.** The platform cannot see whether an approval was
 really applied out there. What it does is require the confirmation to be named,
 keep the named confirmation beside the task, and never move the task on a guess.
-The same honesty applies across versions: the control plane does **not** resolve
-the alias, and the caller's own word is what travels to the slot — a slot running
-an older image still has `blocked` as a status of its own, and sending it
-`review` instead would miss exactly the rows the caller asked for.
+The control plane passes a status filter through as the caller wrote it, and
+refuses a word outside the domain before it reaches the slot.
 
 ### Status writes (AC-N15 retired)
 
@@ -589,7 +596,7 @@ an older image still has `blocked` as a status of its own, and sending it
 
 A status is what the writer writes, under version CAS. The server checks that it
 is a word in the domain (`planned`, `running`, `review`, `completed`,
-`cancelled`, `unknown`, with `blocked` accepted as an alias of `review`); which
+`cancelled`, `unknown`); which
 move to make, and what has to have happened first, is the monitor's convention.
 What still holds, because it is not about events:
 
@@ -604,8 +611,8 @@ What still holds, because it is not about events:
   `task_review_open` refuses it (AC-N13 보완). `task_put` itself no longer fences
   terminal statuses.
 - **A same-status write keeps the stored byte.** Writing back the status a
-  reader was shown — a legacy `blocked` row shown as `review` or `running`, a
-  value this image cannot place shown as `unknown` — while correcting a title or
+  reader was shown — a value this image cannot place, a legacy `blocked`
+  included, shown as `unknown` — while correcting a title or
   the criteria leaves the stored status as it was.
 
 What a completion means is again the monitor's statement. Collecting the result

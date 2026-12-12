@@ -28,28 +28,27 @@
 
 ## 검토 트리거와 옛 상태 해석
 
-- **위치**: `data-plane/cmd/agent/session_work_open_decision.go` `workReviewDecisionDDL`, `legacyDecisionPredicate` · `session_work_review.go` `resolveWorkStatus` · `session_work_tasks.go` `refuseToLeaveReviewWithoutTheAnswer`
+- **위치**: `data-plane/cmd/agent/session_work_open_decision.go` `workReviewDecisionDDL`, `legacyDecisionPredicate` · `session_work_tasks.go` `refuseToLeaveReviewWithoutTheAnswer`
 - **왜 복잡한가**:
-  - 검토 중인 작업은 트리거 둘이 지킨다. 턴 추가를 막는 트리거와 질문·선택지 변경을 막는 트리거다. 둘 다 옛 `blocked` 행을 `review`와 같이 다룬다. 질문·선택지 트리거는 옛 결정 판정을 SQL로 다시 옮겨 적었다(`legacyDecisionPredicate`).
+  - 검토 중인 작업은 트리거 둘이 지킨다. 턴 추가를 막는 트리거와 질문·선택지 변경을 막는 트리거다. 질문·선택지 트리거는 옛 결정 판정을 SQL로 다시 옮겨 적었다(`legacyDecisionPredicate`).
   - 상태 이동 자체는 제약이 거의 없다(2026-12-12, AC-N15 퇴역). 그래서 검토에 걸린 규칙 — `review`를 떠나는 길은 사람의 요청뿐, 열린 검토 기록은 `task_put`으로 버려지지 않음 — 이 상태를 지키는 거의 유일한 서버 쪽 울타리다.
 - **종류**: 본질적 — 사람의 판단을 기다리는 동안 기록을 지킨다 / 우연적 — 같은 판정이 Go와 SQL에 두 번 있다
 - **이해하려면**: [상태 이동](interfaces/work.md#상태-이동), [검토](glossary.md#검토-review), [스키마 버전](data.md#스키마-버전)
 - **바꿀 때 주의**:
   - 트리거 본문은 DB에 저장된 텍스트라서, Go 상수를 바꿔도 이미 만들어진 슬롯의 트리거는 바뀌지 않는다. `CREATE TRIGGER IF NOT EXISTS`는 있는 것을 덮지 않는다. 트리거를 바꾸거나 없애려면 스키마 버전을 올리고, 그 단계에서 명시적으로 다시 만들거나 지워야 한다 — 전이 펜스를 걷은 버전 6 단계(`workTransitionFenceDrops`)가 그 예다.
-  - 옛 `blocked` 행의 해석(`resolveWorkStatus`)을 바꾸면 트리거의 `blocked` 처리도 같이 바꿔야 한다. 둘이 어긋나면 화면이 보여 주는 상태와 트리거가 판정하는 상태가 달라진다. 2026-12-12 전 이미지가 만든 슬롯의 턴 트리거에는 퇴역한 [기술적 대기](manager-work-system/retired-terms.md#기술적-대기-technical-wait) 판정이 남아 있지만, 그 판정이 다르게 답하는 `blocked` 행은 더 쓰이지 않는다.
+  - 표시 상태 해석을 바꾸면 트리거가 `review`로 보는 행도 같이 맞춰야 한다. 둘이 어긋나면 화면이 보여 주는 상태와 트리거가 판정하는 상태가 달라진다. 2026-12-12 전 이미지가 만든 슬롯의 트리거에는 퇴역한 `blocked`·[기술적 대기](manager-work-system/retired-terms.md#기술적-대기-technical-wait) 판정이 남아 있지만, 그 판정이 다르게 답하는 `blocked` 행은 더 쓰이지 않는다.
 - **신호**: 트리거 3개, #284·#291·#294가 세 번 연속 이 규칙을 바꿨고 2026-12-12에 #291의 울타리를 걷었다
 
 ## 표시 상태와 저장 상태
 
-- **위치**: `data-plane/cmd/agent/session_work_review.go` `resolveWorkTaskAnswer`, `resolveWorkStatus`, `workStatusFilter` · `session_work_tasks.go` `listWorkTasks`, `workStatusCandidates`, `readWorkTaskBatch` · `session_work_views.go` `workStatusAsShown`, `projectUnknownWorkStatus`
+- **위치**: `data-plane/cmd/agent/session_work_review.go` `resolveWorkTaskAnswer`, `workStatusFilter` · `session_work_tasks.go` `listWorkTasks`, `workStatusCandidates`, `readWorkTaskBatch` · `session_work_views.go` `workStatusAsShown`, `projectUnknownWorkStatus`
 - **왜 복잡한가**:
-  - 디스크의 `status`와 사람이 보는 `status`가 다를 수 있다. 옛 이미지가 쓴 `blocked` 행은 언제나 `review`로 해석하고, 근거(열린 검토, 닫히지 않은 질문, 아무 진술 없음)를 함께 싣는다. 이 이미지가 모르는 값은 보기에서 `unknown`으로 투영한다.
+  - 디스크의 `status`와 사람이 보는 `status`가 다를 수 있다. 이 이미지가 모르는 값(옛 이미지가 쓴 `blocked` 포함)은 보기에서 `unknown`으로 투영하고, 저장된 값을 `stored_status`로 함께 싣는다.
   - 상태 필터는 SQL 한 줄로 쓸 수 없다. 그래서 해석될 수 있는 후보를 넓게 읽고, 해석한 **뒤에** 쪽을 자른다. 짧은 쪽에도 커서가 붙어 있을 수 있다.
   - 쓰기 경로도 표시 상태로 판정한다. 검토 답변을 `planned`로 받을지는 읽기 경로의 답(`readWorkTask`)을 그대로 물어서 정한다(`workStatusAsShown`). 반면 CAS는 디스크 값과 버전으로 한다.
-- **종류**: 우연적 — 상태 두 개를 하나로 합치면서 디스크를 다시 쓰지 않기로 한 결정(AC-N13)의 대가
+- **종류**: 우연적 — 디스크를 다시 쓰지 않고 읽을 때 해석하기로 한 결정(AC-N13)의 대가
 - **이해하려면**: [작업 상태](glossary.md#작업-상태-work-status), [검토](glossary.md#검토-review), [task_get·task_list](interfaces/work.md#task_gettask_list), [GET /work/tasks](interfaces/work.md#get-worktasks)
 - **바꿀 때 주의**:
-  - control plane은 `blocked` 별칭을 풀지 않고 그대로 슬롯에 넘긴다. 슬롯이 옛 이미지라면 `blocked`가 그 이미지의 진짜 상태이기 때문이다. control plane에서 `review`로 바꿔 보내면 옛 슬롯의 행을 놓친다.
   - 상태를 해석하는 곳을 하나 더 만들지 말고, `resolveWorkTaskAnswer`를 거친다. 도구·사이드카 보기·control plane이 같은 답을 내야 한다.
 
 ## 검토 답변 저장과 모니터 깨우기

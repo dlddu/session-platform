@@ -54,16 +54,13 @@
 ```
 task_list({limit: 100})                  # 전체. next_cursor 를 after_id 로 이어 읽는다
 task_list({status: "review"})            # 사람이 판단해야 하는 것만
-task_list({status: "blocked"})           # 같은 집합. 옛 낱말은 받아들여지는 별칭이다
 task_list({session_id: "none"})          # 배정되지 않은 것만 ("none" 은 리터럴)
 ```
 
-- **상태는 `planned`·`running`·`review`·`completed`·`unknown` 다섯이다.**
-  `blocked` 는 상태가 아니고 **입력의 별칭**이다 — 필터와 `task_put` 에서 받아
-  `review` 로 읽히고, 그 말로 저장되는 행은 없다(`task_put` 의 답이
-  `alias_applied` 로 말해 준다). 옛 이미지가 그 말로 적어 둔 행은 읽을 때
-  근거로 갈려 `review` 또는 `running` 으로 답하고, 저장된 낱말과 무엇이 그렇게
-  읽었는지가 `stored_status`·`status_basis` 로 함께 온다(§8-1).
+- **상태는 `planned`·`running`·`review`·`completed`·`cancelled`·`unknown` 이다.**
+  옛 `blocked` 는 2026-12-12 에 퇴역했다 — 필터와 `task_put` 에서 `invalid_argument`
+  로 거절되고, 옛 이미지가 그 말로 적어 둔 행은 `unknown` 으로 답하며 저장된
+  낱말이 `stored_status` 로 함께 온다(§8-1).
 - 페이지는 **스냅샷이 아니다** — id 로 dedupe 하고, `next_cursor` 가 빈
   문자열일 때만 끝이다. **짧게 온 페이지도 커서가 있으면 끝이 아니다** —
   상태 판정이 섞인 페이지는 스캔 상한에서 끊길 수 있고, 그때 빈 커서 대신
@@ -171,8 +168,7 @@ task_list({session_id: "none"})          # 배정되지 않은 것만 ("none" �
 사람이 실제로 답한 순간을 모니터가 **스스로 알 방법이 없었다** — 다음 정기
 회차까지 결정은 내려졌는데 아무것도 돌지 않았다.
 
-이제 플랫폼이 말해 준다. 요청이 **저장에 성공**하고 그 작업이 `review`(별칭
-`blocked`)였을 때에만, 그 파드의 **분리 모니터 레인의 대화에** 다음이 한 번
+이제 플랫폼이 말해 준다. 요청이 **저장에 성공**하고 그 작업이 `review`였을 때에만, 그 파드의 **분리 모니터 레인의 대화에** 다음이 한 번
 올라온다(한가하면 즉시 돌고, 바쁘면 그 레인의 자기 큐에서 기다린다):
 
 ```
@@ -220,11 +216,9 @@ task_id=<작업 id> turn_id=<턴 id> delivery=wake-<턴 id> attempt=<n>
 
 판정은 **읽기 경로**(`readWorkTask`)의 `status` 에 묻는다. 저장된 바이트가
 아니라 **사람이 누를 때 화면에서 본 낱말**이 전달을 빚지게 하는 것이기
-때문이다. 덤으로, 이 이미지가 직접 쓰지 않는 낱말 — 옛 행의 `blocked` — 의
-분류는 **그 접힘이 사는 곳에서** 풀리고 여기서 다시 적지 않는다. 접힘이 없는 트리에서는 저장된 낱말이 곧 보이는
-낱말이라 같은 질문이 같은 답을 준다.
+때문이다.
 
-따라서 **「`planned` 이면 깨운다」도, 「`blocked` 이면 깨운다」도 아니다**:
+따라서 **「`planned` 이면 깨운다」가 아니다**:
 접수된 작업에 뒤이어 오는 요청은 깨우지 않는다(정기 회차가 찾는다). 같은 id 의 재전송은 — 영수증이 이미 그 작업을
 옮겨 놓았더라도 — 그 턴에 남은 **의도 행**으로 답한다. 상태가 아니라 행이
 기록이다.
@@ -339,8 +333,9 @@ work_legacy_put({task_id, request_id,
 ## 8-1. 사람이 판단하는 상태는 `review` 하나다 (AC-N13)
 
 `blocked` 와 `review` 는 같은 사실을 두 이름으로 말하고 있었다. 하나로 접었고
-(`review`), **대신 세운 새 상태·새 칩은 없다**. 옛 낱말은 §2 의 별칭이고,
-옛 이미지가 적어 둔 행은 읽을 때 근거로 갈린다 — 디스크는 고치지 않는다.
+(`review`), **대신 세운 새 상태·새 칩은 없다**. 옛 낱말은 2026-12-12 에
+퇴역해 입력에서 거절되고, 옛 이미지가 적어 둔 행은 `unknown` 으로 읽힌다 —
+디스크는 고치지 않는다.
 
 ### 상태를 바꿀 때 부르는 것
 
@@ -438,7 +433,7 @@ task_review_complete({task_id, request_id, expected_version, expected_book_versi
 
 | 스킬이 바꿀 것 | 무엇으로 | 플랫폼 근거 |
 | --- | --- | --- |
-| `status: "blocked"` 를 쓰던 자리 | 지우지 않아도 동작한다(별칭). 새로 쓰는 코드는 `review` | `data-plane/cmd/agent/session_work_review.go` |
-| 상태 분기에서 `blocked`·`review` 를 둘 다 보던 자리 | `review` 하나. `stored_status` 가 있으면 옛 행이라는 뜻이고 `status_basis` 가 판정 근거다 | 같은 파일 |
+| `status: "blocked"` 를 쓰던 자리 | `review` 로 바꾼다. `blocked` 는 2026-12-12 부터 `invalid_argument` 로 거절된다 | `data-plane/cmd/agent/session_work_review.go` |
+| 상태 분기에서 `blocked`·`review` 를 둘 다 보던 자리 | `review` 하나. `stored_status` 가 있으면 이 이미지가 모르는 값으로 저장된 옛 행(`unknown`)이다 | 같은 파일 |
 | `task_put` 으로 review 를 쓰던 자리 | `task_review_open`·`task_review_resume`·`task_review_complete` | 같은 파일 |
 | CI·재시도 대기를 막힌 것으로 적던 자리 | `running` 유지. 재시도는 모니터가 관측으로 판단한다(`details.technical_wait` 는 2026-12-12 퇴역) | `session_work_review.go` |

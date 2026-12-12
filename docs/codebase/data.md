@@ -111,7 +111,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
   - 검토 답변 경로 — 턴 추가와 `review → planned`
 - **담는 것**: 합의된 두 개체만. 부모의 부기는 이 열들에 넣지 않는다
 - **지켜야 할 조건**:
-  - `status`는 `planned`·`running`·`review`·`completed`·`cancelled`·`unknown` 중 하나로 쓰인다. 옛 행에는 `blocked`나 이 이미지가 모르는 값이 남아 있을 수 있고, 읽을 때 해석한다. 표시된 상태를 그대로 다시 쓰는 갱신은 그 바이트를 지킨다.
+  - `status`는 `planned`·`running`·`review`·`completed`·`cancelled`·`unknown` 중 하나로 쓰인다. 옛 행에는 퇴역한 `blocked`처럼 이 이미지가 모르는 값이 남아 있을 수 있고, 읽을 때 `unknown`으로 투영한다. 표시된 상태를 그대로 다시 쓰는 갱신은 그 바이트를 지킨다.
   - `version`은 작업 상태가 바뀔 때만 오른다. 턴이 추가되면 `updated_at`만 움직인다(`touchWorkTask`).
   - 턴 id는 DB 전체에서 증가하므로, id 순서가 곧 일어난 순서다.
   - 끝난 턴의 원문 필드 넷(`request`·`instruction`·`response`·`explanation`)은 고치지 않는다.
@@ -288,8 +288,8 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 
 | 트리거 | 시점 | 막는 조건 | ABORT 메시지 |
 |---|---|---|---|
-| `sp_work_review_refuses_turn` | BEFORE INSERT ON `sp_work_turns` | 작업이 `review`이거나 `blocked`다. 2026-12-12 전 이미지가 만든 슬롯의 트리거는 기장에 [기술적 대기](manager-work-system/retired-terms.md#기술적-대기-technical-wait)가 적힌 `blocked` 행을 빼 준다 | review requires official request submission |
-| `sp_work_review_preserves_offer` | BEFORE UPDATE OF question, choices ON `sp_work_turns` | 검토 중(`review`·`blocked`)인 작업의 열린 질문 턴에서 질문이나 선택지를 바꾸려 한다. 그 선택지에 결정이 이미 있거나 뒤에 검토 답변 턴이 붙었으면 허용 | preserve the outstanding review question and choices |
+| `sp_work_review_refuses_turn` | BEFORE INSERT ON `sp_work_turns` | 작업이 `review`다. 2026-12-12 전 이미지가 만든 슬롯의 트리거는 `blocked` 행도 막는다(기장에 [기술적 대기](manager-work-system/retired-terms.md#기술적-대기-technical-wait)가 적힌 행은 빼 준다) | review requires official request submission |
+| `sp_work_review_preserves_offer` | BEFORE UPDATE OF question, choices ON `sp_work_turns` | 검토 중(`review`)인 작업의 열린 질문 턴에서 질문이나 선택지를 바꾸려 한다. 그 선택지에 결정이 이미 있거나 뒤에 검토 답변 턴이 붙었으면 허용 | preserve the outstanding review question and choices |
 | `sp_work_capture_result_criteria` | AFTER INSERT ON `sp_work_observed_turn` | 막지 않는다. 그 작업의 지금 `completion_criteria`를 `sp_work_result_check`에 복사한다 | — |
 
 ## 레포 접근 DB (SQLite)

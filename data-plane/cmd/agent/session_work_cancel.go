@@ -78,7 +78,7 @@ func taskCancelBackfillDefinition() map[string]any {
 		"as a JSON boolean true, or details.cancellation as a JSON object. Prose, a string that reads as " +
 		"cancellation and a \"[취소]\" title prefix are never taken as the statement, and two fields that " +
 		"disagree are reported instead of resolved. Only a task that had already stopped at completed is " +
-		"written: a task that is still live (planned, running, blocked, review, or an unknown status) is " +
+		"written: a task that is still live (planned, running, review, or an unknown status) is " +
 		"refused with its status in the reason, because its bookkeeping records a cancellation that was " +
 		"asked for rather than one that took effect. Reaching cancelled from a live status is the ordinary " +
 		"request path's job, not this one-off's. Each task written has the management prefix taken off " +
@@ -293,7 +293,7 @@ func backfillCancelledTasks(ctx context.Context, tx *sql.Tx, a workArgs, now tim
 		}
 		// The statement is only acted on where the one-off has something to
 		// correct: a task that stopped. A task that is still live — planned,
-		// running, blocked, review, or a status this code does not know — is
+		// running, review, or a status this code does not know — is
 		// being worked on now, and its bookkeeping is the record of a
 		// cancellation that was asked for, not of one that took effect. Writing
 		// the status here would take a task a person is in the middle of and
@@ -307,22 +307,14 @@ func backfillCancelledTasks(ctx context.Context, tx *sql.Tx, a workArgs, now tim
 		// a stored request moves review to planned (session_work_views.go) and a
 		// parent then writes the status with the version it read.
 		if !isTerminalWorkStatus(task.status) {
-			// MERGE (#284 + #274): the reason names the status the task is
-			// *shown* at, because that is the word the reader will see when
-			// they go and settle this row by hand. Where the stored byte says
-			// something else — a `blocked` an older image wrote, which the fold
-			// resolves rather than stores — the byte is named too, so the
-			// reader is not left looking for a status the task no longer
-			// reports. Terminality is still decided on the stored byte: no
-			// legacy byte resolves to a terminal status, so the two agree on
-			// the only question asked here.
-			shown, _, shownErr := resolveWorkStatus(ctx, tx, workTask{ID: task.id, Status: task.status})
-			if shownErr != nil {
-				return nil, shownErr
-			}
+			// The reason names the status the task is *shown* at, because that
+			// is the word the reader will see when they go and settle this row
+			// by hand. Where the stored byte says something else — a word this
+			// image does not know, shown as unknown — the byte is named too.
+			shown := projectUnknownWorkStatus(workTaskAnswer{workTask: workTask{ID: task.id, Status: task.status}}).Status
 			named := "task is " + shown
 			if shown != task.status {
-				named += " (stored as " + task.status + " by an older image)"
+				named += " (stored as " + task.status + ")"
 			}
 			result.Refused = append(result.Refused, cancelRefusal{
 				ID: task.id,

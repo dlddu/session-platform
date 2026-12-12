@@ -43,7 +43,7 @@ func workToolDefinitions(lane string) []map[string]any {
 		},
 		{
 			"name":        "task_list",
-			"description": "Tasks on this slot, id-keyset ordered. Filters: status, session_id (the literal \"none\" selects the unassigned ones), after_id, limit (1..100, default 20). Pass next_cursor unchanged as after_id; an empty cursor means done — a page that comes back short with a cursor is not the end. A page is not a snapshot, so dedupe by id. status=\"blocked\" is accepted and selects the same work as \"review\", so a filter saved while that was a status still finds it. A task an older image stored as blocked answers with the status it resolves to plus stored_status and status_basis, so the resolution can be checked.",
+			"description": "Tasks on this slot, id-keyset ordered. Filters: status, session_id (the literal \"none\" selects the unassigned ones), after_id, limit (1..100, default 20). Pass next_cursor unchanged as after_id; an empty cursor means done — a page that comes back short with a cursor is not the end. A page is not a snapshot, so dedupe by id. A task whose stored status this image does not know answers as unknown, with stored_status and status_basis beside it.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 				"status": str(), "session_id": str(), "after_id": str(), "limit": limit,
 			}, "required": []string{}, "additionalProperties": false},
@@ -58,7 +58,7 @@ func workToolDefinitions(lane string) []map[string]any {
 					"title":               str(),
 					"description":         map[string]any{"type": "string", "description": "What the task is for and what it requires."},
 					"completion_criteria": map[string]any{"type": "string", "description": "How this task will be known to be done."},
-					"status":              map[string]any{"type": "string", "description": "planned, running, review, completed, cancelled or unknown. completed means the completion criteria were met; cancelled means the task was called off and will not be finished. Both are terminal, and they are not interchangeable — a reader that cannot tell them apart counts abandoned work as delivered. review is the one status a person's judgement puts a task in. Writing it here lands, but it is a task whose decision nobody recorded — " + taskReviewOpenTool + " is what moves a task there with the question, the route and the basis in the same transaction. Taking a task *off* review is what this call will not do: every other status is refused while a task is shown as review, planned and unknown included, because the one thing that leaves review is the person it is waiting on submitting their request, which receives the task as planned in the transaction that stores their words. " + taskReviewResumeTool + "/" + taskReviewCompleteTool + " then run on the task from there; they are not an exit either. A task that is off review but still carries an open review record is also not moved to running or completed here, so the record is not left behind. cancelled is reached the same way as any other status once they have answered, and the backfill never writes it over live work. The older word \"blocked\" is still accepted and stored as review, so a writer that predates this keeps working."},
+					"status":              map[string]any{"type": "string", "description": "planned, running, review, completed, cancelled or unknown. completed means the completion criteria were met; cancelled means the task was called off and will not be finished. Both are terminal, and they are not interchangeable — a reader that cannot tell them apart counts abandoned work as delivered. review is the one status a person's judgement puts a task in. Writing it here lands, but it is a task whose decision nobody recorded — " + taskReviewOpenTool + " is what moves a task there with the question, the route and the basis in the same transaction. Taking a task *off* review is what this call will not do: every other status is refused while a task is shown as review, planned and unknown included, because the one thing that leaves review is the person it is waiting on submitting their request, which receives the task as planned in the transaction that stores their words. " + taskReviewResumeTool + "/" + taskReviewCompleteTool + " then run on the task from there; they are not an exit either. A task that is off review but still carries an open review record is also not moved to running or completed here, so the record is not left behind. cancelled is reached the same way as any other status once they have answered, and the backfill never writes it over live work."},
 				}, "required": []string{"session_id", "title", "description", "completion_criteria", "status"}, "additionalProperties": false},
 			}, "required": []string{"id", "request_id", "expected_version", "task"}, "additionalProperties": false},
 		},
@@ -182,8 +182,7 @@ func validateWork(name string, a workArgs) error {
 			return bad("invalid after_id")
 		}
 		if _, known := workStatusFilter(a.Status); !known {
-			return bad("status must be " + strings.Join(workStatuses, ", ") +
-				" (\"" + workStatusBlockedLegacy + "\" is accepted too and selects " + workStatusReview + ")")
+			return bad("status must be " + strings.Join(workStatuses, ", "))
 		}
 		if a.SessionID != "" && a.SessionID != "none" && !workID.MatchString(a.SessionID) {
 			return bad("session_id must be 1..128 letters, digits, _ or - (or \"none\")")
@@ -305,9 +304,7 @@ func validateWorkTaskInput(task *workTaskInput) error {
 			return bad(fmt.Sprintf("%s must be at most %d characters", field, workTextMax))
 		}
 	}
-	// The legacy word is accepted here and nowhere stored: putWorkTask turns it
-	// into review, and the answer says so (session_work_review.go).
-	if task.Status == nil || (!isWorkStatus(*task.Status) && *task.Status != workStatusBlockedLegacy) {
+	if task.Status == nil || !isWorkStatus(*task.Status) {
 		return bad("status must be " + strings.Join(workStatuses, ", "))
 	}
 	return nil
