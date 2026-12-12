@@ -12,15 +12,13 @@ import (
 	"strings"
 
 	"github.com/dlddu/session-platform/control-plane/internal/session"
+	"github.com/dlddu/session-platform/control-plane/internal/tenancy"
 )
 
 // listWorkTasks reads one keyset page of the slot's work tasks: the agreed task
 // columns, how many turns each has, its latest turn, and whether it came from
 // the ledger.
-func (a *API) listWorkTasks(w http.ResponseWriter, r *http.Request) {
-	if !a.authorizeSession(w, r) {
-		return
-	}
+func (a *API) listWorkTasks(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
 	limit, err := workLimit(r.URL.Query().Get("limit"))
 	if err != nil {
 		writeErr(w, err)
@@ -48,10 +46,7 @@ func (a *API) listWorkTasks(w http.ResponseWriter, r *http.Request) {
 // first instead, for a screen that puts the latest exchange on top: zero is
 // "from the newest turn", so that screen's first page is one call rather than a
 // walk to the end of the record.
-func (a *API) listWorkTurns(w http.ResponseWriter, r *http.Request) {
-	if !a.authorizeSession(w, r) {
-		return
-	}
+func (a *API) listWorkTurns(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
 	query := r.URL.Query()
 	limit, err := workLimit(query.Get("limit"))
 	if err != nil {
@@ -109,10 +104,7 @@ func (a *API) listWorkTurns(w http.ResponseWriter, r *http.Request) {
 // session in the path, and the route is scoped by that id like every other —
 // so there is nothing here that could aim the read at another person's session,
 // and nothing a caller could page or filter into asking a different question.
-func (a *API) readWorkMonitor(w http.ResponseWriter, r *http.Request) {
-	if !a.authorizeSession(w, r) {
-		return
-	}
+func (a *API) readWorkMonitor(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
 	view, err := a.mgr.WorkMonitor(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, err)
@@ -150,10 +142,7 @@ type createReviewAnswerReq struct {
 // here grants a tool, an approval or a merge on the strength of it. Scoped like
 // every other session-id route, so another tenant's session answers exactly
 // like a missing one.
-func (a *API) createReviewAnswer(w http.ResponseWriter, r *http.Request) {
-	if !a.authorizeSession(w, r) {
-		return
-	}
+func (a *API) createReviewAnswer(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
 	var body createReviewAnswerReq
 	if err := decodeRequestBody(r.Body, &body, true); err != nil {
 		writeErr(w, err)
