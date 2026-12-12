@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"io"
-	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -74,42 +72,6 @@ func (b *turnTicketBook) parentTicket(binding parentReplyContext) string {
 		return ""
 	}
 	return formatTurnTicket(newest)
-}
-
-type directEvidenceKey struct{}
-
-func (s *managerWorkDB) parentEvidence(ctx context.Context, raw json.RawMessage) context.Context {
-	if s.parentAgent == nil {
-		return ctx
-	}
-	var patch struct {
-		TaskID          string `json:"task_id"`
-		TurnID          int64  `json:"turn_id"`
-		ExpectedVersion int64  `json:"expected_version"`
-		Turn            struct {
-			EndedAt  *string `json:"ended_at"`
-			Response *string `json:"response"`
-		}
-	}
-	if json.Unmarshal(raw, &patch) != nil || patch.Turn.EndedAt == nil || patch.Turn.Response != nil {
-		return ctx
-	}
-	q := url.Values{"task_id": {patch.TaskID}, "turn_id": {strconv.FormatInt(patch.TurnID, 10)}, "task_version": {strconv.FormatInt(patch.ExpectedVersion, 10)}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.parentAgent.base+agentTurnPath+"?"+q.Encode(), nil)
-	if err != nil {
-		return ctx
-	}
-	resp, err := s.parentAgent.client.Do(req)
-	if err != nil {
-		return ctx
-	}
-	defer resp.Body.Close()
-	var answer turnTicketAnswer
-	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, workTurnTextMax*8)).Decode(&answer) != nil || answer.FinalAnswer == "" {
-		return ctx
-	}
-	answer.Response = answer.FinalAnswer
-	return context.WithValue(ctx, directEvidenceKey{}, answer)
 }
 
 func directTicketQuery(q url.Values, book *turnTicketBook) (string, error) {

@@ -49,25 +49,20 @@
     - control plane의 `session.WorkStatuses`도 같이 바꾼다(`control-plane/internal/session/work.go`).
 - **신호**: 상태 전이·검토·종단 6개 파일 3,085줄(가장 큰 영역), `session_work_review.go` 1,261줄
 
-## 증거는 context로 트랜잭션에 들어간다
+## 결과는 context로 트랜잭션에 들어간다
 
-- **위치**: `manager_work_db_mcp.go` `callTool`의 `turn_patch` 분기 · `session_work_remote_receipt.go` `managerWorkDB.remoteEvidence` · `session_work_parent_reply.go` `managerWorkDB.parentEvidence` · `session_work_turns.go` `patchWorkTurn`
+- **위치**: `session_work.go` `callWork`의 `turn_collect` 분기 · `session_work_collect.go` `managerWorkDB.readCollectEvidence`·`readWorkerReceipt`·`readParentReply`·`collectWorkTurn`
 - **왜 복잡한가**:
-    - 결과 증거는 트랜잭션 **전에** 루프백 HTTP로 가져와 `context.WithValue`(`remoteEvidenceKey`, `directEvidenceKey`)로 싣는다. 트랜잭션 **안의** `patchWorkTurn`이 `ctx.Value`로 꺼낸다. 함수 시그니처만 읽어서는 `patchWorkTurn`이 네트워크 결과에 기댄다는 것이 보이지 않는다.
-    - 수거 함수는 실패를 돌려주지 않는다. 다음 중 무엇이든 "증거 없음"과 같아진다.
-        - 에이전트에 닿지 못함
-        - 답이 200이 아님
-        - 대상이 다름
-        - 조건에 맞지 않는 패치
-    - 그래서 거절은 뒤에서 `conflict`("collect the current parent reply …")로 나오고, 왜 못 가져왔는지는 어디에도 남지 않는다.
-    - 증거를 가져올 때 읽은 배정과 트랜잭션 안에서 다시 읽는 배정 사이에 다른 쓰기가 끼어들 수 있다. 그래서 관측 행은 지시·claim·발송 키·대상·seq를 모두 다시 맞춰 본다(`currentWorkObservation`).
-    - 에이전트 쪽 답은 워크로드 실행의 `turn_ticket.go`와, 이 도메인 파일에 정의된 `workerReceiptIndex`(에이전트 프로세스에 산다)가 만든다.
-- **종류**: 본질적 — 바깥 사실을 트랜잭션 안의 판정에 쓰려면 어디선가 가져와야 한다 / 우연적 — 전달 수단이 `context`라 타입으로 드러나지 않는다
-- **이해하려면**: [증거 수거](interfaces/results.md#증거-수거), [관측 기록](interfaces/results.md#관측-기록), [작업자 접수 색인](interfaces/results.md#작업자-접수-색인)
+    - 결과는 트랜잭션 **전에** 루프백 HTTP로 읽어 `context.WithValue`(`collectEvidenceKey`)로 싣는다. 트랜잭션 **안의** `collectWorkTurn`이 `ctx.Value`로 꺼낸다. 함수 시그니처만 읽어서는 `collectWorkTurn`이 네트워크 결과에 기댄다는 것이 보이지 않는다.
+    - 읽을 때 본 배정과 트랜잭션 안에서 다시 읽는 배정 사이에 다른 쓰기가 끼어들 수 있다. 그래서 `recordWorkerResult`는 지시·claim·발송 키·대상을 다시 맞춰 보고, 바뀌었으면 쓰지 않는다.
+    - 에이전트 쪽 답은 워크로드 실행의 `turn_ticket.go`와, 이 도메인 파일에 정의된 `workerReceiptIndex`(에이전트 프로세스에 산다)가 만든다. 색인은 메모리에만 있어서, 열린 결과 턴을 나중에 닫을 끝 시각은 발송 기록(`worker_ended_at`)에 따로 남긴다.
+    - 2026-12-12 전(버전 7)에는 같은 결과를 모델이 `turn_patch`로 옮겨 적었고, 증거를 읽지 못하면 아무것도 싣지 않아 뒤에서 이유 없는 `conflict`로만 드러났다. 지금은 못 읽은 이유(`collectEvidence.reason`)를 실어 그 문장으로 거절한다.
+- **종류**: 본질적 — 바깥 사실을 트랜잭션 안의 기록으로 쓰려면 어디선가 가져와야 한다 / 우연적 — 전달 수단이 `context`라 타입으로 드러나지 않는다
+- **이해하려면**: [turn_collect](interfaces/results.md#turn_collect), [작업자 접수 색인](interfaces/results.md#작업자-접수-색인)
 - **바꿀 때 주의**:
-    - `turn_patch` 인자 이름(`session_seq`, `ended_at`, `response`)을 바꾸면 수거 함수가 조용히 아무것도 하지 않게 된다. `remoteEvidence`·`parentEvidence`는 인자를 따로 다시 파싱한다.
-    - 매니저 MCP 응답에서 ticket·accepted_seq·turn이 빠지면 사슬이 끊기는데, 컴파일로 드러나지 않는다.
-- **신호**: 증거를 싣는 키 2종, 이 경로의 실패 반환 0개
+    - 매니저 MCP 응답에서 ticket·accepted_seq·turn이 빠지면 영수증을 읽지 못하는데, 컴파일로 드러나지 않는다.
+    - 수거한 칸(`response`, 배정 턴의 `session_seq`·`ended_at`, 요청을 닫는 `ended_at`)을 쓰는 새 경로를 더하면 「쓰는 쪽은 플랫폼 하나」가 깨진다 — `refuseUncollectedFields`와 같은 자리에서 막아야 한다.
+- **신호**: 결과를 싣는 키 1종, 못 읽은 이유를 담는 필드 1개
 
 ## 거절이 세 층에서 나온다
 

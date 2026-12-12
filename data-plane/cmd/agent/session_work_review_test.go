@@ -242,8 +242,6 @@ func openCollectedResultReview(t *testing.T, s *managerWorkDB, id, tag string) (
 	turn, answer := takeWorkTurn(t, s, id, tag+"-produce")
 	answer.recordEnd()
 	target := fmt.Sprintf("%s/turn/%d", id, turn)
-	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turn, "request_id": tag + "-final",
-		"turn": map[string]any{"response": answer.FinalAnswer}})
 	tv, bv := taskGuardsOf(t, s, id)
 	mustWork(t, s, taskReviewOpenTool, map[string]any{"task_id": id, "turn_id": turn, "request_id": tag + "-ask",
 		"expected_version": taskVersionOf(t, s, id), "expected_turn_version": tv, "expected_book_version": bv,
@@ -252,8 +250,7 @@ func openCollectedResultReview(t *testing.T, s *managerWorkDB, id, tag string) (
 			"choices": []map[string]any{{"label": "검증 결과 수락", "request_text": acceptResultText, "action": workDecisionAccept},
 				{"label": "수정 요청", "request_text": "결과를 수정해 주세요", "action": workDecisionReject},
 				{"label": "작업 취소", "request_text": cancelResultText, "action": workDecisionCancel}}}})
-	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turn, "request_id": tag + "-end",
-		"turn": map[string]any{"ended_at": answer.EndedAt}})
+	answer.close()
 	return turn, answer
 }
 
@@ -967,11 +964,9 @@ func TestWorkReviewCompletionChecksTheCriteriaAndTheOpenWork(t *testing.T) {
 	mustWork(t, s, "turn_patch", map[string]any{
 		"task_id": "task-a", "turn_id": firstRequest["id"], "request_id": "close-first",
 		"expected_version": taskVersionOf(t, s, "task-a"), "expected_turn_version": firstTurnVersion,
-		"turn": map[string]any{
-			"response": received.FinalAnswer, "explanation": "이어서 구현을 올린다",
-			"ended_at": received.EndedAt,
-		},
+		"turn": map[string]any{"explanation": "이어서 구현을 올린다"},
 	})
+	received.close()
 
 	// Back into review with a formal review, then the person answers. Their
 	// submission receives the task and leaves their words as an unanswered
@@ -1201,7 +1196,7 @@ func TestWorkLegacyBlockedSurvivesReopeningTheSlot(t *testing.T) {
 	})
 	before := mustWork(t, first, "task_list", map[string]any{"limit": 100})
 	versionBefore := workRow(t, first, "SELECT version AS v FROM sp_work_meta")["v"]
-	if versionBefore != int64(workSchemaVersionReviewAnswer) {
+	if versionBefore != int64(workSchemaVersionCollected) {
 		t.Fatalf("after v3 migration: schema %v", versionBefore)
 	}
 	first.Close()

@@ -9,7 +9,7 @@
 | 층 | 누가 쓰는 말인가 | 답하는 질문 | 용어 |
 |---|---|---|---|
 | 1층 | 사람(앱 사용자)과 매니저가 함께 | 무슨 일이 어디까지 왔고, 내가 무엇을 할 수 있나 | [작업 기록](#작업-기록-work-records), [작업 기록의 턴](#작업-기록의-턴-work-turn), [작업 상태](#작업-상태-work-status), [검토](#검토-review), [검토 답변](#검토-답변-review-answer), [선택지](#선택지-choice) |
-| 2층 | 매니저 세션(부모·모니터 레인)과 플랫폼 | 누가 기록을 쓰고, 상태는 어떻게 움직이고, 결과는 어떻게 믿나 | [레인](#레인-lane), [인계](#인계-handover), [직접 진행](#직접-진행-direct-hold), [결과 관측](#결과-관측-observed-turn), [완료 확인](#완료-확인-completion-check), [깨우기](#깨우기-request-wake), [모니터 회차](#모니터-회차-monitor-round) |
+| 2층 | 매니저 세션(부모·모니터 레인)과 플랫폼 | 누가 기록을 쓰고, 상태는 어떻게 움직이고, 결과는 어떻게 믿나 | [레인](#레인-lane), [인계](#인계-handover), [직접 진행](#직접-진행-direct-hold), [수거](#수거-collection), [완료 확인](#완료-확인-completion-check), [깨우기](#깨우기-request-wake), [모니터 회차](#모니터-회차-monitor-round) |
 | 3층 | 코드와 DB | 재시작·동시 쓰기·재시도에도 그 규칙이 어떻게 지켜지나 | [매니저 작업 DB](#매니저-작업-db-manager-work-db), [스키마 게이트](#스키마-게이트-schema-gate), [멱등 영수증](#멱등-영수증-receipt), [claim 토큰](#claim-토큰-claim-token), [발송 기록](#발송-기록-dispatch), [부모 기장](#부모-기장-task-book), [회차 실행 허가](#회차-실행-허가-round-permit), [모니터 루프](#모니터-루프-monitor-row), [스케줄](#스케줄-schedule) |
 
 [매니저 작업 체계](#매니저-작업-체계-manager-work-system)는 세 층 전체를 가리키는 이름이라 층에 넣지 않았다.
@@ -23,12 +23,12 @@
 | [작업 상태](#작업-상태-work-status) | 쓰는 쪽이 version CAS 아래 쓴 값이다. 검토를 떠나는 길만 사람의 요청으로 정해져 있다 | [매니저 작업 DB](#매니저-작업-db-manager-work-db)의 version 비교, [스키마 게이트](#스키마-게이트-schema-gate)(옛 전이 펜스를 걷는 단계) |
 | [검토](#검토-review) | `task_review_open`으로 열고, 검토 답변이 `planned`로 받은 뒤 `resume`·`complete`로 닫는다 | [부모 기장](#부모-기장-task-book)의 `details.review` |
 | [검토 답변](#검토-답변-review-answer) | [깨우기](#깨우기-request-wake), 검토 접수(`review` → `planned`) | 깨우기 의도 행, [레인](#레인-lane)의 큐 |
-| [선택지](#선택지-choice) | [결과 관측](#결과-관측-observed-turn) — 결과에 낸 선택지는 그 결과의 접수 번호와 묶인다 | 결정 기록(`sp_work_review_answer_decision`) |
-| [작업 기록의 턴](#작업-기록의-턴-work-turn) | [인계](#인계-handover), [결과 관측](#결과-관측-observed-turn), [완료 확인](#완료-확인-completion-check) | [claim 토큰](#claim-토큰-claim-token), [발송 기록](#발송-기록-dispatch), [회차 실행 허가](#회차-실행-허가-round-permit) |
+| [선택지](#선택지-choice) | [수거](#수거-collection) — 결과를 끝내는 선택지는 수거된 결과가 있는 턴에만 낸다 | 결정 기록(`sp_work_review_answer_decision`) |
+| [작업 기록의 턴](#작업-기록의-턴-work-turn) | [인계](#인계-handover), [수거](#수거-collection), [완료 확인](#완료-확인-completion-check) | [claim 토큰](#claim-토큰-claim-token), [발송 기록](#발송-기록-dispatch), [회차 실행 허가](#회차-실행-허가-round-permit) |
 | [작업 기록](#작업-기록-work-records) | [레인](#레인-lane)(누가 쓰나), [직접 진행](#직접-진행-direct-hold)(쓰기 권리를 옮긴다) | [매니저 작업 DB](#매니저-작업-db-manager-work-db), [멱등 영수증](#멱등-영수증-receipt), [부모 기장](#부모-기장-task-book) |
 | (모니터가 일을 돌본다는 사실) | [모니터 회차](#모니터-회차-monitor-round) | [모니터 루프](#모니터-루프-monitor-row), [스케줄](#스케줄-schedule), [회차 실행 허가](#회차-실행-허가-round-permit) |
 
-작업 기록 이전의 모양인 [원장](retired-terms.md#원장-ledger)은 [퇴역 용어](retired-terms.md)에 있다.
+작업 기록 이전의 모양인 [원장](retired-terms.md#원장-ledger)과, 수거 이전에 결과를 따로 적어 두던 [결과 관측](retired-terms.md#결과-관측-observed-turn)은 [퇴역 용어](retired-terms.md)에 있다.
 
 ## 전체
 
@@ -55,8 +55,8 @@
 - **정의**: 작업 하나를 나른 한 차례를 적은 행. 지시(`instruction`)·사람의 말(`request` — 처음 맡긴 일이나 [검토 답변](#검토-답변-review-answer))·질문·선택지·응답·설명과 시작·끝 시각, 작업자 세션과 접수 seq를 담는다. 작업 기록에서 밖으로 보이는 두 개체 중 하나다.
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [작업·턴 기록](interfaces/records.md)
-- **코드 이름**: `workTurn` (`data-plane/cmd/agent/session_work.go`), 테이블 `sp_work_turns`, 도구 `turn_append`·`turn_patch`·`turn_list`·`turn_dispatch` (`session_work_turns.go`), `session.WorkTurn`, 카운터 `turn_version`
-- **혼동 주의**: 레포 용어집의 [턴](../glossary.md#턴-turn)은 에이전트가 프롬프트 하나를 처리한 **실행**이고, 이 턴은 작업을 나른 **기록**이다. 작업자에게 배정된 기록 턴 하나가 작업자 세션의 실행 턴 하나로 이어지고, 그 연결은 [결과 관측](#결과-관측-observed-turn)이 남긴다.
+- **코드 이름**: `workTurn` (`data-plane/cmd/agent/session_work.go`), 테이블 `sp_work_turns`, 도구 `turn_append`·`turn_patch`·`turn_list`·`turn_dispatch`·`turn_collect` (`session_work_turns.go`·`session_work_collect.go`), `session.WorkTurn`, 카운터 `turn_version`
+- **혼동 주의**: 레포 용어집의 [턴](../glossary.md#턴-turn)은 에이전트가 프롬프트 하나를 처리한 **실행**이고, 이 턴은 작업을 나른 **기록**이다. 작업자에게 배정된 기록 턴 하나가 작업자 세션의 실행 턴 하나로 이어지고, 그 연결은 [수거](#수거-collection)가 남긴다 — 실행 턴의 접수 번호는 [발송 기록](#발송-기록-dispatch)에, 접수 seq와 final은 이 턴에.
 
 ### 작업 상태 (Work status)
 
@@ -115,23 +115,23 @@
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [부모 기장·직접 진행](interfaces/parent.md)
 - **코드 이름**: 도구 `task_direct_claim`·`task_direct_release`·`task_direct_get` (`data-plane/cmd/agent/session_work_direct.go`), 테이블 `sp_work_direct`, `directUnlockedWrites`
-- **혼동 주의**: 옮겨 가는 것은 쓰기 다섯 가지(`task_put`, `turn_append`, `turn_patch`, `turn_dispatch`, `task_book_put`)뿐이다. 삭제·검토·모니터 행·취소 백필은 여전히 모니터의 몫이다. 이 DB 밖에서는 아무 권한도 주지 않는다. 옛 슬롯에는 같은 뜻이 기장의 `details.direct_execution`으로 남아 있을 수 있다.
+- **혼동 주의**: 옮겨 가는 것은 쓰기 여섯 가지(`task_put`, `turn_append`, `turn_patch`, `turn_dispatch`, `turn_collect`, `task_book_put`)뿐이다. 삭제·검토·모니터 행·취소 백필은 여전히 모니터의 몫이다. 이 DB 밖에서는 아무 권한도 주지 않는다. 옛 슬롯에는 같은 뜻이 기장의 `details.direct_execution`으로 남아 있을 수 있다.
 
-### 결과 관측 (Observed turn)
+### 수거 (Collection)
 
-- **정의**: 작업자 세션이나 부모 레인이 낸 결과를 사이드카가 에이전트의 `/turn`에서 직접 가져와 턴 옆에 남긴 기록. 모델이 넘긴 인자가 아니라 관측한 접수 번호·seq·final·끝 시각이다. 완료·검토·결정은 이 관측이 지금 배정과 맞을 때만 그 결과를 쓴다.
+- **정의**: 턴에 돌아온 결과를 플랫폼이 직접 턴에 쓰는 일. 작업자에게 배정된 턴이면 작업자의 접수 번호·수락 seq·최종 답(final) 원문을, 부모가 직접 답한 요청이면 그 답 원문을 쓴다. 값은 사이드카가 에이전트에게서 읽은 것이고, 모델은 옮겨 적지 않는다. 턴을 닫는 것(`close`)은 따로 고르며, 닫을 때는 작업자 자신의 끝 시각을 쓴다(AC-N18, 2026-12-12).
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [결과 수거](interfaces/results.md)
-- **코드 이름**: 테이블 `sp_work_observed_turn`(`data-plane/cmd/agent/session_work_terminal.go` `workObservationDDL`), `observeWorkIntake`, `observeDirectWorkAnswer`, `collectedRemote.record`, 증거 수거 `remoteEvidence`·`parentEvidence`
-- **혼동 주의**: [완료 확인](#완료-확인-completion-check)은 관측된 결과 하나를 검증자가 기준에 비춰 본 판정이고, 결과 관측은 그 앞의 사실 기록이다. 관측 행이 생길 때 트리거가 그 시점의 완료 기준을 복사한다.
+- **코드 이름**: 도구 `turn_collect` (`data-plane/cmd/agent/session_work_collect.go` `collectWorkTurn`·`recordWorkerResult`·`recordParentReply`·`closeStoredResult`), 읽기 `readCollectEvidence`·`readWorkerReceipt`·`readParentReply`, 모니터 레인 배정은 `lane_answer`가 같은 `recordWorkerResult`로 수거한다(`session_work_lane.go`). 영수증과 작업자 끝 시각은 `sp_work_turn_admin.ticket`·`worker_ended_at`
+- **혼동 주의**: 수거는 결과를 **적는** 일이고, 그 결과가 기준을 만족하는지는 [완료 확인](#완료-확인-completion-check)이 따로 판정한다. 수거한 칸(`response`, 배정 턴의 `session_seq`·`ended_at`, 요청을 닫는 `ended_at`)은 `turn_patch`가 쓰지 못한다. 옛 이름 [결과 관측](retired-terms.md#결과-관측-observed-turn)은 결과를 턴 옆 별도 행에 적어 두고 모델이 옮겨 적은 값과 대조하던 방식이다.
 
 ### 완료 확인 (Completion check)
 
-- **정의**: 검증자가 수거한 결과 하나를 원래 완료 기준에 비춰 본 판정. 기장 쓰기(`task_book_put`)에 `record.completion_check`로 남긴다. 쓸 때 관측된 결과·그때의 기준과 맞는지 검증되지만, 완료 전이가 이것을 요구하지는 않는다(AC-N15 퇴역, 2026-12-12).
+- **정의**: 검증자가 수거된 결과 하나를 그 작업의 완료 기준에 비춰 본 판정. 기장 쓰기(`task_book_put`)에 `record.completion_check`로 남긴다. 쓸 때 수거되고 닫힌 결과 턴인지, 기준이 작업에 **지금** 적힌 그대로인지 검증되지만, 완료 전이가 이것을 요구하지는 않는다(AC-N15 퇴역, 2026-12-12).
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [상태 전이·검토·종단](interfaces/transitions.md)
-- **코드 이름**: `workCompletionCheck {result_turn_id, completion_criteria, evidence}`, `recordCompletionCheck` (`data-plane/cmd/agent/session_work_completion.go`), 테이블 `sp_work_result_check`, `sp_work_check_source`
-- **혼동 주의**: 기준은 결과를 수거할 때 트리거가 복사해 고정한다. 나중에 작업의 완료 기준을 고치면 그 전의 판정은 새 기준의 판정이 아니다.
+- **코드 이름**: `workCompletionCheck {result_turn_id, completion_criteria, evidence}`, `recordCompletionCheck` (`data-plane/cmd/agent/session_work_completion.go`), 테이블 `sp_work_completion_check`(작업마다 마지막 판정 하나)
+- **혼동 주의**: 기준은 복사해 두지 않는다. 결과를 받은 뒤 작업의 완료 기준을 고치면 판정은 고친 기준으로 해야 하고, 옛 기준을 인용하면 거절된다(버전 8, AC-N18 8번). 버전 7까지는 결과를 관측할 때 트리거가 그때의 기준을 복사해 두었다.
 
 ### 깨우기 (Request wake)
 
@@ -188,8 +188,8 @@
 - **정의**: 부모(또는 모니터)가 턴을 위해 바깥에 할 행동을 **하기 전에** 적는 기록. `operation_key`(자기 멱등 키), `operation_target`(대상), `dispatch_state`(`intended` → `dispatched`)로 이뤄진다.
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [작업·턴 기록](interfaces/records.md)
-- **코드 이름**: 도구 `turn_dispatch` (`data-plane/cmd/agent/session_work_turns.go` `dispatchWorkTurn`), 테이블 `sp_work_turn_admin`
-- **혼동 주의**: 플랫폼이 바깥 행동을 한 번만 일어나게 해 주지는 않는다. 키로 중복을 거르는 것은 받는 시스템의 몫이다. 턴 필드가 아니어서 작업 보기에 나오지 않는다.
+- **코드 이름**: 도구 `turn_dispatch` (`data-plane/cmd/agent/session_work_turns.go` `dispatchWorkTurn`), 테이블 `sp_work_turn_admin`(버전 8부터 [수거](#수거-collection)가 적는 `ticket`·`worker_ended_at`도 담는다)
+- **혼동 주의**: 플랫폼이 바깥 행동을 한 번만 일어나게 해 주지는 않는다. 키로 중복을 거르는 것은 받는 시스템의 몫이다. 턴 필드가 아니어서 작업 보기에 나오지 않는다. 수거된 영수증이 있으면 그 발송은 나간 것이므로 `observed=not_accepted`로 다른 키를 세울 수 없다.
 
 ### 부모 기장 (Task book)
 

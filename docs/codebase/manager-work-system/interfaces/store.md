@@ -8,7 +8,7 @@ DB를 열고, 호출 하나를 트랜잭션 하나로 감싸고, 도구 이름�
 
 - **방식**: 함수 호출 (구조체와 메서드)
 - **코드 위치**: `manager_work_db_mcp.go` `managerWorkDB`, `newManagerWorkDB`, `managerWorkDB.handle`, `managerWorkDB.Close`
-- **소비 하위 영역**: 모든 영역. 트랜잭션 밖에서 DB에 닿는 함수는 `handle`로 연결을 받는다. 레인·인계 `callLaneHandover`, 결과 수거 `remoteEvidence`·`captureLaneAssignment`, 직접 진행 `directRefusesHandover`, 회수 `callMonitorReclaim`, 세션 밖 경로의 보기·깨우기가 그렇다.
+- **소비 하위 영역**: 모든 영역. 트랜잭션 밖에서 DB에 닿는 함수는 `handle`로 연결을 받는다. 레인·인계 `callLaneHandover`, 결과 수거 `readCollectEvidence`·`captureLaneAssignment`, 직접 진행 `directRefusesHandover`, 회수 `callMonitorReclaim`, 세션 밖 경로의 보기·깨우기가 그렇다.
 - **필드로 묶인 다른 영역**: `parentAgent *httpSchedulerAgent`([스케줄러](scheduler.md#httpscheduleragent)), `monitorLane *monitorLaneClient`([레인·인계](lanes.md#monitorlaneclient)), `reclaimURL`([회수](monitor.md#callmonitorreclaim)). `main.go`가 사이드카를 시작할 때 채운다.
 - **지켜야 할 조건**:
     - 연결은 열 때 한 번 만든다. 디렉터리가 아직 준비되지 않아 열기에 실패하면 다음 호출에서 다시 연다. 실패는 그 호출의 도구 오류로만 끝나고, 같은 사이드카의 K3s MCP proxy를 죽이지 않는다.
@@ -22,8 +22,8 @@ DB를 열고, 호출 하나를 트랜잭션 하나로 감싸고, 도구 이름�
 - **코드 위치**: `session_work.go` `managerWorkDB.workTx(ctx, db, body func(*sql.Tx) error) error`
 - **소비 하위 영역**: 도구 분배(`managerWorkDB.work`)를 거치지 않는 쓰기·읽기 전부.
     - 세션 밖 경로: `storeReviewAnswer`, `workTasksView`, `workTurnsView`, 깨우기 행 claim·확인·반납, `workMonitorView`
-    - 레인·인계: `observeWorkIntake`
-    - 결과 수거: `captureLaneAssignment`, `directReplyContext`
+    - 레인·인계: `lane_answer`의 `recordWorkerResult`
+    - 결과 수거: `readCollectEvidence`, `captureLaneAssignment`, `directReplyContext`
     - 직접 진행: `directRefusesHandover`
     - 회수: `callMonitorReclaim` 두 단계
 - **입력**: 열린 `*sql.DB`와 트랜잭션 안에서 할 일
@@ -41,7 +41,8 @@ DB를 열고, 호출 하나를 트랜잭션 하나로 감싸고, 도구 이름�
 | 도구 | 실행 함수 | 하위 영역 |
 |---|---|---|
 | `task_get`·`task_list`·`task_put`·`task_delete` | `readWorkTask`·`listWorkTasks`·`putWorkTask`·`deleteWorkTask` | [작업·턴 기록](records.md#작업-읽기쓰기) |
-| `turn_append`·`turn_patch`·`turn_list`·`turn_dispatch` | `appendWorkTurn`·`patchWorkTurn`(+ `checkObservedPatch`)·`listWorkTurns`·`dispatchWorkTurn` | [작업·턴 기록](records.md#턴-읽기쓰기), [결과 수거](results.md#checkobservedpatch) |
+| `turn_append`·`turn_patch`·`turn_list`·`turn_dispatch` | `appendWorkTurn`·`patchWorkTurn`·`listWorkTurns`·`dispatchWorkTurn` | [작업·턴 기록](records.md#턴-읽기쓰기), [결과 수거](results.md#수거한-칸의-거절) |
+| `turn_collect` | `collectWorkTurn` (읽기는 트랜잭션 앞 `readCollectEvidence`) | [결과 수거](results.md#turn_collect) |
 | `task_book_get`·`task_book_put` | `readWorkLegacy`·`putWorkLegacy` | [부모 기장](parent.md#부모-기장-읽기쓰기) |
 | `task_review_open`·`resume`·`complete` | `runReviewTool` | [상태 전이·검토](transitions.md#runreviewtool) |
 | `task_cancel_backfill` | `backfillCancelledTasks` | [상태 전이·검토](transitions.md#backfillcancelledtasks) |
@@ -50,13 +51,13 @@ DB를 열고, 호출 하나를 트랜잭션 하나로 감싸고, 도구 이름�
 | `monitor_round_*` 다섯 | `runRound` | [모니터 회차](monitor.md#runround) |
 | `lane_ask`·`lane_answer` | `managerWorkDB.callLaneHandover` (트랜잭션 밖) | [레인·인계](lanes.md#calllanehandover) |
 | `reclaim_snapshot_workload_pod` | `managerWorkDB.callMonitorReclaim` (트랜잭션 밖) | [회수](monitor.md#callmonitorreclaim) |
-| `task_direct_reply_context` | `managerWorkDB.directReplyContext` (트랜잭션 밖) | [결과 수거](results.md#증거-수거) |
+| `task_direct_reply_context` | `managerWorkDB.directReplyContext` (트랜잭션 밖) | [결과 수거](results.md#작업자-접수-색인) |
 | `raw_query`·`raw_exec` | `managerWorkDB.query`·`exec` | 이 영역 |
 
 - **실패**: 레인 가드 거절은 JSON-RPC 오류(`jsonRPCInvalidParams`)이다. 인자·저장 오류는 도구 결과의 `isError: true`와 `workError` 본문이다. 모르는 오류는 모두 `storage_error`가 된다.
 - **지켜야 할 조건**:
     - 레인 가드는 인자를 읽기 전에 거절한다. 부모 레인에서 `isLaneOnlyLedgerWrite`인 호출이 그 대상이다.
-    - 직접 진행으로 옮겨 갈 수 있는 다섯 쓰기(`isDirectUnlockedWrite`)는 인자를 읽은 뒤, 쓰기 자신의 트랜잭션 안에서 [`checkDirectWrite`](parent.md#checkdirectwrite)가 판정한다.
+    - 직접 진행으로 옮겨 갈 수 있는 여섯 쓰기(`isDirectUnlockedWrite`)는 인자를 읽은 뒤, 쓰기 자신의 트랜잭션 안에서 [`checkDirectWrite`](parent.md#checkdirectwrite)가 판정한다.
     - 도구 정의가 이름의 목록과 인자 스키마를 함께 정한다. `checkWorkFields`가 호출 레인에 보이는 정의(`workToolDefinitions(lane)`)로 검사하므로, 보이지 않는 도구는 "unknown work tool"이다.
 - **사용 용어**: [레인](../glossary.md#레인-lane), [직접 진행](../glossary.md#직접-진행-direct-hold)
 
@@ -100,7 +101,7 @@ DB를 열고, 호출 하나를 트랜잭션 하나로 감싸고, 도구 이름�
 
 - **방식**: 함수 호출 (다른 영역의 DDL 상수를 모은다)
 - **코드 위치**: `session_work.go` `migrateWork`, `workSchemaLive`, `workLedgerTables`, `endWorkTransitionRecords`, 버전 상수 `workSchemaVersion*`
-- **모으는 DDL**: `workRoundDDL`(모니터 회차), `workCompletionDDL`·`workReviewDecisionDDL`(상태 전이), `workObservationDDL`(결과 수거), `workDirectDDL`(직접 진행). 나머지 테이블은 이 파일이 직접 정의한다.
+- **모으는 DDL**: `workRoundDDL`(모니터 회차), `workCompletionCheckDDL`·`workReviewDecisionDDL`(상태 전이), `workDirectDDL`(직접 진행). 버전 8로 오르는 단계(`upgradeToCollected`)는 결과 수거의 것이다. 나머지 테이블은 이 파일이 직접 정의한다.
 - **지켜야 할 조건**:
     - 옛 원장 테이블(`sp_ledger_*`)이 하나라도 있으면 `schema_version`으로 거절하고 아무것도 바꾸지 않는다.
     - 빈 DB에는 `workSchemaLive` 전체를 만들고 지금 버전(`workSchemaVersionEnforced`)을 적는다.

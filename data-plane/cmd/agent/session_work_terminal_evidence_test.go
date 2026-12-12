@@ -68,10 +68,6 @@ func terminalFixture(t *testing.T, s *managerWorkDB, h http.Handler, id string) 
 			},
 		},
 	}
-	wantWorkCode(t, s, taskReviewOpenTool, open, "conflict")
-	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": questionTurn, "request_id": "show-" + id, "turn": map[string]any{"response": result["final_answer"]}})
-	turnVersion, bookVersion = taskGuardsOf(t, s, id)
-	open["expected_turn_version"], open["expected_book_version"] = turnVersion, bookVersion
 	mustWork(t, s, taskReviewOpenTool, open)
 	closeCollected(t, s, id, questionTurn, result)
 	return questionTurn
@@ -130,7 +126,12 @@ func collectAssignedTurn(t *testing.T, s *managerWorkDB, id string, turnID int64
 	if refusal != "" || answer["state"] != turnTicketDone || answer["status"] != "ok" {
 		t.Fatalf("answer: %v %s", answer, refusal)
 	}
-	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turnID, "request_id": tag + "-seq", "turn": map[string]any{"session_seq": answer["seq"]}})
+	// Reading the answer collected it: the receipt, the accepted seq and the
+	// final are already on the turn. Saying again that the work went out is
+	// answered with that record rather than refused.
+	if answer["collected"] != collectedAnswered {
+		t.Fatalf("lane_answer did not collect the answer onto its turn: %v", answer)
+	}
 	dispatch(dispatchDispatched)
 	return answer
 }
@@ -141,7 +142,14 @@ func closeCollected(t *testing.T, s *managerWorkDB, id string, turnID int64, ans
 	book := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id})
 	mustWork(t, s, taskBookPutTool, map[string]any{"task_id": id, "request_id": tag + "-book", "record": map[string]any{
 		"details": book["details"], "owner": book["owner"], "stage": book["stage"], "sessions": []any{map[string]any{"id": s.monitorLane.writeURL, "seq": answer["seq"], "end_seq": answer["seq"]}}}})
-	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turnID, "request_id": tag, "turn": map[string]any{"response": answer["final_answer"], "ended_at": answer["ended_at"]}})
+	closed := mustWork(t, s, turnCollectTool, map[string]any{"task_id": id, "turn_id": turnID, "close": true})
+	if closed["collected"] != collectedClosed {
+		t.Fatalf("closing the collected turn: %v", closed)
+	}
+	collected := closed["turn"].(map[string]any)
+	if collected["response"] != answer["final_answer"] || collected["ended_at"] != answer["ended_at"] || collected["session_seq"] != answer["seq"] {
+		t.Fatalf("collected turn %v does not carry the worker's own answer %v", collected, answer)
+	}
 	again, refusal := laneTool(t, s, laneCaller(laneParent, "parent-run"), laneAnswerTool, map[string]any{"ticket": answer["ticket"]})
 	if refusal != "" || again["final_answer"] != answer["final_answer"] {
 		t.Fatalf("replaying a collected final: %v %s", again, refusal)

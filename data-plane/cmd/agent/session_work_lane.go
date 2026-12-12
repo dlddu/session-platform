@@ -321,7 +321,10 @@ func laneHandoverToolDefinitions(lane string) []map[string]any {
 			"description": "What came of one request you handed over, by its receipt: queued (the monitor has not started it), running (started, with whatever it has written so far), " +
 				"or done with that turn's own answer and its end status. It is the answer of that turn and no other. " +
 				"Three refusals are answers too — unknown_run means the monitor lane restarted and the request went with it, absent means no such receipt was ever issued, " +
-				"and expired means it was issued too long ago to still be held. Asking changes nothing and starts nothing.",
+				"and expired means it was issued too long ago to still be held. Asking starts nothing. " +
+				"When the request was handed over for a task's turn (lane_ask with task_id and turn_id), the answer is also written onto that turn — " +
+				"the receipt and accepted session_seq once the monitor has taken it, and its final answer as response once it is done — " +
+				"and collected says which (accepted or answered). " + turnCollectTool + " with close=true ends that turn with the monitor's end; turn_patch does not write those fields.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ticket": str()},
 				"required": []string{"ticket"}, "additionalProperties": false},
 		},
@@ -386,13 +389,23 @@ func (s *managerWorkDB) callLaneHandover(ctx context.Context, caller workCaller,
 			if err != nil || observation.Ticket != args.Ticket || acceptedSeq < 1 || observation.Seq != acceptedSeq {
 				return managerWorkDBToolResult(map[string]string{"error": "invalid worker receipt"}, true), nil
 			}
-			observation.Response, _ = answer["final_answer"].(string)
+			// The answer is written onto the turn it was asked for: the receipt
+			// and accepted seq as soon as the lane has taken it, the final and
+			// end once its turn is over (session_work_collect.go).
+			var collected any
 			db, err := s.handle(ctx)
 			if err == nil {
-				err = s.workTx(ctx, db, func(tx *sql.Tx) error { return observeWorkIntake(ctx, tx, *assignment, observation) })
+				err = s.workTx(ctx, db, func(tx *sql.Tx) error {
+					var recordErr error
+					collected, recordErr = recordWorkerResult(ctx, tx, *assignment, observation.Ticket, observation.Seq, &observation, false, workClock())
+					return recordErr
+				})
 			}
 			if err != nil {
 				return managerWorkDBToolResult(map[string]string{"error": err.Error()}, true), nil
+			}
+			if written, ok := collected.(map[string]any); ok {
+				answer["collected"], answer["turn_version"] = written["collected"], written["turn_version"]
 			}
 		}
 		answer["lane"] = laneMonitor

@@ -81,8 +81,11 @@ CREATE TABLE IF NOT EXISTS sp_work_turn_admin (
 	operation_key TEXT NOT NULL,
 	operation_target TEXT NOT NULL,
 	dispatch_state TEXT NOT NULL,
-	dispatched_at TEXT NOT NULL
+	dispatched_at TEXT NOT NULL,
+	ticket TEXT,
+	worker_ended_at TEXT
 );
+CREATE UNIQUE INDEX IF NOT EXISTS sp_work_turn_admin_ticket ON sp_work_turn_admin (operation_target, ticket) WHERE ticket IS NOT NULL;
 CREATE TABLE IF NOT EXISTS sp_work_turn_claim (
 	turn_id INTEGER PRIMARY KEY,
 	claim_token TEXT NOT NULL,
@@ -139,7 +142,7 @@ CREATE TABLE IF NOT EXISTS sp_work_review_answer_wake (
 	recorded_at TEXT NOT NULL,
 	claimed_at TEXT NOT NULL
 );
-` + workObservationDDL + workCompletionDDL + workReviewDecisionDDL + workDirectDDL
+` + workCompletionCheckDDL + workReviewDecisionDDL + workDirectDDL
 
 // The records that existed only to manage the move onto the work records, and
 // that this image removes once a slot is past it: the step logs of the
@@ -235,7 +238,33 @@ const (
 	// gate on its first call instead. Rolling back past this version means
 	// serving the slot with an image that knows it, not an older one.
 	workSchemaVersionReviewAnswer = 7
+	// workSchemaVersionCollected is the version this image writes and reads:
+	// the platform writes a collected result on the turn itself, and the
+	// separate record of what it had observed is gone (2026-12-12). The step up
+	// adds the worker's receipt to the dispatch record, carries what the
+	// observed rows held onto the turns and the dispatch records, keeps each
+	// task's latest completion check, and drops the observation tables and
+	// the trigger that copied criteria into them (collapseWorkObservation).
+	//
+	// The bump is fail-closed again: an image that knows version 7 expects the
+	// observed rows on every result it reads and would refuse every collected
+	// turn, so it is stopped at the schema gate on its first call instead.
+	workSchemaVersionCollected = 8
 )
+
+// workObservationDrops removes what the observed-turn arrangement kept beside
+// the turns once collapseWorkObservation has carried over what is still a
+// fact. Children go before the parents their foreign keys name.
+var workObservationDrops = []string{
+	"DROP TRIGGER IF EXISTS sp_work_capture_result_criteria",
+	"DROP TABLE IF EXISTS sp_work_check_source",
+	"DROP TABLE IF EXISTS sp_work_result_check",
+	"DROP TABLE IF EXISTS sp_work_result_offer",
+	"DROP TABLE IF EXISTS sp_work_decided_basis",
+	"DROP TABLE IF EXISTS sp_work_decided_result",
+	"DROP TABLE IF EXISTS sp_work_completed_result",
+	"DROP TABLE IF EXISTS sp_work_observed_turn",
+}
 
 // workReviewAnswerRenames are the records beside the review answer route, under
 // the names images before workSchemaVersionReviewAnswer gave them.
@@ -527,12 +556,20 @@ type workArgs struct {
 	ExpectedDirectVersion *int64 `json:"expected_direct_version,omitempty"`
 	Reason                string `json:"reason,omitempty"`
 	NextAction            string `json:"next_action,omitempty"`
+	// Close asks turn_collect to end the turn with the end of the result it
+	// collected (session_work_collect.go).
+	Close *bool `json:"close,omitempty"`
 }
+
+func (a workArgs) closes() bool { return a.Close != nil && *a.Close }
 
 var workTools = []string{
 	roundPrepare, roundNext, roundSettle, roundInspect, roundIntent,
 	"task_get", "task_list", "task_put", "task_delete",
 	"turn_append", "turn_patch", "turn_list", "turn_dispatch",
+	// The platform writing a collected result on its turn: the worker's
+	// receipt and final, or the parent's own reply (session_work_collect.go).
+	turnCollectTool,
 	// The parent's own bookkeeping beside a task, which is not part of the
 	// agreed model and has a record of its own (session_work_parent.go).
 	taskBookGetTool, taskBookPutTool,
@@ -575,7 +612,7 @@ var workTools = []string{
 // here, on the lane, before an argument is read: isLaneOnlyLedgerWrite.
 func isWorkLedgerWrite(name string) bool {
 	switch name {
-	case "task_put", "task_delete", "turn_append", "turn_patch", "turn_dispatch",
+	case "task_put", "task_delete", "turn_append", "turn_patch", "turn_dispatch", turnCollectTool,
 		taskBookPutTool, monitorPutTool, monitorDeleteTool, taskCancelBackfillTool:
 		return true
 	}
@@ -716,7 +753,7 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionReviewAnswer)
+		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionCollected)
 		return err
 	}
 	var version int
@@ -729,21 +766,21 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	// are never in this statement, so the step below cannot be undone by the
 	// next open recreating them as empty ones.
 	switch version {
-	case workSchemaVersionReviewAnswer:
+	case workSchemaVersionCollected:
 		_, err := tx.ExecContext(ctx, workSchemaLive)
 		return err
+	case workSchemaVersionReviewAnswer:
+		// The previous image's slot: results observed beside the turns rather
+		// than written on them. Carrying them over and dropping the record is
+		// one transaction with the caller's own work.
+		return upgradeToCollected(ctx, tx)
 	case workSchemaVersionUnfenced:
-		// The previous image's slot: unfenced, with the person's write still
-		// under its old names. Renaming in the caller's transaction means a
-		// crash leaves either shape whole.
+		// Unfenced, with the person's write still under its old names. Renaming
+		// in the caller's transaction means a crash leaves either shape whole.
 		if err := renameReviewAnswerRecords(ctx, tx); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
-			return err
-		}
-		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionReviewAnswer)
-		return err
+		return upgradeToCollected(ctx, tx)
 	case workSchemaVersionFinal, workSchemaVersionStatusFence, workSchemaVersionEnforced:
 		// A slot this image's predecessors wrote: the records are already the
 		// right shape, and from version 4 on they carry the transition fence
@@ -755,16 +792,12 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 		if err := renameReviewAnswerRecords(ctx, tx); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
-			return err
-		}
 		for _, statement := range workTransitionFenceDrops {
 			if _, err := tx.ExecContext(ctx, statement); err != nil {
 				return err
 			}
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionReviewAnswer)
-		return err
+		return upgradeToCollected(ctx, tx)
 	case workSchemaVersionRetired:
 		// A slot an older image retired: its records are already the work
 		// records, so the only thing left is the bookkeeping the move kept about
@@ -772,6 +805,9 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 		// the caller's own work, so a crash leaves either the old shape or the
 		// new one.
 		if err := renameReviewAnswerRecords(ctx, tx); err != nil {
+			return err
+		}
+		if err := addWorkReceiptColumn(ctx, tx); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
@@ -975,9 +1011,8 @@ func (s *managerWorkDB) work(ctx context.Context, caller workCaller, name string
 		result, err = appendWorkTurn(ctx, tx, a, now)
 	case "turn_patch":
 		result, err = patchWorkTurn(ctx, tx, a, now)
-		if err == nil {
-			err = checkObservedPatch(ctx, tx, a)
-		}
+	case turnCollectTool:
+		result, err = collectWorkTurn(ctx, tx, a, now)
 	case "turn_list":
 		result, err = listWorkTurns(ctx, tx, a)
 	case "turn_dispatch":
@@ -1041,6 +1076,12 @@ func (s *managerWorkDB) callWork(ctx context.Context, caller workCaller, name st
 	}
 	ctx, cancel := context.WithTimeout(ctx, managerWorkDBCallTimeout)
 	defer cancel()
+	// turn_collect reads the result from the agent that holds it before its
+	// transaction opens: the read is a network call, and the transaction holds
+	// the slot's only connection (session_work_collect.go).
+	if name == turnCollectTool {
+		ctx = s.readCollectEvidence(ctx, caller, raw)
+	}
 	result, err := s.work(ctx, caller, name, a)
 	if err != nil {
 		var known workError

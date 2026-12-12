@@ -69,21 +69,22 @@
 ## 턴 질문·발송 검증
 
 - **방식**: 함수 호출
-- **코드 위치**: `session_work_review_turn_validation.go` `validateTurnQuestion`, `validateQuestionOffers`, `workTurnDispatchTarget`, `validateDispatchedTurnPatch`, `observedWorkAnswer`, `matchesObservedWorkAnswer`
-- **소비 하위 영역**: 작업·턴 기록(`appendWorkTurn`, `patchWorkTurn`), 결과 수거(`observedWorkAnswer`, `matchesObservedWorkAnswer`)
+- **코드 위치**: `session_work_review_turn_validation.go` `validateTurnQuestion`, `validateQuestionOffers`
+- **소비 하위 영역**: 작업·턴 기록(`appendWorkTurn`, `patchWorkTurn`)
 - **지켜야 할 조건**:
     - 턴 하나는 질문 하나와 그 초안들을 가진다. 그 질문을 적는 것은 검토 열기뿐이고, 턴 쓰기에서 이 검증까지 오는 질문은 지우는 것이다(`refuseQuestionOutsideReview`가 먼저 막는다).
-    - 발송된 턴의 `response`는 수거한 final과 같아야 한다.
-    - `observedWorkAnswer`는 수거기가 작업자의 final/end나 부모의 답으로 채운다.
+    - 발송된 턴의 `session_seq`·`response`는 이 영역이 검증하지 않는다 — 턴 쓰기가 아예 쓰지 못하고, [수거](results.md#turn_collect)가 쓴다(2026-12-12).
 
 ## 완료 확인
 
-- **방식**: 함수 호출 (공유 데이터 `sp_work_result_check`, `sp_work_check_source`)
-- **코드 위치**: `session_work_completion.go` `workCompletionCheck`, `recordCompletionCheck`, `noRemainingWork`
-- **소비 하위 영역**: 부모 기장(`putWorkLegacy`가 `completion_check`를 받으면 `recordCompletionCheck`)
+- **방식**: 함수 호출 (공유 데이터 `sp_work_completion_check`)
+- **코드 위치**: `session_work_completion.go` `workCompletionCheckDDL`, `workCompletionCheck`, `recordCompletionCheck`, `noRemainingWork`
+- **소비 하위 영역**: 부모 기장(`putWorkLegacy`가 `completion_check`를 받으면 `recordCompletionCheck`, `readWorkLegacy`가 마지막 판정을 기장 답에 싣는다), 결과 수거(`requireCollectedResult`·`currentResultTurn`·`terminalDecisionResult`)
 - **지켜야 할 조건**:
     - 완료 확인은 결과 턴·기준·근거를 모두 요구하고, 기장의 `criteria_met: true`와 빈 `remaining`이 함께 있어야 한다.
-    - 기장이 남은 일을 말하면 이미 적힌 근거를 지운다(`evidence=NULL`).
+    - 결과 턴은 수거되고 닫힌 것이어야 하고, 최신 결과이거나 사람이 수락한 결과여야 한다.
+    - 기준은 작업에 **지금** 적힌 완료 기준과 글자 그대로 같아야 한다. 수거 시점의 기준을 복사해 두지 않는다(버전 8).
+    - 작업마다 한 행이고 새 판정이 덮어쓴다. 기장이 남은 일을 말하면 지운다.
     - 완료 전이는 완료 확인을 요구하지 않는다(AC-N15 퇴역). 기록은 읽는 사람을 위한 판정으로 남는다.
 - **사용 용어**: [완료 확인](../glossary.md#완료-확인-completion-check)
 
@@ -116,7 +117,7 @@
 - **방식**: 공유 데이터 (트리거와 테이블 정의를 저장소가 모아 만든다)
 - **코드 위치**:
     - `session_work_open_decision.go` `workReviewDecisionDDL`: 트리거 `sp_work_review_refuses_turn`·`sp_work_review_preserves_offer`
-    - `session_work_completion.go` `workCompletionDDL`: `sp_work_result_check`·`sp_work_check_source`, 트리거 `sp_work_capture_result_criteria`(`sp_work_observed_turn`에 행이 생길 때 그 작업의 완료 기준을 복사)
+    - `session_work_completion.go` `workCompletionCheckDDL`: `sp_work_completion_check`(버전 8. 버전 7까지 있던 `sp_work_result_check`·`sp_work_check_source`와 기준 복사 트리거 `sp_work_capture_result_criteria`는 지웠다)
 - **소비 하위 영역**: 저장소(`workSchemaLive`)
 - **지켜야 할 조건**:
     - 트리거 본문은 DB에 저장된 텍스트다. Go 상수를 바꿔도 이미 만들어진 슬롯에는 반영되지 않는다.

@@ -27,7 +27,7 @@
         3. 요청한 상태가 표시 상태와 같으면 디스크의 옛 바이트를 지킨다.
         4. version을 WHERE에 넣은 UPDATE 한 문장.
     - `listWorkTasks`의 상태 필터는 SQL로 자르지 않는다. 그 상태로 해석될 **수 있는** 행을 넓게 읽고(`workStatusCandidates`), 해석한 뒤 자른다. 그래서 짧은 페이지에도 커서가 붙을 수 있다.
-    - `deleteWorkTask`가 지우는 것: 턴, 결과 관측 묶음(`sp_work_observed_turn`·`decided_result`·`decided_basis`·`completed_result`·`result_offer`·`result_check`·`check_source`), 작업 행, 턴·기장 카운터. 작업 id는 `sp_work_retired`에 넣는다. 부모 기장·턴 부기·직접 진행 이력은 남는다.
+    - `deleteWorkTask`가 지우는 것: 턴, 완료 확인(`sp_work_completion_check`), 작업 행, 턴·기장 카운터. 작업 id는 `sp_work_retired`에 넣는다. 부모 기장·턴 부기·직접 진행 이력은 남는다.
     - `touchWorkTask`는 `updated_at`만 바꾸고 `version`은 그대로 둔다.
 - **사용 용어**: [작업 기록](../glossary.md#작업-기록-work-records), [작업 상태](../glossary.md#작업-상태-work-status)
 
@@ -49,10 +49,10 @@
     - 턴 쓰기는 사람에게 묻지 않는다. `appendWorkTurn`·`patchWorkTurn`은 먼저 `refuseQuestionOutsideReview`를 불러, `question`이나 비어 있지 않은 `choices`가 있으면 `invalid_argument`로 거절한다. 둘을 지우는 것(`null`·`[]`)만 된다. 묻는 것은 [runReviewTool](transitions.md#runreviewtool)의 `task_review_open`뿐이다(2026-12-11).
     - 턴을 쓰면 `touchWorkTask`로 `updated_at`이 움직인다.
     - `patchWorkTurn`이 부르는 다른 영역:
-        - 상태 전이: `validateTurnQuestion`, `validateDispatchedTurnPatch`
-        - 결과 수거: 발송 기록 없이 끝내는 요청 턴(부모 레인이 직접 답한 턴)은 `parentEvidence`가 실은 증거의 final이 `explanation`과 같아야 하고, `observeDirectWorkAnswer`로 관측을 남긴다. 작업자 증거가 실린 턴은 `collectedRemote.record`로 남긴다.
-    - 끝난 턴의 `ended_at`을 비우면 대상 없는 관측 행(`operation_target IS NULL`)을 지운다.
-    - `dispatchWorkTurn`은 `claim_token`이 맞아야 하고, `intended` → `dispatched`로만 간다. 바깥 행동 **전에** 모니터 회차의 실행 허가를 다시 본다([guardRoundDispatch](monitor.md#guardrounddispatch)).
+        - 상태 전이: `validateTurnQuestion`
+        - 결과 수거: `refuseUncollectedFields` — 돌아온 결과의 칸(`response`, 배정 턴의 `session_seq`·`ended_at`, 요청을 닫는 `ended_at`)은 `turn_patch`로 쓰지 못한다. `turn_collect`가 쓴다([수거한 칸의 거절](results.md#수거한-칸의-거절)). `appendWorkTurn`도 `response`를 받지 않는다.
+    - 결과 턴을 다시 열거나(`ended_at` 비우기) 반납하면(`started_at` 비우기) 그 턴을 가리키던 완료 확인을 지운다.
+    - `dispatchWorkTurn`은 `claim_token`이 맞아야 하고, `intended` → `dispatched`로만 간다. 바깥 행동 **전에** 모니터 회차의 실행 허가를 다시 본다([guardRoundDispatch](monitor.md#guardrounddispatch)). 다른 키로 다시 발송하면 수거한 영수증·작업자 끝 시각을 비우고, 수거한 영수증이 있으면 `observed=not_accepted`를 거절한다. 끝난 턴이라도 같은 키·대상의 `dispatched`를 다시 말하는 것은 기록 그대로 답한다(수거가 이미 `dispatched`로 정했을 수 있다).
     - 검토 중인 작업에 턴을 더하는 것은 트리거 `sp_work_review_refuses_turn`이 막는다([이 영역의 DDL](transitions.md#이-영역의-ddl)).
 - **사용 용어**: [턴](../glossary.md#작업-기록의-턴-work-turn), [claim 토큰](../glossary.md#claim-토큰-claim-token), [발송 기록](../glossary.md#발송-기록-dispatch)
 

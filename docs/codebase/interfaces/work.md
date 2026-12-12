@@ -19,9 +19,9 @@
     1. `turn_patch`로 `instruction`과 `started_at`을 쓴다. 이때 `claim_token`이 발급된다.
     2. [turn_dispatch](#turn_dispatch)로 `intended`를 기록한다.
     3. 작업자 세션에 `session_write`로 지시를 보내고, `dispatched`를 기록한다.
-    4. `turn_patch {session_seq}`를 부른다. 사이드카가 에이전트의 `/turn`에서 접수 증거를 가져와 관측으로 남긴다.
-    5. `task_put {status: "running"}`을 부른다. 서버는 이것을 `claim` 이벤트로 판정한다.
-4. **수거** — 작업자가 끝나면 `turn_patch {response, ended_at}`를 부른다. 서버는 관측된 final과 같은지 확인한다.
+    4. [turn_collect](#turn_collect)를 부른다. 사이드카가 에이전트의 `/turn`에서 작업자의 영수증을 읽어 접수 번호와 수락 seq를 쓴다.
+    5. `task_put {status: "running"}`을 부른다. 서버는 version만 본다.
+4. **수거** — 작업자가 끝나면 [turn_collect](#turn_collect)를 다시 부른다. 사이드카가 final 원문을 `response`에 쓰고, `close: true`면 작업자의 끝 시각으로 턴을 닫는다. 모델은 이 값을 넘기지 않는다(AC-N18).
 5. **완료 또는 검토**:
     - 사람의 판단이 필요 없으면 [task_book_put](#task_book_gettask_book_put)에 완료 확인을 쓰고 `task_put {status: "completed"}`(`complete`)를 부른다.
     - 사람이 판단해야 하면 [task_review_open](#task_review_opentask_review_resumetask_review_complete)으로 `review`에 넣고, 질문과 선택지를 내놓는다(`ask`).
@@ -116,7 +116,7 @@
   - 상태는 version CAS 아래 쓴 값 그대로다. 서버는 영역 안의 낱말(`workStatuses`)인지만 본다. 새 작업도 어느 상태로든 만들 수 있다.
   - 열린 검토 기록이 있는 작업은 `running`·`completed`로 옮길 수 없다. 검토 호출이 닫는다.
   - 표시된 상태를 그대로 다시 쓰면 디스크의 옛 바이트(이 이미지가 모르는 값)를 지키고, 답은 표시 상태로 한다.
-  - `task_delete`는 턴과 결과 관측 레코드를 지우고 id를 은퇴시킨다. 기장·턴 옆 부기·영수증은 지우지 않는다([데이터](../data.md#작업과-턴)).
+  - `task_delete`는 턴과 완료 확인을 지우고 id를 은퇴시킨다. 기장·턴 옆 부기·영수증은 지우지 않는다([데이터](../data.md#작업과-턴)).
 - **사용 용어**: [작업 상태](../glossary.md#작업-상태-work-status), [검토](../glossary.md#검토-review)
 
 ## 상태 이동
@@ -135,7 +135,7 @@
 ## turn_append·turn_patch·turn_list
 
 - **방식**: MCP 도구
-- **코드 위치**: `session_work_turns.go` `appendWorkTurn`, `patchWorkTurn`, `listWorkTurns`, 관측 검사 `session_work_terminal.go` `checkObservedPatch`, 질문 검사 `session_work_review_turn_validation.go`
+- **코드 위치**: `session_work_turns.go` `appendWorkTurn`, `patchWorkTurn`, `listWorkTurns`, 수거한 칸 거절 `session_work_collect.go` `refuseUncollectedFields`, 질문 검사 `session_work_review_turn_validation.go`
 - **소비**: 쓰기는 모니터 레인과 레인 하나인 매니저, 직접 진행 중이면 부모 레인도 쓴다. `turn_list`는 모든 레인
 - **입력**:
   - `turn_append {task_id, request_id, expected_version, expected_turn_version, turn}`
@@ -150,13 +150,28 @@
   - `question`·`choices`는 비우는 것(`null`·`[]`)만 받는다. 적으려 하면 `invalid_argument`다 — 사람에게 묻는 길은 [task_review_open](#task_review_opentask_review_resumetask_review_complete) 하나다(`session_work_turns.go` `refuseQuestionOutsideReview`, 2026-12-11).
   - `review`가 아닌 작업의 최신 턴은 질문·선택지 없이 투영된다(`workDecisionTail`). 옛 이미지가 남긴 것은 `turn_list`에 이력으로 남는다.
   - 검토 중인 질문과 선택지는 제출 전까지 바꿀 수 없다. 트리거 `sp_work_review_preserves_offer`도 막는다.
-  - 작업자에게 보낸 턴의 `response`·`session_seq`는 관측된 값과 같아야 하고, 그 턴을 닫으려면 관측된 final과 끝 시각이 있어야 한다.
+  - 돌아온 결과의 칸은 쓰지 못한다 — 어느 턴에도 `response`를 쓰지 않고, 배정 턴의 `session_seq`·`ended_at`과 요청을 닫는 `ended_at`도 쓰지 않는다(요청을 다시 여는 비우기는 된다). `turn_append`도 `response`를 받지 않는다. 모두 `invalid_argument`이고 [turn_collect](#turn_collect)를 이름으로 댄다(AC-N18).
 - **지켜야 할 조건**:
   - 턴 id는 DB 전체에서 증가하므로(`AUTOINCREMENT`) 일어난 순서와 같다.
-  - `turn_list {open: true}`는 요청이 있고 `ended_at`이 없는 턴, 곧 처리할 큐다. 읽는다고 소비되지 않는다. 턴은 `response`와 `ended_at`을 써야 소비된다.
+  - `turn_list {open: true}`는 요청이 있고 `ended_at`이 없는 턴, 곧 처리할 큐다. 읽는다고 소비되지 않는다. 턴은 결과가 수거되고 닫혀야 소비된다.
   - `response`는 작업 세션의 최종 답 원문이다. 부모의 요약은 `explanation`에 쓴다.
-  - `turn_patch {session_seq}`·`{response}`·`{ended_at}`이 오면 사이드카가 같은 파드 에이전트의 `/turn?assignment=…`에서 접수·결과 증거를 가져와 `sp_work_observed_turn`에 남긴다(`session_work_remote_receipt.go` `managerWorkDB.remoteEvidence`). 모델이 넘긴 값만으로는 증거가 되지 않는다.
+  - `response`·`session_seq`·끝 시각은 [turn_collect](#turn_collect)가 에이전트에게서 읽어 쓴다. 모델이 넘긴 값은 받지 않는다.
 - **사용 용어**: [claim 토큰](../glossary.md#claim-토큰-claim-token), [선택지](../glossary.md#선택지-choice)
+
+## turn_collect
+
+- **방식**: MCP 도구
+- **코드 위치**: `session_work_collect.go` `turnCollectDefinition`, `managerWorkDB.readCollectEvidence`, `collectWorkTurn`, `recordWorkerResult`, `recordParentReply`, `closeStoredResult` · 모니터 레인 배정은 `session_work_lane.go` `lane_answer`가 같은 `recordWorkerResult`로 수거한다
+- **소비**: 모니터 레인과 레인 하나인 매니저, 직접 진행 중이면 부모 레인도 쓴다
+- **입력**: `{task_id, turn_id, close?}` — 결과 값은 받지 않는다. 버전도 받지 않는다
+- **출력**: `{turn, turn_version, collected: accepted|answered|closed, ticket}`
+- **실패**: `conflict` — 읽을 영수증이 없음(작업자가 받지 않았거나 배정한 레인이 재시작함), 배정이 읽은 뒤 바뀜, 이미 다른 영수증·seq·final·끝 시각이 적힘, 작업자가 끝나지 않았는데 `close`, 이 version에 묶인 부모 답 없음, 배정도 요청도 아닌 턴
+- **지켜야 할 조건**:
+  - 작업자 배정 턴: 접수 번호를 발송 기록에, 수락 seq를 `session_seq`에, 작업자가 끝났으면 final 원문을 `response`에 쓰고 작업자 끝 시각을 발송 기록(`worker_ended_at`)에 남긴다. `close`면 그 끝 시각으로 턴을 닫는다. 닫지 않으면 결과 턴에 검토 질문을 물을 수 있다.
+  - 부모가 답한 요청: final 원문을 `explanation`에 쓰고 그 끝 시각으로 닫는다.
+  - 같은 값이면 아무것도 바꾸지 않는다. 턴을 바꾸면 `turn_version`을 올린다.
+  - 영수증을 적으면 발송 상태를 `dispatched`로 정하고, 그 뒤로 `observed=not_accepted` 재발송은 거절된다.
+- **사용 용어**: [수거](../glossary.md#수거-collection), [발송 기록](../glossary.md#발송-기록-dispatch)
 
 ## turn_dispatch
 
@@ -247,12 +262,12 @@
 ## task_direct_reply_context
 
 - **방식**: MCP 도구
-- **코드 위치**: `session_work_parent_reply.go` `managerWorkDB.directReplyContext`, 증거 수집 `managerWorkDB.parentEvidence`, `codexStreamProjector.readParentContext`
+- **코드 위치**: `session_work_parent_reply.go` `managerWorkDB.directReplyContext`, `codexStreamProjector.readParentContext`, 수거 `session_work_collect.go` `readParentReply`·`recordParentReply`
 - **소비**: 부모 레인 또는 레인 하나인 매니저. 사이드카에 부모 에이전트 주소(`SESSION_SCHEDULER_AGENT_URL`)가 있을 때만 목록에 오른다
 - **입력·출력**: `{task_id, turn_id}` → `{task_id, turn_id, task_version}`
 - **지켜야 할 조건**:
   - 대상은 작업의 마지막 턴이어야 한다. 그 턴은 요청이 있고, 아직 끝나지 않았고, 작업자 배정(`session_seq`·발송 기록)이 없어야 한다.
-  - 부모가 작업자 없이 직접 답할 때 쓴다. 부모 발화의 final은 턴이 끝난 뒤 에이전트의 `/turn`에서 수집해 `turn.explanation`에 적는다.
+  - 부모가 작업자 없이 직접 답할 때 쓴다. 부모 발화가 끝난 뒤 [turn_collect](#turn_collect)가 그 final을 에이전트의 `/turn`에서 읽어 `turn.explanation`에 원문 그대로 쓰고 그 끝 시각으로 요청을 닫는다.
   - 한 발화에 서로 다른 맥락이 둘이면 모호하므로 연결하지 않는다.
 
 ## monitor_get·monitor_list·monitor_put·monitor_delete

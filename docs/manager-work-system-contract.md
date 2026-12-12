@@ -620,17 +620,50 @@ and recording a completion check (below) are still how it makes that statement
 checkable for a reader; the server validates the check when it is written but
 no longer requires one before `completed`.
 
-**Collect the result before verifying it.** For an assigned worker, bind the
-latest open instruction, claim and intended operation to the external worker's
-write receipt. The single manager or paired monitor observes the target
-session, ticket and accepted sequence returned by the provider. The matching
-read must supply that ticket's sequence, successful end and phase-qualified
-`final_answer`. Record that answer verbatim in `turn.response` and its actual
-`ended_at`. A parent answering a request directly uses
-`task_direct_reply_context` on the parent utterance. Record that utterance's
-collected final in `turn.explanation` with its end and leave the worker
-sequence and response empty. A progress message or a different turn's answer
-cannot close the assignment.
+**The platform collects the result; the model types none of it (AC-N18,
+2026-12-12).** What came back for a turn is written on the turn by
+`turn_collect({task_id, turn_id, close?})`, from the platform's own reading:
+
+- **A turn dispatched to a worker session.** The sidecar asks the lane that
+  dispatched it for the worker's write receipt, indexed by the assignment
+  (task, turn, claim token, operation key, target, instruction), and re-reads
+  that assignment inside the transaction. It writes the receipt's `ticket`
+  onto the dispatch record (settling `dispatch_state` as `dispatched` — a
+  receipt is proof the work went out) and the accepted sequence as
+  `turn.session_seq`. Once the lane has read the worker's own turn, it writes
+  that turn's phase-qualified `final_answer` verbatim as `turn.response` and
+  keeps the worker's `ended_at` beside the receipt (`worker_ended_at`).
+- **A turn handed to the monitor lane.** `lane_answer` on the ticket does the
+  same thing as it answers: receipt and accepted sequence once the monitor has
+  taken it, the final as `response` once it is done.
+- **A request the parent answered itself.** `task_direct_reply_context` binds
+  the parent utterance to the request; once that utterance has ended,
+  `turn_collect` writes its final verbatim as `turn.explanation` and closes the
+  request with that utterance's end. The worker sequence and response stay
+  empty.
+- **Closing.** `close: true` ends a dispatched turn with the worker's own end.
+  Without it the turn stays open, so a review question about the result can
+  still be asked on it; closing later reads the end kept beside the receipt,
+  not the lane, so it survives the lane restarting.
+
+`collected` answers `accepted` (receipt only), `answered` (the result is on the
+turn) or `closed`. Calling it again reports what is there and rewrites
+nothing; a different receipt, seq, final or end than the one recorded is a
+`conflict`. It takes no versions — it writes what the platform read, not what a
+caller decided — and moves `turn_version` when it changes the turn. A refusal
+names why (no receipt yet, the lane restarted, the assignment changed, no reply
+bound at the task's version) rather than leaving a later write to fail.
+
+So `turn_patch` refuses to set `response` on any turn, and `session_seq` and
+`ended_at` on a dispatched turn; it refuses to set `ended_at` on a request
+(clearing it still reopens one). `turn_append` refuses a `response`. Each
+refusal is `invalid_argument` and names `turn_collect`. A progress message, a
+summary or a different turn's answer cannot reach `response` at all, because
+nothing the writer types is taken for it.
+
+This replaced a separate record of what the platform had observed
+(`sp_work_observed_turn`), against which the model's copy of the same values
+was compared on every write. With one writer there is nothing to compare.
 
 **Record the verifier's finding.** After checking the collected result, call
 `task_book_put` with the current `expected_book_version`, preserving the rest of
@@ -639,11 +672,14 @@ judged, `completion_criteria` inside that check to its original criterion
 verbatim, and `evidence` to the finding. In `record.details` set
 `criteria_met=true` and `remaining=[]`. For a pre-approved task the checked
 turn is the current result. For a submitted acceptance it is the original
-offered result, and the latest collected ticket is the handling turn's witness.
-The check is validated when it is written — it has to name an observed result
-turn, the criterion recorded when that result was observed, and
-`criteria_met=true` with `remaining=[]` — and clearing remaining work after an
-outstanding item invalidated a check requires a fresh one. Completing the task
+offered result. The check is validated when it is written — it has to name a
+collected and closed result turn, quote the task's completion criteria **as
+they are now**, and carry `criteria_met=true` with `remaining=[]` — and
+clearing remaining work after an outstanding item invalidated a check requires
+a fresh one. No earlier copy of the criteria is kept (the trigger that copied
+them at collection is gone with the observation record), so a check quoting
+criteria the task has since reworded is refused. One check per task is kept
+(`sp_work_completion_check`). Completing the task
 does not read it. Replaying the committed request returns its original
 response.
 
@@ -685,13 +721,14 @@ offered the first two:
 | `task_direct_release` | Hands it back, under a compare-and-swap on the direct hold's own version. |
 | `task_direct_get` | Says who holds what. The monitor reads this to know which task is not its this round. |
 
-While a direct hold is in place, exactly five writes move — `task_put`,
-`turn_append`, `turn_patch`, `turn_dispatch`, `task_book_put` — and only for
-that task. They are refused for the monitor on that task and allowed for the
-parent; **every other task is exactly as it was.** Collecting a worker's result
-needs no new call: the receipt path already reads the *calling* lane's own
-turn, so a parent that wrote to a worker inside its own turn is the lane that
-can prove what came back.
+While a direct hold is in place, exactly six writes move — `task_put`,
+`turn_append`, `turn_patch`, `turn_dispatch`, `turn_collect`, `task_book_put` —
+and only for that task. They are refused for the monitor on that task and
+allowed for the parent; **every other task is exactly as it was.** Collecting
+reads the *calling* lane's receipts, so a parent that wrote to a worker inside
+its own turn is the lane that can prove what came back. (Until 2026-12-12 this
+was five calls and collection rode on `turn_patch`; AC-N18 gave it its own
+call.)
 
 What a direct hold never moves: `task_delete` retires an id for good, the
 monitoring rows and `task_cancel_backfill` are not about one task at all, and
@@ -699,15 +736,15 @@ the three review calls are where a person's judgement is recorded, which the
 section above entitles to the monitor. A parent that needs one of those
 releases the direct hold and hands the task back. Outside this database a
 direct hold grants nothing — no approval, no tool, no merge, no session
-command. It decides which lane writes five records about one task.
+command. It decides which lane writes one task's records with those six calls.
 
 Four properties, each enforced rather than described:
 
 - **One writer.** The right moves; it is never held twice. The calls a direct
-  hold cannot move are refused on the lane, in front of the arguments. The five
+  hold cannot move are refused on the lane, in front of the arguments. The six
   it can are refused inside the write's own transaction — the answer depends on
   which task was named and on a row that could change between reading it
-  outside and writing it inside. The tool list offers the five to both lanes,
+  outside and writing it inside. The tool list offers the six to both lanes,
   because a list that reads no state cannot know which task is selected, and
   hiding them would hide them from the lane that is supposed to use them the
   moment a person selects one. The boundary is the guard, not the menu.
@@ -760,15 +797,16 @@ on.
 ### API
 
 `task_get`, `task_list`, `task_put`, `task_delete`, `turn_append`, `turn_patch`,
-`turn_list`, `turn_dispatch`, the one-off `task_cancel_backfill`
+`turn_list`, `turn_dispatch`, `turn_collect`, the one-off `task_cancel_backfill`
 (§「Cancelling a task」), the three selection calls `task_direct_claim`,
 `task_direct_release` and `task_direct_get` (§「The one task a parent lane may
 write itself」 — they write no record of a person's work, they decide which lane
-writes five of them about one task), and the two migration tools below. Reads change
+writes one task's records with six calls), and the two migration tools below. Reads change
 nothing; `task_get` carries `turns_total` and the latest turn, so a parent sees
 at a glance whether a request is waiting, and `turn_list({open: true})` selects
 the turns that still need it — a request arrived and the turn has no `ended_at`.
-A turn is consumed by writing its response and `ended_at`, not by reading it.
+A turn is consumed when its result is collected and it is closed
+(`turn_collect`), not by reading it.
 
 Every mutation takes `request_id`, with the ledger's contract: the same id with
 the same arguments returns what was committed then, and the same id with
@@ -784,6 +822,7 @@ later write silently overwriting the earlier one's approval scope. The lanes:
 | --- | --- | --- |
 | `task_put`, `task_delete` (task state) | `expected_version` | the task's `version` |
 | `turn_append`, `turn_patch`, `turn_dispatch` | `expected_version` **and** `expected_turn_version` | `turn_version` only |
+| `turn_collect` | nothing — it writes what the platform read | `turn_version` when the turn changed |
 | `work_legacy_put` (parent bookkeeping) | `expected_book_version` | `book_version` only |
 
 Each swap is a single conditional `UPDATE` whose row count is checked, so of two
@@ -828,8 +867,8 @@ it, no rewind, and a key that cannot change its target. Making the outside
 action happen once is the outside system's job, keyed on `operation_key`, which
 is why the parent records the key *before* acting. Once a turn has ended, its `request`,
 `instruction`, `response` and `explanation` are the record a person was shown
-and are not rewritten; reopen it by clearing `ended_at`, or append the next
-turn.
+and are not rewritten; reopen a request by clearing `ended_at`, or append the
+next turn. A dispatched turn's end is the worker's and is not cleared.
 
 ### Reading the work from outside the session
 
@@ -1102,7 +1141,9 @@ before it does it (`operation_key`, `operation_target`, `dispatch_state`
 and it follows [External operation reconciliation](#external-operation-reconciliation):
 a different operation key on a turn that already recorded a dispatch is refused
 unless `observed=not_accepted` states the earlier one was established never to
-have landed.
+have landed — and that statement is itself refused once a worker's receipt is
+collected on the dispatch record, because the receipt is proof it landed
+(AC-N18).
 
 ### The ledger, and the move that is over
 
@@ -1168,6 +1209,22 @@ compatibility story told the other way round: an image that still has the fence
 would recreate the triggers on its next open and then refuse every status move
 this image makes. At version 6 it fails on the schema gate instead, on its first
 call.
+
+**Version 8 collects results onto the turns (AC-N18, 2026-12-12).** The
+observed-turn record and what hung off it — `sp_work_observed_turn`,
+`sp_work_result_offer`, `sp_work_decided_result`, `sp_work_decided_basis`,
+`sp_work_completed_result`, `sp_work_result_check`, `sp_work_check_source` and
+the trigger `sp_work_capture_result_criteria` — are dropped. The dispatch record
+gains `ticket` and `worker_ended_at`, and the verifier's check moves to
+`sp_work_completion_check` (one row per task). A slot at 7 (or older) takes a
+one-time step on open, in the caller's transaction: each observed receipt goes
+onto its dispatch record with the worker's end, an accepted sequence or final
+that was observed for the assignment a turn still has but not yet copied onto
+it is written on the turn (which is what `turn_collect` would do — the receipts
+it would read are gone with the pod the image change restarted), open turns
+stay open, and each task's latest check with evidence is kept. An image that
+knows only version 7 would look for observed rows on every result and refuse
+every collected turn, so it is stopped at the schema gate.
 
 ## External operation reconciliation
 

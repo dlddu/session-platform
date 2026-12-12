@@ -574,12 +574,13 @@ func checkSettlement(ctx context.Context, tx *sql.Tx, a workArgs) error {
 			return workFail("conflict", "acceptance belongs to a different turn")
 		}
 		var ok bool
-		err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sp_work_observed_turn WHERE task_id=? AND turn_id=? AND ticket!='' AND session_seq IS NOT NULL)", a.TaskID, id).Scan(&ok)
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sp_work_turns t JOIN sp_work_turn_admin a ON a.turn_id=t.id
+		 WHERE t.task_id=? AND t.id=? AND coalesce(a.ticket,'')!='' AND t.session_seq IS NOT NULL)`, a.TaskID, id).Scan(&ok)
 		if err != nil {
 			return err
 		}
 		if !ok {
-			return workFail("conflict", "record the worker receipt on its actual turn first")
+			return workFail("conflict", "collect the worker receipt on its actual turn first ("+turnCollectTool+")")
 		}
 	case "direct":
 		held, err := roundDirectOwner(ctx, tx, a.TaskID)
@@ -646,7 +647,8 @@ func consumeRoundRefusal(ctx context.Context, tx *sql.Tx, a workArgs) (string, i
  AND json_extract(b.details,'$.round_nonacceptance.target')=e.target
  AND json_extract(b.details,'$.round_nonacceptance.outcome')='not_accepted'
  AND length(trim(json_extract(b.details,'$.round_nonacceptance.evidence')))>0
- AND NOT EXISTS(SELECT 1 FROM sp_work_observed_turn o WHERE o.task_id=e.task AND o.operation_key=e.operation_key AND o.ticket!='')`, a.TaskID, *a.TurnID, a.Action, a.OperationTarget, a.ProofID).Scan(&key)
+ AND NOT EXISTS(SELECT 1 FROM sp_work_turns t JOIN sp_work_turn_admin a ON a.turn_id=t.id
+  WHERE t.task_id=e.task AND a.operation_key=e.operation_key AND coalesce(a.ticket,'')!='')`, a.TaskID, *a.TurnID, a.Action, a.OperationTarget, a.ProofID).Scan(&key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", 0, workFail("conflict", "reconcile the exact receiver refusal and existing worker receipts first")
 	}
