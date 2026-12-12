@@ -6,7 +6,7 @@ import sys
 POLICY = "docs/review-policy.md"
 
 CASES = (
-    ("MA1", ('docs/values.md', 'docs/prd/', 'docs/test/', 'docs/user-journeys/'), ()),
+    ("MA1", ('docs/values.md', 'docs/constraints.md', 'docs/prd/', 'docs/test/', 'docs/user-journeys/'), ()),
     ("MA2", ('scripts/review-policy/', '.github/workflows/review-policy.yml', 'docs/review-policy.md'), ()),
     ("MA3", ('deploy/base/rbac.yaml', 'deploy/base/data-plane-rbac.yaml', 'deploy/base/session-mcp-serviceaccount.yaml', 'deploy/base/network-policy.yaml'), ()),
     ("MA4", ('control-plane/internal/repoaccess/', 'control-plane/internal/adapter/configmap/', 'control-plane/internal/adapter/checkpointstore/', 'control-plane/internal/adapter/archive/', 'control-plane/internal/session/session.go', 'data-plane/cmd/agent/state_archive.go', 'data-plane/cmd/agent/checkpoint.go'), ('*_test.go', 'control-plane/internal/adapter/configmap/envtest/')),
