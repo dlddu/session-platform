@@ -2,8 +2,6 @@ package k8s
 
 import (
 	corev1 "k8s.io/api/core/v1"
-
-	"github.com/dlddu/session-platform/control-plane/internal/session"
 )
 
 // ShellUserID is the identity a shell session's container runs as. It must
@@ -31,11 +29,11 @@ func shellSecurityContext() *corev1.SecurityContext {
 	}
 }
 
-// workloadPodSecurityContext gives a shell pod an fsGroup so the state
-// EmptyDir, and the restore that renames a state root into it, are owned by
-// the shell user's group. Other workload types keep the pod default.
-func workloadPodSecurityContext(workloadType session.WorkloadType) *corev1.PodSecurityContext {
-	if workloadType != session.WorkloadTypeShell {
+// workloadPodSecurityContext gives a hardened pod (a shell) an fsGroup so the
+// state EmptyDir, and the restore that renames a state root into it, are owned
+// by the shell user's group. Other pods keep the default.
+func workloadPodSecurityContext(hardened bool) *corev1.PodSecurityContext {
+	if !hardened {
 		return nil
 	}
 	gid := ShellUserID
