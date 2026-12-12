@@ -4,7 +4,6 @@
 # with MINIMAX_CODE_CONFIG_CONFIGMAP (default `minimax-code-config`), which must
 # differ from the claude-code ConfigMap's name (AC-G3). Same key names as
 # claude-code-config:
-#
 #   base-url  (required) MiniMax's Anthropic-compatible endpoint, projected only
 #             into the helper pod's credential-proxy container. Use the global
 #             origin for a global account; a key issued there is rejected by the
@@ -15,13 +14,11 @@
 #             MiniMax-M3.1-Flash. A model chosen on the session itself wins.
 #   ca-cert   (optional) Only for a private gateway; see the claude-code
 #             example for the semantics, which are identical.
-#
 # This file is EXAMPLE-ONLY and is deliberately NOT listed in kustomization.yaml:
 # real values are provisioned out-of-band —
 #   - production: external-secrets renders the `minimax-code-config` ConfigMap
 #     from SSM (flux-cd-apps),
 #   - otherwise create it directly, e.g.
-#
 #     kubectl create configmap minimax-code-config \
 #       --from-literal=base-url=https://api.minimax.io/anthropic \
 #       --from-literal=model=MiniMax-M3.1-Flash

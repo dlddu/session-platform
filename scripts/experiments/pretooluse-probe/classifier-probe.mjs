@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 // classifier-probe — probe.mjs 가 재현하지 못한 「분류기 거절」 쪽을 잰다.
-//
 // 묻는 것: `permissionMode: "auto"` 의 분류기가 **스스로 거절하는** 호출에 PreToolUse 훅이
 // `ask` 를 돌려주면, 그 호출은 분류기에서 끝나는가, 아니면 `canUseTool`(= 제품의 소유자 결정
 // 경로)로 오는가.
