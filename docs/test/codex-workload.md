@@ -87,3 +87,11 @@
 > 러너 쪽 계약(기다림·후속 턴 없이 출력 안내 줄만·대기 상한의 중단·메인 턴 중에 끝난 에이전트는 싣지 않음·하위 에이전트의 금지 아이템)은
 > `data-plane/codex-runner`의 `node --test`가 가짜 app server로 확인한다. 실 모델이 하위 에이전트를 띄우는 왕복은 실 ChatGPT
 > 로그인 뒤의 턴이라 e2e 로 돌리지 않는다(`e2e.md` 예외).
+
+### 시나리오 10: 배포가 정한 추론 수준이 파드까지 간다
+- **사전 조건**: SUT와 그 클러스터의 kube 접근. ConfigMap `codex-config`에 선택 키 `reasoning-effort`를 넣어 둔 배포
+- **실행 단계**: (a) `GET /config`를 읽는다 → (b) `codex-manager`(`codex-chat`) 세션을 만든다 → (c) `codex-config`에 선택 키 `reasoning-effort`가 **없는** 배포 변형에서 세션을 만든다 → (d) 그 키에 목록 밖 값을 넣어 만든 배포 변형에서 세션을 만든다 → (e) 생성 요청에 `reasoningEffort`를 실어 보낸다
+- **기대 결과**: (a) `codex-manager` 항목의 `reasoningEfforts`가 **빈 배열**이다 — 이 타입은 세션마다 고르는 필드를 받지 않는다(AC-E8·AC-J1). (b) 조회 응답에 `reasoningEffort`가 없고(생략), 주 컨테이너의 `CODEX_REASONING_EFFORT`는 ConfigMap `codex-config`의 선택 키 `reasoning-effort`에서 온다 — 키의 값이 `xhigh`면 그 값이다. (c) 그 키가 없으면 주 컨테이너에 `CODEX_REASONING_EFFORT`가 **없다** — 모델의 기본값을 쓴다. (d) 목록(`minimal`·`low`·`medium`·`high`·`xhigh`) 밖 값이면 에이전트가 기동을 거부한다. (e) **400**이고 파드가 없다
+- **검증 AC**: AC-J1
+
+> 파드 env 관측(`CODEX_REASONING_EFFORT`가 `codex-config`의 선택 키에서 오는지 · 그 키가 없으면 env가 없는지)은 control plane `go test -tags=integration`(`control-plane/test/codex_orchestrator_test.go` — `TestCodex_OnePodWithLoopbackK3SProxy`가 `codex-cfg`의 선택 `reasoning-effort` 키 참조를 단언) + data plane `go test`(`data-plane/cmd/agent/codex_test.go` — 이 타입의 기본값 경로와 목록 밖 값의 기동 거부)가 산다. 400 계약은 control plane `go test`(`control-plane/internal/api/reasoning_effort_test.go`)가 산다.
