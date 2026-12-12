@@ -163,8 +163,6 @@ func TestOpeningAPastSlotEndsTheTransitionRecords(t *testing.T) {
 	}
 }
 
-// A new slot is born past the move: the final version, no transition tables,
-// no state column.
 func TestANewSlotIsBornPastTheMove(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "seed-a", map[string]any{"title": "작업"})
