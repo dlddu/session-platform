@@ -108,11 +108,9 @@ func TestCancelBackfillWritesOnlyStructuredStatements(t *testing.T) {
 	bookWithDetails(t, s, "t3-not", "b3", map[string]any{"cancelled": false})
 	// Prose is not a statement. This is the line the rule is drawn at: a
 	// sentence a parent wrote for itself is not a machine-readable flag.
-	// MERGE (#284 + #274): seeded with the stored representation rather than
-	// through task_put. Under #284 the word `blocked` is an input alias that the
-	// writer stores as `review`, so `task_put` can no longer build a row an
-	// older image left — raw SQL is the only way, and it is what this fixture
-	// has always been about. The expectation below is unchanged.
+	// Seeded with the stored representation rather than through task_put,
+	// which refuses the retired word: raw SQL is the only way to build a row an
+	// older image left.
 	bookWithDetails(t, s, "t4-prose", "b4", map[string]any{"note": "사용자가 취소했다고 함"})
 	// A title prefix is not a statement either, and this is the task that would
 	// be wrecked if it were: it is *about* cancellation.
@@ -187,11 +185,10 @@ func TestCancelBackfillWritesOnlyStructuredStatements(t *testing.T) {
 	}
 	// What was left alone is still exactly as it was — including the status and
 	// the title of the task that is merely about cancellation.
-	// MERGE (#284 + #274): `want` is the byte on the row, which is what "still
-	// exactly as it was" means. Under the fold `task_get` answers the status the
-	// task is shown at and carries the stored byte beside it, so a legacy
-	// `blocked` reads as review over an untouched `blocked` — both are checked,
-	// and neither substitutes for the other.
+	// `want` is the byte on the row, which is what "still exactly as it was"
+	// means. `task_get` answers the status the task is shown at and carries the
+	// stored byte beside it, so a legacy `blocked` reads as unknown over an
+	// untouched `blocked` — both are checked.
 	for id, want := range map[string]string{
 		"t3-not": "running", "t4-prose": "blocked", "t5-title": "review",
 		"t6-string": "running", "t7-both": "running",
@@ -205,10 +202,10 @@ func TestCancelBackfillWritesOnlyStructuredStatements(t *testing.T) {
 		if stored != want || task["version"].(float64) != versions[id] {
 			t.Fatalf("%s = %v, want %s at version 1", id, task, want)
 		}
-		if want == workStatusBlockedLegacy && task["status"] != workStatusReview {
-			t.Fatalf("%s is shown at %v, want the fold to resolve the legacy byte to review", id, task["status"])
+		if want == legacyBlockedWord && task["status"] != "unknown" {
+			t.Fatalf("%s is shown at %v, want the retired byte shown as unknown", id, task["status"])
 		}
-		if want != workStatusBlockedLegacy && task["status"] != want {
+		if want != legacyBlockedWord && task["status"] != want {
 			t.Fatalf("%s is shown at %v, want %s", id, task["status"], want)
 		}
 	}
@@ -382,7 +379,7 @@ func TestCancelBackfillSaysNothingAboutTasksWithNoBookkeeping(t *testing.T) {
 // run: narrowing the rule must not cost the rule its purpose.
 func TestCancelBackfillRefusesLiveTasksAndChangesNothingAboutThem(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
-	for _, status := range []string{workStatusBlockedLegacy, "unknown"} {
+	for _, status := range []string{legacyBlockedWord, "unknown"} {
 		id := "live-" + status
 		seedStoredStatus(t, s, id, status)
 		workExec(t, s, "UPDATE sp_work_tasks SET title=? WHERE id=?", "[취소] 살아 있는 작업 "+status, id)
@@ -390,11 +387,9 @@ func TestCancelBackfillRefusesLiveTasksAndChangesNothingAboutThem(t *testing.T) 
 	live := []string{"planned", "running", "blocked", "review", "unknown"}
 	for _, status := range live {
 		id := "live-" + status
-		// MERGE (#284 + #274): `blocked` goes in as the stored byte. Through
-		// task_put it is an input alias that stores `review`, which would make
-		// this row a second copy of live-review and drop the legacy case the
-		// list is here to cover.
-		if status != workStatusBlockedLegacy && status != "unknown" {
+		// `blocked` goes in as the stored byte: task_put refuses the retired
+		// word, and the legacy case is what the list is here to cover.
+		if status != legacyBlockedWord && status != "unknown" {
 			newWorkTask(t, s, id, "seed-"+status, map[string]any{"status": status, "title": "[취소] 살아 있는 작업 " + status})
 		}
 		bookWithDetails(t, s, id, "book-"+status, map[string]any{"cancelled": true})

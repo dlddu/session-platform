@@ -86,6 +86,6 @@
 ## control plane 타입
 
 - **방식**: Go 타입 (control plane 패키지 `session`)
-- **코드 위치**: `control-plane/internal/session/work.go` `WorkTask`, `WorkTurn`, `WorkChoice`, `WorkTaskPage`, `WorkTurnPage`, `ReviewAnswerInput`, `ReviewAnswerStored`, `ReviewAnswerRelay`, `WorkMonitorObservation`, `IsWorkStatus`, `IsWorkStatusFilter` · `work_monitor.go` `WorkMonitorView` 외 · `lane.go` `Lane`, `LaneView`, `LaneInventory`
+- **코드 위치**: `control-plane/internal/session/work.go` `WorkTask`, `WorkTurn`, `WorkChoice`, `WorkTaskPage`, `WorkTurnPage`, `ReviewAnswerInput`, `ReviewAnswerStored`, `ReviewAnswerRelay`, `WorkMonitorObservation`, `IsWorkStatus` · `work_monitor.go` `WorkMonitorView` 외 · `lane.go` `Lane`, `LaneView`, `LaneInventory`
 - **소비**: 세션 수명주기(`internal/service/manager.go` `WorkTasks`·`WorkTurns`·`WorkMonitor`·`CreateReviewAnswer`, `internal/adapter/agent/work.go`), 진입점(`internal/api/work.go`, `lane.go`)
 - **지켜야 할 조건**: data plane의 `workTaskView`·`workTurnView`·`monitorLaneView`와 JSON 모양이 같아야 한다. 두 쪽을 묶는 공유 코드는 없다(**추정**: 레포의 e2e 테스트가 모양을 대조한다 — 확인 필요).

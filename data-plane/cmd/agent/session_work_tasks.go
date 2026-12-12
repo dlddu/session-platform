@@ -103,12 +103,12 @@ func readWorkTask(ctx context.Context, tx *sql.Tx, id string) (any, error) {
 // ones: an empty filter cannot express "no session" because an empty string is
 // also "no filter".
 //
-// The status filter selects on the status a reader *sees*, which for a row an
-// older image wrote as `blocked` is decided from evidence beside it
-// (session_work_review.go). That cannot be one SQL predicate without this file
-// and that one drifting apart, so the page is built in two steps: the query
-// selects every row that could resolve to the asked-for status, and the
-// resolution happens over the rows that come back.
+// The status filter selects on the status a reader *sees*, which for a row
+// holding a word this image does not know is `unknown` (projectUnknownWorkStatus).
+// That cannot be one SQL predicate without this file and that one drifting
+// apart, so the page is built in two steps: the query selects every row that
+// could resolve to the asked-for status, and the resolution happens over the
+// rows that come back.
 //
 // Which means the page is cut *after* the resolution, never before. A post-pass
 // that filtered an already-cut page would hand back short pages and, worse,
@@ -197,17 +197,14 @@ const (
 )
 
 // workStatusCandidates is the SQL for "could resolve to this status". A row
-// stored as the legacy word is a candidate for the two statuses it can resolve
-// to and for no others, so every bucket a reader can ask for selects a superset
-// of itself and the resolution narrows it.
+// holding a word outside the domain is a candidate for `unknown` and for no
+// other bucket.
 func workStatusCandidates(want string) (string, []any) {
 	switch want {
 	case "unknown":
 		return unknownWorkCandidates()
 	case "":
 		return "1=1", nil
-	case workStatusReview, workStatusRunning:
-		return "status IN (?,?)", []any{want, workStatusBlockedLegacy}
 	default:
 		return "status=?", []any{want}
 	}
@@ -268,11 +265,7 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 		return nil, err
 	}
 	stamp := workNow(now)
-	// `blocked` is accepted and stored as review: an image older than this one
-	// cannot know the new word, and refusing its write would stop work a person
-	// left rather than move it. Nothing is stored under the old word, so no
-	// write here adds a row the read path has to resolve later.
-	status, aliased := workTaskInputStatus(*a.Task.Status)
+	status := *a.Task.Status
 	if !existing {
 		if *a.ExpectedVersion != 0 {
 			return nil, workFail("not_found", "task not found")
@@ -296,7 +289,7 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 		if err != nil {
 			return nil, err
 		}
-		return workTaskPutAnswer(task, aliased), nil
+		return workTaskPutAnswer(task), nil
 	}
 	if *a.ExpectedVersion == 0 || *a.ExpectedVersion != current.Version {
 		return nil, workFail("conflict", "expected_version does not match")
@@ -308,8 +301,8 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 		return nil, err
 	}
 	// A write that leaves the status where the reader saw it keeps the byte on
-	// disk. A legacy `blocked` row is shown as review or running, and a value
-	// this image cannot place is shown as unknown; writing the shown word back
+	// disk. A value this image cannot place is shown as unknown; writing the
+	// shown word back
 	// while correcting a title would erase the only record of what was stored.
 	shown, err := workStatusAsShown(ctx, tx, current)
 	if err != nil {
@@ -343,7 +336,7 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 	if changed != 1 {
 		return nil, workFail("conflict", "expected_version does not match")
 	}
-	answer := workTaskPutAnswer(task, aliased)
+	answer := workTaskPutAnswer(task)
 	if !keepsStoredByte {
 		return answer, nil
 	}
@@ -355,15 +348,9 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 	return answer, nil
 }
 
-// workTaskPutAnswer is what a put answers with. alias_applied names the word
-// the caller sent when it was not the word that landed, so a writer is never
-// left believing this slot holds something it does not.
-func workTaskPutAnswer(task workTask, aliased bool) map[string]any {
-	answer := map[string]any{"task": workTaskAnswer{workTask: task}}
-	if aliased {
-		answer["alias_applied"] = workStatusBlockedLegacy
-	}
-	return answer
+// workTaskPutAnswer is what a put answers with.
+func workTaskPutAnswer(task workTask) map[string]any {
+	return map[string]any{"task": workTaskAnswer{workTask: task}}
 }
 
 // The status a task_put writes is the status it writes. There is deliberately
@@ -388,10 +375,8 @@ func workTaskPutAnswer(task workTask, aliased bool) map[string]any {
 // bare write. A `review` written bare is a task whose decision nobody
 // recorded, and that is exactly what a reader is then shown: nothing asked.
 //
-// An earlier revision of this file did fence it, and was wrong twice over. It
-// contradicted that contract, and it refused the *new* word while letting the
-// legacy alias through — so `status: "blocked"` landed and `status: "review"`
-// did not, which is the reverse of what folding the two statuses was for.
+// An earlier revision of this file did fence it, and that contradicted the
+// contract.
 
 // refuseToLeaveReviewWithoutTheAnswer is the one guard the ordinary task
 // writer passes. It checks two things and writes nothing.

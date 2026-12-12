@@ -335,7 +335,7 @@ func walkWorkTaskTo(
 		answerWorkTurn(t, s, id, requestID, turnID, answer)
 		verifyWorkResult(t, s, id, requestID+"-verify", turnID, answer.turnTicketAnswer)
 		return put(workStatusCompleted, "done")
-	case workStatusReview, workStatusBlockedLegacy:
+	case workStatusReview, legacyBlockedWord:
 		// `review` is reached by asking somebody something, which is
 		// task_review_open's job — the status alone is not the event.
 		claim()
@@ -411,7 +411,7 @@ func TestWorkTaskCRUDVersionAndRetire(t *testing.T) {
 func TestWorkTaskListFilters(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": "running"})
-	newWorkTask(t, s, "task-b", "c2", map[string]any{"session_id": nil, "status": "blocked"})
+	newWorkTask(t, s, "task-b", "c2", map[string]any{"session_id": nil, "status": "review"})
 	newWorkTask(t, s, "task-c", "c3", map[string]any{"session_id": "worker-2"})
 	page := mustWork(t, s, "task_list", map[string]any{"session_id": "none"})
 	tasks := page["tasks"].([]any)

@@ -313,14 +313,11 @@ const (
 // folded into the other, because they are about different words (AC-N13 for
 // `review`, AC-N12 for `cancelled`).
 //
-// `review` is where a task sits when a person has to settle something, and
-// `blocked` is no longer in this list because it never said anything `review`
-// did not (session_work_review.go). Folding is not renaming: `blocked` is still
-// accepted on every input as an alias of `review`, so an older writer and a
-// saved filter keep working, and a row an older image stored under the word is
-// resolved on the way out from evidence already beside it rather than rewritten
-// on disk. No status is added in its place — a second name for one fact is what
-// that removes.
+// `review` is where a task sits when a person has to settle something. The
+// older `blocked` said nothing `review` did not; it was folded into it and then
+// retired (session_work_review.go), so it is refused on input like any word
+// outside this list. No status is added in its place — a second name for one
+// fact is what that removes.
 //
 // `cancelled` is a task that was called off and will not be finished. It *is*
 // added, and that is additive rather than a rename for the same reason: every
@@ -331,10 +328,6 @@ const (
 // to write completed and say "cancelled" somewhere a person could see (in the
 // title, and in its own bookkeeping), so the fact was recorded twice and in
 // neither place the status filter reads.
-//
-// The two do not overlap: `blocked` is an alias that is never stored, and
-// `cancelled` is a status that is only ever stored. Making either one the other's
-// alias would lose the distinction the cancellation backfill has to read.
 var workStatuses = []string{workStatusPlanned, workStatusRunning, workStatusReview,
 	workStatusCompleted, "cancelled", "unknown"}
 

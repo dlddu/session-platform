@@ -20,15 +20,13 @@ const legacyDecisionPredicate = `
  AND NOT EXISTS (SELECT 1 FROM json_each(b.details,'$.review_history') h
    WHERE json_extract(CASE WHEN h.type='object' THEN h.value END,'$.turn_id')=t.id)`
 
-// A legacy `blocked` row reads as review (resolveWorkStatus), so it refuses a
-// plain turn the same way. A slot whose trigger an older image created keeps
-// that body, which let a blocked row with a stated technical wait through; no
-// such row is written any more.
+// A slot whose triggers an older image created keeps those bodies, which also
+// treat a `blocked` row as review. No row is written under that word any more.
 const workReviewDecisionDDL = `
 CREATE TRIGGER IF NOT EXISTS sp_work_review_refuses_turn
 BEFORE INSERT ON sp_work_turns
 WHEN EXISTS(SELECT 1 FROM sp_work_tasks w WHERE w.id=NEW.task_id
- AND w.status IN ('review','blocked'))
+ AND w.status='review')
 BEGIN SELECT RAISE(ABORT,'review requires a submitted review answer'); END;
 CREATE TRIGGER IF NOT EXISTS sp_work_review_preserves_offer
 BEFORE UPDATE OF question,choices ON sp_work_turns
@@ -36,7 +34,7 @@ WHEN (NEW.question IS NOT OLD.question OR NEW.choices IS NOT OLD.choices)
  AND EXISTS (SELECT 1 FROM sp_work_tasks w
  JOIN sp_work_task_book b ON b.task_id=w.id
  JOIN sp_work_turns t ON t.task_id=w.id
- WHERE w.status IN ('review','blocked') AND t.id=OLD.id AND json_valid(b.details)
+ WHERE w.status='review' AND t.id=OLD.id AND json_valid(b.details)
  AND ((json_extract(b.details,'$.review.turn_id')=t.id
  AND json_extract(b.details,'$.review.question')=t.question
  AND json_type(b.details,'$.review.applied') IS NOT 'true') OR (` + legacyDecisionPredicate + `))

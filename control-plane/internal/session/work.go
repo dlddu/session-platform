@@ -50,9 +50,8 @@ type WorkTask struct {
 	CreatedAt          *string `json:"created_at"`
 	UpdatedAt          *string `json:"updated_at"`
 	// StoredStatus is the word the slot actually holds, carried only when Status
-	// is not it — which today means a task an older image wrote as `blocked`,
-	// whose status the slot resolved from evidence beside it. StatusBasis names
-	// the field that decided. Both are absent for every task written since, and
+	// is not it — a word the slot's image does not know, answered as unknown.
+	// StatusBasis says why. Both are absent for every task written since, and
 	// neither is a column of the agreed record: they are here so that a
 	// resolution made about somebody's work can be checked rather than taken on
 	// trust (AC-N13).
@@ -256,9 +255,10 @@ const (
 // statuses that meant one thing folded into one and one genuinely new status
 // added. The two changes are independent and neither subsumes the other.
 //
-// `review` is where a task sits when a person has to settle something, and
-// `blocked` is not in this list because it never said anything `review` did not
-// (AC-N13). Folding is not renaming and nothing is added in its place.
+// `review` is where a task sits when a person has to settle something. The
+// older `blocked` said nothing `review` did not (AC-N13); it was folded into it
+// and then retired, so a filter that names it is refused like any word outside
+// this list.
 //
 // `cancelled` is a task that was called off and will not be finished (AC-N12).
 // It is kept apart from completed because the two answer different questions:
@@ -271,12 +271,6 @@ const (
 // nobody out here can select.
 var WorkStatuses = []string{"planned", "running", "review", "completed", "cancelled", "unknown"}
 
-// WorkStatusBlockedLegacy is the word an older image wrote for what `review`
-// now holds. It is accepted on every filter as an alias and is in no domain
-// list: a filter somebody saved while it was a status still finds the work it
-// was saved to find.
-const WorkStatusBlockedLegacy = "blocked"
-
 // IsWorkStatus reports whether raw is a status the work records use. A filter
 // outside the domain is refused rather than answered with an empty page, which
 // would read as "no such work" instead of "no such status".
@@ -287,17 +281,4 @@ func IsWorkStatus(raw string) bool {
 		}
 	}
 	return false
-}
-
-// IsWorkStatusFilter reports whether raw is a status filter this API accepts:
-// the domain, or the legacy alias.
-//
-// The alias is deliberately **not** resolved here, and the caller's own word is
-// what travels to the slot. A slot running an image older than this one still
-// has `blocked` as a status of its own, and sending it `review` instead would
-// miss exactly the rows the caller asked for; sending its own word back gets
-// the right answer out of either image. The slot this image talks to resolves
-// the alias itself (data-plane/cmd/agent/session_work_review.go).
-func IsWorkStatusFilter(raw string) bool {
-	return raw == WorkStatusBlockedLegacy || IsWorkStatus(raw)
 }

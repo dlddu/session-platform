@@ -357,97 +357,35 @@ func postReviewAnswer(t *testing.T, h http.Handler, id, taskID, text string, cho
 	return rec
 }
 
-// The domain carries one status for "a person has to settle this", and the
-// older word is an alias on the way in that is never stored.
-func TestWorkStatusDomainFoldsBlockedIntoReview(t *testing.T) {
+// The retired `blocked` is not in the domain and not an alias: the writer,
+// the task_list filter and the sidecar view all refuse it like any other word
+// outside the domain, rather than answering with an empty page.
+func TestWorkStatusDomainRefusesTheRetiredBlockedWord(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
-	if containsString(workStatuses, workStatusBlockedLegacy) {
-		t.Fatalf("workStatuses still offers the folded word: %v", workStatuses)
+	if containsString(workStatuses, legacyBlockedWord) {
+		t.Fatalf("workStatuses still offers the retired word: %v", workStatuses)
 	}
-	// An older writer's word is accepted, answered as what landed, and stored
-	// as review — so nothing new accumulates under the old name.
-	newWorkTask(t, s, "task-old-writer", "create-before-amend", map[string]any{"status": workStatusReview})
-	put := mustWork(t, s, "task_put", map[string]any{
-		"id": "task-old-writer", "request_id": "c1", "expected_version": taskVersionOf(t, s, "task-old-writer"),
+	newWorkTask(t, s, "task-review", "create-before-amend", map[string]any{"status": workStatusReview})
+	wantWorkCode(t, s, "task_put", map[string]any{
+		"id": "task-review", "request_id": "c1", "expected_version": taskVersionOf(t, s, "task-review"),
 		"task": map[string]any{
-			"session_id": "worker-1", "title": "옛 writer 가 만든 작업", "description": "d",
-			"completion_criteria": "c", "status": workStatusBlockedLegacy,
+			"session_id": "worker-1", "title": "옛 writer 의 낱말", "description": "d",
+			"completion_criteria": "c", "status": legacyBlockedWord,
 		},
-	})
-	if put["alias_applied"] != workStatusBlockedLegacy {
-		t.Fatalf("put did not report the alias: %v", put)
+	}, "invalid_argument")
+	if got := storedStatusOf(t, s, "task-review"); got != workStatusReview {
+		t.Fatalf("on disk = %q after a refused put, want review untouched", got)
 	}
-	if got := put["task"].(map[string]any)["status"]; got != workStatusReview {
-		t.Fatalf("stored status = %v, want review", got)
-	}
-	if got := storedStatusOf(t, s, "task-old-writer"); got != workStatusReview {
-		t.Fatalf("on disk = %q, want review — the old word must not be written here", got)
-	}
-	// The task_list schema and the filter both take the alias, and it selects
-	// the same work review does.
-	for _, filter := range []string{workStatusReview, workStatusBlockedLegacy} {
-		page := mustWork(t, s, "task_list", map[string]any{"status": filter})
-		tasks := page["tasks"].([]any)
-		if len(tasks) != 1 || tasks[0].(map[string]any)["id"] != "task-old-writer" {
-			t.Fatalf("status=%s selected %v", filter, tasks)
+	for _, filter := range []string{legacyBlockedWord, "held"} {
+		wantWorkCode(t, s, "task_list", map[string]any{"status": filter}, "invalid_argument")
+		if rec := workViewGet(t, h, managerWorkDBWorkTasksPath, "status="+filter); rec.Code != http.StatusBadRequest {
+			t.Fatalf("view status=%s = %d", filter, rec.Code)
 		}
 	}
-	// And so does the sidecar view the control plane hops onto.
-	for _, filter := range []string{workStatusReview, workStatusBlockedLegacy} {
-		rec := workViewGet(t, h, managerWorkDBWorkTasksPath, "status="+filter)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("view status=%s = %d %s", filter, rec.Code, rec.Body.String())
-		}
-		var page workTasksPage
-		if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
-			t.Fatal(err)
-		}
-		if len(page.Tasks) != 1 || page.Tasks[0].Task.Status != workStatusReview {
-			t.Fatalf("view status=%s = %+v", filter, page.Tasks)
-		}
-	}
-	// A status that is in neither the domain nor the alias is still refused
-	// rather than answered with an empty page.
-	wantWorkCode(t, s, "task_list", map[string]any{"status": "held"}, "invalid_argument")
-	if rec := workViewGet(t, h, managerWorkDBWorkTasksPath, "status=held"); rec.Code != http.StatusBadRequest {
-		t.Fatalf("view status=held = %d", rec.Code)
-	}
-	newWorkTask(t, s, "task-running", "c2", map[string]any{"status": workStatusRunning})
-	intoReview := openOneReview(t, s, "task-running", "review", repoApproval())
-	if intoReview["task"].(map[string]any)["status"] != workStatusReview {
-		t.Fatalf("task_put into review = %v", intoReview)
-	}
-	if _, named := intoReview["alias_applied"]; named {
-		t.Fatalf("the new word was reported as an alias: %v", intoReview)
-	}
-	// Writing the alias over a task already in review is the *same* review
-	// again, and it lands exactly like writing the word itself. That is the
-	// invariant this test owns: the folded word is never treated worse than the
-	// one it replaced.
-	//
-	// What a bare write may do about *leaving* review is not asserted here. The
-	// server contract (AC-N7 7번, dlddu/session-platform#289) makes the person's
-	// own submitted request the one exit and fences this writer accordingly;
-	// asserting the pre-contract freedom would put this test at odds with the
-	// rule it is supposed to be combined with. The exit itself is covered by
-	// TestWorkNoWriterLeavesReviewWithoutTheRequest.
-	aliasAgain := mustWork(t, s, "task_put", map[string]any{
-		"id": "task-old-writer", "request_id": "alias-again", "expected_version": taskVersionOf(t, s, "task-old-writer"),
-		"task": map[string]any{
-			"session_id": "worker-1", "title": "별칭으로 다시", "description": "d",
-			"completion_criteria": "c", "status": workStatusBlockedLegacy,
-		},
-	})
-	if aliasAgain["task"].(map[string]any)["status"] != workStatusReview ||
-		aliasAgain["alias_applied"] != workStatusBlockedLegacy {
-		t.Fatalf("the alias over a review task = %v", aliasAgain)
-	}
-	if on := storedStatusOf(t, s, "task-old-writer"); on != workStatusReview {
-		t.Fatalf("on disk = %q — no new %q byte is written", on, workStatusBlockedLegacy)
-	}
-	if open, _ := taskBookDetails(t, s, "task-running")[workReviewKey].(map[string]any); open["target"] != "dlddu/session-platform" {
-		t.Fatalf("review lost its target: %v", open)
+	page := mustWork(t, s, "task_list", map[string]any{"status": workStatusReview})
+	if tasks := page["tasks"].([]any); len(tasks) != 1 || tasks[0].(map[string]any)["id"] != "task-review" {
+		t.Fatalf("status=review selected %v", tasks)
 	}
 }
 
@@ -571,24 +509,25 @@ func TestWorkCompletedTaskIsNotReopened(t *testing.T) {
 	}
 }
 
-// A slot an older image wrote resolves each of its `blocked` rows from evidence
-// that is already beside it, says what decided, and leaves the byte alone.
+// A slot an older image wrote under the retired `blocked` answers each such row
+// as unknown — whatever its book says — names the stored word, and leaves the
+// byte alone.
 func TestWorkLegacyBlockedResolvesFromEvidenceAndIsNeverLost(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	// Populate the v3 slot before the first current writer opens it.
 
 	// (1) nothing recorded at all — the ambiguous case
-	seedStoredStatus(t, s, "task-b-silent", workStatusBlockedLegacy)
+	seedStoredStatus(t, s, "task-b-silent", legacyBlockedWord)
 	// (2) a recorded, unsettled decision
-	seedStoredStatus(t, s, "task-c-review", workStatusBlockedLegacy)
+	seedStoredStatus(t, s, "task-c-review", legacyBlockedWord)
 	seedTaskBook(t, s, "task-c-review", map[string]any{
 		workReviewKey: map[string]any{"target": "dlddu/session-platform", "applied": false},
 	})
 	// (3)-(6) the retired technical_wait key, in the shapes an earlier image
 	// told apart. None of them states anything this image reads.
 	// (3) a technical wait that states all three facts
-	seedStoredStatus(t, s, "task-d-wait", workStatusBlockedLegacy)
+	seedStoredStatus(t, s, "task-d-wait", legacyBlockedWord)
 	seedTaskBook(t, s, "task-d-wait", map[string]any{
 		"technical_wait": map[string]any{
 			"owner": "ci", "due": "2026-11-28T10:00:00Z",
@@ -596,12 +535,12 @@ func TestWorkLegacyBlockedResolvesFromEvidenceAndIsNeverLost(t *testing.T) {
 		},
 	})
 	// (4) a technical wait missing one of them
-	seedStoredStatus(t, s, "task-e-halfwait", workStatusBlockedLegacy)
+	seedStoredStatus(t, s, "task-e-halfwait", legacyBlockedWord)
 	seedTaskBook(t, s, "task-e-halfwait", map[string]any{
 		"technical_wait": map[string]any{"owner": "ci", "retry": true},
 	})
 	// (5) beside an open review, which is what decides
-	seedStoredStatus(t, s, "task-f-disagree", workStatusBlockedLegacy)
+	seedStoredStatus(t, s, "task-f-disagree", legacyBlockedWord)
 	seedTaskBook(t, s, "task-f-disagree", map[string]any{
 		workReviewKey: map[string]any{"target": "t", "applied": false},
 		"technical_wait": map[string]any{
@@ -609,13 +548,13 @@ func TestWorkLegacyBlockedResolvesFromEvidenceAndIsNeverLost(t *testing.T) {
 		},
 	})
 	// (6) a wait that says so in prose, which is not a statement
-	seedStoredStatus(t, s, "task-g-prose", workStatusBlockedLegacy)
+	seedStoredStatus(t, s, "task-g-prose", legacyBlockedWord)
 	seedTaskBook(t, s, "task-g-prose", map[string]any{
 		"technical_wait": "CI 가 도는 중입니다",
 		"approval":       "PR only",
 	})
 	// (7) an open question on a turn — it is what the person was actually shown
-	seedStoredStatus(t, s, "task-h-asked", workStatusBlockedLegacy)
+	seedStoredStatus(t, s, "task-h-asked", legacyBlockedWord)
 	seedTaskBook(t, s, "task-h-asked", map[string]any{
 		"technical_wait": map[string]any{
 			"owner": "ci", "due": "2026-11-28T10:00:00Z", "retry": true,
@@ -627,21 +566,17 @@ func TestWorkLegacyBlockedResolvesFromEvidenceAndIsNeverLost(t *testing.T) {
 		"task-h-asked", "이거 해 줘", "어느 쪽으로 할까요?")
 
 	newWorkTask(t, s, "task-a-live", "c0", map[string]any{"status": workStatusRunning})
-	want := map[string]struct{ status, basis string }{
-		"task-b-silent":   {workStatusReview, "no recorded basis"},
-		"task-c-review":   {workStatusReview, "details." + workReviewKey},
-		"task-d-wait":     {workStatusReview, "no recorded basis"},
-		"task-e-halfwait": {workStatusReview, "no recorded basis"},
-		"task-f-disagree": {workStatusReview, "details." + workReviewKey},
-		"task-g-prose":    {workStatusReview, "no recorded basis"},
-		"task-h-asked":    {workStatusReview, "a question on an open turn"},
+	want := map[string]struct{ status, basis string }{}
+	for _, id := range []string{"task-b-silent", "task-c-review", "task-d-wait", "task-e-halfwait",
+		"task-f-disagree", "task-g-prose", "task-h-asked"} {
+		want[id] = struct{ status, basis string }{"unknown", "unrecognized stored status"}
 	}
 	for id, expected := range want {
 		got := mustWork(t, s, "task_get", map[string]any{"id": id})["task"].(map[string]any)
 		if got["status"] != expected.status {
 			t.Fatalf("%s status = %v, want %s", id, got["status"], expected.status)
 		}
-		if got["stored_status"] != workStatusBlockedLegacy {
+		if got["stored_status"] != legacyBlockedWord {
 			t.Fatalf("%s did not carry the stored word: %v", id, got)
 		}
 		basis, _ := got["status_basis"].(string)
@@ -649,7 +584,7 @@ func TestWorkLegacyBlockedResolvesFromEvidenceAndIsNeverLost(t *testing.T) {
 			t.Fatalf("%s basis = %q, want it to name %q", id, basis, expected.basis)
 		}
 		// Nothing was rewritten: the resolution is a reading, not a migration.
-		if on := storedStatusOf(t, s, id); on != workStatusBlockedLegacy {
+		if on := storedStatusOf(t, s, id); on != legacyBlockedWord {
 			t.Fatalf("%s on disk = %q — the row must be left exactly as it is", id, on)
 		}
 	}
@@ -684,7 +619,7 @@ func TestWorkLegacyBlockedResolvesFromEvidenceAndIsNeverLost(t *testing.T) {
 	for _, record := range raw.Tasks {
 		seen[record.Task.ID] = record.Task.Status
 		if expected, legacy := want[record.Task.ID]; legacy {
-			if record.Task.StoredStatus != workStatusBlockedLegacy || record.Task.StatusBasis == "" {
+			if record.Task.StoredStatus != legacyBlockedWord || record.Task.StatusBasis == "" {
 				t.Fatalf("view %s = %+v, want the stored word and the basis", record.Task.ID, record.Task)
 			}
 			if record.Task.Status != expected.status {
@@ -696,7 +631,7 @@ func TestWorkLegacyBlockedResolvesFromEvidenceAndIsNeverLost(t *testing.T) {
 		t.Fatalf("the view dropped tasks: %v", seen)
 	}
 	for _, status := range seen {
-		if status == workStatusBlockedLegacy || status == "unknown" {
+		if status == legacyBlockedWord {
 			t.Fatalf("a legacy row was answered as %q: %v", status, seen)
 		}
 	}
@@ -715,7 +650,7 @@ func TestWorkLegacyBlockedResolvesFromEvidenceAndIsNeverLost(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &turnPage); err != nil {
 		t.Fatal(err)
 	}
-	if turnPage.Task.Status != workStatusReview || turnPage.Task.StoredStatus != workStatusBlockedLegacy {
+	if turnPage.Task.Status != "unknown" || turnPage.Task.StoredStatus != legacyBlockedWord {
 		t.Fatalf("turn page task = %+v", turnPage.Task)
 	}
 }
@@ -727,14 +662,14 @@ func TestWorkLegacyBlockedFiltersPartitionTheTasksAcrossPages(t *testing.T) {
 	seedStoredStatus(t, s, "task-04", "unknown")
 	const legacyValue = "old-unclassified"
 	seedStoredStatus(t, s, "task-09", legacyValue)
-	// Four legacy rows, interleaved with the live ones so a page boundary falls
-	// between them. Two carry the retired technical_wait key, which no longer
-	// moves them out of review.
+	// Four rows under the retired `blocked`, interleaved with the live ones so a
+	// page boundary falls between them. They read as unknown, whatever their
+	// book says.
 	for _, id := range []string{"task-05", "task-07"} {
-		seedStoredStatus(t, s, id, workStatusBlockedLegacy)
+		seedStoredStatus(t, s, id, legacyBlockedWord)
 	}
 	for _, id := range []string{"task-06", "task-08"} {
-		seedStoredStatus(t, s, id, workStatusBlockedLegacy)
+		seedStoredStatus(t, s, id, legacyBlockedWord)
 		seedTaskBook(t, s, id, map[string]any{
 			"technical_wait": map[string]any{
 				"owner": "ci", "due": "2026-11-28T10:00:00Z", "retry": true,
@@ -782,31 +717,29 @@ func TestWorkLegacyBlockedFiltersPartitionTheTasksAcrossPages(t *testing.T) {
 			t.Fatalf("%s appeared in %d buckets — the statuses must partition", id, count)
 		}
 	}
-	// The unfiltered page sees the same set, and the alias sees exactly what
-	// review sees.
+	// The unfiltered page sees the same set.
 	if got := pageAll("", 3); len(got) != 9 || got[8] != "task-09" || storedStatusOf(t, s, "task-09") != legacyValue {
 		t.Fatalf("unfiltered = %v", got)
 	}
-	review := strings.Join(pageAll(workStatusReview, 2), ",")
-	if alias := strings.Join(pageAll(workStatusBlockedLegacy, 2), ","); alias != review {
-		t.Fatalf("alias paged %q, review paged %q", alias, review)
+	if unknown := strings.Join(pageAll("unknown", 2), ","); unknown != "task-04,task-05,task-06,task-07,task-08,task-09" {
+		t.Fatalf("unknown = %q, want the stored unknown, the four legacy rows and the unclassified one", unknown)
 	}
-	if review != "task-05,task-06,task-07,task-08" {
-		t.Fatalf("review = %q, want all four legacy rows", review)
+	if review := pageAll(workStatusReview, 2); len(review) != 0 {
+		t.Fatalf("review = %v, want none: no legacy row reads as review any more", review)
 	}
 	if running := strings.Join(pageAll(workStatusRunning, 2), ","); running != "task-02" {
 		t.Fatalf("running = %q", running)
 	}
 	// A page that comes back full is not the end by itself: the cursor says.
-	first := mustWork(t, s, "task_list", map[string]any{"status": workStatusReview, "limit": 3})
-	if len(first["tasks"].([]any)) != 3 || first["next_cursor"] != "task-07" {
-		t.Fatalf("first review page = %v", first)
+	first := mustWork(t, s, "task_list", map[string]any{"status": "unknown", "limit": 4})
+	if len(first["tasks"].([]any)) != 4 || first["next_cursor"] != "task-07" {
+		t.Fatalf("first unknown page = %v", first)
 	}
 	last := mustWork(t, s, "task_list", map[string]any{
-		"status": workStatusReview, "limit": 3, "after_id": "task-07",
+		"status": "unknown", "limit": 4, "after_id": "task-07",
 	})
-	if len(last["tasks"].([]any)) != 1 || last["next_cursor"] != "" {
-		t.Fatalf("last review page = %v", last)
+	if len(last["tasks"].([]any)) != 2 || last["next_cursor"] != "" {
+		t.Fatalf("last unknown page = %v", last)
 	}
 }
 
@@ -1090,97 +1023,6 @@ func TestWorkReviewCompletionChecksTheCriteriaAndTheOpenWork(t *testing.T) {
 	}
 }
 
-// A row an older image wrote as `blocked` is one somebody is waiting on, so the
-// one way it leaves review is the same as for every other such task: that
-// person's own submitted request. And the only account of why it was ever held
-// — the stored word and the field that read it — survives the move.
-func TestWorkReviewOnALegacyBlockedTaskLeavesOnlyOnASubmission(t *testing.T) {
-	s, _ := newTestManagerWorkDB(t)
-	h := workViewHandler(t, s)
-	seedStoredStatus(t, s, "task-legacy", workStatusBlockedLegacy)
-	// The turn the older image left open on it. No turn can be appended to a
-	// row shown at review, so this is the one a formal question goes on.
-	workExec(t, s,
-		`INSERT INTO sp_work_turns (task_id,request,instruction,choices,artifacts,requested_at)
-		 VALUES (?,?,?,'[]','[]','2026-11-01T00:00:00Z')`,
-		"task-legacy", "이거 해 줘", "무엇이 막혔는지 확인한다")
-	legacyTurn := workRow(t, s, "SELECT max(id) AS id FROM sp_work_turns WHERE task_id=?", "task-legacy")["id"]
-	newWorkTask(t, s, "task-live", "c0", nil)
-	if got := taskStatusOf(t, s, "task-legacy"); got != workStatusReview {
-		t.Fatalf("the legacy row reads as %q", got)
-	}
-	// Neither exit opens while it is shown as review — the word on disk makes no
-	// difference to that, because the fence asks the same read path the receipt
-	// asks.
-	version := taskVersionOf(t, s, "task-legacy")
-	_, bookVersion := taskGuardsOf(t, s, "task-legacy")
-	unrelated := otherResultReceipt(t, s, "legacy")
-	for _, call := range []string{taskReviewResumeTool, taskReviewCompleteTool} {
-		outcome := map[string]any{"evidence": "소유자가 승인했다고 들었다", "remaining": "이어 간다"}
-		if call == taskReviewCompleteTool {
-			outcome = map[string]any{
-				"accepted": true, "completion_criteria": "PR 이 머지되면 끝",
-				"evidence": "수락했다고 들었다", "accepted_turn_id": unrelated.ID, "accepted_request": *unrelated.Request,
-			}
-		}
-		wantWorkCode(t, s, call, map[string]any{
-			"task_id": "task-legacy", "request_id": "before-" + call,
-			"expected_version": version, "expected_book_version": bookVersion,
-			"outcome": outcome,
-		}, "conflict")
-	}
-	if on := storedStatusOf(t, s, "task-legacy"); on != workStatusBlockedLegacy {
-		t.Fatalf("a refused exit rewrote the legacy row to %q", on)
-	}
-
-	// The old row is still blocked on disk and shown at review. A formal
-	// question opened on its open turn records the stored word beside it.
-	turnVersion, openBookVersion := taskGuardsOf(t, s, "task-legacy")
-	opened, code := workCall(t, s, taskReviewOpenTool, map[string]any{
-		"task_id": "task-legacy", "request_id": "open-legacy", "turn_id": legacyTurn,
-		"expected_version": taskVersionOf(t, s, "task-legacy"), "expected_turn_version": turnVersion,
-		"expected_book_version": openBookVersion, "review": repoApproval(),
-	})
-	if code != "" {
-		t.Fatalf("opening a question on the legacy row: %s %v", code, opened)
-	}
-	if got := opened["review"].(map[string]any)["from_status"]; got != workStatusBlockedLegacy {
-		t.Fatalf("open on a legacy row did not keep the stored word: %v", opened["review"])
-	}
-	if on := storedStatusOf(t, s, "task-legacy"); on != workStatusReview {
-		t.Fatalf("on disk = %q, want review — no new blocked is written", on)
-	}
-
-	// The person answers. That receives the task, and only then does the
-	// monitor's own exit open.
-	if code := submitReviewAnswer(t, h, "req-legacy", "task-legacy", "권한을 더해 뒀습니다", nil); code != http.StatusCreated {
-		t.Fatalf("submit = %d", code)
-	}
-	if got := taskStatusOf(t, s, "task-legacy"); got != workStatusPlanned {
-		t.Fatalf("after the submission = %q, want planned", got)
-	}
-	resumed, _ := resumeOneReview(t, s, "task-legacy", "legacy",
-		"ls-remote 가 200 으로 답한다", "원래 작업을 이어 간다")
-	if resumed["task"].(map[string]any)["status"] != workStatusRunning {
-		t.Fatalf("resumed = %v", resumed["task"])
-	}
-	if on := storedStatusOf(t, s, "task-legacy"); on != workStatusRunning {
-		t.Fatalf("on disk = %q — the resume is a real write", on)
-	}
-	entry := taskBookDetails(t, s, "task-legacy")[workReviewHistoryKey].([]any)[0].(map[string]any)
-	kept := entry["review"].(map[string]any)
-	if kept["from_status"] != workStatusBlockedLegacy {
-		t.Fatalf("the legacy word was not kept: %v", kept)
-	}
-	if entry["from_status"] != workStatusPlanned {
-		t.Fatalf("the entry does not say it was settled from the queue: %v", entry)
-	}
-	// And the row that was never touched is still the legacy byte.
-	if on := storedStatusOf(t, s, "task-live"); on != workStatusPlanned {
-		t.Fatalf("an unrelated task moved to %q", on)
-	}
-}
-
 // A wait on a machine is nobody's question: the task stays running, and the
 // call that puts a decision in front of a person refuses the shape a wait would
 // send.
@@ -1345,7 +1187,7 @@ func TestWorkLegacyBlockedSurvivesReopeningTheSlot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seedStoredStatus(t, first, "task-legacy", workStatusBlockedLegacy)
+	seedStoredStatus(t, first, "task-legacy", legacyBlockedWord)
 	newWorkTask(t, first, "task-live", "c0", nil)
 	seedTaskBook(t, first, "task-legacy", map[string]any{
 		"technical_wait": map[string]any{
@@ -1368,7 +1210,7 @@ func TestWorkLegacyBlockedSurvivesReopeningTheSlot(t *testing.T) {
 	if versionAfter := workRow(t, second, "SELECT version AS v FROM sp_work_meta")["v"]; versionAfter != versionBefore {
 		t.Fatalf("the schema version moved on reopen: %v -> %v", versionBefore, versionAfter)
 	}
-	if storedStatusOf(t, second, "task-legacy") != workStatusBlockedLegacy {
+	if storedStatusOf(t, second, "task-legacy") != legacyBlockedWord {
 		t.Fatalf("reopening rewrote the legacy row")
 	}
 	encode := func(page map[string]any) string {
@@ -1382,7 +1224,7 @@ func TestWorkLegacyBlockedSurvivesReopeningTheSlot(t *testing.T) {
 		t.Fatalf("the page changed on reopen:\n%s\n%s", encode(before), encode(after))
 	}
 	got := mustWork(t, second, "task_get", map[string]any{"id": "task-legacy"})["task"].(map[string]any)
-	if got["status"] != workStatusReview || got["stored_status"] != workStatusBlockedLegacy {
+	if got["status"] != "unknown" || got["stored_status"] != legacyBlockedWord {
 		t.Fatalf("after reopen = %v", got)
 	}
 }
@@ -1391,17 +1233,14 @@ func TestWorkLegacyBlockedSurvivesReopeningTheSlot(t *testing.T) {
 // belongs to still answers — on the side a person looks at.
 func TestWorkUnreadableBookkeepingIsLeftAloneAndStillAnswers(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
-	seedStoredStatus(t, s, "task-broken", workStatusBlockedLegacy)
+	seedStoredStatus(t, s, "task-broken", workStatusReview)
 	newWorkTask(t, s, "task-live", "c0", nil)
 	workExec(t, s,
 		`INSERT INTO sp_work_task_book (task_id,stage,owner,sessions,details) VALUES (?,?,?,'[]',?)`,
 		"task-broken", "진행", "silas", "{not json")
 	got := mustWork(t, s, "task_get", map[string]any{"id": "task-broken"})["task"].(map[string]any)
 	if got["status"] != workStatusReview {
-		t.Fatalf("unreadable bookkeeping resolved to %v, want review", got["status"])
-	}
-	if basis, _ := got["status_basis"].(string); !strings.Contains(basis, "not readable JSON") {
-		t.Fatalf("basis = %q", basis)
+		t.Fatalf("a task with unreadable bookkeeping answered %v, want review", got["status"])
 	}
 	if kept := workRow(t, s, "SELECT details AS d FROM sp_work_task_book WHERE task_id=?", "task-broken"); kept["d"] != "{not json" {
 		t.Fatalf("the unreadable record was rewritten: %v", kept)
@@ -1829,7 +1668,7 @@ func TestWorkReviewFromTheReceiptIsExclusiveAndRoleBound(t *testing.T) {
 //
 // The generic writer's half of this is the server contract's own fence
 // (dlddu/session-platform#289) and lands with that PR; what this slot's PR owns
-// is the two review calls and the alias. So the generic writer is asserted here
+// is the two review calls. So the generic writer is asserted here
 // only where this branch itself refuses it — over an open review record — and
 // the no-record case is pinned in the combined tree instead, where both fences
 // are present. That split is stated rather than papered over: a test that
@@ -1839,15 +1678,13 @@ func TestWorkNoWriterLeavesReviewWithoutTheRequest(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 
-	// (a) a formally opened review, (b) a review written bare by the alias,
-	// (c) a row an older image wrote as the old word.
-	seedStoredStatus(t, s, "task-legacy", workStatusBlockedLegacy)
+	// (a) a formally opened review, (b) a review written bare.
 	seedStoredStatus(t, s, "task-alias", workStatusReview)
 	newWorkTask(t, s, "task-formal", "c1", map[string]any{"status": workStatusRunning})
 	openOneReview(t, s, "task-formal", "formal", repoApproval())
 
 	other := otherResultReceipt(t, s, "fence")
-	for _, id := range []string{"task-formal", "task-alias", "task-legacy"} {
+	for _, id := range []string{"task-formal", "task-alias"} {
 		if got := taskStatusOf(t, s, id); got != workStatusReview {
 			t.Fatalf("%s is shown as %q, not review", id, got)
 		}
@@ -1871,29 +1708,6 @@ func TestWorkNoWriterLeavesReviewWithoutTheRequest(t *testing.T) {
 				"evidence": "누군가 결과를 수락했다", "accepted_turn_id": other.ID, "accepted_request": *other.Request,
 			},
 		}, "conflict")
-
-		// The alias is not an exit at all: it writes the same review it is
-		// already at, and it writes no new `blocked` byte.
-		priorStored := storedStatusOf(t, s, id)
-		aliased := mustWork(t, s, "task_put", map[string]any{
-			"id": id, "request_id": "neg-alias-" + id, "expected_version": taskVersionOf(t, s, id),
-			"task": map[string]any{
-				"session_id": "worker-1", "title": "별칭으로 다시 쓴다", "description": "d",
-				"completion_criteria": "PR 이 머지되면 끝", "status": workStatusBlockedLegacy,
-			},
-		})
-		if aliased["task"].(map[string]any)["status"] != workStatusReview {
-			t.Fatalf("%s: the alias landed as %v", id, aliased["task"])
-		}
-		if aliased["alias_applied"] != workStatusBlockedLegacy {
-			t.Fatalf("%s: the alias was not reported: %v", id, aliased)
-		}
-		if on := storedStatusOf(t, s, id); on != priorStored {
-			t.Fatalf("%s: amendment rewrote %q to %q", id, priorStored, on)
-		}
-		if got := taskStatusOf(t, s, id); got != workStatusReview {
-			t.Fatalf("%s: the alias moved it to %q", id, got)
-		}
 
 		// Nothing above left review, and nothing above settled the record.
 		if _, open := taskBookDetails(t, s, id)[workReviewKey]; id == "task-formal" && !open {
@@ -1988,3 +1802,7 @@ func storeLegacyAppRequest(t *testing.T, s *managerWorkDB, id, taskID, text stri
 	}
 	return http.StatusCreated
 }
+
+// legacyBlockedWord is the status an older image wrote for review. This image
+// refuses it on input and shows a row stored under it as unknown.
+const legacyBlockedWord = "blocked"

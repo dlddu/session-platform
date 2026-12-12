@@ -10,27 +10,11 @@
 // into existence beside it — no "waiting", no "held", no second chip — because a
 // second name for one fact is the problem rather than the fix.
 //
-// `blocked` does not become a different status and it does not disappear from
-// the slots that already hold it. It becomes an **alias on input** and a
-// **classification on output**:
-//
-//   - On input (a status filter, a task_put) `blocked` is accepted and read as
-//     `review`. An older writer and a filter somebody saved last month keep
-//     working, and nothing new is stored under the word.
-//   - On output, a row an older image wrote as `blocked` is resolved to the
-//     status it actually is, from evidence that is already there. It is never
-//     answered as `blocked`, never answered as `unknown`, and never left out of
-//     a page — the stored byte and what decided travel with it
-//     (`stored_status`, `status_basis`) so nobody has to take the resolution on
-//     trust.
-//
-// A legacy row resolves to `review`, always. An earlier version also read a
-// structured technical wait (`details.technical_wait`: owner, due, retry) as
-// `running`. That reading was retired on 2026-12-12: whether a failed check is
-// worth running again is for the monitor to judge on the run it observes, not
-// a statement written before the failure, and no slot held a legacy row that
-// needed it. What still varies is the basis, which names the open review or
-// the open question that keeps the row at review when there is one.
+// `blocked` is gone, not aliased (2026-12-12). It was folded into `review`
+// first — accepted on input and resolved on output — and then retired once no
+// slot held a row under it: a status filter or a write that names it is refused
+// like any word outside the domain, and a row an older image stored under it
+// reads as `unknown` with the stored word beside it (projectUnknownWorkStatus).
 //
 // None of the three touches a turn's `request`, `instruction`, `response` or
 // `explanation`, and none closes a turn: the exchanges are what happened, and a
@@ -50,22 +34,17 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
 )
 
 const (
-	// workStatusReview is the one status a person's judgement puts a task in,
-	// and workStatusBlockedLegacy the word an older image wrote for the same
-	// thing. The second is an alias on input and a classification on output; it
-	// is in no domain list, so nothing offers it and nothing stores it.
-	workStatusReview        = "review"
-	workStatusBlockedLegacy = "blocked"
-	workStatusRunning       = "running"
-	workStatusPlanned       = "planned"
-	workStatusCompleted     = "completed"
+	// workStatusReview is the one status a person's judgement puts a task in.
+	workStatusReview    = "review"
+	workStatusRunning   = "running"
+	workStatusPlanned   = "planned"
+	workStatusCompleted = "completed"
 
 	// The three review calls. They are named for what they do to the task
 	// rather than for the status they write, because the status is the easy
@@ -507,11 +486,6 @@ func openTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 		"question": a.Review.Question, "basis": a.Review.Basis,
 		"turn_id": *a.TurnID, "opened_at": workNow(now), "applied": false,
 	}
-	// A legacy row's own word is kept: it is the only record that this task was
-	// once written as blocked, and the move overwrites the status byte.
-	if task.Status == workStatusBlockedLegacy {
-		record["from_status"] = workStatusBlockedLegacy
-	}
 	details[workReviewKey] = record
 	if err = writeReviewDetails(ctx, tx, a.TaskID, details); err != nil {
 		return nil, err
@@ -534,10 +508,6 @@ func openTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 // drifted apart would be two different ideas of what review means.
 func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time, to string) (any, error) {
 	task, err := loadWorkTask(ctx, tx, a.TaskID)
-	if err != nil {
-		return nil, err
-	}
-	effective, basis, err := resolveWorkStatus(ctx, tx, task)
 	if err != nil {
 		return nil, err
 	}
@@ -571,17 +541,15 @@ func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time,
 			"their pick or their own words, stored on the task, which receives it as "+
 			workStatusPlanned+". "+to+" here would settle their question for them. "+
 			"A draft, a deferral, an approval granted elsewhere and a result somebody accepted are none of them that request: "+
-			"record those beside the question with "+taskBookPutTool+" or turn_patch and wait for it"+
-			legacyBasisSuffix(task, effective, basis))
+			"record those beside the question with "+taskBookPutTool+" or turn_patch and wait for it")
 	}
 	// Completing running work whose review was already resumed is the one
 	// case that needs no open record: the person's request was read when it
 	// was resumed, and what is being settled now is the result.
 	if !hasOpen && !(shown == workStatusRunning && to == workStatusCompleted) {
-		return nil, workFail("conflict", "this task is at "+effective+
+		return nil, workFail("conflict", "this task is at "+shown+
 			" and carries no open review, so there is no question here for this call to settle — "+
-			"only a task whose recorded review is still open is settled this way"+
-			legacyBasisSuffix(task, effective, basis))
+			"only a task whose recorded review is still open is settled this way")
 	}
 	// Out of review with the review still open: that is the receipt state, and
 	// the only thing that produces it is the review answer route. Asked positively
@@ -640,16 +608,14 @@ func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time,
 	if a.Outcome.AcceptedRequest != "" {
 		entry["accepted_request"] = a.Outcome.AcceptedRequest
 	}
-	// A legacy row carries no recorded review, so what is kept is the reading
-	// that got it here: the stored word and the field that decided. Without
-	// that, resuming a legacy row would erase the only account of why it was
-	// ever held.
+	// Completing running work whose review was already resumed closes no open
+	// record, so the entry says so rather than inventing one.
 	if hasOpen {
 		entry["review"] = open
 	} else {
 		entry["review"] = map[string]any{
-			"from_status": task.Status, "status_basis": basis,
-			"note": "no review was recorded on this task; the status was read from the stored word",
+			"from_status": task.Status,
+			"note":        "no review was open on this task when it was settled",
 		}
 	}
 	// Where it was when it was settled. For a task the receipt had moved to
@@ -868,36 +834,20 @@ func writeReviewDetails(ctx context.Context, tx *sql.Tx, taskID string, details 
 	return err
 }
 
-// --------------------------------------------------------------- the alias
+// --------------------------------------------------------------- the filter
 
-// workStatusFilter resolves a status filter to the effective status it selects.
-// `blocked` is the one alias: a filter somebody saved while that word was a
-// status still selects the work it was saved to find, which is now review.
-// Anything outside the domain is refused rather than answered with an empty
-// page — "no such status" and "no such work" are different answers.
+// workStatusFilter resolves a status filter to the status it selects. Anything
+// outside the domain — the retired `blocked` included — is refused rather than
+// answered with an empty page: "no such status" and "no such work" are
+// different answers.
 func workStatusFilter(raw string) (string, bool) {
 	if raw == "" {
 		return "", true
-	}
-	if raw == workStatusBlockedLegacy {
-		return workStatusReview, true
 	}
 	if isWorkStatus(raw) {
 		return raw, true
 	}
 	return "", false
-}
-
-// workTaskInputStatus resolves a status a writer gives. `blocked` is accepted
-// and stored as review: an image older than this one cannot know the new word,
-// and refusing it would stop work a person left rather than move it. The
-// answer says the alias was applied, so a writer is never left believing it
-// stored something this slot does not hold.
-func workTaskInputStatus(raw string) (status string, aliased bool) {
-	if raw == workStatusBlockedLegacy {
-		return workStatusReview, true
-	}
-	return raw, false
 }
 
 // --------------------------------------------------- resolving a stored row
@@ -916,7 +866,7 @@ func workTaskInputStatus(raw string) (status string, aliased bool) {
 type workTaskAnswer struct {
 	workTask
 	// StoredStatus is the word the slot actually holds, present only when the
-	// answer's own status is not it. Today that is `blocked` and nothing else.
+	// answer's own status is not it: a word this image does not know.
 	StoredStatus string `json:"stored_status,omitempty"`
 	// StatusBasis names the field that decided, so a reader can go and read the
 	// same field. It is present exactly when StoredStatus is.
@@ -926,74 +876,6 @@ type workTaskAnswer struct {
 // resolveWorkTaskAnswer is the one place a stored row becomes an answer, so the
 // tool path, the sidecar view and the control plane cannot disagree about what
 // a task's status is.
-func resolveWorkTaskAnswer(ctx context.Context, tx *sql.Tx, task workTask) (workTaskAnswer, error) {
-	if task.Status != workStatusBlockedLegacy {
-		return projectUnknownWorkStatus(workTaskAnswer{workTask: task}), nil
-	}
-	effective, basis, err := resolveWorkStatus(ctx, tx, task)
-	if err != nil {
-		return workTaskAnswer{}, err
-	}
-	answer := workTaskAnswer{workTask: task, StoredStatus: task.Status, StatusBasis: basis}
-	answer.Status = effective
-	return answer, nil
-}
-
-// resolveWorkStatus answers the status a task actually has, and what decided it.
-//
-// A row this image wrote needs nothing decided: its status is the answer and
-// the basis is empty. A row an older image wrote as `blocked` is the whole
-// reason this function exists. It is always answered as `review`; the order of
-// the cases below decides only which basis is named:
-//
-//  1. A recorded, unsettled decision is a person's to make.
-//  2. A question asked on a turn nobody has closed is a person's to answer.
-//  3. Silence is the ambiguous case, and it goes to a person too. Nothing is
-//     resumed on the strength of a row that explains nothing, and no question
-//     is invented for it either — the answer says there was no basis, which is
-//     the honest account of what this code found.
-func resolveWorkStatus(ctx context.Context, tx *sql.Tx, task workTask) (string, string, error) {
-	if task.Status != workStatusBlockedLegacy {
-		return task.Status, "", nil
-	}
-	details, err := readReviewDetails(ctx, tx, task.ID)
-	if errors.Is(err, errUnparseableBook) {
-		return workStatusReview, "details is not readable JSON, so the bookkeeping states nothing either way", nil
-	}
-	if err != nil {
-		return "", "", err
-	}
-	if _, reviewOpen := openReviewOf(details); reviewOpen {
-		return workStatusReview, "details." + workReviewKey, nil
-	}
-	asked, err := taskHasOpenQuestion(ctx, tx, task.ID)
-	if err != nil {
-		return "", "", err
-	}
-	if asked {
-		return workStatusReview, "a question on an open turn", nil
-	}
-	return workStatusReview, "no recorded basis", nil
-}
-
-// legacyBasisSuffix adds what decided to a refusal about a legacy row, so
-// somebody told "this task is at review" can see which field said so.
-func legacyBasisSuffix(task workTask, resolved, basis string) string {
-	if task.Status != workStatusBlockedLegacy || basis == "" {
-		return ""
-	}
-	return fmt.Sprintf(" (this slot holds %q on it; %s is what reads it as %s)",
-		workStatusBlockedLegacy, basis, resolved)
-}
-
-// taskHasOpenQuestion reports whether a question is sitting on a turn nobody has
-// closed. It is asked about a legacy row because a question is the plainest
-// evidence there is that somebody is waiting on a person — plainer than any
-// bookkeeping, since it is what the person was actually shown.
-func taskHasOpenQuestion(ctx context.Context, tx *sql.Tx, taskID string) (bool, error) {
-	var asked int
-	err := tx.QueryRowContext(ctx,
-		"SELECT count(*) FROM sp_work_turns WHERE task_id=? AND question IS NOT NULL AND ended_at IS NULL",
-		taskID).Scan(&asked)
-	return asked != 0, err
+func resolveWorkTaskAnswer(_ context.Context, _ *sql.Tx, task workTask) (workTaskAnswer, error) {
+	return projectUnknownWorkStatus(workTaskAnswer{workTask: task}), nil
 }
