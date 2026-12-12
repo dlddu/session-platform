@@ -12,15 +12,12 @@ import (
 // decides how it is invoked, how its stdout becomes user-facing text, what the
 // platform installs into its HOME, and what a valid archived state looks like.
 type agentCLI interface {
-	// workloadName is what the agent reports as its workload on /healthz.
 	workloadName() string
 	// argv builds one invocation. resume follows AC-E4: true only after the
 	// first successful run, so a failed first run never claims a conversation.
 	argv(binary, model, prompt string, resume bool) []string
 	// newProjector wraps the run's stdout. Closing it flushes any partial line.
 	newProjector(dst io.Writer) io.WriteCloser
-	// ensureHome installs or normalises the platform-managed parts of the
-	// session HOME, on boot and right after a restore.
 	ensureHome(homeDir string, tools toolSurface) error
 	// validateState checks an archived or live state tree before it is
 	// archived or installed (AC-E5's integrity check).
@@ -65,7 +62,6 @@ func (c claudeCLI) argvWithToolApprovals(binary, model, prompt string, resume bo
 
 var _ questionAsker = claudeCLI{}
 
-// asksQuestions is true when the runner has somewhere to relay a question.
 func (c claudeCLI) asksQuestions() bool { return c.agentURL != "" }
 
 // relaysToolApprovals is true when the runner has somewhere to put a tool call
