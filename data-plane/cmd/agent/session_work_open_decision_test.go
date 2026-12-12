@@ -42,11 +42,11 @@ func TestOpenDecisionSurvivesOrdinaryWriters(t *testing.T) {
 					chosen = &key
 					text = turn["choices"].([]any)[0].(map[string]any)["request_text"].(string)
 				}
-				if got := submitRequest(t, app, "answer", id, text, chosen); got != http.StatusCreated {
+				if got := submitReviewAnswer(t, app, "answer", id, text, chosen); got != http.StatusCreated {
 					t.Fatalf("submit=%d, want 201", got)
 				}
 				after := get()
-				if got := submitRequest(t, app, "answer", id, text, chosen); got != http.StatusOK || !reflect.DeepEqual(after, get()) {
+				if got := submitReviewAnswer(t, app, "answer", id, text, chosen); got != http.StatusOK || !reflect.DeepEqual(after, get()) {
 					t.Fatalf("replay=%d, task changed", got)
 				}
 			}
@@ -77,7 +77,7 @@ func TestOpenDecisionThroughMonitorLanes(t *testing.T) {
 			current := mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)
 			k := int64(current["id"].(float64))
 			versions := func() []any {
-				return []any{mustWork(t, s, "task_get", map[string]any{"id": id}), apiTurnsFor(t, h, id), workRow(t, s, "SELECT count(*) AS n FROM sp_work_receipts"), workRow(t, s, "SELECT count(*) AS n FROM sp_work_request_decision")}
+				return []any{mustWork(t, s, "task_get", map[string]any{"id": id}), apiTurnsFor(t, h, id), workRow(t, s, "SELECT count(*) AS n FROM sp_work_receipts"), workRow(t, s, "SELECT count(*) AS n FROM sp_work_review_answer_decision")}
 			}
 			before := versions()
 			args := map[string]any{"task_id": id, "turn_id": k, "request_id": "changed-meaning", "turn": map[string]any{"question": "A different question?", "choices": []map[string]string{{"label": "Proceed", "request_text": "Proceed with the different action"}}}}
@@ -99,13 +99,13 @@ func TestOpenDecisionThroughMonitorLanes(t *testing.T) {
 			go func() { <-start; reply, _ := laneTool(t, s, writer, "turn_append", args); appendDone <- reply }()
 			close(start)
 			text := current["choices"].([]any)[0].(map[string]any)["request_text"].(string)
-			code := submitRequest(t, h, "send", id, text, &k)
+			code := submitReviewAnswer(t, h, "send", id, text, &k)
 			reply = <-appendDone
 			if code != 201 || reply["code"] != "conflict" || taskStatusOf(t, s, id) != workStatusPlanned {
 				t.Fatalf("submit %d append %v", code, reply)
 			}
 			after := versions()
-			if submitRequest(t, h, "send", id, text, &k) != 200 || !reflect.DeepEqual(after, versions()) {
+			if submitReviewAnswer(t, h, "send", id, text, &k) != 200 || !reflect.DeepEqual(after, versions()) {
 				t.Fatal("request replay changed ledger")
 			}
 		})
@@ -144,10 +144,10 @@ func TestOpenDecisionLegacyAuthority(t *testing.T) {
 				t.Fatal("unbound choice exposed")
 			}
 			text := repoApproval()["choices"].([]any)[0].(map[string]any)["request_text"].(string)
-			if submitRequest(t, h, "old", id, text, &k) != 409 || !reflect.DeepEqual(initial, read()) {
+			if submitReviewAnswer(t, h, "old", id, text, &k) != 409 || !reflect.DeepEqual(initial, read()) {
 				t.Fatal("old offer accepted or state changed")
 			}
-			if submitRequest(t, h, "fresh", id, "Please recheck the current scope", nil) != 201 || taskStatusOf(t, s, id) != workStatusPlanned {
+			if submitReviewAnswer(t, h, "fresh", id, "Please recheck the current scope", nil) != 201 || taskStatusOf(t, s, id) != workStatusPlanned {
 				t.Fatal("official free input failed")
 			}
 		})
@@ -174,7 +174,7 @@ func TestLegacyResultChoiceKeepsIdentity(t *testing.T) {
 	wantWorkCode(t, s, taskBookPutTool, map[string]any{"task_id": id, "request_id": "redirect", "record": record}, "conflict")
 	text := original.Choices[1].RequestText
 	for i, status := range []int{201, 200} {
-		if got := submitRequest(t, app, "reply", id, text, &k); got != status {
+		if got := submitReviewAnswer(t, app, "reply", id, text, &k); got != status {
 			t.Fatalf("submit %d: %d", i, got)
 		}
 	}
@@ -182,7 +182,7 @@ func TestLegacyResultChoiceKeepsIdentity(t *testing.T) {
 	if len(after) != len(before)+1 || !reflect.DeepEqual(before, after[:len(before)]) {
 		t.Fatal("history changed")
 	}
-	d := workRow(t, s, "SELECT choice_turn_id,choice_index,action,target FROM sp_work_request_decision WHERE turn_id=?", after[len(before)].ID)
+	d := workRow(t, s, "SELECT choice_turn_id,choice_index,action,target FROM sp_work_review_answer_decision WHERE turn_id=?", after[len(before)].ID)
 	if d["choice_turn_id"] != k || d["choice_index"] != int64(1) || d["action"] != workDecisionReject || d["target"] != workResultTarget(id, k) {
 		t.Fatalf("wrong decision %v", d)
 	}
@@ -228,11 +228,11 @@ func TestSQLiteReviewDecisionFence(t *testing.T) {
 	workExec(t, s, "CREATE TRIGGER fail_request BEFORE INSERT ON sp_work_turn_origin BEGIN SELECT RAISE(ABORT,'fixture failed origin'); END")
 	before = snapshot()
 	h := workViewHandler(t, s)
-	if submitRequest(t, h, "atomic", id, "my request", nil) < 400 || !reflect.DeepEqual(before, snapshot()) {
+	if submitReviewAnswer(t, h, "atomic", id, "my request", nil) < 400 || !reflect.DeepEqual(before, snapshot()) {
 		t.Fatal("failed request moved review")
 	}
 	workExec(t, s, "DROP TRIGGER fail_request")
-	if submitRequest(t, h, "atomic", id, "my request", nil) != 201 || submitRequest(t, h, "atomic", id, "my request", nil) != 200 {
+	if submitReviewAnswer(t, h, "atomic", id, "my request", nil) != 201 || submitReviewAnswer(t, h, "atomic", id, "my request", nil) != 200 {
 		t.Fatal("request or replay failed")
 	}
 }
@@ -282,18 +282,18 @@ func TestLegacyLifecycleDecision(t *testing.T) {
 				} else {
 					text = "Please clarify the result"
 				}
-				if submitRequest(t, h, "answer", id, text, pick) != 201 || submitRequest(t, h, "answer", id, text, pick) != 200 {
+				if submitReviewAnswer(t, h, "answer", id, text, pick) != 201 || submitReviewAnswer(t, h, "answer", id, text, pick) != 200 {
 					t.Fatal("bound submission or replay failed")
 				}
 			} else {
-				if len(turn["choices"].([]any)) != 0 || submitRequest(t, h, "old", id, text, &k) != 409 {
+				if len(turn["choices"].([]any)) != 0 || submitReviewAnswer(t, h, "old", id, text, &k) != 409 {
 					t.Fatal("unbound decision revived")
 				}
-				if submitRequest(t, h, "answer", id, "Please clarify", nil) != 201 || submitRequest(t, h, "answer", id, "Please clarify", nil) != 200 {
+				if submitReviewAnswer(t, h, "answer", id, "Please clarify", nil) != 201 || submitReviewAnswer(t, h, "answer", id, "Please clarify", nil) != 200 {
 					t.Fatal("free input or replay failed")
 				}
 			}
-			actions := workRow(t, s, "SELECT count(*) AS n FROM sp_work_request_decision WHERE choice_turn_id=? AND action=?", k, workDecisionReject)["n"].(int64)
+			actions := workRow(t, s, "SELECT count(*) AS n FROM sp_work_review_answer_decision WHERE choice_turn_id=? AND action=?", k, workDecisionReject)["n"].(int64)
 			if (mode == "match" && actions != 1) || (mode != "match" && actions != 0) {
 				t.Fatalf("typed decisions %d", actions)
 			}

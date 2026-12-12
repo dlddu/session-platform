@@ -2,14 +2,14 @@
 
 | 항목 | 내용 |
 |---|---|
-| 상태 | 초안 (v0.3) |
+| 상태 | 초안 (v0.5) |
 | 작성자 | Claude |
-| 최종 수정 | 2026-12-11 |
+| 최종 수정 | 2026-12-12 |
 | 기준 PRD | [prd/manager-work-system.md](../prd/manager-work-system.md) (AC-N7~N17) |
 
 ## 한눈에 보기
 
-매니저 작업 체계는 `codex-manager` 슬롯의 매니저 작업 DB(SQLite) 안에 사람이 맡긴 일을 **작업(task)과 턴(turn)** 으로 남기고, 그 상태를 version CAS 아래 움직이는 체계다. 흐름은 셋이 맞물린다. 부모 레인이 사람의 말을 모니터 레인에 넘기고, 모니터 레인이 작업을 등록·배정·수거·완료하며, 사람은 앱에서 요청을 제출해 검토 중인 작업을 다시 움직인다. 데이터는 합의한 두 테이블(`sp_work_tasks`·`sp_work_turns`)이 중심이고, 그 옆에 멱등 영수증·턴 부기·부모 기장·결과 관측·직접 진행·깨우기 의도가 **같은 트랜잭션**으로 붙는다. 이 문서는 현재 코드(스키마 버전 6) 기준이고, 새로 만들 테이블은 없다. 2026-12-12에 AC-N15(상태 전이 사건)가 퇴역해 사건 표·전이 의도·전이 트리거가 없어졌다.
+매니저 작업 체계는 `codex-manager` 슬롯의 매니저 작업 DB(SQLite) 안에 사람이 맡긴 일을 **작업(task)과 턴(turn)** 으로 남기고, 그 상태를 version CAS 아래 움직이는 체계다. 흐름은 셋이 맞물린다. 부모 레인이 사람의 말을 모니터 레인에 넘기고, 모니터 레인이 작업을 등록·배정·수거·완료하며, 사람은 앱에서 검토 답변을 보내 검토 중인 작업을 다시 움직인다. 데이터는 합의한 두 테이블(`sp_work_tasks`·`sp_work_turns`)이 중심이고, 그 옆에 멱등 영수증·턴 부기·부모 기장·결과 관측·직접 진행·깨우기 의도가 **같은 트랜잭션**으로 붙는다. 이 문서는 현재 코드(스키마 버전 7) 기준이고, 새로 만들 테이블은 없다. 버전 7은 사람의 쓰기를 [검토 답변](../codebase/glossary.md#검토-답변-review-answer)이라 부르며 이름을 바꾼 것이다(2026-12-12) — 테이블 둘의 이름이 바뀌었고, `review`가 아닌 작업은 답을 받지 않는다. 2026-12-12에 AC-N15(상태 전이 사건)가 퇴역해 사건 표·전이 의도·전이 트리거가 없어졌다.
 
 ---
 
@@ -64,22 +64,20 @@ sequenceDiagram
     participant SC as 사이드카
     participant DB as 매니저 작업 DB
     participant M as 모니터 레인
-    U->>CP: POST .../work/tasks/{taskID}/requests {id, text, author, choice_turn_id?}
-    CP->>AG: POST /work/requests (테넌트 확인, 세션을 깨우지 않음)
-    AG->>SC: POST /manager-work-db/work/requests (루프백)
+    U->>CP: POST .../work/tasks/{taskID}/review-answers {id, text, author, choice_turn_id?}
+    CP->>AG: POST /work/review-answers (테넌트 확인, 세션을 깨우지 않음)
+    AG->>SC: POST /manager-work-db/work/review-answers (루프백)
     rect rgb(238, 242, 248)
     Note over SC,DB: 한 트랜잭션
     SC->>DB: 스키마 게이트, 같은 id 영수증 조회
     SC->>DB: 작업의 표시 상태 판정 (저장 전)
-    alt 끝난 작업이거나 choice_turn_id가 지금 검토가 내놓은 선택지가 아님
-        SC-->>AG: 409 task_closed 또는 stale_choice (롤백, 턴 없음)
-    else 저장 가능
-        opt 표시 상태가 review
-            SC->>DB: 작업 status=planned, version+1 (WHERE status=review)
-        end
-        SC->>DB: 턴 INSERT (request, requested_at) + 출처 INSERT (app_request, id, author)
+    alt 끝난 작업, review가 아닌 작업, 또는 choice_turn_id가 지금 검토가 내놓은 선택지가 아님
+        SC-->>AG: 409 task_closed · not_in_review · stale_choice (롤백, 턴 없음)
+    else 저장 가능 (표시 상태가 review)
+        SC->>DB: 작업 status=planned, version+1 (WHERE status=review)
+        SC->>DB: 턴 INSERT (request, requested_at) + 출처 INSERT (review_answer, id, author)
         opt 고른 선택지에 action이 있음
-            SC->>DB: 결정 INSERT (sp_work_request_decision)
+            SC->>DB: 결정 INSERT (sp_work_review_answer_decision)
         end
         SC->>DB: turn_version+1
         opt 레인 짝이 있고 판단을 기다리던 작업
@@ -101,12 +99,12 @@ sequenceDiagram
 **단계 설명**
 
 1~3. 작업 id는 경로에만 있어 본문으로 다른 작업을 겨눌 수 없다. `author`는 인증 경계에서 호출자가 얻은 값이고 권한을 주지 않는다. 저장은 접근으로 세지 않고 스냅샷을 복원하지 않으며 턴을 시작하지 않는다.
-5. 알릴지와 접수할지는 저장 **전의** 표시 상태로 정한다. 옛 이미지가 남긴 `blocked` 행도 읽기 경로(`workStatusAsShown`)가 답하는 값을 따른다.
-6. 선택지를 실은 요청은 그 문장이 **지금** 검토가 내놓은 선택지와 정확히 맞을 때만 저장된다. 자유 입력은 이 검사를 받지 않는다.
+5. 알릴지와 받을지는 저장 **전의** 표시 상태로 정한다. `review`가 아니면 받지 않는다 — 끝난 작업은 `task_closed`, 선택을 실은 답은 `stale_choice`, 그 밖은 `not_in_review`(2026-12-12). 같은 id의 재시도는 이 판정보다 먼저 이미 있는 턴으로 답한다(옛 출처 `app_request`의 id도 찾는다). 옛 이미지가 남긴 `blocked` 행도 읽기 경로(`workStatusAsShown`)가 답하는 값을 따른다.
+6. 선택지를 실은 답은 그 문장이 **지금** 검토가 내놓은 선택지와 정확히 맞을 때만 저장된다. 자유 입력은 이 검사를 받지 않는다.
 7~8. 접수는 읽은 표시 상태와 version을 WHERE에 넣은 UPDATE 한 문장이다. 그 사이 작업이 움직였으면 conflict로 되돌린다. `review`를 떠나는 길은 이것 하나다.
 9. 턴과 출처가 함께 쓰이고, 출처의 유니크 키 `(origin, source_id)`가 재시도를 두 번째 턴으로 만들지 않는다.
 10. 결정 행은 `action`이 선언된 선택지를 골랐을 때만 생긴다.
-12. 깨우기 의도는 턴과 같은 커밋에 있으므로 "아무도 모르는 요청"이 남지 않는다.
+12. 깨우기 의도는 턴과 같은 커밋에 있으므로 "아무도 모르는 답"이 남지 않는다.
 14~16. 루프백 홉은 트랜잭션 **밖**이다. 레인이 한가하면 바로 턴이 시작되고, 바쁘면 그 레인의 큐에서 기다린다. 전달문에는 사람의 말이 없고 두 id만 있다.
 17~19. 응답의 `relay`는 `accepted`·`pending`(시도 횟수 포함) 중 하나이고, 알릴 일이 없었으면 아예 없다. 어느 것도 "처리됐다"는 뜻이 아니다.
 
@@ -215,7 +213,7 @@ sequenceDiagram
 
 > 다루는 범위: AC-N8 1~4번 · AC-N13 4·5·9·11·12번
 
-사람의 판단이 필요한 작업은 `review`로 가고, 질문과 보낼 선택지가 **같은 턴에** 함께 기록된다. `review`를 떠나는 길은 사람의 제출 하나이고, 모니터는 제출로 `planned`가 된 **뒤에** 근거를 대고 닫는다.
+사람의 판단이 필요한 작업은 `review`로 가고, 질문과 보낼 선택지가 **같은 턴에** 함께 기록된다. `review`를 떠나는 길은 검토 답변 하나이고, 모니터는 제출로 `planned`가 된 **뒤에** 근거를 대고 닫는다.
 
 ```mermaid
 sequenceDiagram
@@ -237,7 +235,7 @@ sequenceDiagram
     U->>SC: 요청 제출 (2.2) — review→planned, 결정 기록
     M->>SC: task_review_resume {outcome{evidence, remaining}}
     rect rgb(238, 242, 248)
-    Note over SC,DB: 열린 리뷰 이후 app_request 턴이 있어야 함
+    Note over SC,DB: 열린 리뷰 이후 검토 답변 턴이 있어야 함
     SC->>DB: status=running, version+1
     SC->>DB: 이전 검토를 details.review_history로 옮김 (from_status 기록)
     end
@@ -248,7 +246,7 @@ sequenceDiagram
     alt 같은 승인을 다시 묻음
         SC-->>M: already_open (아무것도 쓰지 않음, 카운터 불변)
     else 표시상 review인 작업에 resume·complete·bare task_put
-        SC-->>M: conflict — 사람의 제출이 먼저
+        SC-->>M: conflict — 검토 답변이 먼저
     else 열린 리뷰가 있는 작업에 bare task_put running·completed
         SC-->>M: 거절 — 근거를 실은 두 호출로 닫거나 기장 교체
     end
@@ -436,7 +434,7 @@ sequenceDiagram
 2. control plane은 `blocked`를 `review`로 바꿔 보내지 않는다. 옛 데이터 플레인에서는 `blocked`가 아직 제 상태이기 때문이다.
 4~5. 필터는 판정 **뒤의** 상태로 고른다. 상태들은 작업 집합을 분할하므로 하나씩 훑으면 모든 작업을 한 번씩 본다. 스캔 상한에 걸린 짧은 페이지도 커서를 들고 돌아온다.
 6. claim 토큰·operation key·발송 상태·부모 기장은 이 경로에 없다. 부모가 다른 시스템에 넘긴 것은 사람이 읽는 기록이 아니다.
-11. `before_turn_id`를 주면 최신부터 주고 `order: "desc"`가 붙는다. `origin`은 세션이 쓴 턴이면 비어 있고, 요청 경로로 온 턴이면 `app_request`, 옛 원장에서 옮긴 턴이면 `user_request`다.
+11. `before_turn_id`를 주면 최신부터 주고 `order: "desc"`가 붙는다. `origin`은 세션이 쓴 턴이면 비어 있고, 검토 답변이면 `review_answer`, 버전 7 전 같은 경로가 저장한 턴이면 `app_request`, 옛 원장에서 옮긴 턴이면 `user_request`다.
 
 **예외 처리**: `limit`이 1~100 밖이거나 영역 밖 status는 빈 페이지가 아니라 400이다. 다른 테넌트의 세션은 없는 세션과 똑같이 답한다. codex-manager가 아니면 501이다.
 
@@ -461,8 +459,8 @@ erDiagram
     sp_work_turns ||..o| sp_work_turn_claim : "점유"
     sp_work_turns ||..o| sp_work_turn_admin : "발송 기록"
     sp_work_turns ||..o| sp_work_turn_origin : "출처"
-    sp_work_turns ||..o| sp_work_request_decision : "고른 결정"
-    sp_work_turns ||..o| sp_work_request_wake : "깨우기 의도"
+    sp_work_turns ||..o| sp_work_review_answer_decision : "고른 결정"
+    sp_work_turns ||..o| sp_work_review_answer_wake : "깨우기 의도"
     sp_work_tasks {
         TEXT id PK
         TEXT session_id "배정 세션, null이면 미배정"
@@ -511,15 +509,15 @@ erDiagram
     }
     sp_work_turn_origin {
         INTEGER turn_id PK
-        TEXT origin UK "app_request·user_request"
+        TEXT origin UK "review_answer·app_request·user_request"
         TEXT source_id UK
     }
-    sp_work_request_decision {
+    sp_work_review_answer_decision {
         INTEGER turn_id PK
         INTEGER choice_turn_id
         TEXT action
     }
-    sp_work_request_wake {
+    sp_work_review_answer_wake {
         INTEGER turn_id PK
         TEXT task_id
         TEXT state "pending·delivering·delivered"
@@ -674,11 +672,11 @@ erDiagram
 | 컬럼 | 타입 | 제약 | 설명 |
 |---|---|---|---|
 | turn_id | INTEGER | PK | |
-| origin | TEXT | NOT NULL, UK(origin, source_id) | `app_request`(요청 경로)·`user_request`(옛 원장 요청) |
+| origin | TEXT | NOT NULL, UK(origin, source_id) | `review_answer`(검토 답변)·`app_request`(버전 7 전 같은 경로가 저장한 말, 고쳐 쓰지 않음)·`user_request`(옛 원장 요청) |
 | source_id | TEXT | NOT NULL, UK(origin, source_id) | 호출자가 준 요청 id. 재시도가 두 번째 턴이 되지 않게 한다 |
 | author | TEXT | NOT NULL | 기장일 뿐 권한을 주지 않는다 |
 
-#### sp_work_request_decision — 고른 결정 (기존)
+#### sp_work_review_answer_decision — 고른 결정 (기존, 버전 7에서 `sp_work_request_decision`의 이름을 바꿈)
 
 사람이 고른 선택지가 뜻하는 결정. `action`이 선언된 선택지를 골랐을 때만 생긴다.
 읽고 쓰는 흐름: 2.2 (10단계), 2.5 (11단계 수락 확인), 2.8 (1·3단계)
@@ -692,9 +690,9 @@ erDiagram
 | target | TEXT | | |
 | recorded_at | TEXT | NOT NULL | |
 
-#### sp_work_request_wake — 깨우기 의도 (기존)
+#### sp_work_review_answer_wake — 깨우기 의도 (기존, 버전 7에서 `sp_work_request_wake`의 이름을 바꿈)
 
-판단을 기다리던 작업에 요청이 왔다는 것을 모니터 레인에 알릴 일.
+판단을 기다리던 작업에 검토 답변이 왔다는 것을 모니터 레인에 알릴 일.
 읽고 쓰는 흐름: 2.2 (12단계 생성), 2.6 (1~7·11단계)
 
 | 컬럼 | 타입 | 제약 | 설명 |
@@ -815,4 +813,5 @@ erDiagram
 | v0.1 | 2026-12-10 | 초안 작성 — PRD AC-N7~N17 기준, 스키마 버전 5 코드 기준 |
 | v0.2 | 2026-12-10 | PRD 보완 반영 — Q1·Q4 닫힘, Q2 를 노출 여부 결정으로 좁힘, Q6(테스트 시나리오 6~8 퇴역 경로) 추가 |
 | v0.4 | 2026-12-12 | AC-N15 퇴역 반영 — 사건 표·전이 의도·전이 트리거 제거, 상태 쓰기는 version CAS와 검토 울타리만, 스키마 버전 6, Q2 닫힘 |
+| v0.5 | 2026-12-12 | 사용자 결정 반영 — 사람의 쓰기를 「검토 답변」이라 부르고 `review` 작업만 받는다(`not_in_review`). 경로 `.../review-answers`(옛 `.../requests` 호환), 출처 `review_answer`, 테이블 `sp_work_review_answer_decision`·`sp_work_review_answer_wake`, 스키마 버전 7 |
 | v0.3 | 2026-12-11 | 사용자 결정 반영 — 사람에게 묻는 것은 검토뿐(일반 턴 쓰기는 질문·선택지를 비우기만), 끝난 작업은 검토를 열지 않고 요청도 받지 않는다(`task_closed`), `correct` 사건·결정 제거, `cancel` 은 `planned`·`running` 에서만 |

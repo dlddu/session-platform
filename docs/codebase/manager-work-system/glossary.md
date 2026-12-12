@@ -8,7 +8,7 @@
 
 | 층 | 누가 쓰는 말인가 | 답하는 질문 | 용어 |
 |---|---|---|---|
-| 1층 | 사람(앱 사용자)과 매니저가 함께 | 무슨 일이 어디까지 왔고, 내가 무엇을 할 수 있나 | [작업 기록](#작업-기록-work-records), [작업 기록의 턴](#작업-기록의-턴-work-turn), [작업 상태](#작업-상태-work-status), [검토](#검토-review), [사람 요청](#사람-요청-work-request), [선택지](#선택지-choice) |
+| 1층 | 사람(앱 사용자)과 매니저가 함께 | 무슨 일이 어디까지 왔고, 내가 무엇을 할 수 있나 | [작업 기록](#작업-기록-work-records), [작업 기록의 턴](#작업-기록의-턴-work-turn), [작업 상태](#작업-상태-work-status), [검토](#검토-review), [검토 답변](#검토-답변-review-answer), [선택지](#선택지-choice) |
 | 2층 | 매니저 세션(부모·모니터 레인)과 플랫폼 | 누가 기록을 쓰고, 상태는 어떻게 움직이고, 결과는 어떻게 믿나 | [레인](#레인-lane), [인계](#인계-handover), [직접 진행](#직접-진행-direct-hold), [기술적 대기](#기술적-대기-technical-wait), [결과 관측](#결과-관측-observed-turn), [완료 확인](#완료-확인-completion-check), [깨우기](#깨우기-request-wake), [모니터 회차](#모니터-회차-monitor-round) |
 | 3층 | 코드와 DB | 재시작·동시 쓰기·재시도에도 그 규칙이 어떻게 지켜지나 | [매니저 작업 DB](#매니저-작업-db-manager-work-db), [스키마 게이트](#스키마-게이트-schema-gate), [멱등 영수증](#멱등-영수증-receipt), [claim 토큰](#claim-토큰-claim-token), [발송 기록](#발송-기록-dispatch), [부모 기장](#부모-기장-task-book), [회차 실행 허가](#회차-실행-허가-round-permit), [모니터 루프](#모니터-루프-monitor-row), [스케줄](#스케줄-schedule), [원장](#원장-ledger) |
 
@@ -21,9 +21,9 @@
 | 1층: 사람이 보는 것 | 2층: 그것을 움직이는 규칙 | 3층: 그 규칙을 지키는 장치 |
 |---|---|---|
 | [작업 상태](#작업-상태-work-status) | 쓰는 쪽이 version CAS 아래 쓴 값이다. 검토를 떠나는 길만 사람의 요청으로 정해져 있다 | [매니저 작업 DB](#매니저-작업-db-manager-work-db)의 version 비교, [스키마 게이트](#스키마-게이트-schema-gate)(옛 전이 펜스를 걷는 단계) |
-| [검토](#검토-review) | `task_review_open`으로 열고, 사람의 제출이 `planned`로 받은 뒤 `resume`·`complete`로 닫는다 | [부모 기장](#부모-기장-task-book)의 `details.review` |
-| [사람 요청](#사람-요청-work-request) | [깨우기](#깨우기-request-wake), 검토 접수(`review` → `planned`) | 깨우기 의도 행, [레인](#레인-lane)의 큐 |
-| [선택지](#선택지-choice) | [결과 관측](#결과-관측-observed-turn) — 결과에 낸 선택지는 그 결과의 접수 번호와 묶인다 | 결정 기록(`sp_work_request_decision`) |
+| [검토](#검토-review) | `task_review_open`으로 열고, 검토 답변이 `planned`로 받은 뒤 `resume`·`complete`로 닫는다 | [부모 기장](#부모-기장-task-book)의 `details.review` |
+| [검토 답변](#검토-답변-review-answer) | [깨우기](#깨우기-request-wake), 검토 접수(`review` → `planned`) | 깨우기 의도 행, [레인](#레인-lane)의 큐 |
+| [선택지](#선택지-choice) | [결과 관측](#결과-관측-observed-turn) — 결과에 낸 선택지는 그 결과의 접수 번호와 묶인다 | 결정 기록(`sp_work_review_answer_decision`) |
 | [작업 기록의 턴](#작업-기록의-턴-work-turn) | [인계](#인계-handover), [결과 관측](#결과-관측-observed-turn), [완료 확인](#완료-확인-completion-check) | [claim 토큰](#claim-토큰-claim-token), [발송 기록](#발송-기록-dispatch), [회차 실행 허가](#회차-실행-허가-round-permit) |
 | [작업 기록](#작업-기록-work-records) | [레인](#레인-lane)(누가 쓰나), [직접 진행](#직접-진행-direct-hold)(쓰기 권리를 옮긴다), [기술적 대기](#기술적-대기-technical-wait) | [매니저 작업 DB](#매니저-작업-db-manager-work-db), [멱등 영수증](#멱등-영수증-receipt), [부모 기장](#부모-기장-task-book) |
 | (모니터가 일을 돌본다는 사실) | [모니터 회차](#모니터-회차-monitor-round) | [모니터 루프](#모니터-루프-monitor-row), [스케줄](#스케줄-schedule), [회차 실행 허가](#회차-실행-허가-round-permit) |
@@ -52,7 +52,7 @@
 
 ### 작업 기록의 턴 (Work turn)
 
-- **정의**: 작업 하나를 나른 한 차례를 적은 행. 지시(`instruction`)·사람 요청(`request`)·질문·선택지·응답·설명과 시작·끝 시각, 작업자 세션과 접수 seq를 담는다. 작업 기록에서 밖으로 보이는 두 개체 중 하나다.
+- **정의**: 작업 하나를 나른 한 차례를 적은 행. 지시(`instruction`)·사람의 말(`request` — 처음 맡긴 일이나 [검토 답변](#검토-답변-review-answer))·질문·선택지·응답·설명과 시작·끝 시각, 작업자 세션과 접수 seq를 담는다. 작업 기록에서 밖으로 보이는 두 개체 중 하나다.
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [작업·턴 기록](interfaces/records.md)
 - **코드 이름**: `workTurn` (`data-plane/cmd/agent/session_work.go`), 테이블 `sp_work_turns`, 도구 `turn_append`·`turn_patch`·`turn_list`·`turn_dispatch` (`session_work_turns.go`), `session.WorkTurn`, 카운터 `turn_version`
@@ -74,20 +74,20 @@
 - **코드 이름**: `task_review_open`·`task_review_resume`·`task_review_complete` (`data-plane/cmd/agent/session_work_review.go`), `workReviewInput`, 기장 키 `details.review`·`details.review_history`
 - **혼동 주의**: 옛 상태 `blocked`는 `review`로 합쳐졌다(AC-N13). 입력에서는 별칭으로 받고, 저장된 옛 행은 읽을 때 `review` 또는 `running`으로 해석한다. CI의 사람 승인(`review/manual-approval`, `docs/review-policy.md`)이나 코드 리뷰와는 관계없다.
 
-### 사람 요청 (Work request)
+### 검토 답변 (Review answer)
 
-- **정의**: 세션 밖의 사람이 작업 하나에 대해 남기는 말. 메시지로 보내지 않고, 그 작업의 다음 턴(`request`만 찬 턴)으로 저장한다. 검토 중인 작업이면 같은 트랜잭션에서 `planned`로 받는다. 끝난 작업(`completed`·`cancelled`)은 받지 않는다(409 `task_closed`).
+- **정의**: 작업이 [검토](#검토-review)에서 멈춰 있을 때 사람이 그 검토에 답하는 일과, 그 답이 처리되는 경로 전체. 답은 메시지로 보내지 않고 그 작업의 다음 턴(`request`만 찬 턴)으로 저장되며, 같은 트랜잭션에서 작업이 `planned`로 돌아가고, 커밋 뒤 모니터를 [깨운다](#깨우기-request-wake). 선택지로 고른 결정, 직접 쓴 결정, 결정이 아닌 답("근거를 더 보여 줘")을 모두 포함한다. 검토 중이 아닌 작업은 받지 않는다 — `planned`·`running`은 409 `not_in_review`, 끝난 작업은 409 `task_closed`(2026-12-12).
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [세션 밖 경로·깨우기](interfaces/outside.md)
-- **코드 이름**: `POST /api/v1/sessions/{id}/work/tasks/{taskID}/requests`, `session.WorkRequestInput`·`WorkRequestStored` (`control-plane/internal/session/work.go`), 사이드카 `storeRequestAsTurn` (`data-plane/cmd/agent/session_work_views.go`), 턴 출처 `app_request`
-- **혼동 주의**: 저장은 턴을 시작하지 않는다. 응답의 `relay`는 모니터에 알렸는지일 뿐이고, 일이 처리됐다는 뜻이 아니다. 옛 원장의 `sp_ledger_user_requests`(claim·ack 수명주기)와는 모양이 다르다.
+- **코드 이름**: `POST /api/v1/sessions/{id}/work/tasks/{taskID}/review-answers`, `session.ReviewAnswerInput`·`ReviewAnswerStored` (`control-plane/internal/session/work.go`), 사이드카 `storeReviewAnswerAsTurn` (`data-plane/cmd/agent/session_work_views.go`), 턴 출처 `review_answer`, 테이블 `sp_work_review_answer_decision`·`sp_work_review_answer_wake`, 거절 코드 `not_in_review`
+- **혼동 주의**: 2026-12-12 전 이름은 "사람 요청"(work request)이고, 그때는 `planned`·`running` 작업에 덧붙이는 말도 같은 경로로 받았다. 옛 이름이 남은 자리: control plane과 에이전트의 `.../requests` 경로(옛 앱·옛 파드 호환용), 이미 저장된 턴 출처 `app_request`(검토 답변이 아닌 말도 섞여 있어 고쳐 쓰지 않는다), 스키마 버전 7 전의 테이블 이름. 턴의 `request` 칸은 처음 맡긴 일도 담는 넓은 칸이라 이름을 바꾸지 않았고, 선택지의 `request_text`도 그대로다. 저장은 턴을 시작하지 않는다 — 응답의 `relay`는 모니터에 알렸는지일 뿐 일이 처리됐다는 뜻이 아니다. [턴](#작업-기록의-턴-work-turn)의 `response`(응답)는 작업자가 돌려준 결과이고, 선택지의 [결정](#선택지-choice)은 검토 답변 가운데 `action`이 붙은 것만 남는 기록이다. 옛 원장의 `sp_ledger_user_requests`(claim·ack 수명주기)와는 모양이 다르다.
 
 ### 선택지 (Choice)
 
 - **정의**: 검토를 열 때 질문 옆에 세션이 내놓는, 사람이 대신 보낼 수 있는 문장. 6개까지 둘 수 있고, 고르면 요청 칸이 채워질 뿐 권한을 주지 않는다. 선언된 `action`(`accept`·`reject`·`cancel`)이 있으면, 고른 것이 결정으로 기록된다. 질문과 선택지는 `task_review_open`만 적고, `review`가 아닌 작업은 선택지를 내놓지 않는다(2026-12-11).
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [작업·턴 기록](interfaces/records.md)
-- **코드 이름**: `workChoice {label, request_text, action}` (`data-plane/cmd/agent/session_work.go`), `session.WorkChoice`, 결정 테이블 `sp_work_request_decision`, 요청의 `choice_turn_id`
+- **코드 이름**: `workChoice {label, request_text, action}` (`data-plane/cmd/agent/session_work.go`), `session.WorkChoice`, 결정 테이블 `sp_work_review_answer_decision`, 요청의 `choice_turn_id`
 - **혼동 주의**: 지금 검토가 내놓은 턴의 문장과 정확히 맞지 않는 고르기는 `stale_choice`(409)로 거절된다. 자유 입력은 낡았다는 이유로 거절되지 않는다. 완료는 `accept` 결정 위에서만, 취소는 `cancel` 결정 위에서만 이뤄진다.
 
 ## 2층: 체계가 지키는 규칙
@@ -152,7 +152,7 @@
 - **정의**: 사람의 판단을 기다리던 작업에 요청이 저장되면, 같은 파드의 모니터 레인 큐에 "이 작업·이 턴을 보라"는 플랫폼 문장을 한 번 넣는 일. 사람의 말 자체는 넘기지 않는다.
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [세션 밖 경로·깨우기](interfaces/outside.md)
-- **코드 이름**: `noteRequestWake`, `relayRequestWake`, `deliverWakeIntent` (`data-plane/cmd/agent/session_work_relay_wake.go`), 테이블 `sp_work_request_wake`, 응답 필드 `relay`
+- **코드 이름**: `noteReviewAnswerWake`, `relayReviewAnswerWake`, `deliverWakeIntent` (`data-plane/cmd/agent/session_work_relay_wake.go`), 테이블 `sp_work_review_answer_wake`, 응답 필드 `relay`
 - **혼동 주의**: 정기 [모니터 회차](#모니터-회차-monitor-round)를 대신하지 않는다. 회차가 백스톱으로 남는다. 레인 하나인 매니저에는 알릴 레인이 없어 기록도 응답 필드도 없다.
 
 ### 모니터 회차 (Monitor round)
@@ -187,7 +187,7 @@
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [저장소·도구 표면](interfaces/store.md)
 - **코드 이름**: 테이블 `sp_work_receipts`, `workReceipt`, `storeWorkReceipt` (`data-plane/cmd/agent/session_work.go`)
-- **혼동 주의**: "영수증"이 셋이다 — ① 이것(DB에 남는 멱등 기록), ② 레인이 쓰기를 받을 때 발급하는 접수 번호(ticket, `turn_ticket.go` — [턴](../glossary.md#턴-turn)의 영수증, 메모리에만 있고 레인 실행 범위), ③ `turn_dispatch`의 `operation_key`(바깥 시스템용 멱등 키). 요청 경로의 `id`는 ①과 비슷하지만 [사람 요청](#사람-요청-work-request)의 출처 행(`sp_work_turn_origin`)으로 지킨다.
+- **혼동 주의**: "영수증"이 셋이다 — ① 이것(DB에 남는 멱등 기록), ② 레인이 쓰기를 받을 때 발급하는 접수 번호(ticket, `turn_ticket.go` — [턴](../glossary.md#턴-turn)의 영수증, 메모리에만 있고 레인 실행 범위), ③ `turn_dispatch`의 `operation_key`(바깥 시스템용 멱등 키). 요청 경로의 `id`는 ①과 비슷하지만 [검토 답변](#검토-답변-review-answer)의 출처 행(`sp_work_turn_origin`)으로 지킨다.
 
 ### claim 토큰 (Claim token)
 

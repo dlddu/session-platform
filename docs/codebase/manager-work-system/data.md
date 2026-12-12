@@ -19,7 +19,7 @@
 - `sp_work_tasks`를 쓰는 영역이 셋이다.
     - 기록: `putWorkTask`, `touchWorkTask`, `deleteWorkTask`
     - 전이: `setWorkTaskStatus`, `writeCancelledTask`
-    - 밖: 요청 접수 `receiveRequestOnReviewTask`
+    - 밖: 요청 접수 `receiveReviewAnswerOnReviewTask`
     - 세 영역 모두 version을 WHERE에 넣은 같은 모양의 UPDATE로 쓴다. 2026-12-12에 전이 펜스(의도 행·트리거)를 걷어냈으므로, 어느 상태로 옮길지는 쓰는 쪽의 규약이다. 검토를 떠나는 길만 요청 접수로 정해져 있다.
 - `sp_work_turns`의 전이 쪽 쓰기는 검토를 열 때 질문·선택지를 턴에 적는 것이다. 사람이 제출하기 전 그 칸을 바꾸는 것은 트리거 `sp_work_review_preserves_offer`가 막는다.
 
@@ -31,7 +31,7 @@
 | `sp_work_receipts` | 저장소 | 저장소, 모니터(회수) | 모니터(회수) | 저장소, 모니터 | [멱등 영수증과 은퇴 id](../data.md#멱등-영수증과-은퇴-id) |
 | `sp_work_meta` | 저장소 | 저장소 | — | 저장소 | [스키마 버전](../data.md#스키마-버전) |
 
-- `sp_work_task_guard`의 밖 쪽 쓰기는 요청 저장이 `turn_version`을 직접 하나 올리는 것이다(`storeRequestAsTurn`). `swapWorkGuard`를 거치지 않는다. 호출자가 들고 있는 값이 없는 쓰기라 비교할 것이 없다.
+- `sp_work_task_guard`의 밖 쪽 쓰기는 요청 저장이 `turn_version`을 직접 하나 올리는 것이다(`storeReviewAnswerAsTurn`). `swapWorkGuard`를 거치지 않는다. 호출자가 들고 있는 값이 없는 쓰기라 비교할 것이 없다.
 - `sp_work_receipts`는 키 공간이 둘이다. 도구의 `request_id`(저장소)와 `monitor-pod/<UID>`(회수)이다. 같은 테이블이고 키가 겹치지 않는 것은 `workID` 모양(`/` 없음)에 기댄다(**추정**).
 
 ### 턴 부기와 출처
@@ -40,9 +40,9 @@
 |---|---|---|---|---|---|
 | `sp_work_turn_claim` | 저장소 | 기록, 기장(직접 진행 토큰 재발급) | 기록 | 모니터, 결과, 전이 | [턴 부기](../data.md#턴-부기) |
 | `sp_work_turn_admin` | 저장소 | 기록 | — | 모니터, 기장, 결과, 전이 | [턴 부기](../data.md#턴-부기) |
-| `sp_work_turn_origin` | 저장소 | 기장(`recordTurnOrigin`, 요청 경로가 부른다) | — | 전이 | [턴 부기](../data.md#턴-부기) |
-| `sp_work_request_decision` | 저장소 | 밖 | — | 기록, 결과, 전이 | [턴 부기](../data.md#턴-부기) |
-| `sp_work_request_wake` | 저장소 | 밖 | 밖 | 모니터 | [깨우기 의도](../data.md#깨우기-의도) |
+| `sp_work_turn_origin` | 저장소 | 기장(`recordTurnOrigin`, 검토 답변 경로가 부른다) | — | 전이 | [턴 부기](../data.md#턴-부기) |
+| `sp_work_review_answer_decision` | 저장소 | 밖 | — | 기록, 결과, 전이 | [턴 부기](../data.md#턴-부기) |
+| `sp_work_review_answer_wake` | 저장소 | 밖 | 밖 | 모니터 | [깨우기 의도](../data.md#깨우기-의도) |
 
 ### 부모 기장
 

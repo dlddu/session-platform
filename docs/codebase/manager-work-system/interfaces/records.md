@@ -24,7 +24,7 @@
     - `putWorkTask`의 상태 쓰기는 다음 순서를 거친다. 하나라도 거절하면 트랜잭션 전체가 되돌아간다.
         1. `workTaskInputStatus` — 입력 상태(옛 `blocked` 별칭)를 푼다.
         2. `workStatusAsShown` — 지금 표시 상태를 읽는다.
-        3. `refuseToLeaveReviewWithoutTheRequest` — 사람 요청 없이 검토를 떠나는 쓰기와 열린 검토 기록을 버리는 쓰기를 막는다.
+        3. `refuseToLeaveReviewWithoutTheAnswer` — 검토 답변 없이 검토를 떠나는 쓰기와 열린 검토 기록을 버리는 쓰기를 막는다.
         4. 요청한 상태가 표시 상태와 같으면 디스크의 옛 바이트를 지킨다.
         5. version을 WHERE에 넣은 UPDATE 한 문장.
     - `listWorkTasks`의 상태 필터는 SQL로 자르지 않는다. 그 상태로 해석될 **수 있는** 행을 넓게 읽고(`workStatusCandidates`), 해석한 뒤 자른다. 그래서 짧은 페이지에도 커서가 붙을 수 있다.

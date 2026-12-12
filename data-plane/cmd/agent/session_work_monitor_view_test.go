@@ -80,7 +80,7 @@ func monitorOneHandover(
 ) int64 {
 	t.Helper()
 	wakeTestTask(t, db, taskID, "review")
-	status, answer := storeRequestOverHTTP(t, sidecar, map[string]any{
+	status, answer := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": requestID, "task_id": taskID, "text": "한 번만 확인해 주세요", "author": "user-1",
 	})
 	if status != http.StatusCreated {
@@ -98,7 +98,7 @@ func monitorOneHandover(
 func monitorOneQueueRow(t *testing.T, db *managerWorkDB, turnID int64, state, ticket string) {
 	t.Helper()
 	workExec(t, db,
-		`INSERT INTO sp_work_request_wake
+		`INSERT INTO sp_work_review_answer_wake
 		   (turn_id,task_id,source_id,state,attempts,ticket,recorded_at,claimed_at)
 		 VALUES (?,?,?,?,?,?,?,?)`,
 		turnID, "permission", fmt.Sprintf("app-req-%d", turnID), state, 1, ticket,

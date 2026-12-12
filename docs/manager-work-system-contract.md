@@ -842,8 +842,9 @@ A task record carries the agreed columns, `turns_total`, the `latest_turn`, and
 `migrated` — which says the task came from the ledger, so a reader knows the
 ledger also holds history and parent bookkeeping about it. A turn carries every
 agreed field and an `origin`: empty for a turn the session wrote, `user_request`
-for one migrated from a ledger request, `app_request` for one a person wrote
-through the request route after the cutover. **No claim token, operation key or
+for one migrated from a ledger request, `review_answer` for a person's answer
+to an open review, and `app_request` for one the same route stored before it
+took only review answers (2026-12-12). **No claim token, operation key or
 dispatch state is on this path** — what the parent handed to another system is
 its own bookkeeping and has never been part of what a person reads.
 
@@ -989,11 +990,12 @@ gives the lane nothing: it issues no receipt and queues no prompt.
 
 #### The one write, and the receipt it records
 
-A reader outside the session has one write: a person's request about one task,
-which becomes that task's **next turn**. The sidecar serves
-`POST /manager-work-db/work/requests` (loopback only), the agent relays it, and the
+A reader outside the session has one write: a person's **review answer** — their
+answer to the open review of one task — which becomes that task's **next
+turn**. The sidecar serves
+`POST /manager-work-db/work/review-answers` (loopback only), the agent relays it, and the
 control plane exposes
-`POST /api/v1/sessions/{id}/work/tasks/{taskID}/requests` with
+`POST /api/v1/sessions/{id}/work/tasks/{taskID}/review-answers` with
 `{id, text, author, choice_turn_id?}`. The task is in the path, so a body cannot
 aim a request at another task; the author is the storing caller's own derivation
 from the boundary that authenticated the person, and like a task's `session_id`
@@ -1012,6 +1014,25 @@ action at use. The review target for a result is `<task_id>/turn/<result_turn_id
 Free text, including the exact text of a button, and legacy choices without
 an action remain ordinary requests. Only a task shown as `review` is received
 as `planned` by submission.
+
+**Only a task in review takes an answer, and the write is named for it
+(2026-12-12).** A task shown as `planned`, `running` or `unknown` asked nobody
+anything, so an answer to it is refused with `not_in_review` (409) and leaves
+no turn — what a person wants to add to such a task goes to the manager in
+chat. A pick sent to a task no longer in review is refused as `stale_choice`,
+because choices are offered only in review and the screen is out of date. The
+write's names follow: the routes are `.../review-answers` (the control plane
+also keeps `.../requests` for an app build that still calls it, and falls back
+to the agent's `/work/requests` when a pod on an older image answers the new
+name with a plain 404), the turn's origin is `review_answer`, and the records
+beside the write are `sp_work_review_answer_decision` and
+`sp_work_review_answer_wake`. Schema version 7 is that rename: on open it
+drops the two review triggers, renames the two records and rebuilds the
+triggers. Turn origins already stored as `app_request` are left as written —
+some were words on planned or running tasks — and every check that asks
+whether a person answered counts `review_answer`, `app_request` and
+`user_request` alike. An image that knows only version 6 refuses a slot at 7
+on the schema gate.
 
 **A person is asked only in review, and a finished task stays finished
 (2026-12-11).** A question and its choices are written by `task_review_open`

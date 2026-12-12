@@ -618,8 +618,8 @@ func withManagerWorkDBMCP(proxy http.Handler, db *managerWorkDB) http.Handler {
 			// surface: there is no other lane for the records to belong to, so
 			// narrowing it would take writes away from the only caller there is.
 			db.serveMCP(w, r, workCaller{})
-		case managerWorkDBWorkRequestsPath:
-			db.serveWorkRequests(w, r)
+		case managerWorkDBReviewAnswersPath:
+			db.serveReviewAnswers(w, r)
 		case managerWorkDBWorkTasksPath:
 			db.serveWorkTasks(w, r)
 		case managerWorkDBWorkTurnsPath:

@@ -304,7 +304,7 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 	// The status is what this write says it is. Which moves to make is the
 	// monitor's convention; the one move fenced here is leaving `review`,
 	// which only the person's stored request does (AC-N7 7번).
-	if err := refuseToLeaveReviewWithoutTheRequest(ctx, tx, current, status); err != nil {
+	if err := refuseToLeaveReviewWithoutTheAnswer(ctx, tx, current, status); err != nil {
 		return nil, err
 	}
 	// A write that leaves the status where the reader saw it keeps the byte on
@@ -393,7 +393,7 @@ func workTaskPutAnswer(task workTask, aliased bool) map[string]any {
 // legacy alias through — so `status: "blocked"` landed and `status: "review"`
 // did not, which is the reverse of what folding the two statuses was for.
 
-// refuseToLeaveReviewWithoutTheRequest is the one guard the ordinary task
+// refuseToLeaveReviewWithoutTheAnswer is the one guard the ordinary task
 // writer passes. It checks two things and writes nothing.
 //
 // **① A task shown as `review` is not left by this writer at all.** `review` is
@@ -447,7 +447,7 @@ func workTaskPutAnswer(task workTask, aliased bool) map[string]any {
 // ① is one comparison against the shown status; ② is one question about the
 // record. Combining this with #289 double-checks but never double-writes, and
 // the message a caller gets is whichever fence it meets first.
-func refuseToLeaveReviewWithoutTheRequest(
+func refuseToLeaveReviewWithoutTheAnswer(
 	ctx context.Context, tx *sql.Tx, current workTask, status string,
 ) error {
 	shown, err := workStatusAsShown(ctx, tx, current)

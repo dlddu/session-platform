@@ -49,9 +49,8 @@ func TestReviewTurnQuestions(t *testing.T) {
 		})
 	}
 	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": second, "request_id": "clear", "turn": map[string]any{"question": nil, "choices": nil}})
-	h := workViewHandler(t, s)
 	const free = "Please explain the dates first."
-	if got := submitRequest(t, h, "free", id, free, nil); got != http.StatusCreated {
+	if got := storeLegacyAppRequest(t, s, "free", id, free); got != http.StatusCreated {
 		t.Fatalf("free submission: %d", got)
 	}
 	latest := mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)
@@ -175,7 +174,7 @@ func TestReviewTurnDirectRecord(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	const id = "direct-record"
 	newWorkTask(t, s, id, "seed", nil)
-	if code := submitRequest(t, workViewHandler(t, s), "question", id, "Explain the release dates.", nil); code != http.StatusCreated {
+	if code := storeLegacyAppRequest(t, s, "question", id, "Explain the release dates."); code != http.StatusCreated {
 		t.Fatalf("submission: %d", code)
 	}
 	latest := latestRequestTurn(t, s, id)
@@ -306,7 +305,7 @@ func TestReviewTurnDirectReplyWriterRole(t *testing.T) {
 	s, parent, monitor := newLaneTestDB(t)
 	const id = "direct-role"
 	newWorkTask(t, s, id, "seed", nil)
-	if code := submitRequest(t, workViewHandler(t, s), "request", id, "Explain the comparison.", nil); code != http.StatusCreated {
+	if code := storeLegacyAppRequest(t, s, "request", id, "Explain the comparison."); code != http.StatusCreated {
 		t.Fatalf("submit: %d", code)
 	}
 	args := map[string]any{"task_id": id, "turn_id": latestRequestTurn(t, s, id), "request_id": "answer", "turn": map[string]any{"explanation": "The comparison uses Monday's release.", "ended_at": "2026-11-30T00:00:00Z"}}

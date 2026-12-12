@@ -29,10 +29,10 @@ type StubClient struct {
 	// WorkReads counts work pages served, so a test can show that reading the
 	// records never turned into something else.
 	WorkReads int
-	// WorkRequests is what callers stored, in arrival order, with the same
+	// ReviewAnswers is what callers stored, in arrival order, with the same
 	// id-idempotency and task-link rules the sidecar applies. Each one became a
 	// turn on its task, which is where a test looks for it.
-	WorkRequests []session.WorkRequestInput
+	ReviewAnswers []session.ReviewAnswerInput
 	// MonitorView is what this pod says about where its monitor lane stands
 	// (AC-N16). A test sets the parts it is about; Paired is not one of them —
 	// it comes from LanePaired, so the stub cannot describe a monitor on a pod
@@ -199,41 +199,47 @@ func (c *StubClient) latestTurnID(taskID string) (int64, bool) {
 	return turns[len(turns)-1].ID, true
 }
 
-// CreateWorkRequest stores one request the way the sidecar does: the id is the
+// CreateReviewAnswer stores one request the way the sidecar does: the id is the
 // idempotency key, the task has to be one this slot holds, a pick has to name
 // the task's latest turn, and what is stored is a *turn* on that task rather
 // than a row beside it.
-func (c *StubClient) CreateWorkRequest(
-	_ context.Context, _ string, in session.WorkRequestInput,
-) (session.WorkRequestStored, error) {
+func (c *StubClient) CreateReviewAnswer(
+	_ context.Context, _ string, in session.ReviewAnswerInput,
+) (session.ReviewAnswerStored, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, stored := range c.WorkRequests {
+	for _, stored := range c.ReviewAnswers {
 		if stored.ID != in.ID {
 			continue
 		}
 		if stored.TaskID != in.TaskID || stored.Text != in.Text {
-			return session.WorkRequestStored{}, fmt.Errorf("%w: request id already used with different content",
+			return session.ReviewAnswerStored{}, fmt.Errorf("%w: review answer id already used with different content",
 				session.ErrConflict)
 		}
 		// A replay answers with the turn it already became, found by the origin
 		// the slot recorded against it.
 		for _, turn := range c.WorkTurnRows[stored.TaskID] {
 			if turn.Request != nil && *turn.Request == stored.Text {
-				return session.WorkRequestStored{Turn: turn, Replayed: true}, nil
+				return session.ReviewAnswerStored{Turn: turn, Replayed: true}, nil
 			}
 		}
-		return session.WorkRequestStored{Replayed: true}, nil
+		return session.ReviewAnswerStored{Replayed: true}, nil
 	}
 	found := false
+	status := ""
 	for _, row := range c.WorkRows {
 		if row.Task.ID == in.TaskID {
-			found = true
+			found, status = true, row.Task.Status
 			break
 		}
 	}
 	if !found {
-		return session.WorkRequestStored{}, fmt.Errorf("%w: task not found", session.ErrNotFound)
+		return session.ReviewAnswerStored{}, fmt.Errorf("%w: task not found", session.ErrNotFound)
+	}
+	// Like the slot, only a task in review is waiting on an answer.
+	if status != "review" {
+		return session.ReviewAnswerStored{}, fmt.Errorf("%w: this task is %s and is not waiting on a review answer",
+			session.ErrConflict, status)
 	}
 	// The slot checks a pick on the way in, not only on the way out: a turn the
 	// task has moved past is refused, so a screen left open cannot act on a
@@ -241,7 +247,7 @@ func (c *StubClient) CreateWorkRequest(
 	if in.ChoiceTurnID != nil {
 		latest, ok := c.latestTurnID(in.TaskID)
 		if !ok || latest != *in.ChoiceTurnID {
-			return session.WorkRequestStored{}, fmt.Errorf("%w: that choice is no longer offered for this task",
+			return session.ReviewAnswerStored{}, fmt.Errorf("%w: that choice is no longer offered for this task",
 				session.ErrWorkChoiceStale)
 		}
 	}
@@ -261,13 +267,13 @@ func (c *StubClient) CreateWorkRequest(
 		ID: next, TaskID: in.TaskID, Request: &text,
 		Choices: []session.WorkChoice{}, Artifacts: []string{},
 		RequestedAt: "2026-11-20T00:00:00Z",
-		// app_request is what the slot records for a turn a person wrote
+		// review_answer is what the slot records for a turn a person wrote
 		// through this route, which is how a reader tells it from one the
 		// session wrote itself.
-		Origin: "app_request",
+		Origin: "review_answer",
 	}
 	c.WorkTurnRows[in.TaskID] = append(c.WorkTurnRows[in.TaskID], turn)
-	c.WorkRequests = append(c.WorkRequests, in)
+	c.ReviewAnswers = append(c.ReviewAnswers, in)
 	for i := range c.WorkRows {
 		if c.WorkRows[i].Task.ID != in.TaskID {
 			continue
@@ -276,7 +282,7 @@ func (c *StubClient) CreateWorkRequest(
 		stored := turn
 		c.WorkRows[i].LatestTurn = &stored
 	}
-	return session.WorkRequestStored{Turn: turn, Replayed: false}, nil
+	return session.ReviewAnswerStored{Turn: turn, Replayed: false}, nil
 }
 
 func (c *StubClient) WorkTasks(

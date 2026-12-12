@@ -171,7 +171,7 @@ func TestFreeTextIsReceivedButIsNotADecision(t *testing.T) {
 	terminalFixture(t, s, h, "freetext")
 
 	const sameWords = "이대로 마무리해 주세요"
-	if code := submitRequest(t, h, "req-free", "freetext", sameWords, nil); code != http.StatusCreated {
+	if code := submitReviewAnswer(t, h, "req-free", "freetext", sameWords, nil); code != http.StatusCreated {
 		t.Fatalf("submitting free text = %d, want 201", code)
 	}
 	if got := taskStatusOf(t, s, "freetext"); got != workStatusPlanned {
@@ -192,7 +192,7 @@ func latestRequestTurn(t *testing.T, s *managerWorkDB, id string) int64 {
 	t.Helper()
 	row := workRow(t, s,
 		`SELECT t.id FROM sp_work_turns t JOIN sp_work_turn_origin o ON o.turn_id = t.id
-		  WHERE t.task_id=? AND o.origin IN ('app_request','user_request')
+		  WHERE t.task_id=? AND o.origin IN `+workPersonOriginsSQL+`
 		  ORDER BY t.id DESC LIMIT 1`, id)
 	if row == nil {
 		t.Fatalf("no submitted request on %s", id)

@@ -1,6 +1,6 @@
 // The work records outside the session: one page of this slot's tasks, one page
 // of a task's turns, and the one write a reader out there has — a person's
-// request, which becomes the next turn of a task.
+// review answer, which becomes the next turn of a task.
 //
 // These are the whole surface now. The ledger-shaped views that used to sit
 // beside them are gone with the ledger (AC-N10), and so is the projection that
@@ -31,17 +31,19 @@ const (
 	// derivation) and control-plane/internal/adapter/k8s.
 	managerWorkDBWorkTasksPath = "/manager-work-db/work/tasks"
 	managerWorkDBWorkTurnsPath = "/manager-work-db/work/turns"
-	// managerWorkDBWorkRequestsPath is where a request from outside the session is
-	// stored. It is the one write on this path, and what it writes is a turn:
-	// a person's words are an exchange on the task, not a row beside it.
-	managerWorkDBWorkRequestsPath = "/manager-work-db/work/requests"
+	// managerWorkDBReviewAnswersPath is where a review answer from outside the
+	// session is stored. It is the one write on this path, and what it writes
+	// is a turn: a person's words are an exchange on the task, not a row
+	// beside it. The agent beside this sidecar is the same image, so there is
+	// no older name to keep here.
+	managerWorkDBReviewAnswersPath = "/manager-work-db/work/review-answers"
 )
 
-// workRequestBody is what the control plane sends. The author is the caller's
+// reviewAnswerBody is what the control plane sends. The author is the caller's
 // own derivation from the boundary that authenticated the person — the app
 // never gets to name it — and it is bookkeeping, exactly like a task's owner:
 // no tool, approval or merge is granted on the strength of it.
-type workRequestBody struct {
+type reviewAnswerBody struct {
 	ID     string `json:"id"`
 	TaskID string `json:"task_id"`
 	Text   string `json:"text"`
@@ -53,30 +55,30 @@ type workRequestBody struct {
 	ChoiceTurnID *int64 `json:"choice_turn_id,omitempty"`
 }
 
-// serveWorkRequests stores one person's request as the next turn of a task.
+// serveReviewAnswers stores one person's review answer as the next turn of a
+// task.
 //
 // It restores no snapshot and starts no turn of the *person's* conversation:
-// the request is a turn of the work, not a message in the chat. One thing it
-// does do, in the one case where there is somebody to tell: a request on a task
-// that was waiting for a person's judgement is handed to this manager's monitor
-// lane at once, because that is the lane that stopped looking at the task
-// precisely because it was waiting (session_work_relay_wake.go). Every other
-// request is found the next time the records are read, as before.
+// the answer is a turn of the work, not a message in the chat. One thing it
+// does do: the answer is handed to this manager's monitor lane at once, because
+// that is the lane that stopped looking at the task precisely because it was
+// waiting on the person (session_work_relay_wake.go). A task that is not in
+// review is not waiting on anyone and is refused (not_in_review).
 //
 // Idempotency is the caller's own id — the same id with the same words answers
 // with the turn already appended, and with the handover that was already made
 // rather than a second one.
-func (s *managerWorkDB) serveWorkRequests(w http.ResponseWriter, r *http.Request) {
+func (s *managerWorkDB) serveReviewAnswers(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
-		http.Error(w, "the work request view accepts POST", http.StatusMethodNotAllowed)
+		http.Error(w, "the review answer view accepts POST", http.StatusMethodNotAllowed)
 		return
 	}
 	if !fromLoopback(r) {
-		http.Error(w, "the work request view is only for this pod", http.StatusForbidden)
+		http.Error(w, "the review answer view is only for this pod", http.StatusForbidden)
 		return
 	}
-	var body workRequestBody
+	var body reviewAnswerBody
 	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&body); err != nil {
@@ -85,7 +87,7 @@ func (s *managerWorkDB) serveWorkRequests(w http.ResponseWriter, r *http.Request
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), managerWorkDBCallTimeout)
 	defer cancel()
-	stored, replayed, relay, err := s.storeWorkRequest(ctx, body, workClock())
+	stored, replayed, relay, err := s.storeReviewAnswer(ctx, body, workClock())
 	if err != nil {
 		var known workError
 		if errors.As(err, &known) {
@@ -94,12 +96,12 @@ func (s *managerWorkDB) serveWorkRequests(w http.ResponseWriter, r *http.Request
 		}
 		// A SQLite message can name the database file; the reader outside the
 		// session gets the class only, and the detail stays in the log.
-		s.logger.Info("work request could not be stored", "err", err)
-		writeWorkViewError(w, http.StatusInternalServerError, "storage_error", "the request could not be stored")
+		s.logger.Info("review answer could not be stored", "err", err)
+		writeWorkViewError(w, http.StatusInternalServerError, "storage_error", "the review answer could not be stored")
 		return
 	}
-	// A replay of a request already stored answers 200 with the same turn; a
-	// first store answers 201. Either way the caller learns the request is on
+	// A replay of an answer already stored answers 200 with the same turn; a
+	// first store answers 201. Either way the caller learns the answer is on
 	// the slot, which is what it has to tell the person.
 	status := http.StatusCreated
 	if replayed {
@@ -114,21 +116,21 @@ func (s *managerWorkDB) serveWorkRequests(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(answer); err != nil {
-		s.logger.Info("work request reply could not be written", "err", err)
+		s.logger.Info("review answer reply could not be written", "err", err)
 	}
 }
 
-// storeWorkRequest validates the request and appends it in one transaction, so
+// storeReviewAnswer validates the answer and appends it in one transaction, so
 // the turn and the record of where it came from commit together.
 //
-// The third answer is the handover to this manager's monitor lane, when there
-// was one to make: a request on a task that was waiting for a person's
-// judgement is the one case where the slot has somebody to tell, and it tells
-// them once, here (session_work_relay_wake.go). It is nil when no handover was
-// due, which is every other request and every pod that runs a single lane.
-func (s *managerWorkDB) storeWorkRequest(
-	ctx context.Context, body workRequestBody, now time.Time,
-) (workTurnView, bool, *workRequestRelay, error) {
+// The third answer is the handover to this manager's monitor lane: an answer is
+// the one thing the monitor stopped to wait for, and the slot tells it once,
+// here (session_work_relay_wake.go). It is nil when no handover was due — a
+// replay of an answer the monitor has already picked up, or a pod that runs a
+// single lane.
+func (s *managerWorkDB) storeReviewAnswer(
+	ctx context.Context, body reviewAnswerBody, now time.Time,
+) (workTurnView, bool, *reviewAnswerRelay, error) {
 	if !workID.MatchString(body.ID) {
 		return workTurnView{}, false, nil, workFail("invalid_argument", "id must be 1..128 letters, digits, _ or -")
 	}
@@ -164,12 +166,12 @@ func (s *managerWorkDB) storeWorkRequest(
 		awaited := false
 		if paired {
 			var judgeErr error
-			if awaited, judgeErr = requestAwaitedPersonsJudgement(ctx, tx, body.TaskID); judgeErr != nil {
+			if awaited, judgeErr = reviewAnswerAwaitedPersonsJudgement(ctx, tx, body.TaskID); judgeErr != nil {
 				return judgeErr
 			}
 		}
 		var storeErr error
-		stored, replayed, storeErr = storeRequestAsTurn(
+		stored, replayed, storeErr = storeReviewAnswerAsTurn(
 			ctx, tx, body.ID, body.TaskID, body.Text, body.Author, body.ChoiceTurnID, now)
 		if storeErr != nil {
 			return storeErr
@@ -185,7 +187,7 @@ func (s *managerWorkDB) storeWorkRequest(
 		// store that fails takes the intent down with it. The hop itself is
 		// afterwards: it is a network call, and this transaction holds the
 		// slot's only connection.
-		wake, storeErr = noteRequestWake(
+		wake, storeErr = noteReviewAnswerWake(
 			ctx, tx, body.ID, body.TaskID, awaited, stored.workTurn, paired, now)
 		return storeErr
 	})
@@ -195,7 +197,7 @@ func (s *managerWorkDB) storeWorkRequest(
 	if !wake {
 		return stored, replayed, nil, nil
 	}
-	return stored, replayed, s.relayRequestWake(ctx, stored.ID), nil
+	return stored, replayed, s.relayReviewAnswerWake(ctx, stored.ID), nil
 }
 
 // serveWorkTasks answers one keyset page of work tasks, reusing the same

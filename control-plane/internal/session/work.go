@@ -88,8 +88,9 @@ type WorkTurn struct {
 	StartedAt   *string      `json:"started_at"`
 	EndedAt     *string      `json:"ended_at"`
 	// Origin is where this turn came from: empty for one the session wrote,
-	// "user_request" for one migrated from a ledger request, "app_request" for
-	// one a person wrote through the request route after the cutover. It
+	// "user_request" for one migrated from a ledger request, "review_answer"
+	// for a person's answer to an open review, and "app_request" for one the
+	// app wrote through the same route before it took only review answers. It
 	// carries no claim token, operation key or dispatch state — what the parent
 	// handed to another system is its own bookkeeping.
 	Origin string `json:"origin,omitempty"`
@@ -174,13 +175,15 @@ const (
 	WorkPageLimitMax     = 100
 )
 
-// WorkRequestTextMax bounds one request's words. It is a person's sentence
+// ReviewAnswerTextMax bounds one review answer's words. It is a person's sentence
 // about one task; the caller's own limit is expected to be smaller.
-const WorkRequestTextMax = 8192
+const ReviewAnswerTextMax = 8192
 
-// WorkRequestInput is one person's request to store. It becomes the next turn
-// of the task — a person's words are an exchange on the work, not a row beside
-// it, which is why there is no separate request record to read back.
+// ReviewAnswerInput is one person's answer to a task's open review. It becomes
+// the next turn of the task — a person's words are an exchange on the work, not
+// a row beside it, which is why there is no separate answer record to read
+// back. A task that is not in review takes no answer (not_in_review), and a
+// finished one none either (task_closed).
 //
 // ID is the caller's own stable id and the whole idempotency contract: the same
 // id with the same task and text stores nothing twice, and the same id with
@@ -189,7 +192,7 @@ const WorkRequestTextMax = 8192
 // Author is the caller's own derivation from whatever boundary authenticated
 // the person. It is bookkeeping, exactly like a task's owner: nothing here
 // grants a tool, an approval or a merge on the strength of it.
-type WorkRequestInput struct {
+type ReviewAnswerInput struct {
 	ID     string `json:"id"`
 	TaskID string `json:"task_id"`
 	Text   string `json:"text"`
@@ -206,31 +209,31 @@ type WorkRequestInput struct {
 	ChoiceTurnID *int64 `json:"choice_turn_id,omitempty"`
 }
 
-// WorkRequestStored is the answer to storing one: the turn the request became.
+// ReviewAnswerStored is the answer to storing one: the turn the review answer became.
 // Replayed is true when the id was already stored with the same content, which
 // is what makes a caller's retry of an answer it never saw safe.
-type WorkRequestStored struct {
+type ReviewAnswerStored struct {
 	Turn     WorkTurn `json:"turn"`
 	Replayed bool     `json:"replayed"`
 	// Relay is the handover to the manager's monitor lane, present only when
-	// there was one to make: a request on a task that was waiting for a
-	// person's judgement is handed to that lane at once, because it is the lane
-	// that stopped looking at the task for exactly that reason. Absent is "no
-	// handover was due" — an ordinary request, or a session running a single
-	// lane — and a reader must not show it as a failed one.
-	Relay *WorkRequestRelay `json:"relay,omitempty"`
+	// there was one to make: an answer is handed to that lane at once, because
+	// it is the lane that stopped looking at the task to wait for it. Absent is
+	// "no handover was due" — a replay the monitor has already picked up, or a
+	// session running a single lane — and a reader must not show it as a failed
+	// one.
+	Relay *ReviewAnswerRelay `json:"relay,omitempty"`
 }
 
-// WorkRequestRelay is what became of that handover. It carries no receipt: a
+// ReviewAnswerRelay is what became of that handover. It carries no receipt: a
 // receipt names a run of a lane inside the session's pod, and the reader of this
 // answer is outside the session.
 //
 // The three facts a caller can tell apart are deliberately separate: the
-// request is stored (this answer exists at all), the monitor has been given it
-// (Accepted), and the work is done (which only the turn ending says). A caller
-// that collapses them tells a person their request has been dealt with when it
-// has only been filed.
-type WorkRequestRelay struct {
+// review answer is stored (this answer exists at all), the monitor has been
+// given it (Accepted), and the work is done (which only the turn ending says). A
+// caller that collapses them tells a person their answer has been dealt with
+// when it has only been filed.
+type ReviewAnswerRelay struct {
 	// State is "accepted" when the lane took it — immediately if that lane was
 	// idle, queued behind its current turn if it was busy — or "pending" when
 	// the intent is recorded and the lane could not be reached. Pending is not

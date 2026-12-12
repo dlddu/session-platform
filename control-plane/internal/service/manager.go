@@ -783,13 +783,13 @@ func (s *Service) questionTarget(ctx context.Context, id string) (*session.Sessi
 	return sess, agentQ, nil
 }
 
-// workRequestAgent is the agent capability behind the one write on the work
-// path: a person's request becoming the next turn of a task (AC-N10).
-type workRequestAgent interface {
-	CreateWorkRequest(ctx context.Context, pod string, in session.WorkRequestInput) (session.WorkRequestStored, error)
+// reviewAnswerAgent is the agent capability behind the one write on the work
+// path: a person's review answer becoming the next turn of a task (AC-N10).
+type reviewAnswerAgent interface {
+	CreateReviewAnswer(ctx context.Context, pod string, in session.ReviewAnswerInput) (session.ReviewAnswerStored, error)
 }
 
-// CreateWorkRequest stores one person's request as the next turn of a task of
+// CreateReviewAnswer stores one person's review answer as the next turn of a task of
 // the chat slot (AC-N10, the write side of the work records).
 //
 // It is as passive as the reads beside it: it neither restores a snapshot nor
@@ -801,11 +801,11 @@ type workRequestAgent interface {
 //
 // The slot is reached through the pod holding it now, exactly as on the read
 // side, so a request lands in the records the current chat sees.
-func (s *Service) CreateWorkRequest(
-	ctx context.Context, id string, in session.WorkRequestInput,
-) (session.WorkRequestStored, error) {
-	var empty session.WorkRequestStored
-	if err := validateWorkRequest(in); err != nil {
+func (s *Service) CreateReviewAnswer(
+	ctx context.Context, id string, in session.ReviewAnswerInput,
+) (session.ReviewAnswerStored, error) {
+	var empty session.ReviewAnswerStored
+	if err := validateReviewAnswer(in); err != nil {
 		return empty, err
 	}
 	sess, err := s.Get(ctx, id)
@@ -818,17 +818,17 @@ func (s *Service) CreateWorkRequest(
 	if sess.State == session.StateSnapshot || sess.Pod == "" {
 		return empty, session.ErrWorkUnavailable
 	}
-	agentR, ok := s.agent.(workRequestAgent)
+	agentR, ok := s.agent.(reviewAnswerAgent)
 	if !ok {
-		return empty, fmt.Errorf("%w: this deployment's agent cannot store work requests", session.ErrWorkUnsupported)
+		return empty, fmt.Errorf("%w: this deployment's agent cannot store review answers", session.ErrWorkUnsupported)
 	}
-	return agentR.CreateWorkRequest(ctx, sess.Pod, in)
+	return agentR.CreateReviewAnswer(ctx, sess.Pod, in)
 }
 
-// validateWorkRequest bounds what reaches the slot. The slot applies the same
+// validateReviewAnswer bounds what reaches the slot. The slot applies the same
 // rules itself; refusing here keeps a malformed request from costing a hop into
 // the pod, and keeps the message about the field rather than the hop.
-func validateWorkRequest(in session.WorkRequestInput) error {
+func validateReviewAnswer(in session.ReviewAnswerInput) error {
 	if !workRecordID.MatchString(in.ID) {
 		return fmt.Errorf("%w: id must be 1..128 letters, digits, _ or -", session.ErrInvalidInput)
 	}
@@ -838,8 +838,8 @@ func validateWorkRequest(in session.WorkRequestInput) error {
 	if !workRecordID.MatchString(in.Author) {
 		return fmt.Errorf("%w: author must be 1..128 letters, digits, _ or -", session.ErrInvalidInput)
 	}
-	if text := strings.TrimSpace(in.Text); text == "" || len(in.Text) > session.WorkRequestTextMax {
-		return fmt.Errorf("%w: text must be 1..%d characters", session.ErrInvalidInput, session.WorkRequestTextMax)
+	if text := strings.TrimSpace(in.Text); text == "" || len(in.Text) > session.ReviewAnswerTextMax {
+		return fmt.Errorf("%w: text must be 1..%d characters", session.ErrInvalidInput, session.ReviewAnswerTextMax)
 	}
 	// A pick names the turn it was offered on. Zero or negative is not a turn
 	// id, and refusing it here keeps a caller from learning "stale" for a

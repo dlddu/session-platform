@@ -284,8 +284,8 @@ func wakeCursors(t *testing.T, db *managerWorkDB, id string) (int64, int64, int6
 		int64(got["turn_version"].(float64)), int64(got["book_version"].(float64))
 }
 
-// storeRequestOverHTTP is one app request as the control plane sends it.
-func storeRequestOverHTTP(
+// storeReviewAnswerOverHTTP is one app request as the control plane sends it.
+func storeReviewAnswerOverHTTP(
 	t *testing.T, sidecar *httptest.Server, body map[string]any,
 ) (int, map[string]any) {
 	t.Helper()
@@ -293,7 +293,7 @@ func storeRequestOverHTTP(
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := http.Post(sidecar.URL+managerWorkDBWorkRequestsPath, "application/json", bytes.NewReader(encoded))
+	resp, err := http.Post(sidecar.URL+managerWorkDBReviewAnswersPath, "application/json", bytes.NewReader(encoded))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +360,7 @@ func wakeForceRow(t *testing.T, db *managerWorkDB, turnID int64, state, ticket, 
 	}
 	if err := db.workTx(context.Background(), handle, func(tx *sql.Tx) error {
 		_, execErr := tx.ExecContext(context.Background(),
-			"UPDATE sp_work_request_wake SET state=?,ticket=?,claimed_at=? WHERE turn_id=?",
+			"UPDATE sp_work_review_answer_wake SET state=?,ticket=?,claimed_at=? WHERE turn_id=?",
 			state, ticket, claimedAt, turnID)
 		return execErr
 	}); err != nil {
@@ -398,7 +398,7 @@ func wakeTakeTurn(t *testing.T, db *managerWorkDB, taskID string, turnID int64, 
 // TestARequestOnATaskWaitingForAPersonReachesTheMonitorLaneAtOnce is the normal
 // path end to end with nothing mocked between the pieces: a real lane pair
 // behind one agent port, the real manager work database behind the real sidecar, and
-// the real app request route.
+// the real app review answer route.
 //
 // The monitor lane had stopped looking at this task because it was waiting on
 // the person. The request tells it, in the same moment the words land, and what
@@ -458,7 +458,7 @@ func TestARequestOnATaskWaitingForAPersonReachesTheMonitorLaneAtOnce(t *testing.
 	db.monitorLane.writeURL = srv.URL + managerLanePathPrefix + "/write"
 	db.monitorLane.turnURL = srv.URL + managerLanePathPrefix + agentTurnPath
 
-	status, answer := storeRequestOverHTTP(t, sidecar, map[string]any{
+	status, answer := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": "app-req-1", "task_id": "permission", "text": theWords, "author": "user-1",
 	})
 	if status != http.StatusCreated {
@@ -500,29 +500,27 @@ func TestARequestOnATaskWaitingForAPersonReachesTheMonitorLaneAtOnce(t *testing.
 	}
 }
 
-// TestNothingIsHandedOverForARequestNobodyWasWaitingOn: a request on a task that
-// is simply running is an ordinary exchange. Waking the monitor for one would be
-// the nagging the monitor's own policy exists to avoid, and there is nothing to
-// unblock.
+// TestNothingIsHandedOverForARequestNobodyWasWaitingOn: a task that is simply
+// planned or running asked nobody anything, so words sent to it are refused
+// rather than stored (not_in_review), and with nothing stored there is nothing
+// to hand over. Waking the monitor for one would be the nagging the monitor's
+// own policy exists to avoid.
 func TestNothingIsHandedOverForARequestNobodyWasWaitingOn(t *testing.T) {
 	db, sidecar, lane := newWakeTestSlot(t)
 	seedStoredStatus(t, db, "task-unknown", "unknown")
-	// A finished task is not here: it takes no request at all (AC-N7), which
+	// A finished task is not here: it is refused as task_closed (AC-N7), which
 	// TestTerminalCompletedResultIsNotReopened covers.
 	for _, status := range []string{"planned", "running", "unknown"} {
 		if status != "unknown" {
 			wakeTestTask(t, db, "task-"+status, status)
 		}
-		code, answer := storeRequestOverHTTP(t, sidecar, map[string]any{
+		code, answer := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 			"id": "req-" + status, "task_id": "task-" + status, "text": "한 마디 더", "author": "user-1",
 		})
-		if code != http.StatusCreated {
-			t.Fatalf("%s: storing = %d: %v", status, code, answer)
+		if code != http.StatusConflict || answer["code"] != "not_in_review" {
+			t.Fatalf("%s: storing = %d: %v, want 409 not_in_review", status, code, answer)
 		}
-		if _, carried := answer["relay"]; carried {
-			t.Errorf("%s: the answer claimed a handover: %v", status, answer)
-		}
-		if _, found := wakeIntentRow(t, db, wakeStoredTurnID(t, answer)); found {
+		if n := workRow(t, db, "SELECT count(*) AS n FROM sp_work_review_answer_wake")["n"].(int64); n != 0 {
 			t.Errorf("%s: a handover row was recorded for a task nobody was waiting on", status)
 		}
 	}
@@ -539,7 +537,7 @@ func TestNothingIsHandedOverByASingleLaneManager(t *testing.T) {
 	db, sidecar, lane := newWakeTestSlot(t)
 	db.monitorLane = nil
 	wakeTestTask(t, db, "permission", "review")
-	code, answer := storeRequestOverHTTP(t, sidecar, map[string]any{
+	code, answer := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": "req-1", "task_id": "permission", "text": "네, 그렇게 해 주세요", "author": "user-1",
 	})
 	if code != http.StatusCreated {
@@ -609,7 +607,7 @@ func TestAStoreThatFailedHandsNothingOver(t *testing.T) {
 			"author": "user-1", "choice_turn_id": int64(choiceTurn)},
 			http.StatusConflict},
 	} {
-		code, answer := storeRequestOverHTTP(t, sidecar, c.body)
+		code, answer := storeReviewAnswerOverHTTP(t, sidecar, c.body)
 		if code != c.want {
 			t.Errorf("%s = %d, want %d: %v", c.name, code, c.want, answer)
 		}
@@ -631,13 +629,13 @@ func TestAResentRequestIsHandedOverOnceRatherThanTwice(t *testing.T) {
 	body := map[string]any{
 		"id": "app-req-1", "task_id": "permission", "text": "네, 읽기만 주세요", "author": "user-1",
 	}
-	code, first := storeRequestOverHTTP(t, sidecar, body)
+	code, first := storeReviewAnswerOverHTTP(t, sidecar, body)
 	if code != http.StatusCreated {
 		t.Fatalf("the first store = %d: %v", code, first)
 	}
 	turnID := wakeStoredTurnID(t, first)
 
-	code, again := storeRequestOverHTTP(t, sidecar, body)
+	code, again := storeReviewAnswerOverHTTP(t, sidecar, body)
 	if code != http.StatusOK {
 		t.Fatalf("the resend = %d, want a replay: %v", code, again)
 	}
@@ -669,7 +667,7 @@ func TestAHandoverTheLaneWouldNotTakeIsRecordedRatherThanLost(t *testing.T) {
 	wakeTestTask(t, db, "permission", "review")
 	lane.set(func(l *stubLane) { l.refusal = http.StatusServiceUnavailable })
 
-	code, answer := storeRequestOverHTTP(t, sidecar, map[string]any{
+	code, answer := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": "app-req-1", "task_id": "permission", "text": "네", "author": "user-1",
 	})
 	if code != http.StatusCreated {
@@ -687,7 +685,7 @@ func TestAHandoverTheLaneWouldNotTakeIsRecordedRatherThanLost(t *testing.T) {
 	// The lane comes back, and the next request carries the waiting one too.
 	lane.set(func(l *stubLane) { l.refusal = 0 })
 	wakeTestTask(t, db, "second", "review")
-	code, next := storeRequestOverHTTP(t, sidecar, map[string]any{
+	code, next := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": "app-req-2", "task_id": "second", "text": "이것도요", "author": "user-1",
 	})
 	if code != http.StatusCreated {
@@ -714,7 +712,7 @@ func TestAHandoverTheLaneWouldNotTakeIsRecordedRatherThanLost(t *testing.T) {
 func TestAHandoverWhoseAcknowledgementWasLostIsCarriedAgain(t *testing.T) {
 	db, sidecar, lane := newWakeTestSlot(t)
 	wakeTestTask(t, db, "permission", "review")
-	code, answer := storeRequestOverHTTP(t, sidecar, map[string]any{
+	code, answer := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": "app-req-1", "task_id": "permission", "text": "네", "author": "user-1",
 	})
 	if code != http.StatusCreated {
@@ -727,7 +725,7 @@ func TestAHandoverWhoseAcknowledgementWasLostIsCarriedAgain(t *testing.T) {
 		workNow(time.Now().Add(-2*workWakeClaimLease)))
 
 	wakeTestTask(t, db, "second", "review")
-	if code, next := storeRequestOverHTTP(t, sidecar, map[string]any{
+	if code, next := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": "app-req-2", "task_id": "second", "text": "또 하나", "author": "user-1",
 	}); code != http.StatusCreated {
 		t.Fatalf("the second store = %d: %v", code, next)
@@ -758,7 +756,7 @@ func TestAHandoverWhoseAcknowledgementWasLostIsCarriedAgain(t *testing.T) {
 func TestADeliveredHandoverIsNotRepeatedWhileTheLaneStillHasIt(t *testing.T) {
 	db, sidecar, lane := newWakeTestSlot(t)
 	wakeTestTask(t, db, "permission", "review")
-	code, answer := storeRequestOverHTTP(t, sidecar, map[string]any{
+	code, answer := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": "app-req-1", "task_id": "permission", "text": "네", "author": "user-1",
 	})
 	if code != http.StatusCreated {
@@ -772,7 +770,7 @@ func TestADeliveredHandoverIsNotRepeatedWhileTheLaneStillHasIt(t *testing.T) {
 	lane.set(func(l *stubLane) { l.ticketState = turnTicketRunning })
 
 	wakeTestTask(t, db, "second", "review")
-	if code, next := storeRequestOverHTTP(t, sidecar, map[string]any{
+	if code, next := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": "app-req-2", "task_id": "second", "text": "또 하나", "author": "user-1",
 	}); code != http.StatusCreated {
 		t.Fatalf("the second store = %d: %v", code, next)
@@ -796,7 +794,7 @@ func TestADeliveredHandoverIsNotRepeatedWhileTheLaneStillHasIt(t *testing.T) {
 func TestAHandoverIsCarriedAgainWhenTheLaneThatTookItIsGone(t *testing.T) {
 	db, sidecar, lane := newWakeTestSlot(t)
 	wakeTestTask(t, db, "permission", "review")
-	code, answer := storeRequestOverHTTP(t, sidecar, map[string]any{
+	code, answer := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": "app-req-1", "task_id": "permission", "text": "네", "author": "user-1",
 	})
 	if code != http.StatusCreated {
@@ -806,7 +804,7 @@ func TestAHandoverIsCarriedAgainWhenTheLaneThatTookItIsGone(t *testing.T) {
 	lane.set(func(l *stubLane) { l.ticketState = turnTicketUnknownRun })
 
 	wakeTestTask(t, db, "second", "review")
-	if code, next := storeRequestOverHTTP(t, sidecar, map[string]any{
+	if code, next := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": "app-req-2", "task_id": "second", "text": "또 하나", "author": "user-1",
 	}); code != http.StatusCreated {
 		t.Fatalf("the second store = %d: %v", code, next)
@@ -835,7 +833,7 @@ func TestAHandoverLeavesOnceTheMonitorHasTheTurn(t *testing.T) {
 	db, sidecar, lane := newWakeTestSlot(t)
 	wakeTestTask(t, db, "permission", "review")
 	lane.set(func(l *stubLane) { l.refusal = http.StatusServiceUnavailable })
-	code, answer := storeRequestOverHTTP(t, sidecar, map[string]any{
+	code, answer := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": "app-req-1", "task_id": "permission", "text": "네", "author": "user-1",
 	})
 	if code != http.StatusCreated {
@@ -848,7 +846,7 @@ func TestAHandoverLeavesOnceTheMonitorHasTheTurn(t *testing.T) {
 	wakeTakeTurn(t, db, "permission", turnID, "round-take-1")
 
 	wakeTestTask(t, db, "second", "review")
-	if code, next := storeRequestOverHTTP(t, sidecar, map[string]any{
+	if code, next := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": "app-req-2", "task_id": "second", "text": "또 하나", "author": "user-1",
 	}); code != http.StatusCreated {
 		t.Fatalf("the second store = %d: %v", code, next)
@@ -872,7 +870,7 @@ func TestAReplayAfterTheMonitorTookTheTurnStartsNothing(t *testing.T) {
 	body := map[string]any{
 		"id": "app-req-1", "task_id": "permission", "text": "네", "author": "user-1",
 	}
-	code, first := storeRequestOverHTTP(t, sidecar, body)
+	code, first := storeReviewAnswerOverHTTP(t, sidecar, body)
 	if code != http.StatusCreated {
 		t.Fatalf("storing = %d: %v", code, first)
 	}
@@ -880,7 +878,7 @@ func TestAReplayAfterTheMonitorTookTheTurnStartsNothing(t *testing.T) {
 	wakeTakeTurn(t, db, "permission", turnID, "take-1")
 	before := len(lane.took())
 
-	code, again := storeRequestOverHTTP(t, sidecar, body)
+	code, again := storeReviewAnswerOverHTTP(t, sidecar, body)
 	if code != http.StatusOK {
 		t.Fatalf("the resend = %d: %v", code, again)
 	}
@@ -934,17 +932,10 @@ func TestOnlyTheStatusesThatWaitOnAPersonAreHandedOver(t *testing.T) {
 // overlap a person actually creates: two taps that land together, or an app
 // retrying while the first store is still in flight.
 //
-// What must hold in every tree is that no request is lost and no turn is handed
-// over twice. How many handovers there are is deliberately **not** asserted,
-// because it is not this change's to decide: where storing a request also
-// receives the task off `review` (session_work_views.go), the first of a race
-// takes the task out of "waiting on a person" and the ones behind it are then
-// ordinary requests on a received task — which the approved contract says are
-// found by the monitor's own round, not woken for
-// (TestNothingIsHandedOverForARequestNobodyWasWaitingOn). Where nothing moves
-// the status, all of them are owed one. Both are correct, and an earlier version
-// of this test asserted the second as though it were the only answer — which
-// passed alone and failed the moment the two changes met.
+// What must hold is that exactly one answer lands and no turn is handed over
+// twice: the first of a race receives the task off `review`, and since only a
+// task in review takes an answer (not_in_review), the ones behind it are
+// refused rather than stored.
 //
 // The claim is what rules out the duplicate half. It is a conditional update
 // (`claimWakeIntent`), so of two passes reaching for the same row only one
@@ -953,6 +944,7 @@ func TestOnlyTheStatusesThatWaitOnAPersonAreHandedOver(t *testing.T) {
 func TestConcurrentRequestsOnOneTaskAreNeverLostAndNeverHandedOverTwice(t *testing.T) {
 	db, sidecar, lane := newWakeTestSlot(t)
 	wakeTestTask(t, db, "permission", "review")
+	turnsBefore := taskTurnCount(t, db, "permission")
 
 	const senders = 4
 	type outcome struct {
@@ -977,7 +969,7 @@ func TestConcurrentRequestsOnOneTaskAreNeverLostAndNeverHandedOverTwice(t *testi
 				return
 			}
 			resp, err := http.Post(
-				sidecar.URL+managerWorkDBWorkRequestsPath, "application/json", bytes.NewReader(encoded))
+				sidecar.URL+managerWorkDBReviewAnswersPath, "application/json", bytes.NewReader(encoded))
 			if err != nil {
 				results[i] = outcome{code: -1}
 				return
@@ -993,16 +985,27 @@ func TestConcurrentRequestsOnOneTaskAreNeverLostAndNeverHandedOverTwice(t *testi
 	}
 	wg.Wait()
 
+	// Exactly one answer lands: the first to commit receives the task off
+	// `review`, and every one behind it finds a task nobody is waiting on any
+	// more (not_in_review) — refused whole, so nothing is half stored.
 	turns := map[int64]bool{}
 	for i, got := range results {
-		if got.code != http.StatusCreated {
+		switch got.code {
+		case http.StatusCreated:
+			turns[wakeStoredTurnID(t, got.body)] = true
+		case http.StatusConflict:
+			if got.body["code"] != "not_in_review" && got.body["code"] != "conflict" {
+				t.Fatalf("concurrent store %d refused as %v, want not_in_review or conflict", i, got.body)
+			}
+		default:
 			t.Fatalf("concurrent store %d = %d: %v", i, got.code, got.body)
 		}
-		turns[wakeStoredTurnID(t, got.body)] = true
 	}
-	if len(turns) != senders {
-		t.Fatalf("%d concurrent requests became %d turns, want %d — one was lost or merged",
-			senders, len(turns), senders)
+	if len(turns) != 1 {
+		t.Fatalf("%d concurrent answers became %d turns, want exactly 1", senders, len(turns))
+	}
+	if n := taskTurnCount(t, db, "permission"); n != turnsBefore+1 {
+		t.Fatalf("the task holds %d turns, want the one answer that landed", n)
 	}
 
 	// No turn handed over twice, counted by the delivery id so a re-delivery of
@@ -1036,8 +1039,7 @@ func TestConcurrentRequestsOnOneTaskAreNeverLostAndNeverHandedOverTwice(t *testi
 		}
 	}
 	if handed == 0 {
-		t.Errorf("a task that was waiting on a person took %d answers and told the monitor none: %v",
-			senders, took)
+		t.Errorf("a task that was waiting on a person took an answer and told the monitor nothing: %v", took)
 	}
 	if len(took) != handed {
 		t.Errorf("the lane was given %d prompts for %d handed-over turns: %v", len(took), handed, took)
@@ -1056,7 +1058,7 @@ func TestConcurrentRequestsOnOneTaskAreNeverLostAndNeverHandedOverTwice(t *testi
 // the other change and is verified by integrating the two trees, not here.
 // TestTheHandoverIsDecidedOnTheStatusTheRequestWasSentFrom pins the one thing
 // that made the real combination lose every request: the decision is an
-// argument, settled before the store, and noteRequestWake must not re-derive it
+// argument, settled before the store, and noteReviewAnswerWake must not re-derive it
 // from a task row the store was allowed to move.
 //
 // Storing a request on a task shown as `review` receives it as `planned` in the
@@ -1066,7 +1068,7 @@ func TestConcurrentRequestsOnOneTaskAreNeverLostAndNeverHandedOverTwice(t *testi
 func TestTheHandoverIsDecidedOnTheStatusTheRequestWasSentFrom(t *testing.T) {
 	db, sidecar, lane := newWakeTestSlot(t)
 	wakeTestTask(t, db, "permission", "review")
-	code, answer := storeRequestOverHTTP(t, sidecar, map[string]any{
+	code, answer := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": "app-req-1", "task_id": "permission", "text": "네", "author": "user-1",
 	})
 	if code != http.StatusCreated {
@@ -1103,7 +1105,7 @@ func TestTheHandoverIsDecidedOnTheStatusTheRequestWasSentFrom(t *testing.T) {
 		}
 		_ = turn
 		var noteErr error
-		noted, noteErr = noteRequestWake(context.Background(), tx,
+		noted, noteErr = noteReviewAnswerWake(context.Background(), tx,
 			"app-req-2", "permission", true, second, true, workClock())
 		return noteErr
 	}); err != nil {
@@ -1124,7 +1126,7 @@ func TestTheHandoverIsDecidedOnTheStatusTheRequestWasSentFrom(t *testing.T) {
 			return insertErr
 		}
 		var noteErr error
-		ordinary, noteErr = noteRequestWake(context.Background(), tx,
+		ordinary, noteErr = noteReviewAnswerWake(context.Background(), tx,
 			"app-req-3", "permission", false, third, true, workClock())
 		return noteErr
 	}); err != nil {
@@ -1143,7 +1145,7 @@ func TestTheHandoverIsDecidedOnTheStatusTheRequestWasSentFrom(t *testing.T) {
 			return loadErr
 		}
 		var noteErr error
-		replayed, noteErr = noteRequestWake(context.Background(), tx,
+		replayed, noteErr = noteReviewAnswerWake(context.Background(), tx,
 			"app-req-1", "permission", false, turn, true, workClock())
 		return noteErr
 	}); err != nil {
@@ -1175,7 +1177,7 @@ func TestTheAwaitedJudgementIsReadFromTheReadPathNotTheStoredByte(t *testing.T) 
 		var got bool
 		if err := db.workTx(context.Background(), handle, func(tx *sql.Tx) error {
 			var judgeErr error
-			got, judgeErr = requestAwaitedPersonsJudgement(context.Background(), tx, "t-"+status)
+			got, judgeErr = reviewAnswerAwaitedPersonsJudgement(context.Background(), tx, "t-"+status)
 			return judgeErr
 		}); err != nil {
 			t.Fatalf("%s: %v", status, err)
@@ -1186,7 +1188,7 @@ func TestTheAwaitedJudgementIsReadFromTheReadPathNotTheStoredByte(t *testing.T) 
 	}
 	// A task that is not there is an error, never a silent "nobody was waiting".
 	if err := db.workTx(context.Background(), handle, func(tx *sql.Tx) error {
-		_, judgeErr := requestAwaitedPersonsJudgement(context.Background(), tx, "nosuchtask")
+		_, judgeErr := reviewAnswerAwaitedPersonsJudgement(context.Background(), tx, "nosuchtask")
 		if judgeErr == nil {
 			t.Error("a missing task answered instead of failing")
 		}
@@ -1196,9 +1198,9 @@ func TestTheAwaitedJudgementIsReadFromTheReadPathNotTheStoredByte(t *testing.T) 
 	}
 }
 
-// workRequestReceiptStatusForTest is the status a receipt moves a task into. It
+// reviewAnswerReceiptStatusForTest is the status a receipt moves a task into. It
 // is spelled here rather than imported from the receipt change so that this
 // file builds on its own; the two are the same member of workStatuses.
-const workRequestReceiptStatusForTest = "planned"
+const reviewAnswerReceiptStatusForTest = "planned"
 
 func strPtrForTest(s string) *string { return &s }

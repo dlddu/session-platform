@@ -1,5 +1,5 @@
 // The work records as a reader outside the session gets them, and the one write
-// that reader has: a person's request becomes the next turn of a task.
+// that reader has: a person's review answer becomes the next turn of a task.
 //
 // Why a view of its own rather than the records as a tool returns them: the
 // three hops from the app to this slot (control plane -> workload agent ->
@@ -22,12 +22,12 @@ import (
 )
 
 const (
-	// workRequestReviewStatus is the status a stored request moves a task out
-	// of, and workRequestReceiptStatus the one it moves it into. Both are
+	// reviewAnswerReviewStatus is the status a stored request moves a task out
+	// of, and reviewAnswerReceiptStatus the one it moves it into. Both are
 	// members of workStatuses (session_work.go) — this path invents no status
 	// and renames none; it only moves a task between two that already exist.
-	workRequestReviewStatus  = "review"
-	workRequestReceiptStatus = "planned"
+	reviewAnswerReviewStatus  = "review"
+	reviewAnswerReceiptStatus = "planned"
 )
 
 // workOpenTurns is what a reader showing "somebody is waiting" asks for:
@@ -52,34 +52,43 @@ func workOpenTurnsOf(ctx context.Context, tx *sql.Tx, taskID string) (workOpenTu
 	return open, err
 }
 
-// storeRequestAsTurn is the write side of the read path: a request a person
-// left outside the session becomes the next turn of that task. No turn is
-// started and nothing is woken, and the parent finds the request the next time
-// it lists the task's open turns.
+// storeReviewAnswerAsTurn is the write side of the read path: a person's answer
+// to a task's open review becomes the next turn of that task. No turn is
+// started, and the monitor finds the answer through the wake or its own round.
 //
-// One thing beside the turn does change, and only for a task that was waiting
-// on the person: a task **shown as** `review` leaves it for `planned` in this
-// same transaction. Shown, not stored — the two differ for a row an older image
-// wrote (requestReceivesTheTask), and the eligibility is judged before this
-// store adds a turn of its own.
+// A task is answered only while it is shown as `review`: that is the one state
+// in which somebody asked the person something. Any other live status is
+// refused with not_in_review, and a finished one with task_closed. The same
+// transaction moves the answered task to `planned` — shown, not stored, because
+// the two differ for a row an older image wrote, and the eligibility is judged
+// before this store adds a turn of its own.
 //
 // Idempotency is the caller's own id: the same id with the same words answers
 // with the turn already appended, and the same id with different words is a
 // conflict rather than a second turn. The replay answers from the turn that is
-// already there and never reaches the status move below — a retry of an answer
-// the app never saw cannot pull a task the parent has since taken back into the
-// queue.
+// already there and never reaches the checks or the status move below — a
+// retry of an answer the app never saw cannot be refused because the task it
+// moved has moved on, and cannot pull a task the parent has since taken back
+// into the queue.
 //
 // choiceTurn, when given, is the turn whose choices the person picked from. The
 // rule is the turn records' own — only the latest turn's choices are current —
 // so a screen left open while the task moved on is refused rather than acted
 // on, and the words the person typed are theirs to keep.
-func storeRequestAsTurn(
+func storeReviewAnswerAsTurn(
 	ctx context.Context, tx *sql.Tx, id, taskID, text, author string, choiceTurn *int64, now time.Time,
 ) (workTurnView, bool, error) {
-	turnID, mapped, err := turnOfOriginSource(ctx, tx, workTurnOriginAppRequest, id)
+	turnID, mapped, err := turnOfOriginSource(ctx, tx, workTurnOriginReviewAnswer, id)
 	if err != nil {
 		return workTurnView{}, false, err
+	}
+	if !mapped {
+		// A retry of an id the route stored before the rename is still that
+		// store's retry, not a second answer.
+		turnID, mapped, err = turnOfOriginSource(ctx, tx, workTurnOriginLegacyAppRequest, id)
+		if err != nil {
+			return workTurnView{}, false, err
+		}
 	}
 	if mapped {
 		turn, loadErr := loadWorkTurn(ctx, tx, taskID, turnID)
@@ -117,33 +126,41 @@ func storeRequestAsTurn(
 	}
 	if isTerminalWorkStatus(shownNow) {
 		return workTurnView{}, false, workFail("task_closed", "this task is "+shownNow+
-			" and takes no more requests — a correction or a follow-up is new work; ask the manager in chat to start it")
+			" and takes no more review answers — a correction or a follow-up is new work; ask the manager in chat to start it")
+	}
+	// Judged here, before a turn of this store's own exists: whether the task
+	// is waiting on the person is a fact about the task they were looking at,
+	// and the insert below changes that task's latest turn. A task that is not
+	// in review asked nobody anything, so there is nothing to answer
+	// (2026-12-12): words for a planned or running task go to the manager in
+	// chat, where the parent can act on them, rather than onto a turn the
+	// monitor would have to guess the meaning of.
+	if shownNow != reviewAnswerReviewStatus {
+		// A pick names the review it answered, and choices are offered only in
+		// review, so a pick here is from a screen the task has moved past. It
+		// gets the stale class so the app keeps what the person typed and
+		// re-reads, rather than telling them the task takes no answers.
+		if choiceTurn != nil {
+			return workTurnView{}, false, workFail("stale_choice",
+				"that choice is no longer offered — the task is "+shownNow+" now; read it again")
+		}
+		return workTurnView{}, false, workFail("not_in_review", "this task is "+shownNow+
+			" and is not waiting on a review answer — to add to it, tell the manager in chat")
 	}
 	var picked *workChoice
 	var pickedIndex int
 	if choiceTurn != nil {
-		index, offered, pickErr := checkRequestChoiceTurn(ctx, tx, task, *choiceTurn, text)
+		index, offered, pickErr := checkReviewAnswerChoiceTurn(ctx, tx, task, *choiceTurn, text)
 		if pickErr != nil {
 			return workTurnView{}, false, pickErr
 		}
 		pickedIndex, picked = index, &offered
 	}
-	// Judged here, before a turn of this store's own exists. Whether this
-	// request is the receipt of an answer somebody was asked for is a fact about
-	// the task the person was looking at, and the next statement changes that
-	// task's latest turn — so asking afterwards would be asking about a state
-	// this transaction had already moved.
-	receives, err := requestReceivesTheTask(ctx, tx, task)
-	if err != nil {
-		return workTurnView{}, false, err
-	}
 	// Move under the receipt CAS before inserting. The SQLite turn fence has
 	// no request-text exception. A failed insert, origin or decision rolls
 	// back this move in the same transaction.
-	if receives {
-		if err = receiveRequestOnReviewTask(ctx, tx, task, now); err != nil {
-			return workTurnView{}, false, err
-		}
+	if err = receiveReviewAnswerOnReviewTask(ctx, tx, task, now); err != nil {
+		return workTurnView{}, false, err
 	}
 	request := text
 	turn, err := insertWorkTurn(ctx, tx, taskID, &workTurnInput{Request: &request}, now)
@@ -156,7 +173,7 @@ func storeRequestAsTurn(
 	// person picked travels as the turn's own request — there is no choice id on
 	// a turn, because which turn a pick answers is what decides whether it is
 	// still current.
-	if err = recordTurnOrigin(ctx, tx, turn.ID, workTurnOriginAppRequest, id, author); err != nil {
+	if err = recordTurnOrigin(ctx, tx, turn.ID, workTurnOriginReviewAnswer, id, author); err != nil {
 		return workTurnView{}, false, err
 	}
 	// The decision, recorded in the transaction that stores the request. It is
@@ -166,7 +183,7 @@ func storeRequestAsTurn(
 	// no row here, which is what makes a terminal call refuse them.
 	if picked != nil && picked.Action != "" {
 		if _, err = tx.ExecContext(ctx,
-			`INSERT INTO sp_work_request_decision
+			`INSERT INTO sp_work_review_answer_decision
 			 (turn_id,choice_turn_id,choice_index,action,target,recorded_at)
 			 VALUES (?,?,?,?,?,?)`,
 			turn.ID, *choiceTurn, pickedIndex, picked.Action,
@@ -192,9 +209,9 @@ func storeRequestAsTurn(
 	return view, false, err
 }
 
-// receiveRequestOnReviewTask writes the receipt its caller already decided on:
+// receiveReviewAnswerOnReviewTask writes the receipt its caller already decided on:
 // a task that was waiting on a person leaves review for `planned` — "received,
-// nobody has picked it up yet". Whether it applies is requestReceivesTheTask's
+// nobody has picked it up yet". Whether it applies is storeReviewAnswerAsTurn's
 // question; this is only the write. The contract is docs/manager-work-system-contract.md,
 // "The one write, and the receipt it records"; what is here is why it is in
 // this transaction and what it leaves alone.
@@ -226,14 +243,14 @@ func storeRequestAsTurn(
 // rather than an event on it — which is why touchWorkTask above leaves the
 // version alone for the turn itself. A monitor holding what it read before the
 // request landed is told to read again instead of writing over the receipt.
-func receiveRequestOnReviewTask(ctx context.Context, tx *sql.Tx, task workTask, now time.Time) error {
+func receiveReviewAnswerOnReviewTask(ctx context.Context, tx *sql.Tx, task workTask, now time.Time) error {
 	// The status this transaction read is in the WHERE clause beside the
 	// version, and the row count is checked rather than assumed — the same
 	// single-winner swap a task write is, so a move that matched nothing is
 	// reported as a lost race instead of passing for a move.
 	result, err := tx.ExecContext(ctx,
 		"UPDATE sp_work_tasks SET status=?,version=?,updated_at=? WHERE id=? AND version=? AND status=?",
-		workRequestReceiptStatus, task.Version+1, workNow(now), task.ID, task.Version, task.Status)
+		reviewAnswerReceiptStatus, task.Version+1, workNow(now), task.ID, task.Version, task.Status)
 	if err != nil {
 		return err
 	}
@@ -242,22 +259,9 @@ func receiveRequestOnReviewTask(ctx context.Context, tx *sql.Tx, task workTask, 
 		return err
 	}
 	if changed != 1 {
-		return workFail("conflict", "this task moved while the request was being stored — read it again and send the request once")
+		return workFail("conflict", "this task moved while the review answer was being stored — read it again and send the answer once")
 	}
 	return nil
-}
-
-// requestReceivesTheTask answers whether this store is the receipt of an answer
-// somebody was asked for. The question is about the status the person was
-// **shown**, not the word on disk: a slot can hold a status this image does not
-// write, and deciding on the byte would skip exactly the task somebody is
-// looking at as waiting on them.
-func requestReceivesTheTask(ctx context.Context, tx *sql.Tx, task workTask) (bool, error) {
-	shown, err := workStatusAsShown(ctx, tx, task)
-	if err != nil {
-		return false, err
-	}
-	return shown == workRequestReviewStatus, nil
 }
 
 // workStatusAsShown answers the status this task is shown as, by asking the
@@ -299,8 +303,8 @@ func workStatusAsShown(ctx context.Context, tx *sql.Tx, task workTask) (string, 
 	return shown.Status, nil
 }
 
-// checkRequestChoiceTurn refuses a pick from a screen the task has moved past.
-func checkRequestChoiceTurn(
+// checkReviewAnswerChoiceTurn refuses a pick from a screen the task has moved past.
+func checkReviewAnswerChoiceTurn(
 	ctx context.Context, tx *sql.Tx, task workTask, choiceTurn int64, text string,
 ) (int, workChoice, error) {
 	shown, err := resolveWorkTaskAnswer(ctx, tx, task)
@@ -346,8 +350,9 @@ type workTaskView struct {
 
 // workTurnView is one turn with where it came from. Origin is empty for a turn
 // the session wrote itself, "user_request" for one migrated from a ledger
-// request, and "app_request" for one a person wrote through the request route
-// after the cutover. It carries no claim token, operation key or dispatch
+// request, "review_answer" for a person's answer to an open review, and
+// "app_request" for one the same route stored before it took only review
+// answers (workTurnOriginLegacyAppRequest). It carries no claim token, operation key or dispatch
 // state: what the parent handed to another system is its own bookkeeping and
 // has never been part of what a person reads.
 type workTurnView struct {

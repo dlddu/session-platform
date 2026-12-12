@@ -30,6 +30,19 @@
 ## Acceptance Criteria
 
 ### AC-N7: 사용자 요청 — 앱이 원장에 남기고, 부모가 접수해 처리한다
+> 📌 **보완 (2026-12-12, 사용자 결정) — 이 쓰기는 「검토 답변」이고, 검토 중인 작업만 받는다.** 앱이 작업 하나에 남기는 말은
+> 이제 [검토 답변](../codebase/glossary.md#검토-답변-review-answer)이다 — 작업이 `review` 에서 멈춰 있을 때 사람이 그 검토에 답하는 일과,
+> 그 답이 다음 턴으로 저장되고 작업이 `planned` 로 돌아가고 모니터가 깨는 경로 전체. 선택지로 고른 결정, 직접 쓴 결정,
+> 결정이 아닌 답(「근거를 더 보여 줘」)을 모두 포함한다. 보이는 상태가 `planned`·`running`·`unknown` 인 작업은 아무에게도 묻지 않았으므로
+> 그 작업에 보내는 말은 턴을 남기지 않고 **409 로 거절**된다(사이드카 코드 `not_in_review`). 그런 작업에 덧붙일 말은 채팅으로 매니저에게 한다.
+> 검토 중이 아닌 작업에 선택을 실어 보내면 화면이 낡은 것이므로 `stale_choice` 로 거절한다. 같은 id 재전송은 이 판정보다 먼저 그 턴으로 답한다(200).
+> 이름도 따라 바뀌었다: control plane `POST .../work/tasks/{taskID}/review-answers`(옛 `.../requests` 도 받는다), 에이전트 `/work/review-answers`
+> (옛 `/work/requests` 도 받고, control plane 은 옛 이미지 파드에 한해 옛 이름으로 다시 부른다), 사이드카 `/manager-work-db/work/review-answers`,
+> 턴 출처 `review_answer`, 테이블 `sp_work_review_answer_decision`·`sp_work_review_answer_wake`.
+> 스키마 버전 7 이 테이블 이름을 바꾸고 검토 트리거를 다시 만든다. 이미 저장된 출처 `app_request` 는
+> `planned`·`running` 에 덧붙인 말도 섞여 있어 고쳐 쓰지 않고, 「사람이 답했나」를 묻는 판정은 `review_answer`·`app_request`·`user_request` 를 모두 센다.
+> 6번의 「그 밖의 상태는 움직이지 않는다」는 이제 「그 밖의 상태는 답을 받지 않는다」로 읽는다. 앱은 검토 중인 작업에만 입력 칸과
+> 「답변 보내기」를 보인다. 턴의 `request` 칸과 선택지의 `request_text` 는 처음 맡긴 일도 담는 넓은 이름이라 그대로다.
 > 📌 **보완 (2026-12-11, 사용자 결정) — 끝난 작업은 요청을 받지 않는다.** 보이는 상태가 `completed`·`cancelled` 인 작업에 저장하려는
 > 요청은 턴을 남기지 않고 **409 로 거절**된다(사이드카 코드 `task_closed`). 끝난 작업에는 그 요청을 읽고 움직일 사건이 없고(AC-N15),
 > 정정이나 후속은 **새 작업**이다 — 사람은 채팅으로 매니저에게 말하고, 매니저가 새 작업을 만든다. 앱은 끝난 작업의 요청 칸을 숨긴다.

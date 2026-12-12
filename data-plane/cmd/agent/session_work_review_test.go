@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -95,7 +97,7 @@ CREATE TABLE IF NOT EXISTS sp_work_monitor (
 	version INTEGER NOT NULL,
 	updated_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS sp_work_request_wake (
+CREATE TABLE IF NOT EXISTS sp_work_review_answer_wake (
 	turn_id INTEGER PRIMARY KEY,
 	task_id TEXT NOT NULL,
 	source_id TEXT NOT NULL,
@@ -281,12 +283,12 @@ func submitResultChoice(t *testing.T, s *managerWorkDB, id, tag string, offered 
 
 func submittedChoiceReceipt(t *testing.T, s *managerWorkDB, key, id, text string, offered int64) workTurnView {
 	t.Helper()
-	res := postSubmittedRequest(t, workViewHandler(t, s), key, id, text, &offered)
+	res := postReviewAnswer(t, workViewHandler(t, s), key, id, text, &offered)
 	var receipt struct {
 		Turn     workTurnView
 		Replayed bool
 	}
-	if err := json.Unmarshal(res.Body.Bytes(), &receipt); err != nil || res.Code != http.StatusCreated || receipt.Replayed || receipt.Turn.Request == nil || *receipt.Turn.Request != text || receipt.Turn.Origin != workTurnOriginAppRequest {
+	if err := json.Unmarshal(res.Body.Bytes(), &receipt); err != nil || res.Code != http.StatusCreated || receipt.Replayed || receipt.Turn.Request == nil || *receipt.Turn.Request != text || receipt.Turn.Origin != workTurnOriginReviewAnswer {
 		t.Fatalf("submitted choice %s/%d: HTTP %d %s", id, offered, res.Code, res.Body.String())
 	}
 	return receipt.Turn
@@ -301,7 +303,7 @@ func submitTerminalChoice(t *testing.T, s *managerWorkDB, id, tag string, offere
 	if taskStatusOf(t, s, id) != workStatusPlanned || current != version+1 || newGuard != guard+1 || taskTurnCount(t, s, id) != before+1 {
 		t.Fatal("choice did not receive exactly one request")
 	}
-	decision := workRow(t, s, "SELECT choice_turn_id,choice_index,action,target FROM sp_work_request_decision WHERE turn_id=?", turn.ID)
+	decision := workRow(t, s, "SELECT choice_turn_id,choice_index,action,target FROM sp_work_review_answer_decision WHERE turn_id=?", turn.ID)
 	if decision["choice_turn_id"] != offered || decision["choice_index"] != index || decision["action"] != action || decision["target"] != fmt.Sprintf("%s/turn/%d", id, offered) {
 		t.Fatalf("request %d refers to the wrong decision: %v", turn.ID, decision)
 	}
@@ -334,24 +336,24 @@ func repoApproval() map[string]any {
 	}
 }
 
-// submitRequest stores one person's request the way the app does — the real
+// submitReviewAnswer stores one person's request the way the app does — the real
 // loopback route, which receives a task that was waiting on them as `planned`
 // in the same transaction (AC-N7 6번). It is the one exit from review, so every
 // fixture that needs a task *out* of review goes through here.
-func submitRequest(t *testing.T, h http.Handler, id, taskID, text string, choiceTurn *int64) int {
+func submitReviewAnswer(t *testing.T, h http.Handler, id, taskID, text string, choiceTurn *int64) int {
 	t.Helper()
-	return postSubmittedRequest(t, h, id, taskID, text, choiceTurn).Code
+	return postReviewAnswer(t, h, id, taskID, text, choiceTurn).Code
 }
 
-func postSubmittedRequest(t *testing.T, h http.Handler, id, taskID, text string, choiceTurn *int64) *httptest.ResponseRecorder {
+func postReviewAnswer(t *testing.T, h http.Handler, id, taskID, text string, choiceTurn *int64) *httptest.ResponseRecorder {
 	t.Helper()
-	body, err := json.Marshal(workRequestBody{
+	body, err := json.Marshal(reviewAnswerBody{
 		ID: id, TaskID: taskID, Text: text, Author: "silas", ChoiceTurnID: choiceTurn,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodPost, managerWorkDBWorkRequestsPath, strings.NewReader(string(body)))
+	req := httptest.NewRequest(http.MethodPost, managerWorkDBReviewAnswersPath, strings.NewReader(string(body)))
 	req.RemoteAddr = "127.0.0.1:54321"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -557,7 +559,7 @@ func TestWorkCompletedTaskIsNotReopened(t *testing.T) {
 	})
 	before := mustWork(t, s, "turn_list", map[string]any{"task_id": "task-a"})["turns"].([]any)
 	version := taskVersionOf(t, s, "task-a")
-	if status := submitRequest(t, workViewHandler(t, s), "after-done", "task-a", "결과를 다시 봐 주세요", nil); status != http.StatusConflict {
+	if status := submitReviewAnswer(t, workViewHandler(t, s), "after-done", "task-a", "결과를 다시 봐 주세요", nil); status != http.StatusConflict {
 		t.Fatalf("a request on a completed task = %d, want 409", status)
 	}
 	tv, bv := taskGuardsOf(t, s, "task-a")
@@ -874,13 +876,13 @@ func TestWorkReviewIsOneApprovalFromPermissionToCompletion(t *testing.T) {
 	// A person submitting a request — picked from the choices or typed — becomes
 	// the next turn and moves nothing. The monitor reading it is the separate
 	// step.
-	body, err := json.Marshal(workRequestBody{
+	body, err := json.Marshal(reviewAnswerBody{
 		ID: "req-1", TaskID: "task-a", Text: "네, 더해 뒀습니다", Author: "silas",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := http.NewRequest(http.MethodPost, managerWorkDBWorkRequestsPath, strings.NewReader(string(body)))
+	req, err := http.NewRequest(http.MethodPost, managerWorkDBReviewAnswersPath, strings.NewReader(string(body)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1017,7 +1019,7 @@ func TestWorkReviewCompletionChecksTheCriteriaAndTheOpenWork(t *testing.T) {
 		"expected_book_version": func() float64 { _, b := taskGuardsOf(t, s, "task-a"); return b }(),
 		"outcome":               map[string]any{"evidence": "소유자가 더했다고 들었다", "remaining": "구현을 올린다"},
 	}, "conflict")
-	if code := submitRequest(t, h, "req-a", "task-a", "설치 범위에 레포를 더해 뒀습니다", nil); code != http.StatusCreated {
+	if code := submitReviewAnswer(t, h, "req-a", "task-a", "설치 범위에 레포를 더해 뒀습니다", nil); code != http.StatusCreated {
 		t.Fatalf("submit = %d", code)
 	}
 	_, received := resumeOneReview(t, s, "task-a", "a", "소유자가 설치 범위에 레포를 더했다", "구현을 올린다")
@@ -1146,7 +1148,7 @@ func TestWorkReviewOnALegacyBlockedTaskLeavesOnlyOnASubmission(t *testing.T) {
 
 	// The person answers. That receives the task, and only then does the
 	// monitor's own exit open.
-	if code := submitRequest(t, h, "req-legacy", "task-legacy", "권한을 더해 뒀습니다", nil); code != http.StatusCreated {
+	if code := submitReviewAnswer(t, h, "req-legacy", "task-legacy", "권한을 더해 뒀습니다", nil); code != http.StatusCreated {
 		t.Fatalf("submit = %d", code)
 	}
 	if got := taskStatusOf(t, s, "task-legacy"); got != workStatusPlanned {
@@ -1359,7 +1361,7 @@ func TestWorkLegacyBlockedSurvivesReopeningTheSlot(t *testing.T) {
 	})
 	before := mustWork(t, first, "task_list", map[string]any{"limit": 100})
 	versionBefore := workRow(t, first, "SELECT version AS v FROM sp_work_meta")["v"]
-	if versionBefore != int64(workSchemaVersionUnfenced) {
+	if versionBefore != int64(workSchemaVersionReviewAnswer) {
 		t.Fatalf("after v3 migration: schema %v", versionBefore)
 	}
 	first.Close()
@@ -1489,13 +1491,13 @@ func TestWorkReviewMovesOverTheSidecarWire(t *testing.T) {
 	}
 	// A person's request arrives on the sidecar's own loopback route and makes
 	// the next turn without moving the status.
-	body, err := json.Marshal(workRequestBody{
+	body, err := json.Marshal(reviewAnswerBody{
 		ID: "req-wire", TaskID: "task-wire", Text: "더해 뒀습니다", Author: "silas",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodPost, managerWorkDBWorkRequestsPath, strings.NewReader(string(body)))
+	req := httptest.NewRequest(http.MethodPost, managerWorkDBReviewAnswersPath, strings.NewReader(string(body)))
 	req.RemoteAddr = "127.0.0.1:54321"
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -1519,17 +1521,17 @@ func TestWorkReviewMovesOverTheSidecarWire(t *testing.T) {
 	}
 }
 
-// receiveRequestState puts a task into the state a stored request leaves behind:
+// receiveReviewAnswerState puts a task into the state a stored request leaves behind:
 // the review is still open and recorded, and the status byte has moved to
 // `planned` — received, nobody has picked it up yet.
-func receiveRequestState(t *testing.T, s *managerWorkDB, h http.Handler, id, tag string, review map[string]any) {
+func receiveReviewAnswerState(t *testing.T, s *managerWorkDB, h http.Handler, id, tag string, review map[string]any) {
 	t.Helper()
 	openOneReview(t, s, id, tag, review)
 	submitPermissionRequest(t, s, h, id, tag)
 }
 func submitPermissionRequest(t *testing.T, s *managerWorkDB, h http.Handler, id, tag string) {
 	t.Helper()
-	if code := submitRequest(t, h, "req-"+tag, id, "설치 범위에 레포를 더해 뒀습니다", nil); code != http.StatusCreated {
+	if code := submitReviewAnswer(t, h, "req-"+tag, id, "설치 범위에 레포를 더해 뒀습니다", nil); code != http.StatusCreated {
 		t.Fatalf("submitting the request = %d", code)
 	}
 	if got := taskStatusOf(t, s, id); got != workStatusPlanned {
@@ -1549,7 +1551,7 @@ func TestWorkReviewIsSettledFromTheReceiptStatus(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": workStatusRunning})
-	receiveRequestState(t, s, h, "task-a", "a", repoApproval())
+	receiveReviewAnswerState(t, s, h, "task-a", "a", repoApproval())
 
 	// Submission alone is not a resume: a call that names no confirmation is
 	// refused and the task stays at the receipt with its review still open.
@@ -1729,7 +1731,7 @@ func TestWorkStatusWriteWillNotOrphanAnOpenReview(t *testing.T) {
 	// The other way past it: a task whose bookkeeping says there is nothing to
 	// settle. Replacing the record is the parent's own lane and always was.
 	newWorkTask(t, s, "task-b", "c2", map[string]any{"status": workStatusRunning})
-	receiveRequestState(t, s, h, "task-b", "b", repoApproval())
+	receiveReviewAnswerState(t, s, h, "task-b", "b", repoApproval())
 	_, bookVersion := taskGuardsOf(t, s, "task-b")
 	mustWork(t, s, taskBookPutTool, map[string]any{
 		"task_id": "task-b", "request_id": "clear-1", "expected_book_version": bookVersion,
@@ -1779,7 +1781,7 @@ func TestWorkReviewFromTheReceiptIsExclusiveAndRoleBound(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": workStatusRunning})
-	receiveRequestState(t, s, h, "task-a", "a", repoApproval())
+	receiveReviewAnswerState(t, s, h, "task-a", "a", repoApproval())
 	request := mustWork(t, s, "task_get", map[string]any{"id": "task-a"})["latest_turn"].(map[string]any)
 	takeTaskTurn(t, s, "task-a", "monitor-assign", int64(request["id"].(float64)), "구현을 올린다")
 	version := taskVersionOf(t, s, "task-a")
@@ -1931,20 +1933,20 @@ func TestWorkNoWriterLeavesReviewWithoutTheRequest(t *testing.T) {
 	}
 	picked := offered[0].(map[string]any)["request_text"].(string)
 	askedID := int64(asked["id"].(float64))
-	if got := submitRequest(t, h, "pick-1", "task-formal", picked, &askedID); got != http.StatusCreated {
+	if got := submitReviewAnswer(t, h, "pick-1", "task-formal", picked, &askedID); got != http.StatusCreated {
 		t.Fatalf("a picked sentence = %d", got)
 	}
 	if got := taskStatusOf(t, s, "task-formal"); got != workStatusPlanned {
 		t.Fatalf("a pick left the task at %q", got)
 	}
-	if got := submitRequest(t, h, "free-1", "task-alias", "제 말로 적겠습니다", nil); got != http.StatusCreated {
+	if got := submitReviewAnswer(t, h, "free-1", "task-alias", "제 말로 적겠습니다", nil); got != http.StatusCreated {
 		t.Fatalf("free text = %d", got)
 	}
 	if got := taskStatusOf(t, s, "task-alias"); got != workStatusPlanned {
 		t.Fatalf("free text left the task at %q", got)
 	}
 	// Once only: the same id again replays and does not move the task twice.
-	if got := submitRequest(t, h, "free-1", "task-alias", "제 말로 적겠습니다", nil); got != http.StatusOK {
+	if got := submitReviewAnswer(t, h, "free-1", "task-alias", "제 말로 적겠습니다", nil); got != http.StatusOK {
 		t.Fatalf("a replayed submission = %d, want 200", got)
 	}
 	if got, version := taskStatusOf(t, s, "task-alias"), taskVersionOf(t, s, "task-alias"); got != workStatusPlanned {
@@ -1956,4 +1958,40 @@ func TestWorkNoWriterLeavesReviewWithoutTheRequest(t *testing.T) {
 	if resumed["task"].(map[string]any)["status"] != workStatusRunning {
 		t.Fatalf("resume after the pick = %v", resumed["task"])
 	}
+}
+
+// storeLegacyAppRequest writes what the route stored before it took only review
+// answers (schema version 7): a person's words on a task that was not in
+// review, under the legacy origin. Slots still hold such rows, so how every
+// reader treats them stays covered even though no route writes one any more.
+func storeLegacyAppRequest(t *testing.T, s *managerWorkDB, id, taskID, text string) int {
+	t.Helper()
+	ctx := context.Background()
+	db, err := s.handle(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := workClock()
+	err = s.workTx(ctx, db, func(tx *sql.Tx) error {
+		words := text
+		turn, err := insertWorkTurn(ctx, tx, taskID, &workTurnInput{Request: &words}, now)
+		if err != nil {
+			return err
+		}
+		if err := recordTurnOrigin(ctx, tx, turn.ID, workTurnOriginLegacyAppRequest, id, "silas"); err != nil {
+			return err
+		}
+		if err := touchWorkTask(ctx, tx, taskID, now); err != nil {
+			return err
+		}
+		if _, _, err := workGuards(ctx, tx, taskID); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, "UPDATE sp_work_task_guard SET turn_version=turn_version+1 WHERE task_id=?", taskID)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("store a legacy app request: %v", err)
+	}
+	return http.StatusCreated
 }

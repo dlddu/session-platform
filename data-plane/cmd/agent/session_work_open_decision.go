@@ -41,7 +41,7 @@ CREATE TRIGGER IF NOT EXISTS sp_work_review_refuses_turn
 BEFORE INSERT ON sp_work_turns
 WHEN EXISTS(SELECT 1 FROM sp_work_tasks w WHERE w.id=NEW.task_id
  AND (w.status='review' OR (w.status='blocked' AND NOT ` + blockedTechnicalWaitSQL + `)))
-BEGIN SELECT RAISE(ABORT,'review requires official request submission'); END;
+BEGIN SELECT RAISE(ABORT,'review requires a submitted review answer'); END;
 CREATE TRIGGER IF NOT EXISTS sp_work_review_preserves_offer
 BEFORE UPDATE OF question,choices ON sp_work_turns
 WHEN (NEW.question IS NOT OLD.question OR NEW.choices IS NOT OLD.choices)
@@ -52,9 +52,9 @@ WHEN (NEW.question IS NOT OLD.question OR NEW.choices IS NOT OLD.choices)
  AND ((json_extract(b.details,'$.review.turn_id')=t.id
  AND json_extract(b.details,'$.review.question')=t.question
  AND json_type(b.details,'$.review.applied') IS NOT 'true') OR (` + legacyDecisionPredicate + `))
- AND NOT EXISTS (SELECT 1 FROM sp_work_request_decision WHERE choice_turn_id=t.id)
+ AND NOT EXISTS (SELECT 1 FROM sp_work_review_answer_decision WHERE choice_turn_id=t.id)
  AND NOT EXISTS (SELECT 1 FROM sp_work_turn_origin o JOIN sp_work_turns r ON r.id=o.turn_id
- WHERE r.task_id=t.task_id AND r.id>t.id AND o.origin IN ('app_request','user_request')))
+ WHERE r.task_id=t.task_id AND r.id>t.id AND o.origin IN ` + workPersonOriginsSQL + `))
 BEGIN SELECT RAISE(ABORT,'preserve the outstanding review question and choices'); END;
 `
 
@@ -122,9 +122,9 @@ func workDecisionTail(ctx context.Context, tx *sql.Tx, task workTaskAnswer) (int
 		seen[offer.RequestText] = true
 	}
 	var consumed bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sp_work_request_decision WHERE choice_turn_id=?)
+	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sp_work_review_answer_decision WHERE choice_turn_id=?)
  OR EXISTS(SELECT 1 FROM sp_work_turn_origin o JOIN sp_work_turns t ON t.id=o.turn_id
- WHERE t.task_id=? AND t.id>? AND o.origin IN (?,?))`, candidate.ID, task.ID, candidate.ID, workTurnOriginAppRequest, workTurnOriginUserRequest).Scan(&consumed)
+ WHERE t.task_id=? AND t.id>? AND o.origin IN `+workPersonOriginsSQL+`)`, candidate.ID, task.ID, candidate.ID).Scan(&consumed)
 	if err != nil {
 		return 0, nil, err
 	}

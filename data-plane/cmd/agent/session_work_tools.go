@@ -71,7 +71,7 @@ func workToolDefinitions(lane string) []map[string]any {
 		},
 		{
 			"name":        "turn_append",
-			"description": "Appends one turn to a task outside review. During review, record results on their existing turn. A new user request goes through work/requests. turn.id is assigned by the database and increases across the whole database, so it is also the order turns happened in. expected_version must be the task's current version; appending a turn moves the task's updated_at and leaves its version alone. Omitted fields are null: a turn is written as it happens rather than all at once.",
+			"description": "Appends one turn to a task outside review. During review, record results on their existing turn. A person's answer to an open review goes through work/review-answers. turn.id is assigned by the database and increases across the whole database, so it is also the order turns happened in. expected_version must be the task's current version; appending a turn moves the task's updated_at and leaves its version alone. Omitted fields are null: a turn is written as it happens rather than all at once.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 				"task_id": str(), "request_id": str(), "expected_version": integer(1),
 				"expected_turn_version": integer(1),

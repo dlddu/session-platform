@@ -435,7 +435,7 @@ func writeCancelledTask(
 	//
 	// The status the scan selected on is in the WHERE clause beside it, the same
 	// way the request path tests the status it read (session_work_views.go,
-	// receiveRequestOnReviewTask). The version alone would be enough only for as
+	// receiveReviewAnswerOnReviewTask). The version alone would be enough only for as
 	// long as every writer moves it; this one does not have to take that on
 	// trust, and it is the status — not the version — that decides eligibility.
 	// So a task that stopped being finished between the read and this write

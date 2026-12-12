@@ -25,12 +25,12 @@
 ## 턴 출처
 
 - **방식**: 함수 호출 (공유 데이터 `sp_work_turn_origin`, `sp_work_task_origin`)
-- **코드 위치**: `session_work_parent.go` `turnOrigin`, `recordTurnOrigin`, `turnOriginOf`, `turnOfOriginSource`, `turnSourceTaken`, `taskCameFromLedger`, `adminAuthor`, 상수 `workTurnOriginAppRequest`·`workTurnOriginUserRequest`·`workTurnOriginExported`
+- **코드 위치**: `session_work_parent.go` `turnOrigin`, `recordTurnOrigin`, `turnOriginOf`, `turnOfOriginSource`, `turnSourceTaken`, `taskCameFromLedger`, `adminAuthor`, 상수 `workTurnOriginReviewAnswer`·`workTurnOriginUserRequest`·`workTurnOriginExported`
 - **소비 하위 영역**:
-    - 세션 밖 경로: 요청 저장이 `recordTurnOrigin(app_request, id, author)`을 쓰고, 재시도를 `turnOfOriginSource`로 찾는다. 작업 보기의 `migrated`는 `taskCameFromLedger`에서 온다.
-    - 상태 전이: 최신 사람 요청을 출처로 찾는다([요청 결정 읽기](transitions.md#요청-결정-읽기)).
+    - 세션 밖 경로: 검토 답변 저장이 `recordTurnOrigin(review_answer, id, author)`을 쓰고, 재시도를 `turnOfOriginSource`로 찾는다(옛 `app_request` 출처도 찾는다). 작업 보기의 `migrated`는 `taskCameFromLedger`에서 온다.
+    - 상태 전이: 최신 검토 답변을 출처로 찾는다([요청 결정 읽기](transitions.md#요청-결정-읽기)).
 - **지켜야 할 조건**: `(origin, source_id)`가 유니크라서 같은 요청 id의 재시도는 둘째 턴이 되지 않는다. 행이 없는 턴은 세션이 쓴 턴이다. `author`는 기장일 뿐 권한을 주지 않는다.
-- **사용 용어**: [사람 요청](../glossary.md#사람-요청-work-request)
+- **사용 용어**: [검토 답변](../glossary.md#검토-답변-review-answer)
 
 ## checkDirectWrite
 
