@@ -46,7 +46,7 @@ func TestWorkRelayServesASlotThatKeepsRecords(t *testing.T) {
 			_, _ = w.Write([]byte(`{"tasks":[],"next_cursor":"c1"}`))
 		case managerWorkDBWorkTurnsPath:
 			_, _ = w.Write([]byte(`{"task_id":"t-1","turns":[]}`))
-		case managerWorkDBWorkRequestsPath:
+		case managerWorkDBReviewAnswersPath:
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"turn":{"id":7}}`))
 		default:
@@ -83,7 +83,7 @@ func TestWorkRelayServesASlotThatKeepsRecords(t *testing.T) {
 		t.Fatalf("work turns = %d, want the sidecar's page", turns.StatusCode)
 	}
 
-	made, err := http.Post(srv.URL+agentWorkRequestsPath, "application/json",
+	made, err := http.Post(srv.URL+agentReviewAnswersPath, "application/json",
 		strings.NewReader(`{"task_id":"t-1","request":"이거 해 줘"}`))
 	if err != nil {
 		t.Fatalf("work request: %v", err)
@@ -98,7 +98,7 @@ func TestWorkRelayServesASlotThatKeepsRecords(t *testing.T) {
 	want := []string{
 		managerWorkDBWorkTasksPath + "?after_id=a-1&limit=10",
 		managerWorkDBWorkTurnsPath + "?task_id=t-1",
-		managerWorkDBWorkRequestsPath + "?",
+		managerWorkDBReviewAnswersPath + "?",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("sidecar saw %v, want %v", got, want)
@@ -187,7 +187,7 @@ func TestWorkRelayFromALaneAddressReachesTheSlotPaths(t *testing.T) {
 			_, _ = w.Write([]byte(`{"tasks":[]}`))
 		case managerWorkDBWorkTurnsPath:
 			_, _ = w.Write([]byte(`{"task_id":"t-1","turns":[]}`))
-		case managerWorkDBWorkRequestsPath:
+		case managerWorkDBReviewAnswersPath:
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"turn":{"id":7}}`))
 		default:
@@ -211,7 +211,7 @@ func TestWorkRelayFromALaneAddressReachesTheSlotPaths(t *testing.T) {
 			t.Fatalf("%s = %d, want the sidecar's page", path, resp.StatusCode)
 		}
 	}
-	made, err := http.Post(srv.URL+agentWorkRequestsPath, "application/json",
+	made, err := http.Post(srv.URL+agentReviewAnswersPath, "application/json",
 		strings.NewReader(`{"task_id":"t-1","request":"이거 해 줘"}`))
 	if err != nil {
 		t.Fatalf("work request: %v", err)
@@ -220,7 +220,7 @@ func TestWorkRelayFromALaneAddressReachesTheSlotPaths(t *testing.T) {
 	if made.StatusCode != http.StatusCreated {
 		t.Fatalf("work request = %d, want the sidecar's 201", made.StatusCode)
 	}
-	want := []string{managerWorkDBWorkTasksPath, managerWorkDBWorkTurnsPath, managerWorkDBWorkRequestsPath}
+	want := []string{managerWorkDBWorkTasksPath, managerWorkDBWorkTurnsPath, managerWorkDBReviewAnswersPath}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("sidecar saw %v, want %v", got, want)
 	}
@@ -242,12 +242,12 @@ func TestWorkRelayRefusesASlotThatKeepsNoRecords(t *testing.T) {
 			t.Fatalf("GET %s = %d, want 501", path, resp.StatusCode)
 		}
 	}
-	resp, err := http.Post(srv.URL+agentWorkRequestsPath, "application/json", strings.NewReader(`{}`))
+	resp, err := http.Post(srv.URL+agentReviewAnswersPath, "application/json", strings.NewReader(`{}`))
 	if err != nil {
-		t.Fatalf("POST %s: %v", agentWorkRequestsPath, err)
+		t.Fatalf("POST %s: %v", agentReviewAnswersPath, err)
 	}
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusNotImplemented {
-		t.Fatalf("POST %s = %d, want 501", agentWorkRequestsPath, resp.StatusCode)
+		t.Fatalf("POST %s = %d, want 501", agentReviewAnswersPath, resp.StatusCode)
 	}
 }

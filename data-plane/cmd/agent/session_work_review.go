@@ -339,7 +339,7 @@ func validateReviewInput(review *workReviewInput) error {
 	// At least one, because the exit from review is now the person's own
 	// submission: a question that offers nothing leaves them only free text to
 	// get the work moving again. Free text is never taken away by this — the
-	// request route accepts their own words whether choices were offered or not
+	// review answer route accepts their own words whether choices were offered or not
 	// — so what this requires is that there is also something to pick.
 	if len(review.Choices) == 0 {
 		return bad("review.choices must offer at least one real sentence the person can send — " +
@@ -566,7 +566,7 @@ func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time,
 	open, hasOpen := openReviewOf(details)
 	// The one exit from review is the person's own submitted request (AC-N7
 	// 7번): a sentence they picked from the ones offered, or their own words,
-	// stored through the request route, which receives the task as `planned` in
+	// stored through the review answer route, which receives the task as `planned` in
 	// the transaction that stores it. **These two calls are not that exit.**
 	//
 	// An earlier revision of this file let them be, and that was the hole the
@@ -602,17 +602,17 @@ func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time,
 			legacyBasisSuffix(task, effective, basis))
 	}
 	// Out of review with the review still open: that is the receipt state, and
-	// the only thing that produces it is the request route. Asked positively
+	// the only thing that produces it is the review answer route. Asked positively
 	// rather than assumed, so these calls cannot be opened by some other write
 	// that merely moved the status off `review`.
-	answered, err := reviewAnsweredByARequest(ctx, tx, a.TaskID, open)
+	answered, err := reviewAnsweredByAReviewAnswer(ctx, tx, a.TaskID, open)
 	if err != nil {
 		return nil, err
 	}
 	if !answered {
 		return nil, workFail("conflict", "this task left "+workStatusReview+
 			" without the person's request being stored on it, so there is nothing here that settled the question — "+
-			"the request route is the one exit, and it stores their words as the next turn. "+
+			"the review answer route is the one exit, and it stores their words as the next turn. "+
 			"If the status was moved some other way, put it back with task_put and wait for them")
 	}
 	// Checked here as well as in the conditional UPDATE below, so a caller
@@ -692,17 +692,18 @@ func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time,
 	}, nil
 }
 
-// reviewAnsweredByARequest reports whether a formal user request is stored on
+// reviewAnsweredByAReviewAnswer reports whether a person's answer is stored on
 // this task *after* the review was opened — which is what makes the receipt
 // state the receipt state rather than some other write that moved the status.
 //
-// Both request origins count. `app_request` is one stored through the route
-// today; `user_request` is one a migration carried out of the ledger, and a
-// slot that still holds those must not be told its person never answered.
-// A review record with no turn recorded on it (one an older image wrote) is
-// answered by any stored request, because there is no point to compare against
-// and refusing would strand the task.
-func reviewAnsweredByARequest(ctx context.Context, tx *sql.Tx, taskID string, open map[string]any) (bool, error) {
+// Every person origin counts (workPersonOriginsSQL). `review_answer` is one
+// stored through the route today, `app_request` one it stored before it took
+// only review answers, and `user_request` one a migration carried out of the
+// ledger; a slot that still holds the older ones must not be told its person
+// never answered. A review record with no turn recorded on it (one an older
+// image wrote) is answered by any stored answer, because there is no point to
+// compare against and refusing would strand the task.
+func reviewAnsweredByAReviewAnswer(ctx context.Context, tx *sql.Tx, taskID string, open map[string]any) (bool, error) {
 	after := int64(0)
 	switch recorded := open["turn_id"].(type) {
 	case float64:
@@ -714,8 +715,8 @@ func reviewAnsweredByARequest(ctx context.Context, tx *sql.Tx, taskID string, op
 	err := tx.QueryRowContext(ctx,
 		`SELECT count(*) FROM sp_work_turns t
 		   JOIN sp_work_turn_origin o ON o.turn_id = t.id
-		  WHERE t.task_id=? AND t.id>=? AND o.origin IN (?,?)`,
-		taskID, after, workTurnOriginAppRequest, workTurnOriginUserRequest).Scan(&stored)
+		  WHERE t.task_id=? AND t.id>=? AND o.origin IN `+workPersonOriginsSQL,
+		taskID, after).Scan(&stored)
 	return stored != 0, err
 }
 

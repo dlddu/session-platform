@@ -21,7 +21,7 @@ DB를 열고, 호출 하나를 트랜잭션 하나로 감싸고, 도구 이름�
 - **방식**: 함수 호출
 - **코드 위치**: `session_work.go` `managerWorkDB.workTx(ctx, db, body func(*sql.Tx) error) error`
 - **소비 하위 영역**: 도구 분배(`managerWorkDB.work`)를 거치지 않는 쓰기·읽기 전부.
-    - 세션 밖 경로: `storeWorkRequest`, `workTasksView`, `workTurnsView`, 깨우기 행 claim·확인·반납, `workMonitorView`
+    - 세션 밖 경로: `storeReviewAnswer`, `workTasksView`, `workTurnsView`, 깨우기 행 claim·확인·반납, `workMonitorView`
     - 레인·인계: `observeWorkIntake`
     - 결과 수거: `captureLaneAssignment`, `directReplyContext`
     - 직접 진행: `directRefusesHandover`
@@ -89,7 +89,7 @@ DB를 열고, 호출 하나를 트랜잭션 하나로 감싸고, 도구 이름�
     - 작업·턴 기록: 턴 쓰기 셋은 `turn_version`을 잡고, `deleteWorkTask`가 카운터를 지운다.
     - 부모 기장·직접 진행: `putWorkLegacy`가 `book_version`을 잡는다.
     - 상태 전이·검토: 검토 기록이 `book_version`을 잡는다.
-    - 세션 밖 경로: 요청 저장이 `turn_version`을 직접 `UPDATE`한다(`session_work_views.go` `storeRequestAsTurn`).
+    - 세션 밖 경로: 요청 저장이 `turn_version`을 직접 `UPDATE`한다(`session_work_views.go` `storeReviewAnswerAsTurn`).
     - 모니터 회차: 값을 읽는다.
 - **입력**: 작업 id, 카운터 이름, 호출자가 들고 있는 값
 - **출력**: 새 값. 맞지 않으면 어느 카운터를 다시 읽어야 하는지 말하는 `conflict`

@@ -8,7 +8,7 @@
 // token and the outside action it recorded — sits in records of its own beside
 // them, each named for what it is: sp_work_task_book
 // (session_work_parent.go), sp_work_monitor (session_work_monitor.go),
-// sp_work_request_wake (session_work_relay_wake.go), sp_work_turn_claim and
+// sp_work_review_answer_wake (session_work_relay_wake.go), sp_work_turn_claim and
 // sp_work_turn_admin. sp_work_task_title_original is there for the same
 // reason: the title a task had before a one-off took a management prefix off
 // it is a record of that cleanup, not a second title column
@@ -106,7 +106,7 @@ CREATE TABLE IF NOT EXISTS sp_work_task_title_original (
 	title TEXT NOT NULL,
 	recorded_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS sp_work_request_decision (
+CREATE TABLE IF NOT EXISTS sp_work_review_answer_decision (
 	turn_id INTEGER PRIMARY KEY,
 	choice_turn_id INTEGER NOT NULL,
 	choice_index INTEGER NOT NULL,
@@ -129,7 +129,7 @@ CREATE TABLE IF NOT EXISTS sp_work_monitor (
 	version INTEGER NOT NULL,
 	updated_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS sp_work_request_wake (
+CREATE TABLE IF NOT EXISTS sp_work_review_answer_wake (
 	turn_id INTEGER PRIMARY KEY,
 	task_id TEXT NOT NULL,
 	source_id TEXT NOT NULL,
@@ -222,7 +222,27 @@ const (
 	// intent row. At version 6 it fails on the schema gate instead, on the
 	// first call, rather than half-way through somebody's write.
 	workSchemaVersionUnfenced = 6
+	// workSchemaVersionReviewAnswer is the version this image writes and reads:
+	// the unfenced records with the person's write named for what it is, a
+	// review answer (2026-12-12). The step up renames the two records beside
+	// that write (sp_work_request_decision, sp_work_request_wake) and rebuilds
+	// the two review triggers whose bodies name the origins, in the caller's
+	// transaction.
+	//
+	// The bump is the same fail-closed story as the fence's: an image that
+	// knows version 6 would look for tables that are no longer there and miss
+	// every answer stored under the new origin, so it is refused by the schema
+	// gate on its first call instead. Rolling back past this version means
+	// serving the slot with an image that knows it, not an older one.
+	workSchemaVersionReviewAnswer = 7
 )
+
+// workReviewAnswerRenames are the records beside the review answer route, under
+// the names images before workSchemaVersionReviewAnswer gave them.
+var workReviewAnswerRenames = [][2]string{
+	{"sp_work_request_decision", "sp_work_review_answer_decision"},
+	{"sp_work_request_wake", "sp_work_review_answer_wake"},
+}
 
 // workTransitionFenceDrops removes what AC-N15 added to a slot: the two
 // triggers that aborted a status change with no recorded event, and the intent
@@ -703,7 +723,7 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionUnfenced)
+		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionReviewAnswer)
 		return err
 	}
 	var version int
@@ -716,8 +736,20 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	// are never in this statement, so the step below cannot be undone by the
 	// next open recreating them as empty ones.
 	switch version {
-	case workSchemaVersionUnfenced:
+	case workSchemaVersionReviewAnswer:
 		_, err := tx.ExecContext(ctx, workSchemaLive)
+		return err
+	case workSchemaVersionUnfenced:
+		// The previous image's slot: unfenced, with the person's write still
+		// under its old names. Renaming in the caller's transaction means a
+		// crash leaves either shape whole.
+		if err := renameReviewAnswerRecords(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionReviewAnswer)
 		return err
 	case workSchemaVersionFinal, workSchemaVersionStatusFence, workSchemaVersionEnforced:
 		// A slot this image's predecessors wrote: the records are already the
@@ -725,7 +757,11 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 		// this image no longer has. Dropping it and writing the version is one
 		// transaction with the caller's own work, so a crash leaves the fenced
 		// shape or the unfenced one and never a database whose triggers demand
-		// an intent table that is gone.
+		// an intent table that is gone. The review answer names come in the
+		// same step, ahead of workSchemaLive so it finds them already moved.
+		if err := renameReviewAnswerRecords(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
 			return err
 		}
@@ -734,7 +770,7 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 				return err
 			}
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionUnfenced)
+		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionReviewAnswer)
 		return err
 	case workSchemaVersionRetired:
 		// A slot an older image retired: its records are already the work
@@ -742,6 +778,9 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 		// itself. Dropping it and writing the version is one transaction with
 		// the caller's own work, so a crash leaves either the old shape or the
 		// new one.
+		if err := renameReviewAnswerRecords(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
 			return err
 		}
@@ -756,6 +795,45 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	default:
 		return workFail("schema_version", "unsupported work schema; no downgrade performed")
 	}
+}
+
+// renameReviewAnswerRecords moves the records beside the review answer route
+// onto their names, and drops the two review triggers so that workSchemaLive
+// recreates them with bodies that read the new origin and the renamed table.
+// It never merges: a slot holding both an old and a new table was written by
+// something this schema did not write, and that is a refusal rather than a
+// guess about which rows win. Turn origins are not rewritten: the old route
+// also stored words on planned and running tasks, and those were not answers
+// (workTurnOriginLegacyAppRequest).
+func renameReviewAnswerRecords(ctx context.Context, tx *sql.Tx) error {
+	// The triggers go first: their bodies name the decision table, and a
+	// rename would otherwise have to rewrite a body this step replaces anyway.
+	for _, trigger := range []string{"sp_work_review_refuses_turn", "sp_work_review_preserves_offer"} {
+		if _, err := tx.ExecContext(ctx, "DROP TRIGGER IF EXISTS "+trigger); err != nil {
+			return err
+		}
+	}
+	for _, pair := range workReviewAnswerRenames {
+		oldPresent, err := workTableExists(ctx, tx, pair[0])
+		if err != nil {
+			return err
+		}
+		if !oldPresent {
+			continue
+		}
+		newPresent, err := workTableExists(ctx, tx, pair[1])
+		if err != nil {
+			return err
+		}
+		if newPresent {
+			return workFail("schema_version",
+				"both "+pair[0]+" and "+pair[1]+" exist; nothing was read or changed")
+		}
+		if _, err := tx.ExecContext(ctx, "ALTER TABLE "+pair[0]+" RENAME TO "+pair[1]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // workTx runs one read or write against the work records in its own

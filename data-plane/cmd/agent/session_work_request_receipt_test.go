@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -67,26 +68,26 @@ func apiAnswerFor(t *testing.T, h http.Handler, id string) (string, int64, int64
 	return "", 0, 0
 }
 
-// workRequestTaskDetail is the task record the turn route carries beside the
+// reviewAnswerTaskDetail is the task record the turn route carries beside the
 // turns, as a reader decodes it. It is declared here rather than shared so that
 // a field moving on the server is a failure in this test, and so that neither
 // this test nor the page shape has to name the struct the server answers with.
-type workRequestTaskDetail struct {
+type reviewAnswerTaskDetail struct {
 	Status             string  `json:"status"`
 	Description        *string `json:"description"`
 	CompletionCriteria *string `json:"completion_criteria"`
 }
 
 // apiTaskDetailFor reads that record over the same route the detail pane does.
-func apiTaskDetailFor(t *testing.T, h http.Handler, id string) workRequestTaskDetail {
+func apiTaskDetailFor(t *testing.T, h http.Handler, id string) reviewAnswerTaskDetail {
 	t.Helper()
 	rec := workViewGet(t, h, managerWorkDBWorkTurnsPath, "task_id="+id)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("the turn view answered %d: %s", rec.Code, rec.Body.String())
 	}
 	var page struct {
-		TaskID string                `json:"task_id"`
-		Task   workRequestTaskDetail `json:"task"`
+		TaskID string                 `json:"task_id"`
+		Task   reviewAnswerTaskDetail `json:"task"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &page); err != nil {
 		t.Fatal(err)
@@ -120,7 +121,7 @@ func taskTurnCount(t *testing.T, s *managerWorkDB, taskID string) int64 {
 // A request on a task that was waiting on the person is its receipt: the turn
 // and the new status land in one commit, and `planned` is where the task waits
 // to be picked up rather than anything having been approved or started.
-func TestWorkRequestOnAReviewTaskIsReceivedAsPlanned(t *testing.T) {
+func TestReviewAnswerOnAReviewTaskIsReceivedAsPlanned(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "review"})
 	version, turnVersion := turnCursor(t, s, "task-review")
@@ -128,7 +129,7 @@ func TestWorkRequestOnAReviewTaskIsReceivedAsPlanned(t *testing.T) {
 		map[string]any{"task_id": "task-review"})["book_version"].(float64))
 
 	beforeTurns := taskTurnCount(t, s, "task-review")
-	stored, replayed, err := storeWorkRequest(t, s, "req-1", "task-review", "이 선택지로 해 주세요", nil)
+	stored, replayed, err := storeReviewAnswer(t, s, "req-1", "task-review", "이 선택지로 해 주세요", nil)
 	if err != nil || replayed {
 		t.Fatalf("store = %v replayed=%v", err, replayed)
 	}
@@ -172,8 +173,9 @@ func TestWorkRequestOnAReviewTaskIsReceivedAsPlanned(t *testing.T) {
 	}
 }
 
-// Only the status a person was asked to settle moves. Work already running and
-// work already finished are left exactly as they are, so a request can never
+// Only a task a person was asked to settle takes an answer. Work already
+// planned or running asked nobody anything, so an answer to it is refused whole
+// (not_in_review) — no turn, no status, no version — and a request can never
 // send a task backwards.
 //
 // The statuses this image writes are listed here. The word an older writer
@@ -181,10 +183,10 @@ func TestWorkRequestOnAReviewTaskIsReceivedAsPlanned(t *testing.T) {
 // where it is seeded the way a slot actually holds it and the expectation comes
 // from what the API answers, because what that word is shown as depends on the
 // tree this runs on.
-func TestWorkRequestLeavesEveryOtherStatusAlone(t *testing.T) {
+func TestReviewAnswerLeavesEveryOtherStatusAlone(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	seedStoredStatus(t, s, "task-unknown", "unknown")
-	// A finished task is not here: it takes no request at all (AC-N7).
+	// A finished task is not here: it is refused as task_closed (AC-N7).
 	for i, status := range []string{"planned", "running", "unknown"} {
 		taskID := "task-" + status
 		if status != "unknown" {
@@ -192,20 +194,17 @@ func TestWorkRequestLeavesEveryOtherStatusAlone(t *testing.T) {
 		}
 		beforeTurns := taskTurnCount(t, s, taskID)
 		_, version := taskStatusAndVersion(t, s, taskID)
-		if stored, replay, err := storeWorkRequest(t, s, "req-"+status, taskID, "요청 하나", nil); err != nil || replay || stored.Request == nil || *stored.Request != "요청 하나" {
-			t.Fatalf("[%d] store on %s: %v", i, status, err)
+		_, _, err := storeReviewAnswer(t, s, "req-"+status, taskID, "요청 하나", nil)
+		var refused workError
+		if !errors.As(err, &refused) || refused.Code != "not_in_review" {
+			t.Fatalf("[%d] store on %s: %v, want not_in_review", i, status, err)
 		}
 		got, nowVersion := taskStatusAndVersion(t, s, taskID)
-		if got != status {
-			t.Fatalf("a request moved %s to %q", status, got)
+		if got != status || nowVersion != version {
+			t.Fatalf("[%s] a refused answer moved the task to %q v%d", status, got, nowVersion)
 		}
-		// A turn is an event on the task rather than a new state of it, so the
-		// version stands still when no status moved.
-		if nowVersion != version {
-			t.Fatalf("[%s] version = %d, want %d — a turn alone moved the version", status, nowVersion, version)
-		}
-		if got := taskTurnCount(t, s, taskID); got != beforeTurns+1 {
-			t.Fatalf("[%s] turns = %d", status, got)
+		if got := taskTurnCount(t, s, taskID); got != beforeTurns {
+			t.Fatalf("[%s] turns = %d, want %d — a refused answer left a turn", status, got, beforeTurns)
 		}
 	}
 }
@@ -241,7 +240,7 @@ func storedWordOf(t *testing.T, s *managerWorkDB, id string) string {
 // the part that is this path's own — the receipt follows the answer a person is
 // looking at, the stored word is what the swap compares on, and nothing else
 // about the task moves either way.
-func TestWorkRequestOnAnOldImagesRowFollowsWhatTheApiAnswers(t *testing.T) {
+func TestReviewAnswerOnAnOldImagesRowFollowsWhatTheApiAnswers(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	for _, id := range []string{"old-review", "old-wait", "old-silent"} {
@@ -276,29 +275,36 @@ func TestWorkRequestOnAnOldImagesRowFollowsWhatTheApiAnswers(t *testing.T) {
 		storedBefore := storedWordOf(t, s, id)
 		bookBefore := workRow(t, s, "SELECT details FROM sp_work_task_book WHERE task_id=?", id)
 
-		if _, _, err := storeWorkRequest(t, s, "req-"+id, id, "이렇게 해 주세요", nil); err != nil {
-			t.Fatalf("[%s] store: %v", id, err)
-		}
-
+		_, _, err := storeReviewAnswer(t, s, "req-"+id, id, "이렇게 해 주세요", nil)
 		afterShown, afterVersion, afterTurns := apiAnswerFor(t, h, id)
-		if afterTurns != turns+1 {
-			t.Fatalf("[%s] turns = %d, want %d — the request is a turn either way", id, afterTurns, turns+1)
-		}
-		if shown == workRequestReviewStatus {
+		if shown == reviewAnswerReviewStatus {
+			if err != nil {
+				t.Fatalf("[%s] store: %v", id, err)
+			}
+			if afterTurns != turns+1 {
+				t.Fatalf("[%s] turns = %d, want %d — the answer is a turn", id, afterTurns, turns+1)
+			}
 			// The person was looking at a task waiting on them, so this is its
 			// receipt: one move, and the stored word is what it was swapped from.
-			if afterShown != workRequestReceiptStatus {
+			if afterShown != reviewAnswerReceiptStatus {
 				t.Fatalf("[%s] answered %q before and %q after, want %q",
-					id, shown, afterShown, workRequestReceiptStatus)
+					id, shown, afterShown, reviewAnswerReceiptStatus)
 			}
 			if afterVersion != version+1 {
 				t.Fatalf("[%s] version = %d, want %d — one move", id, afterVersion, version+1)
 			}
-			if storedWordOf(t, s, id) != workRequestReceiptStatus {
+			if storedWordOf(t, s, id) != reviewAnswerReceiptStatus {
 				t.Fatalf("[%s] the swap did not land on the stored row", id)
 			}
 		} else {
-			// Nobody was asked anything, so only the request is stored.
+			// Nobody was asked anything, so nothing is stored at all.
+			var refused workError
+			if !errors.As(err, &refused) || refused.Code != "not_in_review" {
+				t.Fatalf("[%s] store: %v, want not_in_review for a task shown as %q", id, err, shown)
+			}
+			if afterTurns != turns {
+				t.Fatalf("[%s] turns = %d, want %d — a refused answer left a turn", id, afterTurns, turns)
+			}
 			if afterShown != shown || afterVersion != version {
 				t.Fatalf("[%s] answered %q/%d before and %q/%d after — a request moved work nobody was asked about",
 					id, shown, version, afterShown, afterVersion)
@@ -333,7 +339,7 @@ func TestWorkRequestOnAnOldImagesRowFollowsWhatTheApiAnswers(t *testing.T) {
 	// A refused store makes no transition on such a row either: the same id with
 	// different words is a conflict, and the task stays where the API had it.
 	shownNow, versionNow, turnsNow := apiAnswerFor(t, h, "old-review")
-	_, _, err := storeWorkRequest(t, s, "req-old-review", "old-review", "다른 본문", nil)
+	_, _, err := storeReviewAnswer(t, s, "req-old-review", "old-review", "다른 본문", nil)
 	var known workError
 	if !asWorkError(err, &known) || known.Code != "conflict" {
 		t.Fatalf("same id different words = %v, want conflict", err)
@@ -345,11 +351,11 @@ func TestWorkRequestOnAnOldImagesRowFollowsWhatTheApiAnswers(t *testing.T) {
 
 // A retry of an answer the app never saw is the same request, not a second one
 // — and it must not pull a task the monitor has already taken back to the queue.
-func TestWorkRequestReplayDoesNotMoveATaskTheMonitorTook(t *testing.T) {
+func TestReviewAnswerReplayDoesNotMoveATaskTheMonitorTook(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "review"})
 	beforeTurns := taskTurnCount(t, s, "task-review")
-	original, replay, err := storeWorkRequest(t, s, "req-1", "task-review", "이어서 해 주세요", nil)
+	original, replay, err := storeReviewAnswer(t, s, "req-1", "task-review", "이어서 해 주세요", nil)
 	if err != nil || replay || original.Request == nil || *original.Request != "이어서 해 주세요" {
 		t.Fatal(err)
 	}
@@ -362,7 +368,7 @@ func TestWorkRequestReplayDoesNotMoveATaskTheMonitorTook(t *testing.T) {
 
 	// The app's POST answer was lost, so it sends the same id and the same
 	// words again.
-	stored, replayed, err := storeWorkRequest(t, s, "req-1", "task-review", "이어서 해 주세요", nil)
+	stored, replayed, err := storeReviewAnswer(t, s, "req-1", "task-review", "이어서 해 주세요", nil)
 	if err != nil || !replayed {
 		t.Fatalf("replay = %v replayed=%v, want the turn already appended", err, replayed)
 	}
@@ -378,32 +384,35 @@ func TestWorkRequestReplayDoesNotMoveATaskTheMonitorTook(t *testing.T) {
 	}
 }
 
-// Once received, a task stays received: a second request is another turn on the
-// queue and does not move the status again.
-func TestWorkSecondRequestOnAReceivedTaskMovesNothing(t *testing.T) {
+// Once received, a task stays received: it is no longer waiting on anyone, so
+// a second answer is refused (not_in_review) and moves nothing. What the person
+// wants to add goes to the manager in chat.
+func TestWorkSecondReviewAnswerOnAReceivedTaskMovesNothing(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "review"})
 	beforeTurns := taskTurnCount(t, s, "task-review")
-	if _, _, err := storeWorkRequest(t, s, "req-1", "task-review", "첫 요청", nil); err != nil {
+	if _, _, err := storeReviewAnswer(t, s, "req-1", "task-review", "첫 요청", nil); err != nil {
 		t.Fatal(err)
 	}
 	_, version := taskStatusAndVersion(t, s, "task-review")
-	if _, _, err := storeWorkRequest(t, s, "req-2", "task-review", "덧붙이는 말", nil); err != nil {
-		t.Fatal(err)
+	_, _, err := storeReviewAnswer(t, s, "req-2", "task-review", "덧붙이는 말", nil)
+	var refused workError
+	if !errors.As(err, &refused) || refused.Code != "not_in_review" {
+		t.Fatalf("second answer = %v, want not_in_review", err)
 	}
 	status, nowVersion := taskStatusAndVersion(t, s, "task-review")
 	if status != "planned" || nowVersion != version {
 		t.Fatalf("status/version = %q/%d, want planned/%d", status, nowVersion, version)
 	}
-	if got := taskTurnCount(t, s, "task-review"); got != beforeTurns+2 {
-		t.Fatalf("turns = %d, want both requests", got)
+	if got := taskTurnCount(t, s, "task-review"); got != beforeTurns+1 {
+		t.Fatalf("turns = %d, want only the first answer", got)
 	}
 }
 
 // A refused store leaves the task where it was. The status move is part of the
 // store's own transaction, so there is no state in which a task was received
 // but the request was not.
-func TestWorkRefusedRequestLeavesAReviewTaskInReview(t *testing.T) {
+func TestWorkRefusedReviewAnswerLeavesAReviewTaskInReview(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "running"})
 	version, turnVersion := turnCursor(t, s, "task-review")
@@ -419,7 +428,7 @@ func TestWorkRefusedRequestLeavesAReviewTaskInReview(t *testing.T) {
 	before := taskTurnCount(t, s, "task-review")
 
 	// A pick from the screen the task has moved past.
-	_, _, err := storeWorkRequest(t, s, "req-stale", "task-review", "A 안으로 해 주세요", &staleTurn)
+	_, _, err := storeReviewAnswer(t, s, "req-stale", "task-review", "A 안으로 해 주세요", &staleTurn)
 	var known workError
 	if !asWorkError(err, &known) || known.Code != "stale_choice" {
 		t.Fatalf("refusal = %v, want stale_choice", err)
@@ -434,11 +443,11 @@ func TestWorkRefusedRequestLeavesAReviewTaskInReview(t *testing.T) {
 
 	// The same id with different words is a conflict rather than a second
 	// turn, and it moves nothing either.
-	if _, _, err = storeWorkRequest(t, s, "req-1", "task-review", "본문 하나", nil); err != nil {
+	if _, _, err = storeReviewAnswer(t, s, "req-1", "task-review", "본문 하나", nil); err != nil {
 		t.Fatal(err)
 	}
 	_, version = taskStatusAndVersion(t, s, "task-review")
-	_, _, err = storeWorkRequest(t, s, "req-1", "task-review", "다른 본문", nil)
+	_, _, err = storeReviewAnswer(t, s, "req-1", "task-review", "다른 본문", nil)
 	if !asWorkError(err, &known) || known.Code != "conflict" {
 		t.Fatalf("same id different words = %v, want conflict", err)
 	}
@@ -451,7 +460,7 @@ func TestWorkRefusedRequestLeavesAReviewTaskInReview(t *testing.T) {
 // A write that fails after the status moved takes the move with it. The move is
 // the last write of the store, so this drives two stores through one
 // transaction and fails the second: nothing the first one wrote may survive.
-func TestWorkRequestReceiptRollsBackWithTheTransaction(t *testing.T) {
+func TestReviewAnswerReceiptRollsBackWithTheTransaction(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "review"})
 	beforeTurns := taskTurnCount(t, s, "task-review")
@@ -462,13 +471,13 @@ func TestWorkRequestReceiptRollsBackWithTheTransaction(t *testing.T) {
 		t.Fatal(err)
 	}
 	txErr := s.workTx(ctx, db, func(tx *sql.Tx) error {
-		if _, _, inner := storeRequestAsTurn(
+		if _, _, inner := storeReviewAnswerAsTurn(
 			ctx, tx, "req-1", "task-review", "첫 요청", "user-1", nil, workClock()); inner != nil {
 			t.Fatalf("the first store refused: %v", inner)
 		}
 		// Same id, different words: a conflict, and the transaction carries the
 		// first store's status move out with it.
-		_, _, inner := storeRequestAsTurn(
+		_, _, inner := storeReviewAnswerAsTurn(
 			ctx, tx, "req-1", "task-review", "다른 본문", "user-1", nil, workClock())
 		return inner
 	})
@@ -488,13 +497,13 @@ func TestWorkRequestReceiptRollsBackWithTheTransaction(t *testing.T) {
 
 // The receipt is about the task the request named. Another task in review on
 // the same slot is not touched by it.
-func TestWorkRequestReceiptIsScopedToItsOwnTask(t *testing.T) {
+func TestReviewAnswerReceiptIsScopedToItsOwnTask(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": "review"})
 	newWorkTask(t, s, "task-b", "c2", map[string]any{"status": "review"})
 	beforeTurns := taskTurnCount(t, s, "task-b")
 	_, beforeVersion := taskStatusAndVersion(t, s, "task-b")
-	if _, _, err := storeWorkRequest(t, s, "req-1", "task-a", "A 작업 요청", nil); err != nil {
+	if _, _, err := storeReviewAnswer(t, s, "req-1", "task-a", "A 작업 요청", nil); err != nil {
 		t.Fatal(err)
 	}
 	if status, _ := taskStatusAndVersion(t, s, "task-a"); status != "planned" {
@@ -508,7 +517,7 @@ func TestWorkRequestReceiptIsScopedToItsOwnTask(t *testing.T) {
 	}
 	// A task this slot does not have is not found, and nothing is created for
 	// it on the way to saying so.
-	_, _, err := storeWorkRequest(t, s, "req-2", "task-missing", "없는 작업", nil)
+	_, _, err := storeReviewAnswer(t, s, "req-2", "task-missing", "없는 작업", nil)
 	var known workError
 	if !asWorkError(err, &known) || known.Code != "not_found" {
 		t.Fatalf("store on an absent task = %v, want not_found", err)
@@ -519,7 +528,7 @@ func TestWorkRequestReceiptIsScopedToItsOwnTask(t *testing.T) {
 // the task's own description and completion criteria are the account of why the
 // person was asked, and the monitor's own handling of the answer still needs
 // them — so sending a sentence settles nothing by itself.
-func TestWorkRequestReceiptKeepsWhatWasAsked(t *testing.T) {
+func TestReviewAnswerReceiptKeepsWhatWasAsked(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "running"})
@@ -531,7 +540,7 @@ func TestWorkRequestReceiptKeepsWhatWasAsked(t *testing.T) {
 	mustWork(t, s, "turn_patch", map[string]any{"task_id": "task-review", "request_id": "basis", "turn_id": askedID, "turn": map[string]any{"explanation": "권한이 없어 더 나아가지 못했습니다"}})
 	before := apiTurnsFor(t, h, "task-review").Turns
 	// The person presses a choice on the latest turn and sends it.
-	if _, _, err := storeWorkRequest(t, s, "req-1", "task-review", "A 안으로 해 주세요", &askedID); err != nil {
+	if _, _, err := storeReviewAnswer(t, s, "req-1", "task-review", "A 안으로 해 주세요", &askedID); err != nil {
 		t.Fatal(err)
 	}
 	if status, _ := taskStatusAndVersion(t, s, "task-review"); status != "planned" {
@@ -563,13 +572,13 @@ func TestWorkRequestReceiptKeepsWhatWasAsked(t *testing.T) {
 	if turns[0].EndedAt != nil {
 		t.Fatalf("the receipt ended the turn the question was asked on: %+v", turns[0])
 	}
-	if turns[1].Request == nil || *turns[1].Request != "A 안으로 해 주세요" || turns[1].Origin != workTurnOriginAppRequest {
+	if turns[1].Request == nil || *turns[1].Request != "A 안으로 해 주세요" || turns[1].Origin != workTurnOriginReviewAnswer {
 		t.Fatalf("the answer is not recorded as the person's own: %+v", turns[1])
 	}
 }
 
 // Two stores of the same request racing each other leave one turn and one move.
-func TestWorkRequestReceiptHappensOnceUnderARace(t *testing.T) {
+func TestReviewAnswerReceiptHappensOnceUnderARace(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "review"})
 	beforeTurns := taskTurnCount(t, s, "task-review")
@@ -583,12 +592,12 @@ func TestWorkRequestReceiptHappensOnceUnderARace(t *testing.T) {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			turns[i], replays[i], errs[i] = storeWorkRequest(t, s, "req-1", "task-review", "같은 요청", nil)
+			turns[i], replays[i], errs[i] = storeReviewAnswer(t, s, "req-1", "task-review", "같은 요청", nil)
 		}()
 	}
 	wait.Wait()
 	_, guardAfter := turnCursor(t, s, "task-review")
-	if errs[0] != nil || errs[1] != nil || replays[0] == replays[1] || turns[0].ID == 0 || turns[0].Request == nil || *turns[0].Request != "같은 요청" || turns[0].Origin != workTurnOriginAppRequest || !reflect.DeepEqual(turns[0], turns[1]) || guardAfter != guardBefore+1 {
+	if errs[0] != nil || errs[1] != nil || replays[0] == replays[1] || turns[0].ID == 0 || turns[0].Request == nil || *turns[0].Request != "같은 요청" || turns[0].Origin != workTurnOriginReviewAnswer || !reflect.DeepEqual(turns[0], turns[1]) || guardAfter != guardBefore+1 {
 		t.Fatalf("concurrent receipts: %+v replay=%v err=%v turn_version=%v->%v", turns, replays, errs, guardBefore, guardAfter)
 	}
 	status, version := taskStatusAndVersion(t, s, "task-review")
@@ -603,14 +612,14 @@ func TestWorkRequestReceiptHappensOnceUnderARace(t *testing.T) {
 // The whole way in, over the real route: the control plane's POST body reaches
 // this slot's database and the task is received, and the retry of an answer the
 // caller never saw answers 200 without moving anything a second time.
-func TestWorkRequestReceiptOverTheSubmitRoute(t *testing.T) {
+func TestReviewAnswerReceiptOverTheSubmitRoute(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "review"})
 
 	post := func(body string) *httptest.ResponseRecorder {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, managerWorkDBWorkRequestsPath, strings.NewReader(body))
+		req := httptest.NewRequest(http.MethodPost, managerWorkDBReviewAnswersPath, strings.NewReader(body))
 		req.RemoteAddr = "127.0.0.1:54321"
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -637,7 +646,7 @@ func TestWorkRequestReceiptOverTheSubmitRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	if stored.Replayed || stored.Turn.Request == nil || *stored.Turn.Request != "A 안으로 해 주세요" ||
-		stored.Turn.Origin != workTurnOriginAppRequest || stored.Turn.EndedAt != nil {
+		stored.Turn.Origin != workTurnOriginReviewAnswer || stored.Turn.EndedAt != nil {
 		t.Fatalf("the answer is not the open turn the request became: %+v", stored)
 	}
 	status, version := taskStatusAndVersion(t, s, "task-review")
@@ -677,7 +686,7 @@ func TestWorkRequestReceiptOverTheSubmitRoute(t *testing.T) {
 
 // The reader outside the session sees the received status on its next read,
 // over the same sidecar route the control plane calls.
-func TestWorkRequestReceiptIsVisibleToTheReaderOutside(t *testing.T) {
+func TestReviewAnswerReceiptIsVisibleToTheReaderOutside(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "review"})
@@ -689,7 +698,7 @@ func TestWorkRequestReceiptIsVisibleToTheReaderOutside(t *testing.T) {
 	}
 
 	beforeTurns := taskTurnCount(t, s, "task-review")
-	if _, _, err := storeWorkRequest(t, s, "req-1", "task-review", "요청 하나", nil); err != nil {
+	if _, _, err := storeReviewAnswer(t, s, "req-1", "task-review", "요청 하나", nil); err != nil {
 		t.Fatal(err)
 	}
 

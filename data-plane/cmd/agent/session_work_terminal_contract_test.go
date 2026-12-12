@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -16,7 +17,7 @@ func TestTerminalCancelAndMetadataAmend(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	const id = "cancel-result"
 	question := terminalFixture(t, s, workViewHandler(t, s), id)
-	if status := submitRequest(t, workViewHandler(t, s), "cancel-receipt", id, "이 결과의 작업을 취소합니다", &question); status != http.StatusCreated {
+	if status := submitReviewAnswer(t, workViewHandler(t, s), "cancel-receipt", id, "이 결과의 작업을 취소합니다", &question); status != http.StatusCreated {
 		t.Fatal(status)
 	}
 	receipt := latestRequestTurn(t, s, id)
@@ -33,7 +34,7 @@ func TestTerminalCancelAndMetadataAmend(t *testing.T) {
 		t.Fatal(task)
 	}
 	// Cancelled is as final as completed: the person's request is refused.
-	if status := submitRequest(t, workViewHandler(t, s), "after-cancel", id, "다시 해 주세요", nil); status != http.StatusConflict {
+	if status := submitReviewAnswer(t, workViewHandler(t, s), "after-cancel", id, "다시 해 주세요", nil); status != http.StatusConflict {
 		t.Fatalf("a request on a cancelled task = %d, want 409", status)
 	}
 }
@@ -53,7 +54,7 @@ func TestTerminalCompletedResultIsNotReopened(t *testing.T) {
 	mustWork(t, s, "task_put", terminalTaskPut(t, s, id, "done", workStatusCompleted))
 	wantWorkCode(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": result, "request_id": "offer-correction", "turn": map[string]any{
 		"question": "Does this report need correction?", "choices": []any{map[string]any{"label": "Correct report", "request_text": "Correct the report"}}}}, "invalid_argument")
-	if status := submitRequest(t, workViewHandler(t, s), "correct-receipt", id, "Correct the report", &result); status != http.StatusConflict {
+	if status := submitReviewAnswer(t, workViewHandler(t, s), "correct-receipt", id, "Correct the report", &result); status != http.StatusConflict {
 		t.Fatal(status)
 	}
 	turnGuard, bookGuard := taskGuardsOf(t, s, id)
@@ -79,13 +80,20 @@ func TestAmbiguousTerminalChoiceRollsBackSubmission(t *testing.T) {
 	before := get()
 	turn := int64(before["latest_turn"].(map[string]any)["id"].(float64))
 	h := workViewHandler(t, s)
-	if got := submitRequest(t, h, "pick", id, "Proceed", &turn); got != http.StatusConflict {
+	if got := submitReviewAnswer(t, h, "pick", id, "Proceed", &turn); got != http.StatusConflict {
 		t.Fatalf("ambiguous pick returned %d", got)
 	}
 	if !reflect.DeepEqual(before, get()) {
 		t.Fatal("ambiguous submission changed the task or turns")
 	}
-	if got := submitRequest(t, h, "pick", id, "Proceed", nil); got != http.StatusCreated {
-		t.Fatalf("free text with rolled-back request ID returned %d", got)
+	// Free text under the same id is not a replay of the refused pick — nothing
+	// of it was kept — and is refused on its own terms: the task is planned and
+	// waits on nobody's answer.
+	res := postReviewAnswer(t, h, "pick", id, "Proceed", nil)
+	if res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), "not_in_review") {
+		t.Fatalf("free text with rolled-back request ID returned %d %s", res.Code, res.Body.String())
+	}
+	if !reflect.DeepEqual(before, get()) {
+		t.Fatal("the refused free text changed the task or turns")
 	}
 }

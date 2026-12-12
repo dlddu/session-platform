@@ -485,7 +485,7 @@ func TestCancelBackfillRefusesLiveTasksAndChangesNothingAboutThem(t *testing.T) 
 func TestCancelledIsReachedFromLiveWorkByTheOrdinaryWriteOnly(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	// planned is where a stored request leaves a task that had been in review
-	// (session_work_views.go, workRequestReceiptStatus).
+	// (session_work_views.go, reviewAnswerReceiptStatus).
 	newWorkTask(t, s, "task-live", "seed-1", map[string]any{"status": workStatusRunning})
 	offered := openResultReview(t, s, "task-live", "cancel-result")
 	receipt := submitTerminalChoice(t, s, "task-live", "cancel-choice", offered, cancelResultText, workDecisionCancel, 2)

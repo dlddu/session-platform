@@ -5,7 +5,7 @@
 - [매니저 작업 체계](../complexity.md#매니저-작업-체계) — 테이블 30개 가까이, CAS 세 갈래, 같은 레코드를 쓰는 쪽 넷, 이관 흔적
 - [검토 트리거와 옛 상태 해석](../complexity.md#검토-트리거와-옛-상태-해석) — Go와 트리거 두 겹, 트리거 본문은 DB에 저장된 텍스트
 - [표시 상태와 저장 상태](../complexity.md#표시-상태와-저장-상태) — 옛 `blocked` 해석, 필터는 해석 뒤에 자른다
-- [사람 요청 저장과 모니터 깨우기](../complexity.md#사람-요청-저장과-모니터-깨우기)
+- [검토 답변 저장과 모니터 깨우기](../complexity.md#검토-답변-저장과-모니터-깨우기)
 
 아래는 하위 영역 사이에서 생기는 것들이다. 영향이 큰 순서로 적었다.
 
@@ -71,7 +71,7 @@
 
 ## 거절이 세 층에서 나온다
 
-- **위치**: `manager_work_db_mcp.go` `callTool`(레인 가드) · `session_work.go` `callWork`(인자) · `session_work_direct.go` `checkDirectWrite` · `session_work_tasks.go` `refuseToLeaveReviewWithoutTheRequest`
+- **위치**: `manager_work_db_mcp.go` `callTool`(레인 가드) · `session_work.go` `callWork`(인자) · `session_work_direct.go` `checkDirectWrite` · `session_work_tasks.go` `refuseToLeaveReviewWithoutTheAnswer`
 - **왜 복잡한가**: 같은 "부모가 이 작업을 못 쓴다"도 어느 층에서 거절됐는지에 따라 모양이 다르다.
 
 | 층 | 언제 | 모양 |

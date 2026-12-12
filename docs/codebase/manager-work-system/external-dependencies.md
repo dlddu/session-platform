@@ -51,7 +51,7 @@
 
 | 상대 | 기대는 것 | 근거 |
 |---|---|---|
-| `dlddu/plugin-marketplace`의 매니저 스킬(`task-session-lifecycle`·`task-monitoring-lifecycle` 계열) | 도구 이름과 인자, 거절 문장, 깨우기 전달문(`wakeDeliveryPrompt`)을 인용한 `review-request-wake.md` | [복잡성 — 매니저 작업 체계](../complexity.md#매니저-작업-체계), `session_work_relay_wake.go` `wakeDeliveryPrompt` 주석 |
+| `dlddu/plugin-marketplace`의 매니저 스킬(`task-session-lifecycle`·`task-monitoring-lifecycle` 계열) | 도구 이름과 인자, 거절 문장, 깨우기 전달문(`wakeDeliveryPrompt`)을 인용한 `review-answer-wake.md` | [복잡성 — 매니저 작업 체계](../complexity.md#매니저-작업-체계), `session_work_relay_wake.go` `wakeDeliveryPrompt` 주석 |
 | `dlddu/pocket-aide` 앱 | control plane을 거친 작업·턴·요청·모니터 보기의 JSON 모양 | `docs/prd/manager-work-system.md` AC-N7·N16 (**추정**: 앱이 이 모양을 직접 파싱한다 — 이 레포에서는 확인할 수 없다) |
 
 ## 핵심 라이브러리

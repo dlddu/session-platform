@@ -17,18 +17,18 @@
 - **왜 복잡한가**:
   - 밖으로 보이는 개체는 task·turn 둘인데, 그 뒤에 `sp_work_*` 테이블 30개 가까이와 트리거 세 개가 붙어 있다. claim 토큰, 발송 기록, 멱등 영수증, 부모 기장, 결과 관측, 직접 진행, 모니터 회차, 깨우기 의도가 모두 따로 있다([데이터](data.md#매니저-작업-db-sqlite)).
   - 한 작업에 대한 쓰기가 세 갈래 CAS(작업 `version`·`turn_version`·`book_version`)로 나뉜다. 어느 쓰기가 어느 카운터를 잡는지 알아야 경합을 이해할 수 있다.
-  - 같은 레코드를 쓰는 쪽이 넷이다 — 모니터 레인의 도구, 직접 진행 중인 부모 레인, 사람 요청 경로, 디버그 원시 SQL.
-  - 계약이 PR마다 덧붙여졌다(AC-N9~N17, #274·#284·#291·#294·#303·#306). 그래서 한 판단이 여러 파일에 흩어져 있다. 예를 들어 검토를 닫는 판단은 `session_work_review.go`, `session_work_tasks.go`(`refuseToLeaveReviewWithoutTheRequest`), `session_work_views.go`(요청 접수)를 함께 읽어야 한다. 2026-12-12에 AC-N15(사건 표·증거 검사·전이 트리거)를 걷어내 그 판단 하나는 줄었다.
+  - 같은 레코드를 쓰는 쪽이 넷이다 — 모니터 레인의 도구, 직접 진행 중인 부모 레인, 검토 답변 경로, 디버그 원시 SQL.
+  - 계약이 PR마다 덧붙여졌다(AC-N9~N17, #274·#284·#291·#294·#303·#306). 그래서 한 판단이 여러 파일에 흩어져 있다. 예를 들어 검토를 닫는 판단은 `session_work_review.go`, `session_work_tasks.go`(`refuseToLeaveReviewWithoutTheAnswer`), `session_work_views.go`(요청 접수)를 함께 읽어야 한다. 2026-12-12에 AC-N15(사건 표·증거 검사·전이 트리거)를 걷어내 그 판단 하나는 줄었다.
 - **종류**: 본질적 — 사람의 요청과 여러 에이전트 턴 사이에서 "한 번만", "증거 위에서만"을 지킨다 / 우연적 — 계약 변경이 쌓이며 테이블·파일·주석이 늘었다
 - **이해하려면**: [작업 기록](glossary.md#작업-기록-work-records), [db MCP 공통 계약](interfaces/work.md#db-mcp-공통-계약), [상태 이동](interfaces/work.md#상태-이동), [매니저 작업 DB](data.md#매니저-작업-db-sqlite), `docs/manager-work-system-contract.md`, `docs/monitor-task-round.md`
 - **바꿀 때 주의**:
-  - 부모 세션이 쓰는 스킬(`plugin-marketplace`의 `task-session-lifecycle`·`task-monitoring-lifecycle` 계열)이 도구 이름·인자·거절 문장에 기댄다. 깨우기 프롬프트는 그쪽 `review-request-wake.md`가 인용한다(`wakeDeliveryPrompt` 주석). 바꾸면 그쪽도 바꿔야 한다.
+  - 부모 세션이 쓰는 스킬(`plugin-marketplace`의 `task-session-lifecycle`·`task-monitoring-lifecycle` 계열)이 도구 이름·인자·거절 문장에 기댄다. 깨우기 프롬프트는 그쪽 `review-answer-wake.md`가 인용한다(`wakeDeliveryPrompt` 주석). 바꾸면 그쪽도 바꿔야 한다.
   - 원장 이동 시절의 흔적이 코드에 남아 있다. 호출처가 없는 함수 `recordWorkMigrationStep`·`adoptMonitorRow`·`monitorAdoptionRefusals`·`legacyLedgerTaskWrite`·`legacyLedgerOwnedWrite`가 있고, `workArgs`의 `Paths`·`AllEligible`은 없어진 백업 도구의 인자다. 없는 파일(`session_work_retire.go`, `session_work_adopt.go`, `session_work_state.go`, `session_work_backups.go`)을 가리키는 주석도 있다. 주석만 믿고 이 흔적이 살아 있다고 보면 안 된다.
 - **신호**: 비테스트 11,622줄(도메인 전체 14,245줄), 최근 400개 커밋에서 변경 130회(파일 합계). 가장 긴 파일은 `session_work_review.go` 1,261줄, `session_work.go` 1,050줄
 
 ## 검토 트리거와 옛 상태 해석
 
-- **위치**: `data-plane/cmd/agent/session_work_open_decision.go` `workReviewDecisionDDL`, `blockedTechnicalWaitSQL`, `legacyDecisionPredicate` · `session_work_review.go` `readTechnicalWait` · `session_work_tasks.go` `refuseToLeaveReviewWithoutTheRequest`
+- **위치**: `data-plane/cmd/agent/session_work_open_decision.go` `workReviewDecisionDDL`, `blockedTechnicalWaitSQL`, `legacyDecisionPredicate` · `session_work_review.go` `readTechnicalWait` · `session_work_tasks.go` `refuseToLeaveReviewWithoutTheAnswer`
 - **왜 복잡한가**:
   - 검토 중인 작업은 트리거 둘이 지킨다. 턴 추가를 막는 트리거와 질문·선택지 변경을 막는 트리거다. 이 둘의 SQL이 옛 `blocked` 행을 해석하는 Go 코드(`readTechnicalWait`, 옛 결정 판정)를 SQL로 다시 옮겨 적은 것이다(`blockedTechnicalWaitSQL`, `legacyDecisionPredicate`, 공백 집합 `workSpaceSQL`).
   - 상태 이동 자체는 제약이 거의 없다(2026-12-12, AC-N15 퇴역). 그래서 검토에 걸린 규칙 — `review`를 떠나는 길은 사람의 요청뿐, 열린 검토 기록은 `task_put`으로 버려지지 않음 — 이 상태를 지키는 거의 유일한 서버 쪽 울타리다.
@@ -45,23 +45,23 @@
 - **왜 복잡한가**:
   - 디스크의 `status`와 사람이 보는 `status`가 다를 수 있다. 옛 이미지가 쓴 `blocked` 행은 증거(열린 검토, 닫히지 않은 질문, `technical_wait`의 세 사실, 아무 진술 없음)를 순서대로 따져 `review` 또는 `running`으로 해석한다. 이 이미지가 모르는 값은 보기에서 `unknown`으로 투영한다.
   - 상태 필터는 SQL 한 줄로 쓸 수 없다. 그래서 해석될 수 있는 후보를 넓게 읽고, 해석한 **뒤에** 쪽을 자른다. 짧은 쪽에도 커서가 붙어 있을 수 있다.
-  - 쓰기 경로도 표시 상태로 판정한다. 사람 요청을 `planned`로 받을지는 읽기 경로의 답(`readWorkTask`)을 그대로 물어서 정한다(`workStatusAsShown`). 반면 CAS는 디스크 값과 버전으로 한다.
+  - 쓰기 경로도 표시 상태로 판정한다. 검토 답변을 `planned`로 받을지는 읽기 경로의 답(`readWorkTask`)을 그대로 물어서 정한다(`workStatusAsShown`). 반면 CAS는 디스크 값과 버전으로 한다.
 - **종류**: 우연적 — 상태 두 개를 하나로 합치면서 디스크를 다시 쓰지 않기로 한 결정(AC-N13)의 대가
 - **이해하려면**: [작업 상태](glossary.md#작업-상태-work-status), [검토](glossary.md#검토-review), [task_get·task_list](interfaces/work.md#task_gettask_list), [GET /work/tasks](interfaces/work.md#get-worktasks)
 - **바꿀 때 주의**:
   - control plane은 `blocked` 별칭을 풀지 않고 그대로 슬롯에 넘긴다. 슬롯이 옛 이미지라면 `blocked`가 그 이미지의 진짜 상태이기 때문이다. control plane에서 `review`로 바꿔 보내면 옛 슬롯의 행을 놓친다.
   - 상태를 해석하는 곳을 하나 더 만들지 말고, `resolveWorkTaskAnswer`를 거친다. 도구·사이드카 보기·control plane이 같은 답을 내야 한다.
 
-## 사람 요청 저장과 모니터 깨우기
+## 검토 답변 저장과 모니터 깨우기
 
-- **위치**: `data-plane/cmd/agent/session_work_http.go` `managerWorkDB.storeWorkRequest` · `session_work_views.go` `storeRequestAsTurn`, `receiveRequestOnReviewTask`, `checkRequestChoiceTurn` · `session_work_relay_wake.go` `requestAwaitedPersonsJudgement`, `noteRequestWake`, `relayRequestWake`, `deliverWakeIntent`
+- **위치**: `data-plane/cmd/agent/session_work_http.go` `managerWorkDB.storeReviewAnswer` · `session_work_views.go` `storeReviewAnswerAsTurn`, `receiveReviewAnswerOnReviewTask`, `checkReviewAnswerChoiceTurn` · `session_work_relay_wake.go` `reviewAnswerAwaitedPersonsJudgement`, `noteReviewAnswerWake`, `relayReviewAnswerWake`, `deliverWakeIntent`
 - **왜 복잡한가**:
-  - 요청 한 번에 한 트랜잭션이 여러 일을 한다. 기다리던 요청인지 판정하고, 턴을 덧붙이고, 출처와 결정을 기록하고, `review → planned`(작업 버전 상승)로 받고, 턴 카운터를 올리고, 깨우기 의도를 쓴다. 순서가 중요하다 — "사람을 기다리던 중이었나"는 저장이 상태를 바꾸기 **전에** 물어야 한다.
+  - 답 한 번에 한 트랜잭션이 여러 일을 한다. 재시도인지 보고(새 출처 `review_answer`와 옛 `app_request` 둘 다), `review`가 아니면 거절하고, 턴을 덧붙이고, 출처와 결정을 기록하고, `review → planned`(작업 버전 상승)로 받고, 턴 카운터를 올리고, 깨우기 의도를 쓴다. 순서가 중요하다 — "사람을 기다리던 중이었나"는 저장이 상태를 바꾸기 **전에** 물어야 한다.
   - 깨우기는 커밋 뒤에 네트워크로 간다. 커밋과 전송 사이, 전송과 확인 사이, 사이드카 재시작, 레인 재시작이라는 네 틈을 DB 행 상태(`pending`·`delivering` 임대·`delivered`), 시도 횟수, 레인 영수증의 실행 id(`unknown_run`)로 메운다.
   - "한 번만 처리"는 깨우기가 아니라 턴의 `started_at`이 보장한다. 전달 직전에 그 턴을 다시 읽어, 이미 잡혔으면 행을 지운다. 정기 회차가 같은 턴을 먼저 집어도 두 번 일하지 않는다.
 - **종류**: 본질적 — 사람의 입력과 다른 프로세스의 큐 사이의 내구성
-- **이해하려면**: [사람 요청](glossary.md#사람-요청-work-request), [깨우기](glossary.md#깨우기-request-wake), [POST /work/requests](interfaces/work.md#post-workrequests), [깨우기 의도](data.md#깨우기-의도)
-- **바꿀 때 주의**: 깨우기 쪽에서 작업이 `review`인지 다시 검사하면 안 된다. 그 시점에는 이미 `planned`라서, 알리라고 한 바로 그 요청을 버리게 된다(`receiveRequestOnReviewTask` 주석). 깨우기 프롬프트 문장은 모니터 스킬이 알아보는 문장이다.
+- **이해하려면**: [검토 답변](glossary.md#검토-답변-review-answer), [깨우기](glossary.md#깨우기-request-wake), [POST /work/review-answers](interfaces/work.md#post-workreview-answers), [깨우기 의도](data.md#깨우기-의도)
+- **바꿀 때 주의**: 턴 출처 `app_request`를 `review_answer`로 고쳐 쓰지 말 것 — 옛 행에는 `planned`·`running` 작업에 덧붙인 말도 섞여 있다. 깨우기 쪽에서 작업이 `review`인지 다시 검사하면 안 된다. 그 시점에는 이미 `planned`라서, 알리라고 한 바로 그 답을 버리게 된다(`receiveReviewAnswerOnReviewTask` 주석). 깨우기 프롬프트 문장은 모니터 스킬이 알아보는 문장이다. 2026-12-12에 문장을 바꿨으므로, 스킬은 옛 이미지 파드가 보내는 옛 문장도 함께 알아본다.
 
 ## 직접 진행의 쓰기 권한 이전
 

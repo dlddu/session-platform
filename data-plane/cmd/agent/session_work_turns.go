@@ -146,7 +146,7 @@ func appendWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 		return nil, err
 	}
 	if shown.Status == workStatusReview {
-		return nil, workFail("conflict", "submit the open review through work/requests; record results on their existing turn")
+		return nil, workFail("conflict", "answer the open review through work/review-answers; record results on their existing turn")
 	}
 	if err := refuseQuestionOutsideReview(a.Turn); err != nil {
 		return nil, err
@@ -564,7 +564,7 @@ func dispatchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time
 // moves the task to review in the same transaction (AC-N13). A question written
 // by a plain turn write would put a decision in front of a person while the
 // task says nobody is waiting on them — and its choices would be offered on a
-// task the request route does not receive. Clearing an old question is still
+// task the review answer route does not receive. Clearing an old question is still
 // allowed: it asks nobody anything.
 func refuseQuestionOutsideReview(input *workTurnInput) error {
 	asks := input.Question != nil && !input.cleared("question")

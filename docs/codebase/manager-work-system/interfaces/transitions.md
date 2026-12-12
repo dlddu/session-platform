@@ -8,7 +8,7 @@
 
 - **방식**: 함수 호출
 - **코드 위치**: `session_work_review.go` `setWorkTaskStatus(ctx, tx, task, status, now) (workTask, error)`
-- **소비 하위 영역**: 이 영역(검토 세 호출). 작업·턴 기록의 `putWorkTask`, 세션 밖 경로의 `receiveRequestOnReviewTask`, 취소 백필의 `writeCancelledTask`는 같은 모양의 UPDATE를 각자 쓴다
+- **소비 하위 영역**: 이 영역(검토 세 호출). 작업·턴 기록의 `putWorkTask`, 세션 밖 경로의 `receiveReviewAnswerOnReviewTask`, 취소 백필의 `writeCancelledTask`는 같은 모양의 UPDATE를 각자 쓴다
 - **입력**: 지금 행, 도착 상태
 - **출력**: 옮겨진 작업(version +1)
 - **실패**: 0행 영향이면 `conflict`(version이 그 사이 움직였다)
@@ -18,7 +18,7 @@
 ## task_put의 상태 쓰기
 
 - **방식**: 함수 호출
-- **코드 위치**: `session_work_tasks.go` `putWorkTask`, `refuseToLeaveReviewWithoutTheRequest`, `workStatusKeepsAQuestionOpen`
+- **코드 위치**: `session_work_tasks.go` `putWorkTask`, `refuseToLeaveReviewWithoutTheAnswer`, `workStatusKeepsAQuestionOpen`
 - **소비 하위 영역**: 작업·턴 기록(`putWorkTask`)
 - **지켜야 할 조건**:
     - 새 작업은 어느 상태로든 만들 수 있다. 이미 있는 작업은 version이 맞으면 어느 상태로든 옮길 수 있다 — 끝난 작업도 `task_put`으로는 다시 움직인다.
@@ -64,10 +64,10 @@
 
 ## 요청 결정 읽기
 
-- **방식**: 함수 호출 (공유 데이터 `sp_work_request_decision`, `sp_work_turn_origin`)
-- **코드 위치**: `session_work_request_decisions.go` `latestRequestTurnOf`, `decisionOfTurn`, `workRequestDecision`
+- **방식**: 함수 호출 (공유 데이터 `sp_work_review_answer_decision`, `sp_work_turn_origin`)
+- **코드 위치**: `session_work_request_decisions.go` `latestRequestTurnOf`, `decisionOfTurn`, `reviewAnswerDecision`
 - **소비 하위 영역**: 결과 수거(`terminalDecisionResult` 등), 이 영역(완료 확인의 수락 결과 대조)
-- **지켜야 할 조건**: 사람의 최신 요청은 모양이 아니라 **출처**(`app_request`)로 찾는다. 결정 행은 요청 경로가 쓰고, 이 영역은 읽기만 한다.
+- **지켜야 할 조건**: 사람의 최신 답은 모양이 아니라 **출처**로 찾는다 — `review_answer`, 옛 행의 `app_request`·`user_request`를 모두 센다(`workPersonOriginsSQL`). 결정 행은 검토 답변 경로가 쓰고, 이 영역은 읽기만 한다.
 
 ## 턴 질문·발송 검증
 
@@ -93,15 +93,15 @@
 ## runReviewTool
 
 - **방식**: 함수 호출
-- **코드 위치**: `session_work_review.go` `runReviewTool`, `openTaskReview`, `closeTaskReview`, `reviewAnsweredByARequest`, `requireCompletableTask`, `setWorkTaskStatus`, `reviewToolDefinitions`, `validateReviewTool`
+- **코드 위치**: `session_work_review.go` `runReviewTool`, `openTaskReview`, `closeTaskReview`, `reviewAnsweredByAReviewAnswer`, `requireCompletableTask`, `setWorkTaskStatus`, `reviewToolDefinitions`, `validateReviewTool`
 - **소비 하위 영역**: 저장소(도구 분배, 도구 목록), 부모 기장·직접 진행(도구 이름 상수로 직접 진행에서 옮기지 않는 호출을 가린다)
 - **입력**: `task_review_open`은 `workReviewInput`(target·scope·route·question·basis·choices 전부 필수), `resume`·`complete`는 `workReviewOutcome`
 - **출력**: 작업과 검토 기록. 같은 target·scope·route가 이미 열려 있으면 오류가 아니라 `already_open: true`를 싣고 아무것도 쓰지 않는다.
-- **실패**: 다른 사안이 열려 있음 `conflict`, 끝난 작업(`completed`·`cancelled`)에 열기 `conflict`, 표시상 `review`인데 닫기 `conflict`(사람의 제출이 먼저)
+- **실패**: 다른 사안이 열려 있음 `conflict`, 끝난 작업(`completed`·`cancelled`)에 열기 `conflict`, 표시상 `review`인데 닫기 `conflict`(검토 답변이 먼저)
 - **지켜야 할 조건**:
     - 질문과 상태는 한 트랜잭션에 함께 쓰인다.
     - 끝난 작업은 다시 열지 않는다 — 정정은 새 작업이다(2026-12-11). 열린 검토가 있으면 같은 사안은 `already_open`, 다른 사안은 `conflict`다.
-    - 닫기는 열린 검토 **뒤에** 저장된 사람 요청(`reviewAnsweredByARequest`)이 있어야 한다. 예외는 하나 — 이미 재개된 `running` 작업의 `complete`는 열린 검토 없이 받는다.
+    - 닫기는 열린 검토 **뒤에** 저장된 검토 답변(`reviewAnsweredByAReviewAnswer`)이 있어야 한다. 예외는 하나 — 이미 재개된 `running` 작업의 `complete`는 열린 검토 없이 받는다.
     - `complete`는 원래 기준의 그대로 인용, `accepted: true`, 수락 근거, 빈 `remaining`, 열린 요청 턴 없음(`requireCompletableTask`)만 본다. `accepted_turn_id`·`accepted_request`는 선택이고 닫힌 검토 이력에 적힐 뿐이다.
 
 ## backfillCancelledTasks

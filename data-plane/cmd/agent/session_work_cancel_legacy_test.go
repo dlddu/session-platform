@@ -364,7 +364,7 @@ func TestCancellingATaskAPersonIsWaitingOnGoesThroughTheirRequest(t *testing.T) 
 
 	// They answer, in their own words, asking for it to be called off. The
 	// request receives the task: review becomes planned in that transaction.
-	if code := submitRequest(t, h, "req-1", "asked", "그만하고 취소해 주세요", nil); code != http.StatusCreated {
+	if code := submitReviewAnswer(t, h, "req-1", "asked", "그만하고 취소해 주세요", nil); code != http.StatusCreated {
 		t.Fatalf("submitting the request = %d, want 201", code)
 	}
 	if got := taskStatusOf(t, s, "asked"); got != "planned" {
@@ -424,7 +424,7 @@ func TestCancellingATaskAPersonIsWaitingOnGoesThroughTheirRequest(t *testing.T) 
 		t.Fatalf("the review history was dropped: %v", taskBookDetails(t, s, "asked"))
 	}
 	// One request, one receipt. Re-sending it does not take a second turn.
-	if code := submitRequest(t, h, "req-1", "asked", "그만하고 취소해 주세요", nil); code != http.StatusOK {
+	if code := submitReviewAnswer(t, h, "req-1", "asked", "그만하고 취소해 주세요", nil); code != http.StatusOK {
 		t.Fatalf("re-sending the request = %d, want the stored receipt replayed", code)
 	}
 	if got := taskStatusOf(t, s, "asked"); got != "cancelled" {

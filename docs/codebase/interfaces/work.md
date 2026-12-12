@@ -25,9 +25,9 @@
 5. **완료 또는 검토**:
     - 사람의 판단이 필요 없으면 [task_book_put](#task_book_gettask_book_put)에 완료 확인을 쓰고 `task_put {status: "completed"}`(`complete`)를 부른다.
     - 사람이 판단해야 하면 [task_review_open](#task_review_opentask_review_resumetask_review_complete)으로 `review`에 넣고, 질문과 선택지를 내놓는다(`ask`).
-6. **사람의 제출** — 앱이 [POST /work/requests](#post-workrequests)로 요청을 저장한다. 한 트랜잭션에서 다음이 일어난다.
+6. **[검토 답변](../glossary.md#검토-답변-review-answer)** — 앱이 [POST /work/review-answers](#post-workreview-answers)로 사람의 답을 저장한다. `review`인 작업만 받는다. 한 트랜잭션에서 다음이 일어난다.
     - 새 턴이 생긴다.
-    - 작업이 `review`에서 `planned`로 접수된다(`receiveRequestOnReviewTask`).
+    - 작업이 `review`에서 `planned`로 접수된다(`receiveReviewAnswerOnReviewTask`).
     - 고른 선택지에 `action`이 있으면 결정이 기록된다.
     - 깨우기 의도가 기록된다.
 
@@ -104,14 +104,14 @@
 ## task_put·task_delete
 
 - **방식**: MCP 도구 (쓰기)
-- **코드 위치**: `session_work_tasks.go` `putWorkTask`, `deleteWorkTask`, 검토 이탈 가드 `refuseToLeaveReviewWithoutTheRequest`
+- **코드 위치**: `session_work_tasks.go` `putWorkTask`, `deleteWorkTask`, 검토 이탈 가드 `refuseToLeaveReviewWithoutTheAnswer`
 - **소비**: 모니터 레인과 레인 하나인 매니저. `task_put`은 직접 진행 중인 작업에 한해 부모 레인도 쓴다. `task_delete`는 부모 레인이 부를 수 없다
 - **입력**: `task_put {id, request_id, expected_version, task{session_id, title, description, completion_criteria, status}}` — 전체 교체라서 다섯 필드가 모두 필수이고, `expected_version: 0`이 생성이다. `task_delete {id, request_id, expected_version}`
 - **출력**: `task_put` → `{task}`(별칭이 적용되면 `alias_applied: "blocked"`) · `task_delete` → `{id, version, deleted: true}`
 - **실패**:
   - 버전이 맞지 않으면 `conflict`다.
   - 지운 id로 다시 만들면 `conflict`다(`sp_work_retired`).
-  - 표시상 `review`인 작업을 떠나는 쓰기는 모두 거절된다. `planned`·`unknown`으로 가는 쓰기도 마찬가지다(`refuseToLeaveReviewWithoutTheRequest`).
+  - 표시상 `review`인 작업을 떠나는 쓰기는 모두 거절된다. `planned`·`unknown`으로 가는 쓰기도 마찬가지다(`refuseToLeaveReviewWithoutTheAnswer`).
   - `task_put`에 기장(`record`)을 함께 실으면 거절된다.
 - **지켜야 할 조건**:
   - 상태는 version CAS 아래 쓴 값 그대로다. 서버는 영역 안의 낱말(`workStatuses`, 별칭 `blocked`)인지만 본다. 새 작업도 어느 상태로든 만들 수 있다.
@@ -128,7 +128,7 @@
 |---|---|---|
 | 아무 상태 → 아무 상태 | `task_put` | version CAS. 표시상 `review`이면 거절, 열린 검토 기록이 있으면 `running`·`completed` 거절 |
 | → `review` | `task_review_open` | 지금 열린 턴, 끝난 작업(`completed`·`cancelled`)은 거절 |
-| `review` → `planned` | 요청 경로(`POST /work/requests`)만 | 사람이 요청을 제출한 트랜잭션에서 접수된다(`receiveRequestOnReviewTask`) |
+| `review` → `planned` | 검토 답변 경로(`POST /work/review-answers`)만 | 사람이 검토 답변을 보낸 트랜잭션에서 접수된다(`receiveReviewAnswerOnReviewTask`) |
 | → `running` | `task_review_resume` | 열린 검토 뒤에 저장된 요청 |
 | → `completed` | `task_review_complete` | 열린 검토가 있거나 이미 재개된 `running`, 원래 기준 인용, 열린 요청 없음 |
 | `completed` → `cancelled` | `task_cancel_backfill` | 기장의 구조화된 취소 진술 |
@@ -190,7 +190,7 @@
 ## task_review_open·task_review_resume·task_review_complete
 
 - **방식**: MCP 도구
-- **코드 위치**: `session_work_review.go` `openTaskReview`, `closeTaskReview`, `requireCompletableTask`, `reviewAnsweredByARequest`
+- **코드 위치**: `session_work_review.go` `openTaskReview`, `closeTaskReview`, `requireCompletableTask`, `reviewAnsweredByAReviewAnswer`
 - **소비**: 모니터 레인과 레인 하나인 매니저. 부모 레인은 직접 진행 중에도 부를 수 없다
 - **입력**:
   - `task_review_open {task_id, request_id, turn_id, expected_version, expected_turn_version, expected_book_version, review{target, scope, route, question, basis, choices}}`
@@ -202,13 +202,13 @@
 - **실패**:
   - 같은 대상·범위·경로를 다시 열면 `already_open`이고, 다른 질문이 겹치면 `conflict`다.
   - 선택지에는 보낼 수 있는 문장이 하나 이상 있어야 한다. "직접 입력" 자리표시만 있으면 거절된다(`isFreeInputPlaceholder`).
-  - 표시상 `review`인 작업에 `resume`·`complete`를 부르면 `conflict`다. 사람의 제출이 먼저 작업을 `planned`로 받아야 한다.
+  - 표시상 `review`인 작업에 `resume`·`complete`를 부르면 `conflict`다. 검토 답변이 먼저 작업을 `planned`로 받아야 한다.
   - `complete`는 다음이 모두 맞아야 통과한다.
     - `accepted_turn_id`가 **최신** 요청 턴이고, 그 턴에 `accept` 결정이 기록돼 있다.
     - `accepted_request`가 그 요청 원문과, `completion_criteria`가 작업의 원래 기준과 글자 그대로 같다.
     - 남은 일·미결 요청·열린 질문·미수거 배정이 없다.
   - 거절된 전이는 작업·턴·기장 변경을 모두 되돌리고 영수증도 남기지 않는다.
-- **지켜야 할 조건**: 검토를 **떠나는** 도구는 없다. 검토를 끝내는 것은 사람이 요청 경로로 낸 제출이다. 이전 검토는 덮어쓰지 않고 `details.review_history`로 옮긴다.
+- **지켜야 할 조건**: 검토를 **떠나는** 도구는 없다. 검토를 끝내는 것은 사람이 검토 답변 경로로 낸 제출이다. 이전 검토는 덮어쓰지 않고 `details.review_history`로 옮긴다.
 - **사용 용어**: [검토](../glossary.md#검토-review), [선택지](../glossary.md#선택지-choice)
 
 ## task_cancel_backfill
@@ -287,7 +287,7 @@
   - `next`는 작업마다 첫 요청을 둘째 요청보다 먼저 내준다. 순번이 같으면 미결 이월 → 깨우기 → 나머지 순서다. 돌려받은 항목에는 발송 권한이 없다.
   - `intent`는 슬롯 난수·작업·턴·행동·대상으로 실행 키를 만들고, 처음 기록된 키에만 `may_attempt`를 준다. 실제 발송은 여전히 턴 claim과 `turn_dispatch`를 거친다.
   - `settle`은 같은 관측이면 다시 불러도 안전하고, 다른 관측이면 `conflict`다. 최초 정산 시각은 유지된다.
-  - 회차 도구는 상태 전이를 하지 않는다. 전이는 위의 전이 도구와 요청 경로의 몫이다.
+  - 회차 도구는 상태 전이를 하지 않는다. 전이는 위의 전이 도구와 검토 답변 경로의 몫이다.
 - **사용 용어**: [모니터 회차](../glossary.md#모니터-회차-monitor-round)
 
 ## lane_ask·lane_answer
@@ -351,8 +351,8 @@
 
 | 홉 | 코드 위치 |
 |---|---|
-| control plane `/api/v1/sessions/{id}/work/...` | `control-plane/internal/api/work.go` → `service/manager.go` `WorkTasks`·`WorkTurns`·`CreateWorkRequest`·`WorkMonitor` → `adapter/agent/work.go` |
-| 에이전트 `/work/tasks`·`/work/turns`·`/work/requests`·`/work/monitor` | `data-plane/cmd/agent/session_work_agent.go` `relayWorkView`, `serveAgentWorkRequests` (mux는 `claude.go`) |
+| control plane `/api/v1/sessions/{id}/work/...` | `control-plane/internal/api/work.go` → `service/manager.go` `WorkTasks`·`WorkTurns`·`CreateReviewAnswer`·`WorkMonitor` → `adapter/agent/work.go` |
+| 에이전트 `/work/tasks`·`/work/turns`·`/work/review-answers`·`/work/monitor` | `data-plane/cmd/agent/session_work_agent.go` `relayWorkView`, `serveAgentReviewAnswers` (mux는 `claude.go`) |
 | 사이드카 `/manager-work-db/work/tasks`·`turns`·`requests`·`monitor` (루프백 전용) | `session_work_http.go`, `session_work_monitor_view.go` |
 
 - **소비 도메인**: 세션 수명주기(`adapter/agent/work.go`)와 그 위의 진입점·테넌시. 실제로 부르는 쪽은 레포 밖 채팅 앱의 작업 패널이다(이 레포의 `web/`은 이 경로를 부르지 않는다)
@@ -363,7 +363,7 @@
   - 사이드카는 `{code, error}`로 거절한다(`workViewStatus`). `not_found`는 404, `conflict`·`schema_version`·`stale_choice`·`task_closed`는 409, 나머지는 400이다. SQLite 메시지는 밖으로 내보내지 않는다.
 - **노출하지 않는 것**: claim 토큰, operation key, 발송 상태, 부모 기장. 부모가 다른 시스템에 넘긴 것은 사람이 읽는 기록이 아니다.
 - **계약 문서**: `control-plane/api/openapi.yaml`에는 아래 네 경로가 아직 없다. 모양의 정본은 `control-plane/internal/session/work.go`·`work_monitor.go`의 타입이다.
-- **사용 용어**: [작업 기록](../glossary.md#작업-기록-work-records), [사람 요청](../glossary.md#사람-요청-work-request)
+- **사용 용어**: [작업 기록](../glossary.md#작업-기록-work-records), [검토 답변](../glossary.md#검토-답변-review-answer)
 
 ### GET /work/tasks
 
@@ -381,30 +381,32 @@
 ### GET /work/turns
 
 - **control plane**: `GET /api/v1/sessions/{id}/work/tasks/{taskID}/turns?limit&after_turn_id&before_turn_id&open`
-- **출력**: `session.WorkTurnPage {task, turns[], next_cursor, order?}`. 턴마다 합의된 필드 전부와 `origin`이 담긴다. `origin`은 세션이 쓴 턴이면 비어 있고, 요청 경로로 온 턴이면 `app_request`, 옛 원장 요청에서 옮긴 턴이면 `user_request`다.
+- **출력**: `session.WorkTurnPage {task, turns[], next_cursor, order?}`. 턴마다 합의된 필드 전부와 `origin`이 담긴다. `origin`은 세션이 쓴 턴이면 비어 있고, 검토 답변이면 `review_answer`, 2026-12-12 전 같은 경로가 저장한 턴이면 `app_request`, 옛 원장 요청에서 옮긴 턴이면 `user_request`다.
 - **지켜야 할 조건**:
   - 기본은 오래된 것부터다.
   - `before_turn_id`가 **있으면**(값이 0이거나 비어도) 최신부터 주고 `order: "desc"`가 붙는다. 이 매개변수를 모르는 배포는 그냥 무시하므로, `order` 표시가 없는 쪽을 뒤집어 읽으면 안 된다.
   - 두 경계를 함께 주면 400이다.
   - 없는 작업은 빈 쪽이 아니라 404다.
 
-### POST /work/requests
+### POST /work/review-answers
 
-- **control plane**: `POST /api/v1/sessions/{id}/work/tasks/{taskID}/requests` `{id, text, author, choice_turn_id?}`. 작업 id는 경로에만 있어서, 본문으로 다른 작업을 가리킬 수 없다
-- **코드 위치**: 사이드카 `session_work_http.go` `managerWorkDB.storeWorkRequest` → `session_work_views.go` `storeRequestAsTurn`, 깨우기 `session_work_relay_wake.go` `noteRequestWake`, `relayRequestWake`
+- **control plane**: `POST /api/v1/sessions/{id}/work/tasks/{taskID}/review-answers` `{id, text, author, choice_turn_id?}`. 작업 id는 경로에만 있어서, 본문으로 다른 작업을 가리킬 수 없다. 옛 이름 `.../requests`도 같은 쓰기로 받는다(옛 앱 빌드 호환). control plane → 에이전트 홉은 새 이름 `/work/review-answers`로 부르고, 옛 이미지 파드가 코드 없는 404로 답하면 `/work/requests`로 한 번 더 부른다
+- **코드 위치**: 사이드카 `session_work_http.go` `managerWorkDB.storeReviewAnswer` → `session_work_views.go` `storeReviewAnswerAsTurn`, 깨우기 `session_work_relay_wake.go` `noteReviewAnswerWake`, `relayReviewAnswerWake`
 - **출력**: 처음 저장이면 201, 같은 id·같은 문장의 재시도면 200이다. 본문은 `{turn, replayed, relay?}`. `relay {state: accepted|pending, attempts}`는 모니터 레인에 알릴 일이 있었을 때만 온다
 - **실패**:
-  - 400: id·author 모양이 틀렸거나, 문장이 1~8,192바이트 밖이다(control plane `session.WorkRequestTextMax`, 사이드카 자체 한도는 65,536)
+  - 400: id·author 모양이 틀렸거나, 문장이 1~8,192바이트 밖이다(control plane `session.ReviewAnswerTextMax`, 사이드카 자체 한도는 65,536)
   - 404: 없는 작업
-  - 409: 같은 id에 다른 문장, 지운 작업, 끝난 작업(`completed`·`cancelled` — `task_closed` → `session.ErrConflict`, 턴을 남기지 않는다), 낡은 선택(`stale_choice` → `session.ErrWorkChoiceStale`), 저장 중 작업이 움직임, 파드 없음
+  - 409: 같은 id에 다른 문장, 지운 작업, 끝난 작업(`completed`·`cancelled` — `task_closed` → `session.ErrConflict`, 턴을 남기지 않는다), 검토 중이 아닌 작업(`planned`·`running`·`unknown` — `not_in_review` → `session.ErrConflict`, 턴을 남기지 않는다), 낡은 선택(`stale_choice` → `session.ErrWorkChoiceStale` — 검토 중이 아닌 작업에 보낸 선택도 여기다), 저장 중 작업이 움직임, 파드 없음
   - 501: 레인이 없는 타입
 - **한 트랜잭션에서 일어나는 일**:
   1. 레인 짝이 있으면, 작업이 사람의 판단을 기다리던 중이었는지 저장 **전에** 판정한다.
-  2. 고른 선택지라면 지금 검토가 내놓은 턴의 문장과 정확히 맞는지 본다.
-  3. 표시상 `review`인 작업이면 `planned`로 받는다(작업 버전 상승).
-  4. 요청 문장으로 새 턴을 덧붙이고 출처(`app_request`, 호출자 id, author)를 기록한다.
-  5. 선택지에 `action`이 있으면 결정(`sp_work_request_decision`)을 기록한다.
-  6. 턴 카운터를 올리고, 해당하면 깨우기 의도를 남긴다.
+  2. 같은 id의 재시도면(출처 `review_answer`, 옛 `app_request` 둘 다 찾는다) 이미 있는 턴으로 답하고 끝낸다.
+  3. 표시상 `review`가 아니면 거절한다(끝난 작업 `task_closed`, 선택이면 `stale_choice`, 그 밖은 `not_in_review`).
+  4. 고른 선택지라면 지금 검토가 내놓은 턴의 문장과 정확히 맞는지 본다.
+  5. 작업을 `planned`로 받는다(작업 버전 상승).
+  6. 답 문장으로 새 턴을 덧붙이고 출처(`review_answer`, 호출자 id, author)를 기록한다.
+  7. 선택지에 `action`이 있으면 결정(`sp_work_review_answer_decision`)을 기록한다.
+  8. 턴 카운터를 올리고, 해당하면 깨우기 의도를 남긴다.
 
   커밋한 **뒤에** 모니터 레인에 루프백으로 알린다.
 - **지켜야 할 조건**:

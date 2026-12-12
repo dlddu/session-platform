@@ -8,7 +8,7 @@
   - 진입점·테넌시 (`control-plane/internal/api/api.go`의 핸들러 전부, `api/work.go`, `api/lane.go`, `api/monitor_reclaim.go`)
   - 승인 게이트·세션 MCP (`control-plane/internal/api/repo_access.go` `NewRepoAccess` — 접근 요청을 남긴 세션을 확인한다)
   - 같은 도메인의 유휴 회수기 `service/reaper.go` `NewIdleReaper`도 같은 포트를 쓴다
-- **입력·출력**: 세션 생성·조회·목록(`Create`, `Get`, `List`), 출력·쓰기(`Read`, `Stream`, `ReadLane`, `StreamLane`, `Write`, `WriteTurn`), 전이(`Switch`, `Snapshot`, `Restore`, `Recover`, `Terminate`), 워크로드 기능(`RefreshPlugins`, `Questions`, `AnswerQuestion`, `Steer`, `ToolApprovals`, `DecideToolApproval`), 작업 기록(`WorkTasks`, `WorkTurns`, `CreateWorkRequest`, `WorkMonitor`, `SessionLanes`), 모니터 회수(`ReclaimMonitorWorkloadPod`)
+- **입력·출력**: 세션 생성·조회·목록(`Create`, `Get`, `List`), 출력·쓰기(`Read`, `Stream`, `ReadLane`, `StreamLane`, `Write`, `WriteTurn`), 전이(`Switch`, `Snapshot`, `Restore`, `Recover`, `Terminate`), 워크로드 기능(`RefreshPlugins`, `Questions`, `AnswerQuestion`, `Steer`, `ToolApprovals`, `DecideToolApproval`), 작업 기록(`WorkTasks`, `WorkTurns`, `CreateReviewAnswer`, `WorkMonitor`, `SessionLanes`), 모니터 회수(`ReclaimMonitorWorkloadPod`)
 - **실패**: `control-plane/internal/session/session.go`의 오류 값 — `ErrNotFound`, `ErrInvalidState`, `ErrConflict`(동시 전이), `ErrAlreadyExists`, `ErrInvalidInput`, `ErrRequestBodyTooLarge`, `ErrWorkloadPromptTooLarge`, `ErrWorkloadQueueFull`, `ErrWorkloadOutputFull`, `ErrCheckpointDisabled`(아카이브 게이트 꺼짐), `ErrWorkloadBusy`, `ErrPluginRefreshFailed`, `ErrAuthPoolExhausted`, `ErrUnauthenticated`, `ErrForbidden`. HTTP 상태로의 대응은 `api/api.go`가 한다.
 - **지켜야 할 조건**:
   - Read·Write·Switch는 상태에 따라 갈린다(AC-C2~C4). snapshot 상태 세션은 Switch·Restore로 새 파드에 되살린다.

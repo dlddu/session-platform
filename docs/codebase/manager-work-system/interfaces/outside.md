@@ -11,7 +11,7 @@
 
 - **방식**: HTTP (사이드카 루프백) — 저장소가 경로를 단다
 - **코드 위치**:
-    - `session_work_http.go` `managerWorkDB.serveWorkTasks`, `serveWorkTurns`, `serveWorkRequests`, `storeWorkRequest`, `workViewPreamble`, `writeWorkView`, 경로 `managerWorkDBWorkTasksPath`·`TurnsPath`·`RequestsPath`
+    - `session_work_http.go` `managerWorkDB.serveWorkTasks`, `serveWorkTurns`, `serveReviewAnswers`, `storeReviewAnswer`, `workViewPreamble`, `writeWorkView`, 경로 `managerWorkDBWorkTasksPath`·`TurnsPath`·`RequestsPath`
     - `session_work_views.go` `managerWorkDB.workTasksView`, `workTurnsView`, `workTaskView`, `workTurnView`
     - `session_work_monitor_view.go` `managerWorkDB.serveWorkMonitor`, `workMonitorView`, `managerWorkDBWorkMonitorPath`
 - **소비**:
@@ -27,25 +27,25 @@
     - 읽기는 db MCP 도구와 **같은** 함수를 부른다. 세션 안과 밖이 다른 답을 내지 않기 위해서다.
     - claim 토큰·operation key·발송 상태·부모 기장은 보기에 싣지 않는다.
 
-## 요청 저장
+## 검토 답변 저장
 
 - **방식**: 함수 호출 (한 트랜잭션)
-- **코드 위치**: `session_work_http.go` `managerWorkDB.storeWorkRequest`, `workRequestBody` · `session_work_views.go` `storeRequestAsTurn`, `receiveRequestOnReviewTask`, `requestReceivesTheTask`, `checkRequestChoiceTurn`
+- **코드 위치**: `session_work_http.go` `managerWorkDB.storeReviewAnswer`, `reviewAnswerBody` · `session_work_views.go` `storeReviewAnswerAsTurn`, `receiveReviewAnswerOnReviewTask`, `checkReviewAnswerChoiceTurn`
 - **부르는 다른 하위 영역** (모두 `workTx` 하나 안에서):
-    - 상태 전이: `requestAwaitedPersonsJudgement`가 표시 상태를 저장 **전에** 읽는다. `receiveRequestOnReviewTask`는 표시 상태를 WHERE에 넣은 UPDATE로 `planned`를 쓴다. `openReviewTarget`도 쓴다.
-    - 선택지 확인: `checkRequestChoiceTurn` — 고른 선택지가 지금 검토의 것인지 본다.
+    - 상태 전이: `reviewAnswerAwaitedPersonsJudgement`가 표시 상태를 저장 **전에** 읽는다. `receiveReviewAnswerOnReviewTask`는 표시 상태를 WHERE에 넣은 UPDATE로 `planned`를 쓴다. `openReviewTarget`도 쓴다.
+    - 선택지 확인: `checkReviewAnswerChoiceTurn` — 고른 선택지가 지금 검토의 것인지 본다.
     - 작업·턴 기록: `insertWorkTurn`, `touchWorkTask`
     - 저장소: `turn_version`을 직접 올린다(`UPDATE sp_work_task_guard`)
-    - 부모 기장: `recordTurnOrigin(app_request, id, author)`, 재시도 찾기 `turnOfOriginSource`
+    - 부모 기장: `recordTurnOrigin(review_answer, id, author)`, 재시도 찾기 `turnOfOriginSource`(옛 `app_request`도)
     - 결과 수거: 선택지가 결과 턴의 것이면 `bindSubmittedResult`
-    - 이 영역: 깨울 일이면 `noteRequestWake`
+    - 이 영역: 깨울 일이면 `noteReviewAnswerWake`
 - **출력**: 저장된 턴, `replayed`, 깨우기 결과(`relay`)
-- **실패**: 끝난 작업(`completed`·`cancelled`) `task_closed`(409), 지금 검토가 내놓지 않은 선택 `stale_choice`(409). 둘 다 턴을 남기지 않는다(`workViewStatus`). 컨트롤 플레인은 둘을 `session.ErrConflict`·`ErrWorkChoiceStale`로 옮긴다.
+- **실패**: 끝난 작업(`completed`·`cancelled`) `task_closed`(409), 검토 중이 아닌 작업 `not_in_review`(409), 지금 검토가 내놓지 않은 선택 `stale_choice`(409 — 검토 중이 아닌 작업에 보낸 선택도). 모두 턴을 남기지 않는다(`workViewStatus`). 컨트롤 플레인은 앞의 둘을 `session.ErrConflict`, 마지막을 `ErrWorkChoiceStale`로 옮긴다.
 - **지켜야 할 조건**:
-    - 같은 요청 id의 재시도 찾기를 먼저 하고, 그다음 작업을 읽어 끝난 작업이면 `task_closed`로 거절한다(2026-12-11). 이미 저장된 요청의 재시도는 작업이 그 뒤에 끝났어도 같은 턴을 돌려준다.
-    - 결정 행(`sp_work_request_decision`)은 이 경로만 쓴다. `action`이 선언된 선택지를 골랐을 때만 생긴다.
-    - 깨우기 전달은 커밋 **뒤에** 한다(`relayRequestWake`).
-- **사용 용어**: [사람 요청](../glossary.md#사람-요청-work-request), [선택지](../glossary.md#선택지-choice)
+    - 같은 id의 재시도 찾기를 먼저 하고(출처 `review_answer`, 없으면 옛 `app_request`), 그다음 작업을 읽어 끝난 작업이면 `task_closed`(2026-12-11), `review`가 아니면 `not_in_review`(2026-12-12)로 거절한다. 이미 저장된 답의 재시도는 작업이 그 뒤에 움직였어도 같은 턴을 돌려준다.
+    - 결정 행(`sp_work_review_answer_decision`)은 이 경로만 쓴다. `action`이 선언된 선택지를 골랐을 때만 생긴다.
+    - 깨우기 전달은 커밋 **뒤에** 한다(`relayReviewAnswerWake`).
+- **사용 용어**: [검토 답변](../glossary.md#검토-답변-review-answer), [선택지](../glossary.md#선택지-choice)
 
 ## workStatusAsShown
 
@@ -60,7 +60,7 @@
 ## 깨우기
 
 - **방식**: 함수 호출 + 루프백 HTTP (모니터 레인)
-- **코드 위치**: `session_work_relay_wake.go` `workWakeIntent`, `workRequestRelay`, `noteRequestWake`, `managerWorkDB.relayRequestWake`, `deliverWakeIntent`, `openWakeIntents`, `claimWakeIntent`, `claimWakeIntentForRedelivery`, `markWakeDelivered`, `releaseWakeIntent`, `dropWakeIntent`, `readWakeIntent`, `wakeIntentLaneIsGone`, `wakeDeliveryPrompt`, `wakeDeliveryID`, 상수 `workWakeSweepMax`(16), `workWakeClaimLease`(`2 × laneCallTimeout` = 20초)
+- **코드 위치**: `session_work_relay_wake.go` `workWakeIntent`, `reviewAnswerRelay`, `noteReviewAnswerWake`, `managerWorkDB.relayReviewAnswerWake`, `deliverWakeIntent`, `openWakeIntents`, `claimWakeIntent`, `claimWakeIntentForRedelivery`, `markWakeDelivered`, `releaseWakeIntent`, `dropWakeIntent`, `readWakeIntent`, `wakeIntentLaneIsGone`, `wakeDeliveryPrompt`, `wakeDeliveryID`, 상수 `workWakeSweepMax`(16), `workWakeClaimLease`(`2 × laneCallTimeout` = 20초)
 - **부르는 다른 하위 영역**: 레인·인계 `monitorLaneClient.ask`(전달)·`answer`(재전달 판정), 저장소 `workTx`
 - **지켜야 할 조건**:
     - 깨우기 의도는 요청 턴과 같은 커밋에 있다.
@@ -71,7 +71,7 @@
         4. 아니면 홉을 보내고 `delivered`와 접수 번호를 적는다
     - 한 번의 sweep은 16행까지 본다.
     - 레인이 `unknown_run`으로 답할 때만 다시 보낸다. 나이만으로는 다시 보내지 않는다.
-    - 전달문(`wakeDeliveryPrompt`)은 플러그인 마켓 스킬이 인용한다. 바꾸면 그쪽도 바꿔야 한다([사람 요청 저장과 모니터 깨우기](../../complexity.md#사람-요청-저장과-모니터-깨우기)).
+    - 전달문(`wakeDeliveryPrompt`)은 플러그인 마켓 스킬이 인용한다. 바꾸면 그쪽도 바꿔야 한다([검토 답변 저장과 모니터 깨우기](../../complexity.md#검토-답변-저장과-모니터-깨우기)).
 - **사용 용어**: [깨우기](../glossary.md#깨우기-request-wake)
 
 ## 모니터 보기
@@ -87,6 +87,6 @@
 ## control plane 타입
 
 - **방식**: Go 타입 (control plane 패키지 `session`)
-- **코드 위치**: `control-plane/internal/session/work.go` `WorkTask`, `WorkTurn`, `WorkChoice`, `WorkTaskPage`, `WorkTurnPage`, `WorkRequestInput`, `WorkRequestStored`, `WorkRequestRelay`, `WorkMonitorObservation`, `IsWorkStatus`, `IsWorkStatusFilter` · `work_monitor.go` `WorkMonitorView` 외 · `lane.go` `Lane`, `LaneView`, `LaneInventory`
-- **소비**: 세션 수명주기(`internal/service/manager.go` `WorkTasks`·`WorkTurns`·`WorkMonitor`·`CreateWorkRequest`, `internal/adapter/agent/work.go`), 진입점(`internal/api/work.go`, `lane.go`)
+- **코드 위치**: `control-plane/internal/session/work.go` `WorkTask`, `WorkTurn`, `WorkChoice`, `WorkTaskPage`, `WorkTurnPage`, `ReviewAnswerInput`, `ReviewAnswerStored`, `ReviewAnswerRelay`, `WorkMonitorObservation`, `IsWorkStatus`, `IsWorkStatusFilter` · `work_monitor.go` `WorkMonitorView` 외 · `lane.go` `Lane`, `LaneView`, `LaneInventory`
+- **소비**: 세션 수명주기(`internal/service/manager.go` `WorkTasks`·`WorkTurns`·`WorkMonitor`·`CreateReviewAnswer`, `internal/adapter/agent/work.go`), 진입점(`internal/api/work.go`, `lane.go`)
 - **지켜야 할 조건**: data plane의 `workTaskView`·`workTurnView`·`monitorLaneView`와 JSON 모양이 같아야 한다. 두 쪽을 묶는 공유 코드는 없다(**추정**: 레포의 e2e 테스트가 모양을 대조한다 — 확인 필요).

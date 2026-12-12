@@ -351,7 +351,7 @@ func ticketBelongsToRun(ticket, epoch string) bool {
 func monitorHandovers(ctx context.Context, tx *sql.Tx, limit int) ([]workWakeIntent, error) {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT turn_id,task_id,source_id,state,attempts,ticket,recorded_at,claimed_at
-		   FROM sp_work_request_wake ORDER BY turn_id LIMIT ?`, limit)
+		   FROM sp_work_review_answer_wake ORDER BY turn_id LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}

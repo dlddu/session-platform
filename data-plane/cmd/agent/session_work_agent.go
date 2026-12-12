@@ -23,12 +23,16 @@ import (
 
 const (
 	// agentWorkTasksPath and agentWorkTurnsPath are the control plane's reads of
-	// the agreed work records, and agentWorkRequestsPath its one write. Keep in
+	// the agreed work records, and agentReviewAnswersPath its one write. Keep in
 	// sync with control-plane/internal/adapter/agent (WorkTasks, WorkTurns,
-	// CreateWorkRequest).
-	agentWorkTasksPath    = "/work/tasks"
-	agentWorkTurnsPath    = "/work/turns"
-	agentWorkRequestsPath = "/work/requests"
+	// CreateReviewAnswer).
+	agentWorkTasksPath     = "/work/tasks"
+	agentWorkTurnsPath     = "/work/turns"
+	agentReviewAnswersPath = "/work/review-answers"
+	// agentLegacyWorkRequestsPath is the same write under the name a control
+	// plane from before the rename calls. It is served until no control plane
+	// that old can be running beside this image.
+	agentLegacyWorkRequestsPath = "/work/requests"
 	// agentWorkMonitorPath is where the monitor lane's standing is read
 	// (AC-N16). It sits beside the work reads because it is read-only and
 	// passive in exactly the same way, and because the thing it is about — the
@@ -44,8 +48,8 @@ func sessionWorkTurnsURLFor(mcpURL string) string {
 	return sessionWorkURLFor(mcpURL, managerWorkDBWorkTurnsPath)
 }
 
-func sessionWorkRequestsURLFor(mcpURL string) string {
-	return sessionWorkURLFor(mcpURL, managerWorkDBWorkRequestsPath)
+func sessionReviewAnswersURLFor(mcpURL string) string {
+	return sessionWorkURLFor(mcpURL, managerWorkDBReviewAnswersPath)
 }
 
 func sessionWorkMonitorURLFor(mcpURL string) string {
@@ -65,15 +69,15 @@ func sessionWorkURLFor(mcpURL, path string) string {
 	return (&url.URL{Scheme: parsed.Scheme, Host: parsed.Host, Path: path}).String()
 }
 
-// serveAgentWorkRequests relays one stored request to the sidecar. It is a
+// serveAgentReviewAnswers relays one stored request to the sidecar. It is a
 // POST, and still passive: it starts no turn of the session's own and wakes
 // nothing — the parent picks the request up when it next reads the task's open
 // turns. The body is passed through unchanged and bounded, so the agent never
 // becomes a place where a request can be rewritten.
-func serveAgentWorkRequests(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
+func serveAgentReviewAnswers(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
 	target := ""
 	if reporter, ok := c.cli.(workReporter); ok {
-		target = sessionWorkRequestsURLFor(reporter.managerWorkDBMCPURL())
+		target = sessionReviewAnswersURLFor(reporter.managerWorkDBMCPURL())
 	}
 	if target == "" {
 		http.Error(w, "this session keeps no work records", http.StatusNotImplemented)

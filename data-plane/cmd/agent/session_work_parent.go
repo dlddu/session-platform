@@ -374,16 +374,27 @@ type turnOrigin struct {
 
 const (
 	// workTurnOriginUserRequest is a turn a migration made from a request the
-	// ledger had stored, and workTurnOriginAppRequest one a person wrote through
-	// the request route after the cutover. Both are on the read path a person
-	// sees.
-	workTurnOriginUserRequest = "user_request"
-	workTurnOriginAppRequest  = "app_request"
+	// ledger had stored, and workTurnOriginReviewAnswer one a person wrote
+	// through the review answer route. workTurnOriginLegacyAppRequest is what
+	// that route stored before it took only review answers (schema version 6):
+	// those rows are kept as written, because some of them were words added to
+	// a planned or running task and calling them review answers would rewrite
+	// what happened. All three are on the read path a person sees.
+	workTurnOriginUserRequest      = "user_request"
+	workTurnOriginReviewAnswer     = "review_answer"
+	workTurnOriginLegacyAppRequest = "app_request"
 	// workTurnOriginExported is a turn this session wrote that a rollback export
 	// copied into the ledger. It is bookkeeping for the way back, not where the
 	// exchange came from, so it is not shown as an origin.
 	workTurnOriginExported = "exported_turn"
 )
+
+// workPersonOriginsSQL is every origin of a turn a person wrote, as a SQL list.
+// A query that asks "did the person answer" has to count the rows stored
+// before the rename as well, or an answer given before the upgrade would read
+// as missing and a review that was answered would refuse to close.
+const workPersonOriginsSQL = "('" + workTurnOriginReviewAnswer + "','" +
+	workTurnOriginLegacyAppRequest + "','" + workTurnOriginUserRequest + "')"
 
 func turnOriginOf(ctx context.Context, tx *sql.Tx, turnID int64) (turnOrigin, bool, error) {
 	var found turnOrigin

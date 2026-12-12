@@ -229,7 +229,7 @@ func TestLegacyTechnicalWaitIsNotFencedAsReview(t *testing.T) {
 // The one exit, both ways a person can take it, measured end to end: the
 // request turn, the receipt and the version move together once, and a resend of
 // the same id does nothing a second time.
-func TestASubmittedRequestIsTheOneExitFromReview(t *testing.T) {
+func TestASubmittedReviewAnswerIsTheOneExitFromReview(t *testing.T) {
 	for _, mode := range []string{"pick", "free"} {
 		t.Run(mode, func(t *testing.T) {
 			s, _ := newTestManagerWorkDB(t)
@@ -260,7 +260,7 @@ func TestASubmittedRequestIsTheOneExitFromReview(t *testing.T) {
 				id := int64(last["id"].(float64))
 				choiceTurn = &id
 			}
-			body := func() int { return submitRequest(t, h, "req-1", "task-a", text, choiceTurn) }
+			body := func() int { return submitReviewAnswer(t, h, "req-1", "task-a", text, choiceTurn) }
 			if got := body(); got != http.StatusCreated {
 				t.Fatalf("the submission = %d", got)
 			}

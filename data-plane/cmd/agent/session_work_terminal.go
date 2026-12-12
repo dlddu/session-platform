@@ -232,7 +232,7 @@ func bindSubmittedResult(ctx context.Context, tx *sql.Tx, taskID string, receipt
 		(o.operation_target IS NULL AND t.response IS NULL AND t.explanation=o.final_text))
 		AND EXISTS(SELECT 1 FROM sp_work_result_offer f WHERE f.result_turn_id=t.id AND f.task_id=t.task_id
 		AND f.result_ticket=o.ticket AND f.choices=t.choices AND f.criteria IS k.completion_criteria)
-		AND EXISTS(SELECT 1 FROM sp_work_request_decision d WHERE d.turn_id=? AND d.choice_turn_id=t.id)`,
+		AND EXISTS(SELECT 1 FROM sp_work_review_answer_decision d WHERE d.turn_id=? AND d.choice_turn_id=t.id)`,
 		receipt, taskID, offered, receipt)
 	if err != nil {
 		return err

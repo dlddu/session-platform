@@ -46,7 +46,7 @@ func openReviewTarget(ctx context.Context, tx *sql.Tx, taskID string) any {
 }
 
 // latestRequestTurnOf is the person's most recent submitted request on this
-// task: the turn the request route stored, identified by its origin rather than
+// task: the turn the review answer route stored, identified by its origin rather than
 // by its shape. "Most recent" is the point — an acceptance has to be read from
 // what they said *last*, or a writer could keep pointing at an older message
 // after they changed their mind.
@@ -56,9 +56,9 @@ func latestRequestTurnOf(ctx context.Context, tx *sql.Tx, taskID string) (int64,
 	err := tx.QueryRowContext(ctx,
 		`SELECT t.id, o.author FROM sp_work_turns t
 		   JOIN sp_work_turn_origin o ON o.turn_id = t.id
-		  WHERE t.task_id=? AND o.origin IN (?,?)
+		  WHERE t.task_id=? AND o.origin IN `+workPersonOriginsSQL+`
 		  ORDER BY t.id DESC LIMIT 1`,
-		taskID, workTurnOriginAppRequest, workTurnOriginUserRequest).Scan(&id, &author)
+		taskID).Scan(&id, &author)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, "", false, nil
 	}
@@ -68,9 +68,9 @@ func latestRequestTurnOf(ctx context.Context, tx *sql.Tx, taskID string) (int64,
 	return id, author, true, nil
 }
 
-// workRequestDecision is what the person decided, as it was recorded in the
+// reviewAnswerDecision is what the person decided, as it was recorded in the
 // transaction that stored their request.
-type workRequestDecision struct {
+type reviewAnswerDecision struct {
 	ChoiceTurnID int64
 	ChoiceIndex  int
 	Action       string
@@ -81,18 +81,18 @@ type workRequestDecision struct {
 // case and not an error: free text has no decision, and neither does a choice
 // offered without an action. Both of those are requests to act on rather than
 // results to finish on, which is why the caller refuses instead of guessing.
-func decisionOfTurn(ctx context.Context, tx *sql.Tx, turnID int64) (workRequestDecision, bool, error) {
-	var decision workRequestDecision
+func decisionOfTurn(ctx context.Context, tx *sql.Tx, turnID int64) (reviewAnswerDecision, bool, error) {
+	var decision reviewAnswerDecision
 	var target sql.NullString
 	err := tx.QueryRowContext(ctx,
 		`SELECT choice_turn_id,choice_index,action,target
-		   FROM sp_work_request_decision WHERE turn_id=?`, turnID).
+		   FROM sp_work_review_answer_decision WHERE turn_id=?`, turnID).
 		Scan(&decision.ChoiceTurnID, &decision.ChoiceIndex, &decision.Action, &target)
 	if errors.Is(err, sql.ErrNoRows) {
-		return workRequestDecision{}, false, nil
+		return reviewAnswerDecision{}, false, nil
 	}
 	if err != nil {
-		return workRequestDecision{}, false, err
+		return reviewAnswerDecision{}, false, err
 	}
 	decision.Target = target.String
 	return decision, true, nil

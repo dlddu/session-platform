@@ -121,9 +121,9 @@ func (a *API) readWorkMonitor(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, view)
 }
 
-// createWorkRequestReq is one request to store. The task is in the path, so the
+// createReviewAnswerReq is one review answer to store. The task is in the path, so the
 // body cannot name a different one than the URL it was sent to.
-type createWorkRequestReq struct {
+type createReviewAnswerReq struct {
 	ID     string `json:"id"`
 	Text   string `json:"text"`
 	Author string `json:"author"`
@@ -134,7 +134,7 @@ type createWorkRequestReq struct {
 	ChoiceTurnID *int64 `json:"choice_turn_id"`
 }
 
-// createWorkRequest stores one person's request as the next turn of a task
+// createReviewAnswer stores one person's review answer as the next turn of a task
 // (AC-N10, the one write on the work path).
 //
 // It writes no task field: the slot appends a turn, so a request arriving while
@@ -150,16 +150,16 @@ type createWorkRequestReq struct {
 // here grants a tool, an approval or a merge on the strength of it. Scoped like
 // every other session-id route, so another tenant's session answers exactly
 // like a missing one.
-func (a *API) createWorkRequest(w http.ResponseWriter, r *http.Request) {
+func (a *API) createReviewAnswer(w http.ResponseWriter, r *http.Request) {
 	if !a.authorizeSession(w, r) {
 		return
 	}
-	var body createWorkRequestReq
+	var body createReviewAnswerReq
 	if err := decodeRequestBody(r.Body, &body, true); err != nil {
 		writeErr(w, err)
 		return
 	}
-	stored, err := a.mgr.CreateWorkRequest(r.Context(), r.PathValue("id"), session.WorkRequestInput{
+	stored, err := a.mgr.CreateReviewAnswer(r.Context(), r.PathValue("id"), session.ReviewAnswerInput{
 		ID: body.ID, TaskID: r.PathValue("taskID"), Text: body.Text, Author: body.Author,
 		ChoiceTurnID: body.ChoiceTurnID,
 	})
@@ -167,7 +167,7 @@ func (a *API) createWorkRequest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	// 200 for a request this id already stored with the same words, 201 for a
+	// 200 for an answer this id already stored with the same words, 201 for a
 	// first store: a caller retrying an answer it never saw learns which of the
 	// two happened without having to compare the turn itself.
 	status := http.StatusCreated

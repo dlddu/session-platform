@@ -274,8 +274,8 @@ func TestWorkRoutes_RefusalsAndScope(t *testing.T) {
 	if stub.WorkReads == 0 {
 		t.Fatal("the stub served no work page")
 	}
-	if len(stub.WorkRequests) != 0 {
-		t.Fatalf("reading work stored something: %+v", stub.WorkRequests)
+	if len(stub.ReviewAnswers) != 0 {
+		t.Fatalf("reading work stored something: %+v", stub.ReviewAnswers)
 	}
 }
 

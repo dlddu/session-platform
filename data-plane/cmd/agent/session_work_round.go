@@ -191,7 +191,7 @@ func runRound(ctx context.Context, tx *sql.Tx, caller workCaller, name string, a
 			_, err = tx.ExecContext(ctx, `INSERT INTO sp_work_round_item(monitor,generation,run,task,turn,position,priority)
     SELECT ?,?,?,t.id,coalesce(u.id,0),row_number() OVER(PARTITION BY t.id ORDER BY u.id),
     CASE WHEN EXISTS(SELECT 1 FROM sp_work_round_item old WHERE old.monitor=? AND old.task=t.id AND old.turn=coalesce(u.id,0) AND old.settled IS NULL) THEN 0
-     WHEN EXISTS(SELECT 1 FROM sp_work_request_wake w WHERE w.turn_id=u.id) THEN 1 ELSE 2 END`+roundSource, append(key, a.ID)...)
+     WHEN EXISTS(SELECT 1 FROM sp_work_review_answer_wake w WHERE w.turn_id=u.id) THEN 1 ELSE 2 END`+roundSource, append(key, a.ID)...)
 			if err != nil {
 				return nil, err
 			}
