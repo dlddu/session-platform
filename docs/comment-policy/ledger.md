@@ -316,14 +316,14 @@
 | 2026-11-02 | `deploy/overlays/e2e/shared-volume-provisioner.yaml` | 42 | `ae47d5e1ebbf` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 범위 개정(포함 목록 → 레포 전체 − 제외)으로 판정 범위에 들어온 파일. *2026-11-05 재측정(`approval-gated` 타입 제거 — 승인 게이트를 타입의 능력으로): 이 범위의 주석이 바뀌었다. 판정하지 않았다 — 판정 칸 `—`.* *2026-11-10 재측정(k3s 부트스트랩 구조 이전 — `k8s/`→`deploy/base/`·`deploy/`→`deploy/overlays/e2e/` 이동, ci.yml → pr·test·image.yml 재편): 경로 문자열·워크플로 이름만 바뀐 주석 갱신 — 42→42줄. 판정하지 않았다 — 판정 칸 `—`.* |
 | 2026-11-10 | `deploy/overlays/preview/kustomization.yaml` | 3 | `690f2b1f4800` | — | 등록 — 2026-11-10 신규 파일(k3s 부트스트랩 구조 이전 — `k8s/`→`deploy/base/`·`deploy/`→`deploy/overlays/e2e/` 이동, ci.yml → pr·test·image.yml 재편). 필요성 기준 판정 대기. |
 | 2026-11-10 | `deploy/overlays/prod/kustomization.yaml` | 4 | `40346a823861` | — | 등록 — 2026-11-10 신규 파일(k3s 부트스트랩 구조 이전 — `k8s/`→`deploy/base/`·`deploy/`→`deploy/overlays/e2e/` 이동, ci.yml → pr·test·image.yml 재편). 필요성 기준 판정 대기. |
-| 2026-11-02 | `scripts/check-fidelity-allowlist.py` | 32 | `ef96e7b605d4` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 범위 개정(포함 목록 → 레포 전체 − 제외)으로 판정 범위에 들어온 파일. |
+| 2026-12-12 | `scripts/check-fidelity-allowlist.py` | 24 | `9397e02aaec6` | 완료 | 2026-12-12 패스 — **24줄 판정, 제거 8 · 유지 16**. 제거 근거표와 유지 목록은 패스 파일에 있다. [상세](./passes/2026-12-12-ci-checker-scripts-slice.md) |
 | 2026-11-02 | `scripts/check-render-fidelity.py` | 31 | `270652932aa1` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 범위 개정(포함 목록 → 레포 전체 − 제외)으로 판정 범위에 들어온 파일. |
-| 2026-11-02 | `scripts/check_comment_policy.py` | 47 | `1cec5f9cc86e` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 범위 개정(포함 목록 → 레포 전체 − 제외)으로 판정 범위에 들어온 파일. |
+| 2026-12-12 | `scripts/check_comment_policy.py` | 38 | `937d4a6d2102` | 완료 | 2026-12-12 패스 — **38줄 판정, 제거 9 · 유지 29**. 제거 근거표와 유지 목록은 패스 파일에 있다. [상세](./passes/2026-12-12-ci-checker-scripts-slice.md) |
 | 2026-11-02 | `scripts/e2e/check-scenario-mapping.sh` | 75 | `a3ebc4a1d5eb` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 범위 개정(포함 목록 → 레포 전체 − 제외)으로 판정 범위에 들어온 파일. *2026-11-05 재측정(`approval-gated` 타입 제거 — 승인 게이트를 타입의 능력으로): 이 범위의 주석이 바뀌었다. 판정하지 않았다 — 판정 칸 `—`.* |
 | 2026-11-02 | `scripts/e2e/down.sh` | 1 | `3f2f7bc434c2` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 범위 개정(포함 목록 → 레포 전체 − 제외)으로 판정 범위에 들어온 파일. |
-| 2026-12-10 | `scripts/e2e/fixtures.sh` | 15 | `9e407c8cb848` | — | 등록 — 2026-12-10 신규 파일(PR CI 단축 — `scripts/e2e/up.sh` 의 PocketAide·drop fixture 빌드를 클러스터 없이 따로 돌 수 있게 분리; 옮겨 온 주석과 머리 주석). 필요성 기준 판정 대기. |
+| 2026-12-12 | `scripts/e2e/fixtures.sh` | 15 | `9e407c8cb848` | 완료 | 2026-12-12 패스 — **15줄 판정, 제거 0 · 유지 15**. 제거 근거표와 유지 목록은 패스 파일에 있다. [상세](./passes/2026-12-12-ci-checker-scripts-slice.md) |
 | 2026-12-01 | `scripts/e2e/lane-runner/runner.sh` | 3 | `0bfc1fc3a48f` | — | AC-N15 통합 신규 범위. 필요성 판정 대기. *AC-N15 통합 재측정. 변경 주석의 필요성 판정 대기.* |
-| 2026-11-02 | `scripts/e2e/up.sh` | 46 | `de57c96ea53a` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 범위 개정(포함 목록 → 레포 전체 − 제외)으로 판정 범위에 들어온 파일. *2026-11-05 재측정(`approval-gated` 타입 제거 — 승인 게이트를 타입의 능력으로): 이 범위의 주석이 바뀌었다. 판정하지 않았다 — 판정 칸 `—`.* *2026-11-10 재측정(k3s 부트스트랩 구조 이전 — `k8s/`→`deploy/base/`·`deploy/`→`deploy/overlays/e2e/` 이동, ci.yml → pr·test·image.yml 재편): 경로 문자열·워크플로 이름만 바뀐 주석 갱신 — 53→53줄. 판정하지 않았다 — 판정 칸 `—`.* *2026-11-13 재측정(claude-code K3s MCP 토큰을 loopback `k3s-mcp-proxy` 사이드카로 — 엔트리포인트 부트스트랩 제거, 시더 env 이름 중립화, e2e K3s MCP 대역·마켓플레이스 원격 철거): 이 범위의 주석이 바뀌었다 — 53→49줄. 판정하지 않았다 — 판정 칸 `—`.* *2026-12-10 재측정(PR CI 단축 — e2e 가 `needs: image` 없이 태그를 잡 안에서 기다림, fixture 빌드를 `scripts/e2e/fixtures.sh` 로 분리·백그라운드화, 이미지 `kind load` 한 번으로, Go 테스트 TMPDIR tmpfs): 이 범위의 주석이 바뀌었다 — 49→43줄. 판정하지 않았다 — 판정 칸 `—`.* *2026-12-10 재측정(e2e 고정비 — kind 생성을 잡 첫 스텝 백그라운드로, 이미지 `kind load` 를 워커 노드에만): 이 범위의 주석이 바뀌었다 — 43→46줄. 판정하지 않았다 — 판정 칸 `—`.* |
+| 2026-12-12 | `scripts/e2e/up.sh` | 44 | `0f83e2537723` | 완료 | 2026-12-12 패스 — **44줄 판정, 제거 2 · 유지 42**. 제거 근거표와 유지 목록은 패스 파일에 있다. [상세](./passes/2026-12-12-ci-checker-scripts-slice.md) |
 | 2026-11-17 | `scripts/experiments/pretooluse-probe/classifier-probe-2.mjs` | 24 | `455e655307fc` | — | 등록 — AC-E2 「턴 중 도구 승인」의 분류기 거절 vs `ask` 를 행위 모양 범주(권한 자가 상향·작업 디렉터리 밖 쓰기·TLS 검증 끄기)로 재는 격리 하네스(제품 코드 아님). 실측 결과와 한계는 같은 디렉터리의 `README.md` (5) 가 갖는다. 필요성 기준 판정 대기. |
 | 2026-11-16 | `scripts/experiments/pretooluse-probe/classifier-probe.mjs` | 26 | `c589059b0be5` | — | 등록 — 2026-11-16 AC-E2 「턴 중 도구 승인」의 미증명 전제(분류기 거절 vs `ask`)를 재는 격리 하네스(제품 코드 아님). 실측 결과와 남은 한계는 같은 디렉터리의 `README.md` (4) 가 갖는다. 필요성 기준 판정 대기. |
 | 2026-11-16 | `scripts/experiments/pretooluse-probe/probe.mjs` | 41 | `691b0655f3af` | — | 등록 — 2026-11-16 AC-E2 「턴 중 도구 승인」의 미증명 전제를 재는 격리 하네스(제품 코드 아님). 실측 결과와 남은 한계는 같은 디렉터리의 `README.md` 가 갖는다. 필요성 기준 판정 대기. |
@@ -375,11 +375,11 @@ as-is 지문과 달랐다 — 포함 목록(`control-plane`·`data-plane`·`web/
 <!-- 판정-원장-D -->
 | 판정일 | 범위 | 주석 줄 | 지문 | 판정 | 결과 |
 | --- | --- | ---: | --- | --- | --- |
-| 2026-12-10 | `scripts/check-docs-hub.py` | 11 | `a97e6ce0387c` | — | 등록 — 2026-12-10 신규 파일(문서 포털 허브 ↔ docs/ 마크다운 검사, H1·H2). 필요성 기준 판정 대기. |
-| 2026-11-04 | `scripts/check-fidelity-allowlist.py` | 46 | `d441b35853b6` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. |
+| 2026-12-12 | `scripts/check-docs-hub.py` | 11 | `a97e6ce0387c` | 완료 | 2026-12-12 패스 — **11줄 판정, 제거 0 · 유지 11**. 제거 근거표와 유지 목록은 패스 파일에 있다. [상세](./passes/2026-12-12-ci-checker-scripts-slice.md) |
+| 2026-12-12 | `scripts/check-fidelity-allowlist.py` | 45 | `4a6306c8d632` | 완료 | 2026-12-12 패스 — **45줄 판정, 제거 1 · 유지 44**. 제거 근거표와 유지 목록은 패스 파일에 있다. [상세](./passes/2026-12-12-ci-checker-scripts-slice.md) |
 | 2026-11-04 | `scripts/check-render-fidelity.py` | 66 | `5c25eb75e666` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. |
-| 2026-11-04 | `scripts/check_comment_policy.py` | 50 | `e385c93c5a8f` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. |
-| 2026-11-10 | `scripts/e2e/api_shard.py` | 6 | `7adb765b1534` | — | 등록 — 2026-11-10 신규 파일(k3s 부트스트랩 구조 이전 — `k8s/`→`deploy/base/`·`deploy/`→`deploy/overlays/e2e/` 이동, ci.yml → pr·test·image.yml 재편). 필요성 기준 판정 대기. |
+| 2026-12-12 | `scripts/check_comment_policy.py` | 49 | `f01a4198db1f` | 완료 | 2026-12-12 패스 — **49줄 판정, 제거 1 · 유지 48**. 제거 근거표와 유지 목록은 패스 파일에 있다. [상세](./passes/2026-12-12-ci-checker-scripts-slice.md) |
+| 2026-12-12 | `scripts/e2e/api_shard.py` | 6 | `7adb765b1534` | 완료 | 2026-12-12 패스 — **6줄 판정, 제거 0 · 유지 6**. 제거 근거표와 유지 목록은 패스 파일에 있다. [상세](./passes/2026-12-12-ci-checker-scripts-slice.md) |
 
 <!-- /판정-원장-D -->
 
@@ -429,9 +429,9 @@ as-is 지문과 달랐다 — 포함 목록(`control-plane`·`data-plane`·`web/
 | 2026-11-04 | `data-plane/cmd/agent/session_mcp_git_push.go` | 2 | `efbad520777b` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. |
 | 2026-11-04 | `data-plane/cmd/agent/session_mcp_tools.go` | 1 | `617a6fc3176e` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. |
 | 2026-11-04 | `data-plane/cmd/agent/state_archive.go` | 1 | `0f6c9d39db98` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. |
-| 2026-11-04 | `scripts/check-fidelity-allowlist.py` | 4 | `c1a4000b7612` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. |
+| 2026-12-12 | `scripts/check-fidelity-allowlist.py` | 2 | `8e64c2f6cba1` | 완료 | 2026-12-12 패스 — **2줄 판정, 제거 2 · 유지 0**. 제거 근거표와 유지 목록은 패스 파일에 있다. [상세](./passes/2026-12-12-ci-checker-scripts-slice.md) |
 | 2026-11-04 | `scripts/check-render-fidelity.py` | 1 | `900b879ce98c` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. |
-| 2026-11-04 | `scripts/check_comment_policy.py` | 5 | `c8fb65c734f9` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. |
+| 2026-12-12 | `scripts/check_comment_policy.py` | 3 | `476dfbf66799` | 완료 | 2026-12-12 패스 — **3줄 판정, 제거 2 · 유지 1**. 제거 근거표와 유지 목록은 패스 파일에 있다. [상세](./passes/2026-12-12-ci-checker-scripts-slice.md) |
 | 2026-11-04 | `scripts/e2e/check-scenario-mapping.sh` | 6 | `63ce16ba328e` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. |
 | 2026-11-04 | `tools/journey-prototype.test.mjs` | 4 | `df6104375466` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. *2026-11-04 main 반영 재측정(44b1128 #195·07e2b1c #196 반영): `tools/journey-prototype.test.mjs` 3→4줄. 판정하지 않았다 — 판정 칸 `—` 유지.* |
 | 2026-11-15 | `control-plane/internal/service/auto_archive_test.go` | 1 | `5f0540ab8a15` | — | 등록 — 2026-11-15 신규 파일(파드 종료 시 자동 아카이브, AC-B5). 필요성 기준 판정 대기. |

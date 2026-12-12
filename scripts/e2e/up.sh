@@ -5,8 +5,6 @@
 # Leases in the cluster, so there is no separate state-store deployment to wait
 # on.
 #
-#   scripts/e2e/up.sh                     # create cluster (if needed) + build + load + deploy
-#   SKIP_IMAGE_BUILD=1 scripts/e2e/up.sh  # same, but images are already built locally
 #
 # Idempotent: if the cluster already exists (e.g. created earlier in the CI
 # job) the create step is skipped and only build/load/deploy/wait run. Pair with
