@@ -48,9 +48,6 @@ func schemaText(t *testing.T, tool map[string]any) string {
 	return string(encoded)
 }
 
-// TestTheReviewSurfaceDoesNotPromiseADirectExitFromReview is the narrow one: no
-// exposed tool may claim to take a task out of review, and the two that used to
-// are checked against the handler in the same breath.
 func TestTheReviewSurfaceDoesNotPromiseADirectExitFromReview(t *testing.T) {
 	s, h := newTestManagerWorkDB(t)
 	tools := exposedWorkTools(t, h)

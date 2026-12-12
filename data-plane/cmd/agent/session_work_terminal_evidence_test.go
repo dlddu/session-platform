@@ -162,8 +162,6 @@ func completeArgs(t *testing.T, s *managerWorkDB, id string, turnID int64, reque
 	}
 }
 
-// TestACompletionReadsTheDecisionRatherThanTheWords is the first half: the
-// person rejected, the writer copies the rejection and claims acceptance.
 func TestACompletionReadsTheDecisionRatherThanTheWords(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
@@ -204,8 +202,6 @@ func TestACompletionReadsTheDecisionRatherThanTheWords(t *testing.T) {
 	}
 }
 
-// TestACompletionFollowsTheAcceptanceTheyPicked is the other half: the same
-// shape, the other choice, and it has to work.
 func TestACompletionFollowsTheAcceptanceTheyPicked(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
@@ -265,8 +261,6 @@ func TestFreeTextIsReceivedButIsNotADecision(t *testing.T) {
 	}
 }
 
-// TestAClaimNeedsTheWorkToHaveGoneOut is the dispatch half. An intention to
-// dispatch is a row; a dispatch is a state.
 func TestAClaimNeedsTheWorkToHaveGoneOut(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "intended", "seed-intended", map[string]any{"status": workStatusPlanned})
