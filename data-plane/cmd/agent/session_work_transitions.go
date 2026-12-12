@@ -115,8 +115,6 @@ const (
 	workEventAcceptAndComplete workEvent = "accept_and_complete"
 )
 
-// workTransition is one row of the table: an event, where it may run from, what
-// it lands on, and who is entitled to raise it.
 type workTransition struct {
 	event workEvent
 	// from is the set of shown statuses this event may run from. Empty means
