@@ -3,12 +3,6 @@
 // docs/prd/lifecycle.md, docs/test/lifecycle.md 시나리오 2. 복원이 타는 쉘 아카이브 왕복의
 // 보존 대상은 docs/prd/shell-workload.md AC-D4.
 //
-// 이 파일은 2026-09-12 축 개정(#132) 이후 **처음 서는 매칭 단위**다. 그 전까지 이 시나리오를
-// 검증하던 것은 `control-plane/test/e2e_b2_snapshot_restore_test.go` 였고, 축 개정으로 Go 가
-// 매칭 공간에서 빠지면서 유예 표의 「Playwright 이관 미완료」 행이 됐다. 같은 PR 이 그 Go 파일을
-// 지운다 — 두 스위트가 같은 시나리오를 동시에 들고 있는 창을 남기지 않는 것이 그 행의 해제
-// 조건이다.
-//
 // 브라우저를 쓰지 않고 `request` 픽스처만 쓰는 이유: 이 시나리오의 기대 결과는 **상태 전이와
 // pod 교체**이고 둘 다 control-plane 의 공개 API 표면에 그대로 나온다(`state`·`pod` 는
 // control-plane/api/openapi.yaml 의 세션 표현 필드다). 화면을 경유하면 SPA 의 렌더 타이밍이
