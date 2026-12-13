@@ -29,9 +29,9 @@
     - 새 턴이 생긴다.
     - 작업이 `review`에서 `planned`로 접수된다(`receiveReviewAnswerOnReviewTask`).
     - 고른 선택지에 `action`이 있으면 결정이 기록된다.
-    - 깨우기 의도가 기록된다.
+    - 답변 통지 행이 기록된다.
 
-    커밋한 뒤 사이드카가 모니터 레인을 깨운다.
+    커밋한 뒤 사이드카가 모니터 레인에 답변 통지를 보낸다.
 7. **재개와 완료** — 모니터가 제출된 턴을 처리하고 [task_review_resume](#task_review_opentask_review_resumetask_review_complete)으로 `running`에 되돌린다. 수락이 제출되면 `task_review_complete`(`accept_and_complete`)로 끝낸다.
 8. **백스톱** — 예약된 반복 프롬프트([scheduler MCP](#scheduler-mcp))가 모니터를 깨우면 [모니터 회차 도구](#모니터-회차-도구)로 모든 작업과 미결 요청을 훑는다.
 
@@ -59,7 +59,7 @@
 
 - **지켜야 할 조건**:
   - 이 DB는 채팅 **슬롯**의 장부이지 플랫폼 세션 목록이 아니다.
-  - 어떤 도구도 세션 생성·삭제, 푸시, 턴 시작을 하지 않는다. 턴을 여는 것은 `lane_ask`와 깨우기 경로뿐이고, 둘 다 같은 파드 안 레인의 큐에 프롬프트를 넣는다.
+  - 어떤 도구도 세션 생성·삭제, 푸시, 턴 시작을 하지 않는다. 턴을 여는 것은 `lane_ask`와 답변 통지 경로뿐이고, 둘 다 같은 파드 안 레인의 큐에 프롬프트를 넣는다.
   - codex-task·Claude 작업자는 이 DB를 받지 않는다.
   - 쓰기의 기본 주인은 모니터 레인이다. 부모 레인은 직접 진행으로 한 작업만 넘겨받는다(AC-N11·N17).
 - **사용 용어**: [작업 기록](../manager-work-system/glossary.md#작업-기록-work-records), [레인](../manager-work-system/glossary.md#레인-lane), [직접 진행](../manager-work-system/glossary.md#직접-진행-direct-hold), [모니터 회차](../manager-work-system/glossary.md#모니터-회차-monitor-round)
@@ -298,7 +298,7 @@
 - **지켜야 할 조건**:
   - `prepare`는 한 트랜잭션에서 모든 작업과 미결 요청 턴을 색인한다. 턴이 없는 작업은 등록 항목(턴 0)이 된다. 같은 실행으로 다시 부르면 기존 집합을 돌려준다.
   - 모니터 행이 `running`이고 버전과 `note`가 이 실행을 가리켜야 한다. 아니면 `conflict`다.
-  - `next`는 작업마다 첫 요청을 둘째 요청보다 먼저 내준다. 순번이 같으면 미결 이월 → 깨우기 → 나머지 순서다. 돌려받은 항목에는 발송 권한이 없다.
+  - `next`는 작업마다 첫 요청을 둘째 요청보다 먼저 내준다. 순번이 같으면 미결 이월 → 답변 통지 → 나머지 순서다. 돌려받은 항목에는 발송 권한이 없다.
   - `intent`는 슬롯 난수·작업·턴·행동·대상으로 실행 키를 만들고, 처음 기록된 키에만 `may_attempt`를 준다. 실제 발송은 여전히 턴 claim과 `turn_dispatch`를 거친다.
   - `settle`은 같은 관측이면 다시 불러도 안전하고, 다른 관측이면 `conflict`다. 최초 정산 시각은 유지된다.
   - 회차 도구는 상태 전이를 하지 않는다. 전이는 위의 전이 도구와 검토 답변 경로의 몫이다.
@@ -417,7 +417,7 @@
 ### POST /work/review-answers
 
 - **control plane**: `POST /api/v1/sessions/{id}/work/tasks/{taskID}/review-answers` `{id, text, author, choice_turn_id?}`. 작업 id는 경로에만 있어서, 본문으로 다른 작업을 가리킬 수 없다. 옛 이름 `.../requests`(control plane)와 `/work/requests`(에이전트)는 2026-12-12에 지웠다 — 부르면 없는 경로로 답한다
-- **코드 위치**: 사이드카 `session_work_http.go` `managerWorkDB.storeReviewAnswer` → `session_work_views.go` `storeReviewAnswerAsTurn`, 깨우기 `session_work_relay_wake.go` `noteReviewAnswerWake`, `relayReviewAnswerWake`
+- **코드 위치**: 사이드카 `session_work_http.go` `managerWorkDB.storeReviewAnswer` → `session_work_views.go` `storeReviewAnswerAsTurn`, 답변 통지 `session_work_relay_wake.go` `noteReviewAnswerWake`, `relayReviewAnswerWake`
 - **출력**: 처음 저장이면 201, 같은 id·같은 문장의 재시도면 200이다. 본문은 `{turn, replayed, relay?}`. `relay {state: accepted|pending, attempts}`는 모니터 레인에 알릴 일이 있었을 때만 온다
 - **실패**:
   - 400: id·author 모양이 틀렸거나, 문장이 1~8,192바이트 밖이다(control plane `session.ReviewAnswerTextMax`, 사이드카 자체 한도는 65,536)
@@ -432,7 +432,7 @@
   5. 작업을 `planned`로 받는다(작업 버전 상승).
   6. 답 문장으로 새 턴을 덧붙이고 출처(`review_answer`, 호출자 id, author)를 기록한다.
   7. 선택지에 `action`이 있으면 결정(`sp_work_review_answer_decision`)을 기록한다.
-  8. 턴 카운터를 올리고, 해당하면 깨우기 의도를 남긴다.
+  8. 턴 카운터를 올리고, 해당하면 답변 통지 행을 남긴다.
 
   커밋한 **뒤에** 모니터 레인에 루프백으로 알린다.
 - **지켜야 할 조건**:
@@ -447,7 +447,7 @@
 - **출력**:
   - `paired` — 레인 하나인 매니저는 `false`이고 큐가 없다.
   - `lane` — 모니터 레인 자신의 `/queue` 답. 답하지 않으면 `observed: false`와 그 이유가 온다.
-  - `queue` — 깨우기 행. 최대 50개이고 넘으면 `truncated`가 붙는다. 행마다 `waiting`·`lost_with_lane_restart`·`unobserved` 중 하나이며, 레인 접수 번호 조회는 한 번에 8개까지다.
+  - `queue` — 답변 통지 행. 최대 50개이고 넘으면 `truncated`가 붙는다. 행마다 `waiting`·`lost_with_lane_restart`·`unobserved` 중 하나이며, 레인 접수 번호 조회는 한 번에 8개까지다.
   - `activity` — 이번 레인 실행의 최근 턴(`scope: "this_lane_run"`). 레인이 재시작하면 비어서 시작한다.
 - **지켜야 할 조건**: 모든 홉이 GET이고, 시작·취소·재전송을 하지 않는다. 턴의 말이나 최종 답은 싣지 않는다 — 원본은 레인 대화와 작업 기록에 있다.
 

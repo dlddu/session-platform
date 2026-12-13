@@ -8,7 +8,7 @@ DB를 열고, 호출 하나를 트랜잭션 하나로 감싸고, 도구 이름�
 
 - **방식**: 함수 호출 (구조체와 메서드)
 - **코드 위치**: `manager_work_db_mcp.go` `managerWorkDB`, `newManagerWorkDB`, `managerWorkDB.handle`, `managerWorkDB.Close`
-- **소비 하위 영역**: 모든 영역. 트랜잭션 밖에서 DB에 닿는 함수는 `handle`로 연결을 받는다. 레인·인계 `callLaneHandover`, 결과 수거 `readCollectEvidence`·`captureLaneAssignment`, 직접 진행 `directRefusesHandover`, 회수 `callMonitorReclaim`, 세션 밖 경로의 보기·깨우기가 그렇다.
+- **소비 하위 영역**: 모든 영역. 트랜잭션 밖에서 DB에 닿는 함수는 `handle`로 연결을 받는다. 레인·인계 `callLaneHandover`, 결과 수거 `readCollectEvidence`·`captureLaneAssignment`, 직접 진행 `directRefusesHandover`, 회수 `callMonitorReclaim`, 세션 밖 경로의 보기·답변 통지가 그렇다.
 - **필드로 묶인 다른 영역**: `parentAgent *agentLoopbackClient`([워크로드 실행](../../interfaces/workload.md#agentloopbackclient)), `monitorLane *monitorLaneClient`([레인·인계](lanes.md#monitorlaneclient)), `reclaimURL`([회수](monitor.md#callmonitorreclaim)). `main.go`가 사이드카를 시작할 때 채운다.
 - **지켜야 할 조건**:
     - 연결은 열 때 한 번 만든다. 디렉터리가 아직 준비되지 않아 열기에 실패하면 다음 호출에서 다시 연다. 실패는 그 호출의 도구 오류로만 끝나고, 같은 사이드카의 K3s MCP proxy를 죽이지 않는다.
@@ -21,7 +21,7 @@ DB를 열고, 호출 하나를 트랜잭션 하나로 감싸고, 도구 이름�
 - **방식**: 함수 호출
 - **코드 위치**: `session_work.go` `managerWorkDB.workTx(ctx, db, body func(*sql.Tx) error) error`
 - **소비 하위 영역**: 도구 분배(`managerWorkDB.work`)를 거치지 않는 쓰기·읽기 전부.
-    - 세션 밖 경로: `storeReviewAnswer`, `workTasksView`, `workTurnsView`, 깨우기 행 claim·확인·반납, `workMonitorView`
+    - 세션 밖 경로: `storeReviewAnswer`, `workTasksView`, `workTurnsView`, 답변 통지 행 claim·확인·반납, `workMonitorView`
     - 레인·인계: `lane_answer`의 `recordWorkerResult`
     - 결과 수거: `readCollectEvidence`, `captureLaneAssignment`, `directReplyContext`
     - 직접 진행: `directRefusesHandover`
