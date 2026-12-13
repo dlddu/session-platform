@@ -13,7 +13,7 @@
 
 ## 상시 검사
 
-- C2: CI 단위 테스트 `stored_format_test.go` — 옛 이미지가 쓴 픽스처(`testdata/formats/`)를 새 코드가 읽는지 단언한다. 세션 ConfigMap JSON(`control-plane/internal/adapter/configmap/`), S3 매니페스트·아카이브 키(`control-plane/internal/session/`, `control-plane/internal/adapter/checkpointstore/`), 레포 접근 허용목록 SQLite(`control-plane/internal/repoaccess/`), 상태 아카이브 tar(`data-plane/cmd/agent/`)
+- C2: CI 단위 테스트 `stored_format_test.go` — 옛 이미지가 쓴 픽스처(`testdata/formats/`)를 새 코드가 읽는지 단언한다. 세션 ConfigMap JSON(`control-plane/internal/adapter/configmap/`), S3 매니페스트·아카이브 키(`control-plane/internal/session/`, `control-plane/internal/adapter/checkpointstore/`), 레포 접근 허용목록 SQLite(`control-plane/internal/repoaccess/`), 상태 아카이브 tar·인증 풀 슬롯의 매니저 작업 DB(`data-plane/cmd/agent/`)
 
 ## 테스트 시나리오
 
