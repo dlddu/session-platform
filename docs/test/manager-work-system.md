@@ -4,9 +4,9 @@
 - AC-N7: 검토 답변 — 앱이 작업의 다음 턴으로 남기고, 그 저장이 검토를 `planned` 로 접수한다(2026-12-13 제목 정리 — 옛 제목 「사용자 요청 — 앱이 원장에 남기고, 부모가 접수해 처리한다」) (PRD: 매니저 작업 체계)
 - AC-N8: 보낼 선택지는 모니터 레인이 검토를 열며 쓰고, 작업의 이력은 턴으로 남는다 (PRD: 매니저 작업 체계)
 - AC-N11: 매니저 파드의 두 레인 — 사람과 말하는 부모, 작업을 움직이는 모니터 (PRD: 매니저 작업 체계)
-- AC-N13: 사람이 판단하는 상태는 `review` 하나다 — 옛 `blocked` 는 입력의 별칭이고 출력의 판정이다(2026-12-12 별칭 퇴역) (PRD: 매니저 작업 체계)
+- AC-N13: 사람이 판단하는 상태는 `review` 하나다 — 옛 `blocked` 는 퇴역했다(2026-12-13 제목 정리 — 옛 제목 「… 옛 `blocked` 는 입력의 별칭이고 출력의 판정이다」) (PRD: 매니저 작업 체계)
 - AC-N14: 사람이 답하면 그 작업의 모니터 레인이 그 자리에서 안다 (PRD: 매니저 작업 체계)
-- AC-N15: 상태를 쓰는 것은 사건이다 — **2026-12-12 퇴역**, 지금은 쓰는 쪽이 쓴 상태와 옛 울타리 걷기를 본다 (PRD: 매니저 작업 체계)
+- ~~AC-N15: 상태를 쓰는 것은 사건이다~~ — **2026-12-12 퇴역**. 2026-12-13 PRD 본문에서 빠져 [이력](../prd/history/manager-work-system.md)에만 있다. 시나리오 13 은 그 자리의 지금 계약(AC-N13 9번)을 본다
 - AC-N16: 분리된 모니터가 지금 무엇을 하고 있는지, 세션 밖에서 읽힌다 (PRD: 매니저 작업 체계)
 - AC-N17: 사람이 지목한 한 작업은 부모 레인이 직접 쓴다 — 권리가 옮겨 가고, 두 번 쥐이지 않는다 (PRD: 매니저 작업 체계)
 - AC-N18: 돌아온 결과는 플랫폼이 턴에 쓴다 — 모델은 옮겨 적지 않는다 (PRD: 매니저 작업 체계)
@@ -111,7 +111,7 @@
   `TestWorkStatusWriteWillNotOrphanAnOpenReview`·`TestTerminalCompletedResultIsNotReopened`·`TestTerminalCancelAndMetadataAmend` 이다.
 - **📌 보완 (2026-12-11) — 사람에게 묻는 것은 검토뿐이고, 끝난 작업은 다시 열리지 않는다**: (가) `running` 작업에 `turn_append`·`turn_patch` 로 질문이나 선택지를 적으면 `invalid_argument` 이고 턴 카운터가 오르지 않는다. 같은 턴에서 질문·선택지를 `null` 로 비우는 패치는 받는다. (나) `review` 가 아닌 작업의 `task_get`·작업 보기는 최신 턴을 질문·선택지 없이 내놓고, 턴 목록은 옛 이미지가 남긴 질문을 이력으로 그대로 싣는다. (다) `completed`·`cancelled` 작업에 요청을 저장하면 409(`task_closed`)이고 턴이 남지 않는다. 끝나기 전에 저장한 같은 id 재전송은 200 이다. (라) `completed` 작업에 `task_review_open` 은 `conflict` 이고 상태·version·턴이 그대로다. 데이터 플레인 단위 테스트(`TestReviewTurnQuestions`, `TestWorkViewsCarryTheAgreedModelOutOfTheSession`, `TestWorkCompletedTaskIsNotReopened`, `TestTerminalCompletedResultIsNotReopened`, `TestTerminalCancelAndMetadataAmend`)가 확인한다. 실파드 e2e 는 아직 이 경계를 밟지 않는다.
 - **📌 보완 (2026-12-12) — 완료는 모니터의 완료 판정을 요구하고, 검토 답변은 판정의 근거일 뿐이다(AC-N19)**: (b)·(e) 의 완료 쓰기 기대를 그에 맞춰 고쳤다. 더해서 (마) 검토에 자유 입력으로 답한 작업을 모니터가 답한 뒤 판정을 남기고 `task_review_complete` 를 `outcome.accepted` 없이 부르면 `completed` 가 된다. (바) 판정 뒤 기장에 남은 일을 적으면 판정이 지워지고 검토 완료가 `conflict` 이다. (사) 버전 8 슬롯을 열면 `sp_work_completion_check` 가 행째 `sp_work_completion_verdict` 로 바뀌고 버전이 9 가 된다. 데이터 플레인 단위 테스트(`TestCompletionNeedsTheMonitorsVerdict`, `TestACompletionCheckIsReadAsTheVerdict`, `TestWorkReviewCompletesOnTheMonitorsVerdictWhateverTheAnswer`, `TestWorkReviewCompletionNeedsTheVerdict`, `TestAVersionEightSlotRenamesItsCompletionChecks`)가 확인한다.
-- **검증 AC**: AC-N15(퇴역 — 지금의 계약은 AC-N15 첫머리의 퇴역 단락), AC-N13 9번 보완, AC-N19
+- **검증 AC**: AC-N13(9번), AC-N19
 
 ### 시나리오 14: 분리된 모니터가 지금 무엇을 하고 있는지 세션 밖에서 읽힌다 — 한가함과 닿지 않음, 기다림과 유실을 가른다
 - **사전 조건**: 파드가 살아 있는 `codex-manager` 세션(`manager-monitor-lane: "1"`)과 그 슬롯. 사람의 판단을 기다리는(`review`) 작업 하나와, 그 작업에 **공식 요청 API 로 제출된 요청 하나**(AC-N14 로 모니터 레인에 건네졌고 전달 행이 남아 있다). 비교 대상으로 레인이 **하나뿐인** 매니저 세션 하나와, 작업 기록을 두지 않는 타입(`shell`) 세션 하나. control plane 접근
