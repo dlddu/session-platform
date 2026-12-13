@@ -493,9 +493,8 @@ func workStatusKeepsAQuestionOpen(status string) bool {
 	return false
 }
 
-// deleteWorkTask removes a task with its turns and retires the id. What a
-// migration preserved about the task (sp_work_task_legacy) is left: the parent's
-// own bookkeeping outlives the task row, exactly as the ledger's history does.
+// deleteWorkTask removes a task with its turns and retires the id. The parent's
+// own bookkeeping (sp_work_task_book) is left: it outlives the task row.
 func deleteWorkTask(ctx context.Context, tx *sql.Tx, a workArgs) (any, error) {
 	current, err := loadWorkTask(ctx, tx, a.ID)
 	if err != nil {

@@ -192,7 +192,7 @@
 - **코드 위치**: `session_work_parent.go` `readWorkLegacy`, `putWorkLegacy`, 완료 판정 `session_work_completion.go` `recordCompletionVerdict`·`bookVerdict`
 - **소비**: 읽기는 모든 레인. 쓰기는 모니터 레인과 레인 하나인 매니저, 직접 진행 중이면 부모 레인도 쓴다
 - **입력**: `task_book_get {task_id}` · `task_book_put {task_id, request_id, expected_book_version, record{stage, owner, sessions[], details{}, completion_verdict?}}` — 옛 필드 이름 `completion_check`도 받는다
-- **출력**: `{task_id, kind, legacy_status, stage, owner, sessions, details, task_version, book_version, completion_verdict?, action_intents?}`
+- **출력**: `{task_id, stage, owner, sessions, details, task_version, book_version, completion_verdict?, action_intents?}` — 이관이 남긴 사본에서 오던 `kind`·`legacy_status`는 2026-12-13 에 뺐다
 - **지켜야 할 조건**:
   - 기장은 합의된 작업·턴에 없는 부모의 부기를 담는다 — 승인 범위, 세션 관계와 커서(`nextOffset`·`seq`·`end_seq`), 보존 상태, 취소 진술, 열린 검토와 그 이력.
   - 쓰기는 전체 교체다. 다만 열린 검토(`details.review`)와 그 이력은 쓰기에서 빠져도 보존된다(`preserveOpenDecision`).
