@@ -320,16 +320,17 @@ func newMiniMaxWorkloadFromEnv(logger *slog.Logger, restoreMode bool) (*claudeWo
 	cli.k3sProxyURL = endpoints.k3sProxy
 	cli.logger = logger
 	claude, err := newClaudeWorkload(claudeConfig{
-		StateDir:    stateDir,
-		Model:       model,
-		Binary:      env(miniMaxBinaryEnv, defaultMiniMaxBinary),
-		RestoreMode: restoreMode,
-		Runner:      execCommandRunner{},
-		Logger:      logger,
-		Redact:      miniMaxRedactionLiterals(),
-		RunTimeout:  runTimeout,
-		CLI:         cli,
-		Tools:       toolSurface{SessionMCP: endpoints.sessionMCP, SharedDir: env(sharedVolumeDirEnv, "")},
+		StateDir:       stateDir,
+		Model:          model,
+		Binary:         env(miniMaxBinaryEnv, defaultMiniMaxBinary),
+		RestoreMode:    restoreMode,
+		Runner:         execCommandRunner{},
+		Logger:         logger,
+		Redact:         miniMaxRedactionLiterals(),
+		RunTimeout:     runTimeout,
+		CLI:            cli,
+		Tools:          toolSurface{SessionMCP: endpoints.sessionMCP, SharedDir: env(sharedVolumeDirEnv, "")},
+		ScrollbackFile: scrollbackMirrorPath(stateDir),
 	})
 	if err != nil {
 		return nil, err

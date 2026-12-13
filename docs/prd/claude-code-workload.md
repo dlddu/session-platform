@@ -158,7 +158,7 @@
   - **RS는 마커만 쓴다** — 프롬프트·투영된 출력·platform notice에서 RS를 제거하고 저장하므로, 바이트열의 RS는 언제나 마커의 시작이다. 마커 줄은 한 번의 append로 기록되어 read 응답이 마커 한가운데서 끊기지 않는다(SSE chunk 경계는 끊을 수 있어 클라이언트는 개행 전의 RS 조각을 보류한다).
   - **input 블록**: 큐에서 꺼내 실행을 시작하는 시점에 input 마커·프롬프트·output 마커를 한 번에 기록한다. 그래서 아직 대기 중인 프롬프트는 보이지 않는다. 프롬프트는 끝 개행을 걷고 개행 하나로 닫으며, 출력과 같은 credential redaction·UTF-8 정규화를 거친다.
   - **end 마커**: 출력 sink를 모두 flush한 뒤 기록한다. `status`는 성공(`ok`, wait-delay 종료 포함)·실행 시간 초과(`timeout`)·agent 종료로 인한 취소(`canceled`)·그 밖의 실패(`error`)다. 출력이 개행으로 끝나지 않았으면 마커 앞에 개행을 붙인다(input 마커 앞도 같다). 복원한 출력의 마지막 turn에 end가 없으면(그 turn 도중 파드가 end를 쓰지 못하고 사라졌다) 복원이 그 turn을 `status=canceled` end 마커로 닫은 뒤 쓰기를 받는다 — 그 turn은 복원된 파드에서 다시 돌지 않으므로, 닫지 않으면 end를 기다리는 클라이언트가 끝없이 기다린다.
-  - **seq**는 세션 안에서 1부터 늘어나는 turn 번호다. 복원 시 보존된 출력의 input 마커 수에서 이어 센다.
+  - **seq**는 세션 안에서 1부터 늘어나는 turn 번호다. 복원 시 보존된 출력의 input 마커 수에서 이어 센다. 같은 pod 안에서 컨테이너가 재시작한 때도 같다(아래 「컨테이너 재시작」).
   - 마커는 세션 256 MiB 한도에는 포함되지만 실행당 16 MiB 출력 quota에는 포함되지 않는다. 한도가 차면 마커도 더 기록되지 않으므로 마지막 turn에 end가 없을 수 있다.
 
   credential literal과 불완전 UTF-8 suffix는 다음 runner write까지 보류할 수 있으며, 한 번 cursor로 노출한 bytes는 이후 절대 다시 쓰지 않는다. 요청 cursor가 현재 보존 길이보다 크면 stream은 출력 대신 `event: reset`, `id=currentLength`, `{"nextOffset":currentLength}`를 보낸다. 브라우저는 미완성 decoder state를 버리고 `POST /read`의 `offset=0` 전체 이력으로 콘솔을 교체한 뒤 그 read의 `nextOffset`에서 stream을 다시 연다. SSE reset 신호 자체는 passive지만 이 `POST /read` 복구는 일반 Read API이므로 idle을 active로 승격하고 `lastAccess`를 갱신할 수 있다. 전송 오류에서는 native 자동 재접속을 먼저 닫고 세션 상태를 확인한다. active/idle이면 마지막 cursor로 backoff 재연결하고, snapshot이면 자동 stream/read로 복원하지 않고 Restore 화면으로 이동한다. 즉 워크로드 타입이 달라도 **보존·커서 계약은 동일**하고, 그 안에 담기는 내용만 쉘 출력과 에이전트 출력으로 갈린다.
@@ -169,6 +169,8 @@
 - **검증 방법**: write 후 process가 종료되기 전에 둘 이상의 SSE output delta가 순서대로 도착하고, event id/data cursor와 decoded byte 수가 일치하며 모든 cursor가 UTF-8 code-point 경계임을 확인한다. 중간에 연결을 끊은 뒤 `Last-Event-ID`로 재접속해 누락·중복 없이 이어 받고, 동일 cursor의 POST read가 같은 저장 bytes를 valid UTF-8로 반환하며 `offset=0`은 전체 이력을 반환함을 확인한다. current length보다 큰 cursor에는 reset이 발급되고 SPA가 decoder state 폐기→read(0) 화면 교체→새 cursor stream 순으로 복구해야 한다. runner write가 UTF-8 rune이나 credential 중간에서 갈려도 잘못된 문자나 secret이 한 번도 노출되지 않아야 한다. 각 실행이 input·output·end 마커로 실행 순서대로 감싸이고 seq가 1부터 늘며 복원 후 이어지고, 프롬프트에 든 credential literal도 치환되며, 프롬프트·출력에 섞인 RS가 제거되고, 실패한 실행의 end가 `status=error`, 개행 없이 끝난 출력 뒤에 개행이 붙음을 확인한다. 축소한 결정적 limit로 기존 커서를 발급한 뒤 256 MiB와 같은 경계 로직을 넘겨 live terminal marker·커서 불변·accepted queue drain·후속 507을 검증한다.
 
 > ✅ **구현 결정 (turn 마커, 2026-10-25 — 같은 날 앞선 `▸` echo를 대체)**: 입력 기록은 CLI가 HOME에 남기는 대화 기록 파일을 읽어 오지 않고 agent가 같은 scrollback에 직접 append한다. 대화 기록 파일은 CLI마다 형식이 다르고 문서화되지 않았으며, offset 공간이 출력과 달라 순서를 맞추려면 별도 병합이 필요하다. 같은 scrollback에 두면 커서·SSE·`offset=0` replay·256 MiB 한도·아카이브가 그대로 적용되고 `claude-code`·`minimax-code`가 같은 worker 경로로 함께 얻는다. 처음 넣은 `▸ <프롬프트>` 줄은 사람이 읽기엔 충분했지만 입력과 출력의 경계를 기계가 가를 수 없어(프롬프트·응답이 같은 모양의 줄을 담을 수 있다), PocketAide가 write마다 입력/출력을 접어 보이려면 경계가 필요했다. 그래서 출력에 나오지 않는 RS 센티널을 쓰는 마커로 바꿨다. 사람이 읽는 표현은 클라이언트가 만든다 — SPA는 마커를 `▸ <프롬프트>`로 바꿔 그리고 실패한 turn에 `◆ turn ended: <status>`를 덧붙인다.
+
+> 📌 **개정 (컨테이너 재시작, 2026-12-04)**: 누적 출력은 agent 메모리에 있어, 아카이브·복원(AC-E5)은 커서를 이어도 **같은 pod 안의 컨테이너 재시작**(OOM kill·crash)은 빈 출력과 1부터 다시 세는 seq로 시작했다 — 세션 상태 디렉터리는 pod의 emptyDir에 남아 대화는 이어지는데 출력만 끊겼다. 2026-12-04 `codex-manager` 채팅 컨테이너가 OOM으로 재시작한 뒤, 읽는 쪽이 들고 있던 커서가 새 출력의 끝을 넘어 다음 turn의 시작을 보지 못했고 답이 끝나도 화면에 오지 않았다. 이제 agent는 누적 출력을 **상태 디렉터리 옆의 거울 파일**(`/session/state.scrollback`, lane마다 자기 상태 디렉터리 옆)에 함께 쓰고, 컨테이너가 다시 뜨면 그 파일을 이어 받는다: 같은 bytes라 이미 발급한 `nextOffset`이 그대로 유효하고, seq는 파일의 input 마커 수에서 이어 세며, 죽은 컨테이너가 열어 둔 turn은 복원 때처럼 `canceled`로 닫는다. 거울은 버퍼보다 먼저 써서 읽는 쪽이 받은 bytes가 늘 파일에 있고, 쓰기가 실패하면 거울을 멈추고 파일을 지운다 — 재시작은 그때 예전처럼 빈 출력으로 시작할 뿐, 읽는 쪽이 받은 것보다 짧은 사본을 이어 받지 않는다. 파일은 emptyDir에 있어 pod와 수명이 같고 아카이브에는 들어가지 않는다(아카이브에는 scrollback 항목이 따로 있다). 한도(256 MiB)를 넘는 파일은 쓰지 않는다. `shell` 타입은 컨테이너 재시작이 곧 셸 프로세스의 종료라 이 범위가 아니다.
 
 ### AC-E4: 대화 연속성 = pod에 지속되는 대화 기록
 - **설명**: 같은 세션에 대한 연속된 write는 **하나의 이어지는 대화**로 처리된다. 각 실행은 원샷이지만, 클로드 코드 CLI가 pod 파일시스템에 남기는 대화 기록을 다음 실행이 이어받으므로, N번째 프롬프트는 앞서 **성공한** 프롬프트·응답을 문맥으로 갖는다. 성공한 첫 실행까지는 새 대화 모드이고 그 이후 write부터 재개(resume) 모드다(첫 실행 실패·timeout은 resume 상태를 만들지 않는다). 세션의 작업 디렉터리도 실행 간 유지되어, 이전 실행이 만든 파일을 다음 실행이 그대로 본다.
@@ -244,3 +246,29 @@
 - **달성 가치**: V8
 - **구체화 대상**: AC-E1(타입 선택)과 같은 축 — 세션 생성 시 고르는 작업 환경에 추론 수준을 더한 것
 - **검증 방법**: `reasoningEffort=max`로 만든 `claude-code` 세션의 조회 응답·파드 env·실행 argv에 그 값이 있음을 확인한다. `shell`·`minimax-code`·`codex-manager`에 주면 400이고 파드가 없음을 확인한다. `GET /config`가 타입별 목록을 내놓고, 세션 생성 화면이 그 목록이 빈 타입에서는 선택지를 숨김을 확인한다.
+
+### AC-E9: GitHub 단명 토큰은 대화를 거치지 않고 git·gh 설정 파일로 들어간다
+- **설명**: K3s MCP 사이드카(AC-E6)가 토큰을 가진 파드에서 러너는 MCP 서버 `github`를 하나 더 등록한다 — 에이전트 바이너리를 stdio 서버로 띄운 것(`/agent github-credentials-mcp --k3s-mcp-url <사이드카 MCP 주소>`)이고, 러너 argv의 `--github-credentials-agent <경로>`는 `--k3s-mcp-url`과 함께일 때만 받는다. 도구는 `github_credentials_install` 하나다. 인자는 K3s MCP `github_app_installation_token`의 인자(`repositories`·`permissions`)이며 **바꾸지 않고 그대로** 넘긴다 — 무엇을 발급할지는 그 도구를 직접 부를 때와 같이 K3s MCP의 판단이다(2026-12-09 사용자 결정). 서버는 루프백 사이드카로 그 도구를 부르고(K3s MCP 토큰은 여전히 사이드카에만 있다), 받은 `ghs_` 토큰을 HOME의 git·gh 파일에 직접 쓴다:
+  - `~/.git-credentials` — `https://x-access-token:<토큰>@github.com` 한 줄. 다른 호스트 줄은 그대로 두고 `github.com` 줄만 바꾼다(0600).
+  - `~/.gitconfig` — `credential.https://github.com.helper = store`(`--replace-all`이라 거듭 불러도 한 항목).
+  - `~/.config/gh/hosts.yml` — `github.com` 블록만 바꾸고 다른 호스트 블록은 그대로 둔다(`user: x-access-token`, `git_protocol: https`, 0600).
+  - `~/.config/gh/config.yml` — 최상위 `version` 이 없을 때만 `version: "1"` 을 더한다. 없으면 gh가 첫 실행에 hosts.yml을 다계정 형식으로 옮기며 사용자 이름을 조회하는데, 설치 토큰은 그 조회를 할 수 없어 모든 gh 명령이 실패한다. 나머지 gh 설정은 그대로 둔다.
+
+  도구 결과는 만료 시각·레포 선택·권한(K3s MCP가 알려 준 그대로)과 쓴 파일 경로뿐이고 **토큰은 싣지 않는다**. 업스트림의 오류 문장도 토큰 모양(`gh?_…`·`github_pat_…`)을 가린 뒤에만 결과에 싣는다. 그래서 토큰은 대화·세션 출력·텔레메트리에 남지 않는다. 파일은 HOME에 그대로 두므로 동결 아카이브에 함께 실린다(2026-12-09 사용자 결정 — 수명이 약 1시간이라 복원된 세션에서는 이미 만료돼 있고, 필요하면 도구를 다시 부른다). K3s MCP의 `github_app_installation_token`은 그대로 열려 있다 — 이 도구는 토큰을 모델에 건네지 않는 길을 **더하는** 것이지 기존 길을 닫지 않는다. 사이드카가 토큰을 갖지 않으면 서버를 등록하지 않는다.
+- **달성 가치**: V1
+- **구체화 대상**: AC-E6(자격 증명 배치) — 사이드카에 둔 K3s MCP 토큰으로 얻는 2차 자격 증명도 모델 컨텍스트 밖에 둔 것
+- **검증 방법**: 사이드카가 configured인 세션의 러너 argv에 `--github-credentials-agent`가 `--k3s-mcp-url` 뒤에 있고 러너가 `github` stdio 서버를 등록·허용하는지, unconfigured면 둘 다 없는지 확인한다(에이전트·러너 단위 테스트). 가짜 K3s MCP로 도구를 부르면 인자가 그대로 전달되고, 세 파일에 토큰이 쓰이며, 도구 결과에 토큰이 없음을 확인한다(JSON·SSE 응답 둘 다). 다른 호스트의 자격 증명·hosts 블록이 보존되고 거듭 불러도 `github.com` 항목이 하나임을, 업스트림 오류에서는 아무 파일도 쓰지 않고 오류 문장의 토큰이 가려짐을 확인한다.
+
+> ✅ **구현 결정 (2026-12-09, 사용자 결정)**: 대상 파일은 git(`~/.git-credentials` + helper)과 gh(`hosts.yml`) 둘 다, 발급 범위는 K3s MCP 도구 인자를 그대로 전달, 토큰 파일은 HOME에 그대로 둔다(아카이브에서 따로 빼지 않는다). Codex 쪽은 셸이 있는 `codex-task`에만 같은 서버를 붙인다(`codex-task-workload.md` AC-M5) — `codex-manager`는 셸이 꺼져 있어 git·gh를 실행할 수 없다(AC-J5).
+
+### AC-E10: 다른 세션이 지목해 GitHub 토큰을 설치한다 — 토큰은 대상 세션 파드 밖으로 나가지 않는다
+- **설명**: 공개 API `POST /api/v1/sessions/{id}/github-credentials`는 `claude-code`·`codex-task` 세션 하나를 지목해, **그 세션의 파드**가 자기 K3s MCP 사이드카로 단명 GitHub 토큰을 발급받아 자기 HOME의 git·gh 설정에 설치하게 한다. 본문은 선택이고 `repositories`(문자열 배열)·`permissions`(이름 → 수준 문자열) 두 필드만 받으며 K3s MCP `github_app_installation_token`에 **그대로** 넘긴다(그 밖의 필드·`null`은 400). 주로 codex-chat(매니저) 세션이 K3s MCP의 `session_github_credentials_install`로 부른다 — 매니저가 `session_create`로 만들고 `session_write`로 일을 맡기는 작업 세션에, 일을 맡기기 전에 자격 증명을 넣는 경로다(2026-12-09 사용자 결정).
+  - **흐름**: 제어면은 세션 타입을 확인한 뒤(그 밖의 타입은 422, 파드에 닿기 전) write와 같이 유휴 세션을 깨우고 동결된 세션은 복원한 다음, 세션 파드 에이전트의 `POST /github-credentials`에 본문을 넘긴다. 에이전트는 AC-E9의 설치 로직을 그대로 돌린다 — 루프백 사이드카로 발급, `~/.git-credentials`·`~/.gitconfig` helper·`~/.config/gh/hosts.yml`·`config.yml`의 `version`. 같은 세션에 다시 부르면 github.com 자격 증명이 바뀐다(만료 뒤 갱신).
+  - **토큰은 대상 파드 밖으로 나가지 않는다**: 에이전트 응답·제어면 응답은 만료 시각·레포 선택·권한·쓴 파일 경로와 세션·분기(`path`)뿐이다. 그래서 부른 쪽의 대화에도, 제어면·K3s MCP의 응답에도 토큰이 없다.
+  - **거부의 구분**: 대상 타입 아님 422 · 인자 오류 400 · 대상 사이드카에 K3s MCP 토큰 없음 503 · K3s MCP가 발급하지 않음 502(어느 경우에도 파일을 쓰지 않는다) · 테넌트 밖의 세션 404(다른 세션 API와 같은 범위).
+  - **발급 범위**: 토큰을 발급하는 호출자는 대상 세션의 사이드카다. 그래서 K3s MCP의 호출자별 상한은 부른 매니저가 아니라 대상 세션 사이드카의 K3s 토큰에 걸린다 — 두 타입의 Secret이 같은 토큰을 가지면 범위도 같다.
+- **달성 가치**: V1
+- **구체화 대상**: AC-E9(같은 설치를 세션 자신이 부르는 경로)와 AC-E6의 토큰 배치 — 2차 자격 증명을 부른 쪽 컨텍스트 밖, 그것을 쓰는 파드 안에만 둔다
+- **검증 방법**: 에이전트 경로가 자기 사이드카로 발급해 자기 HOME에 쓰고 응답에 토큰이 없는지, codex-manager(404)·사이드카 토큰 없음(503)·발급 거부(502)·배열 본문(400)에서 아무것도 쓰지 않는지 확인한다(에이전트 단위 테스트). 제어면 클라이언트가 상태 코드를 세션 오류로 옮기는지, 서비스가 동결된 세션을 복원한 뒤 그 파드로 보내고 다른 타입은 파드에 닿기 전에 거절하는지, API가 테넌트 범위·422·400·503을 지키는지 확인한다(제어면 단위 테스트). K3s MCP 쪽 도구는 `dlddu/homelab-k3s-mcp`의 `prd-session-github-credentials-install`이 갖는다.
+
+> ✅ **구현 결정 (2026-12-09, 사용자 결정)**: 부르는 곳은 codex-chat 세션, 저장되는 곳은 지목한 작업 세션. 경로는 K3s MCP의 `session_` 도구 + 이 공개 API(`session_write`와 같은 길). 대상은 `claude-code`·`codex-task` 세션 전부. AC-E9(세션 자신이 부르는 도구)는 그대로 둔다 — 둘 다 쓴다.

@@ -8,8 +8,8 @@
 // token and the outside action it recorded — sits in records of its own beside
 // them, each named for what it is: sp_work_task_book
 // (session_work_parent.go), sp_work_monitor (session_work_monitor.go),
-// sp_work_request_wake (session_work_relay_wake.go), sp_work_turn_claim and
-// sp_work_turn_admin. sp_work_task_title_original is there for the same
+// sp_work_turn_claim and sp_work_turn_admin. sp_work_task_title_original is
+// there for the same
 // reason: the title a task had before a one-off took a management prefix off
 // it is a record of that cleanup, not a second title column
 // (session_work_cancel.go).
@@ -40,13 +40,13 @@ import (
 	"time"
 )
 
-// workSchemaLive is what a slot keeps: the agreed records, the receipts and
-// retired ids, the internal management counters and claim tokens, the parent's
+// workSchemaLive is what a slot keeps: the agreed records, the write replies,
+// reclaim claims and retired ids, the internal management counters and claim tokens, the parent's
 // own bookkeeping, and where a record came from. The tables a transition used to
 // need are not here and must never be re-added — a CREATE TABLE IF NOT EXISTS
 // over a database that is past the move would resurrect them as empty ones,
 // which reads as "the transition is still here" to anything that checks.
-const workSchemaLive = `CREATE TABLE IF NOT EXISTS sp_work_meta (version INTEGER NOT NULL);
+const workSchemaLive = workRoundDDL + `CREATE TABLE IF NOT EXISTS sp_work_meta (version INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sp_work_tasks (
 	id TEXT PRIMARY KEY,
 	session_id TEXT,
@@ -74,15 +74,18 @@ CREATE TABLE IF NOT EXISTS sp_work_turns (
 	ended_at TEXT
 );
 CREATE INDEX IF NOT EXISTS sp_work_turns_task ON sp_work_turns (task_id, id);
-CREATE TABLE IF NOT EXISTS sp_work_receipts (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, response TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS sp_work_retired (id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS sp_work_write_replies (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, response TEXT NOT NULL);
+` + workReclaimClaimDDL + `CREATE TABLE IF NOT EXISTS sp_work_retired (id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS sp_work_turn_admin (
 	turn_id INTEGER PRIMARY KEY,
 	operation_key TEXT NOT NULL,
 	operation_target TEXT NOT NULL,
 	dispatch_state TEXT NOT NULL,
-	dispatched_at TEXT NOT NULL
+	dispatched_at TEXT NOT NULL,
+	ticket TEXT,
+	worker_ended_at TEXT
 );
+CREATE UNIQUE INDEX IF NOT EXISTS sp_work_turn_admin_ticket ON sp_work_turn_admin (operation_target, ticket) WHERE ticket IS NOT NULL;
 CREATE TABLE IF NOT EXISTS sp_work_turn_claim (
 	turn_id INTEGER PRIMARY KEY,
 	claim_token TEXT NOT NULL,
@@ -106,7 +109,7 @@ CREATE TABLE IF NOT EXISTS sp_work_task_title_original (
 	title TEXT NOT NULL,
 	recorded_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS sp_work_request_decision (
+CREATE TABLE IF NOT EXISTS sp_work_review_answer_decision (
 	turn_id INTEGER PRIMARY KEY,
 	choice_turn_id INTEGER NOT NULL,
 	choice_index INTEGER NOT NULL,
@@ -129,17 +132,7 @@ CREATE TABLE IF NOT EXISTS sp_work_monitor (
 	version INTEGER NOT NULL,
 	updated_at TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS sp_work_request_wake (
-	turn_id INTEGER PRIMARY KEY,
-	task_id TEXT NOT NULL,
-	source_id TEXT NOT NULL,
-	state TEXT NOT NULL,
-	attempts INTEGER NOT NULL,
-	ticket TEXT NOT NULL,
-	recorded_at TEXT NOT NULL,
-	claimed_at TEXT NOT NULL
-);
-` + workTransitionIntentDDL + workObservationDDL + workCompletionDDL + workReviewDecisionDDL
+` + workCompletionVerdictDDL + workReviewDecisionDDL + workDirectDDL
 
 // The records that existed only to manage the move onto the work records, and
 // that this image removes once a slot is past it: the step logs of the
@@ -150,7 +143,9 @@ CREATE TABLE IF NOT EXISTS sp_work_request_wake (
 // They are dropped on the one-time step to workSchemaVersionFinal, which is
 // only taken on a database whose records already *are* the work records. A
 // database still holding the ledger never reaches that step, so this list never
-// drops a row that is the only copy of something.
+// drops a row that is the only copy of something. A database already past that
+// step is cleared of any of them on open as well (dropWorkTransitionLeftovers),
+// which is what lets the readers assume they are gone.
 var workTransitionTables = []string{
 	"sp_work_migration", "sp_work_retirement",
 	"sp_work_task_legacy", "sp_work_turn_legacy",
@@ -195,12 +190,12 @@ const (
 	// with the rest of the transition's bookkeeping and the version is the whole
 	// answer.
 	workSchemaVersionFinal = 3
-	// workSchemaVersionEnforced is the version this image writes and reads: the
-	// work records with the transition fence beside them (AC-N15,
-	// session_work_transitions.go). The step up from workSchemaVersionFinal adds
-	// the intent table and the two triggers, and is taken once, on open.
+	// workSchemaVersionStatusFence and workSchemaVersionEnforced are the
+	// versions an earlier image wrote: the work records with the transition
+	// fence beside them (AC-N15, retired). That image's step up from
+	// workSchemaVersionFinal added the intent table and the two triggers.
 	//
-	// The bump is the compatibility story, not an afterthought. The triggers
+	// That bump was the compatibility story, not an afterthought. The triggers
 	// refuse a status change with no recorded event — which is every status
 	// change an image without this file makes. Left at version 3 such an image
 	// would keep writing and start failing on a constraint it has never heard
@@ -210,7 +205,129 @@ const (
 	// this shape. Fail closed, early, and for a reason a reader can act on.
 	workSchemaVersionStatusFence = 4
 	workSchemaVersionEnforced    = 5
+	// workSchemaVersionUnfenced is the version this image writes and reads: the
+	// work records with the transition fence taken away again. The step up from
+	// any of 3, 4 or 5 drops the intent table and its two triggers
+	// (workTransitionFenceDrops) and is taken once, on open, in the caller's
+	// transaction.
+	//
+	// The bump is the same compatibility story told the other way round. An
+	// image that still has the fence would recreate the triggers on its next
+	// open and then refuse every status move this image makes without an
+	// intent row. At version 6 it fails on the schema gate instead, on the
+	// first call, rather than half-way through somebody's write.
+	workSchemaVersionUnfenced = 6
+	// workSchemaVersionReviewAnswer is the version this image writes and reads:
+	// the unfenced records with the person's write named for what it is, a
+	// review answer (2026-12-12). The step up renames the two records beside
+	// that write (sp_work_request_decision, sp_work_request_wake) and rebuilds
+	// the two review triggers whose bodies name the origins, in the caller's
+	// transaction.
+	//
+	// The bump is the same fail-closed story as the fence's: an image that
+	// knows version 6 would look for tables that are no longer there and miss
+	// every answer stored under the new origin, so it is refused by the schema
+	// gate on its first call instead. Rolling back past this version means
+	// serving the slot with an image that knows it, not an older one.
+	workSchemaVersionReviewAnswer = 7
+	// workSchemaVersionCollected is the version this image writes and reads:
+	// the platform writes a collected result on the turn itself, and the
+	// separate record of what it had observed is gone (2026-12-12). The step up
+	// adds the worker's receipt to the dispatch record, carries what the
+	// observed rows held onto the turns and the dispatch records, keeps each
+	// task's latest completion check, and drops the observation tables and
+	// the trigger that copied criteria into them (collapseWorkObservation).
+	//
+	// The bump is fail-closed again: an image that knows version 7 expects the
+	// observed rows on every result it reads and would refuse every collected
+	// turn, so it is stopped at the schema gate on its first call instead.
+	workSchemaVersionCollected = 8
+	// workSchemaVersionVerdict is the version this image writes and reads: the
+	// monitor's completion verdict, kept under its name and required by every
+	// write into completed (2026-12-12). The step up from 8 renames the table
+	// that held it (upgradeToVerdict); older slots land here from
+	// upgradeToCollected, which already writes the renamed table.
+	//
+	// The bump is fail-closed again: an image that knows version 8 would look
+	// for the old table and complete tasks with no verdict, so it is stopped at
+	// the schema gate on its first call instead.
+	workSchemaVersionVerdict = 9
+	// workSchemaVersionWriteReplies is the version this image writes and reads:
+	// manager work DB write idempotency keeps its first answers under that name
+	// (sp_work_write_replies), and the monitor's pod reclaim claims, which shared
+	// the old table under a monitor-pod/ key, move to sp_work_reclaim_claims
+	// (2026-12-13). The step up from any of 2 to 9 is splitWorkReceipts, ahead
+	// of workSchemaLive so that statement does not create empty tables beside
+	// the old one.
+	//
+	// The bump is fail-closed again: an image that knows version 9 would recreate
+	// an empty sp_work_receipts and replay nothing, so it is stopped at the
+	// schema gate on its first call instead.
+	workSchemaVersionWriteReplies = 10
+	// workSchemaVersionAnswerNotice is the version this image writes and reads:
+	// the row that tells the monitor lane a review answer has arrived is kept
+	// under the name of what it is, a review answer notice
+	// (sp_work_review_answer_notice), where it used to be called a wake
+	// (2026-12-13). The step up from any of 7 to 10 is renameAnswerNotices,
+	// ahead of workSchemaLive so that statement does not create an empty table
+	// beside the old one; older slots rename sp_work_request_wake straight onto
+	// the new name (workReviewAnswerRenames).
+	//
+	// The bump is fail-closed again: an image that knows version 10 would
+	// recreate an empty sp_work_review_answer_wake and tell the monitor about
+	// nothing, so it is stopped at the schema gate on its first call instead.
+	//
+	// The same day the notice stopped being recorded at all, and the table went
+	// without another bump (workAnswerNoticeDrops). The version still marks the
+	// step from 10, which is all that is left of the rename.
+	workSchemaVersionAnswerNotice = 11
 )
+
+// workReclaimKeyPrefix is how a reclaim claim was keyed while it shared the
+// old table with the write replies. A request_id never has a slash (workID),
+// so the two key spaces never met.
+const workReclaimKeyPrefix = "monitor-pod/"
+
+// workObservationDrops removes what the observed-turn arrangement kept beside
+// the turns once collapseWorkObservation has carried over what is still a
+// fact. Children go before the parents their foreign keys name.
+var workObservationDrops = []string{
+	"DROP TRIGGER IF EXISTS sp_work_capture_result_criteria",
+	"DROP TABLE IF EXISTS sp_work_check_source",
+	"DROP TABLE IF EXISTS sp_work_result_check",
+	"DROP TABLE IF EXISTS sp_work_result_offer",
+	"DROP TABLE IF EXISTS sp_work_decided_basis",
+	"DROP TABLE IF EXISTS sp_work_decided_result",
+	"DROP TABLE IF EXISTS sp_work_completed_result",
+	"DROP TABLE IF EXISTS sp_work_observed_turn",
+}
+
+// workReviewAnswerRenames are the records beside the review answer route, under
+// the names images before workSchemaVersionReviewAnswer gave them.
+var workReviewAnswerRenames = [][2]string{
+	{"sp_work_request_decision", "sp_work_review_answer_decision"},
+}
+
+// workAnswerNoticeDrops removes the durable record of review answer notices,
+// under every name it has had (2026-12-13). A notice is now one hop that is not
+// recorded (session_work_answer_notice.go), and its rows were a queue of hops a
+// standing round covers anyway, so nothing is carried over. No version bump: an
+// image that knows version 11 recreates the table empty and serves on.
+var workAnswerNoticeDrops = []string{
+	"DROP TABLE IF EXISTS sp_work_request_wake",
+	"DROP TABLE IF EXISTS sp_work_review_answer_wake",
+	"DROP TABLE IF EXISTS sp_work_review_answer_notice",
+}
+
+// workTransitionFenceDrops removes what AC-N15 added to a slot: the two
+// triggers that aborted a status change with no recorded event, and the intent
+// table they read. The intent rows go with it — they were a record of moves
+// checked by a rule that no longer exists, and nothing reads them.
+var workTransitionFenceDrops = []string{
+	"DROP TRIGGER IF EXISTS sp_work_tasks_insert_is_planned",
+	"DROP TRIGGER IF EXISTS sp_work_tasks_status_needs_an_event",
+	"DROP TABLE IF EXISTS sp_work_transition_intent",
+}
 
 const (
 	// workTitleMax and the bounds below exist for the reason the ledger's do: a
@@ -242,14 +359,11 @@ const (
 // folded into the other, because they are about different words (AC-N13 for
 // `review`, AC-N12 for `cancelled`).
 //
-// `review` is where a task sits when a person has to settle something, and
-// `blocked` is no longer in this list because it never said anything `review`
-// did not (session_work_review.go). Folding is not renaming: `blocked` is still
-// accepted on every input as an alias of `review`, so an older writer and a
-// saved filter keep working, and a row an older image stored under the word is
-// resolved on the way out from evidence already beside it rather than rewritten
-// on disk. No status is added in its place — a second name for one fact is what
-// that removes.
+// `review` is where a task sits when a person has to settle something. The
+// older `blocked` said nothing `review` did not; it was folded into it and then
+// retired (session_work_review.go), so it is refused on input like any word
+// outside this list. No status is added in its place — a second name for one
+// fact is what that removes.
 //
 // `cancelled` is a task that was called off and will not be finished. It *is*
 // added, and that is additive rather than a rename for the same reason: every
@@ -260,10 +374,6 @@ const (
 // to write completed and say "cancelled" somewhere a person could see (in the
 // title, and in its own bookkeeping), so the fact was recorded twice and in
 // neither place the status filter reads.
-//
-// The two do not overlap: `blocked` is an alias that is never stored, and
-// `cancelled` is a status that is only ever stored. Making either one the other's
-// alias would lose the distinction the cancellation backfill has to read.
 var workStatuses = []string{workStatusPlanned, workStatusRunning, workStatusReview,
 	workStatusCompleted, "cancelled", "unknown"}
 
@@ -300,7 +410,7 @@ func isWorkStatus(s string) bool {
 // A nil SessionID is "not assigned to a session"; nil CreatedAt/UpdatedAt is
 // "not recorded", which is what a row migrated from a ledger that never kept
 // task timestamps honestly says. Nothing else is nullable, and no field is
-// added here — the parent's own bookkeeping lives in sp_work_task_legacy.
+// added here — the parent's own bookkeeping lives in sp_work_task_book.
 type workTask struct {
 	ID                 string  `json:"id"`
 	SessionID          *string `json:"session_id"`
@@ -351,12 +461,14 @@ const (
 	workDecisionReject = "reject"
 	// workDecisionCancel: stop this work. What a cancellation stands on.
 	workDecisionCancel = "cancel"
-	// workDecisionCorrect: this was recorded wrong. What a correction stands on.
-	workDecisionCorrect = "correct"
 )
 
+// workDecisions is every action a new choice may carry. `correct` was one
+// until a finished task stopped being reopened: a correction is new work, so
+// no choice stands for it. Choices an older image stored with it are still
+// read back as history; they are just never offered again.
 var workDecisions = []string{
-	workDecisionAccept, workDecisionReject, workDecisionCancel, workDecisionCorrect,
+	workDecisionAccept, workDecisionReject, workDecisionCancel,
 }
 
 // workDispatchStateDispatched is the dispatch_state that means the work went
@@ -419,6 +531,13 @@ type workTurnInput struct {
 }
 
 type workArgs struct {
+	ProofID     string           `json:"proof_id,omitempty"`
+	Action      string           `json:"action,omitempty"`
+	TaskVersion int64            `json:"task_version,omitempty"`
+	RunID       string           `json:"run_id,omitempty"`
+	Generation  int64            `json:"generation,omitempty"`
+	Settlement  *roundSettlement `json:"settlement,omitempty"`
+
 	ID              string `json:"id,omitempty"`
 	TaskID          string `json:"task_id,omitempty"`
 	TurnID          *int64 `json:"turn_id,omitempty"`
@@ -473,11 +592,30 @@ type workArgs struct {
 	// agreed records (session_work_review.go).
 	Review  *workReviewInput   `json:"review,omitempty"`
 	Outcome *workReviewOutcome `json:"outcome,omitempty"`
+	// The one task a person selected to be carried through the conversation:
+	// which selection it is, why they chose it, the compare-and-swap value for
+	// handing it back, and what the parent says on the way out (AC-N17,
+	// session_work_direct.go). Like the two above, none of these is a field of
+	// the agreed records.
+	SelectionID           string `json:"selection_id,omitempty"`
+	Basis                 string `json:"basis,omitempty"`
+	ExpectedDirectVersion *int64 `json:"expected_direct_version,omitempty"`
+	Reason                string `json:"reason,omitempty"`
+	NextAction            string `json:"next_action,omitempty"`
+	// Close asks turn_collect to end the turn with the end of the result it
+	// collected (session_work_collect.go).
+	Close *bool `json:"close,omitempty"`
 }
 
+func (a workArgs) closes() bool { return a.Close != nil && *a.Close }
+
 var workTools = []string{
+	roundPrepare, roundNext, roundSettle, roundInspect, roundIntent,
 	"task_get", "task_list", "task_put", "task_delete",
 	"turn_append", "turn_patch", "turn_list", "turn_dispatch",
+	// The platform writing a collected result on its turn: the worker's
+	// receipt and final, or the parent's own reply (session_work_collect.go).
+	turnCollectTool,
 	// The parent's own bookkeeping beside a task, which is not part of the
 	// agreed model and has a record of its own (session_work_parent.go).
 	taskBookGetTool, taskBookPutTool,
@@ -495,18 +633,32 @@ var workTools = []string{
 	// the parent had already recorded in its own bookkeeping, back when there was
 	// no status to write it to (session_work_cancel.go).
 	taskCancelBackfillTool,
+	// The one task a person selected to be carried through the conversation,
+	// and the calls that take and hand back the writer role for it (AC-N17,
+	// session_work_direct.go). They are not a record of a person's work either;
+	// they decide which lane writes five records about one task.
+	directClaimTool, directReleaseTool, directGetTool,
 }
 
 // workLedgerWrites are the calls that change the work records a person reads —
-// the records the monitor lane owns (AC-N11). They are not refused here but in
-// front of the arguments (session_db_mcp.go), so a parent lane learns that the
-// records are not its to write rather than that its arguments were wrong.
+// the records the monitor lane owns by default (AC-N11). They are not refused
+// here but in front of the arguments (manager_work_db_mcp.go), so a parent lane
+// learns that the records are not its to write rather than that its arguments
+// were wrong.
 // The one-off is one of them: it writes a task's status and title, which is
 // exactly what a person reads, so it belongs to the lane that owns those rows
 // even though it runs once (session_work_cancel.go).
+//
+// Five of them are no longer refused on the lane alone. A direct hold moves the
+// writer role for ONE named task to the parent lane (AC-N17), and which task
+// that is cannot be known in front of the arguments — so those five are
+// refused in the write's own transaction instead, where the direct hold can be
+// read atomically with the write it decides (session_work_direct.go,
+// checkDirectWrite). The ones a direct hold never unlocks are still refused
+// here, on the lane, before an argument is read: isLaneOnlyLedgerWrite.
 func isWorkLedgerWrite(name string) bool {
 	switch name {
-	case "task_put", "task_delete", "turn_append", "turn_patch", "turn_dispatch",
+	case "task_put", "task_delete", "turn_append", "turn_patch", "turn_dispatch", turnCollectTool,
 		taskBookPutTool, monitorPutTool, monitorDeleteTool, taskCancelBackfillTool:
 		return true
 	}
@@ -514,6 +666,16 @@ func isWorkLedgerWrite(name string) bool {
 	// which is exactly what a person reads, so they belong to the lane that
 	// owns those rows (session_work_review.go).
 	return isReviewTool(name)
+}
+
+// isLaneOnlyLedgerWrite is the part of that set no direct hold can move, and
+// so the part that is still refused on the lane in front of the arguments:
+// deleting a task retires its id for good, the monitoring rows and the
+// cancellation scan are not about one task at all, and the three review calls
+// are where a person's judgement is recorded, which belongs to the
+// monitor.
+func isLaneOnlyLedgerWrite(name string) bool {
+	return isWorkLedgerWrite(name) && !isDirectUnlockedWrite(name)
 }
 
 // workRemovedTools names what to call instead of a tool that is gone. The
@@ -581,15 +743,19 @@ func isWorkTool(name string) bool {
 	return false
 }
 
-// workMutations are the tools whose answer is replayed from a receipt. A tool
-// that is not here reads and is therefore safe to repeat.
+// workMutations are the tools under manager work DB write idempotency: their
+// answer is replayed from a write reply. A tool that is not here reads and is
+// therefore safe to repeat.
 func isWorkMutation(name string) bool {
 	switch name {
 	case "task_put", "task_delete", "turn_append", "turn_patch", "turn_dispatch",
 		taskBookPutTool, monitorPutTool, monitorDeleteTool, taskCancelBackfillTool:
 		return true
 	}
-	return isReviewTool(name)
+	// Taking and handing back a selection are writes, and they are replayed for
+	// the reason every other mutation is: a lost reply must cost a repeated
+	// call and never a second generation (session_work_direct.go).
+	return isReviewTool(name) || directMutates(name)
 }
 
 // migrateWork creates this namespace transactionally on first use and refuses a
@@ -634,12 +800,37 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionEnforced)
+		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionAnswerNotice)
 		return err
 	}
 	var version int
 	if err := tx.QueryRowContext(ctx, "SELECT version FROM sp_work_meta").Scan(&version); err != nil {
 		return workFail("schema_version", "work namespace collision or invalid schema; no tables changed")
+	}
+	// A database past the step that drops the transition's tables is cleared of
+	// any it still carries, so nothing in this image reads around them. Only a
+	// version this image serves is touched: a newer one is refused below before
+	// anything changes.
+	if version >= workSchemaVersionFinal && version <= workSchemaVersionAnswerNotice {
+		if err := dropWorkTransitionLeftovers(ctx, tx); err != nil {
+			return err
+		}
+	}
+	// Every older shape this image serves kept the write replies and the reclaim
+	// claims in one table. Splitting it comes first, before any path below runs
+	// workSchemaLive, and in the caller's transaction like the rest of the step.
+	if version >= workSchemaVersionRetired && version < workSchemaVersionWriteReplies {
+		if err := splitWorkReceipts(ctx, tx); err != nil {
+			return err
+		}
+	}
+	// The notice rows are gone under whichever name this slot gave them.
+	if version >= workSchemaVersionRetired && version <= workSchemaVersionAnswerNotice {
+		for _, statement := range workAnswerNoticeDrops {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return err
+			}
+		}
 	}
 	// Additive on purpose: a database created by an earlier version still gets
 	// the tables a later additive change introduces, and CREATE TABLE IF NOT
@@ -647,32 +838,58 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	// are never in this statement, so the step below cannot be undone by the
 	// next open recreating them as empty ones.
 	switch version {
-	case workSchemaVersionEnforced:
+	case workSchemaVersionAnswerNotice:
 		_, err := tx.ExecContext(ctx, workSchemaLive)
 		return err
-	case workSchemaVersionFinal, workSchemaVersionStatusFence:
-		// A slot this image's predecessor wrote: the records are already the
-		// right shape and the only thing missing is the fence. Creating it and
-		// writing the version is one transaction with the caller's own work, so
-		// a crash leaves either the old shape or the new one and never a
-		// half-fenced database.
-		//
-		// Nothing is backfilled. The intent table starts empty on purpose: it
-		// records events from here on, and inventing rows for moves this image
-		// never saw would be writing a history nobody observed. A task whose
-		// status predates the fence is read exactly as before — the triggers
-		// only ask about a status that is *changing*.
+	case workSchemaVersionWriteReplies, workSchemaVersionVerdict:
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionEnforced)
+		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionAnswerNotice)
 		return err
+	case workSchemaVersionCollected:
+		return upgradeToVerdict(ctx, tx)
+	case workSchemaVersionReviewAnswer:
+		// The previous image's slot: results observed beside the turns rather
+		// than written on them. Carrying them over and dropping the record is
+		// one transaction with the caller's own work.
+		return upgradeToCollected(ctx, tx)
+	case workSchemaVersionUnfenced:
+		// Unfenced, with the person's write still under its old names. Renaming
+		// in the caller's transaction means a crash leaves either shape whole.
+		if err := renameReviewAnswerRecords(ctx, tx); err != nil {
+			return err
+		}
+		return upgradeToCollected(ctx, tx)
+	case workSchemaVersionFinal, workSchemaVersionStatusFence, workSchemaVersionEnforced:
+		// A slot this image's predecessors wrote: the records are already the
+		// right shape, and from version 4 on they carry the transition fence
+		// this image no longer has. Dropping it and writing the version is one
+		// transaction with the caller's own work, so a crash leaves the fenced
+		// shape or the unfenced one and never a database whose triggers demand
+		// an intent table that is gone. The review answer names come in the
+		// same step, ahead of workSchemaLive so it finds them already moved.
+		if err := renameReviewAnswerRecords(ctx, tx); err != nil {
+			return err
+		}
+		for _, statement := range workTransitionFenceDrops {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return err
+			}
+		}
+		return upgradeToCollected(ctx, tx)
 	case workSchemaVersionRetired:
 		// A slot an older image retired: its records are already the work
 		// records, so the only thing left is the bookkeeping the move kept about
 		// itself. Dropping it and writing the version is one transaction with
 		// the caller's own work, so a crash leaves either the old shape or the
 		// new one.
+		if err := renameReviewAnswerRecords(ctx, tx); err != nil {
+			return err
+		}
+		if err := addWorkReceiptColumn(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
 			return err
 		}
@@ -689,10 +906,82 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	}
 }
 
+// renameReviewAnswerRecords moves the records beside the review answer route
+// onto their names, and drops the two review triggers so that workSchemaLive
+// recreates them with bodies that read the new origin and the renamed table.
+// It never merges: a slot holding both an old and a new table was written by
+// something this schema did not write, and that is a refusal rather than a
+// guess about which rows win. Turn origins are not rewritten: the old route
+// also stored words on planned and running tasks, and those were not answers
+// (workTurnOriginLegacyAppRequest).
+func renameReviewAnswerRecords(ctx context.Context, tx *sql.Tx) error {
+	// The triggers go first: their bodies name the decision table, and a
+	// rename would otherwise have to rewrite a body this step replaces anyway.
+	for _, trigger := range []string{"sp_work_review_refuses_turn", "sp_work_review_preserves_offer"} {
+		if _, err := tx.ExecContext(ctx, "DROP TRIGGER IF EXISTS "+trigger); err != nil {
+			return err
+		}
+	}
+	for _, pair := range workReviewAnswerRenames {
+		oldPresent, err := workTableExists(ctx, tx, pair[0])
+		if err != nil {
+			return err
+		}
+		if !oldPresent {
+			continue
+		}
+		newPresent, err := workTableExists(ctx, tx, pair[1])
+		if err != nil {
+			return err
+		}
+		if newPresent {
+			return workFail("schema_version",
+				"both "+pair[0]+" and "+pair[1]+" exist; nothing was read or changed")
+		}
+		if _, err := tx.ExecContext(ctx, "ALTER TABLE "+pair[0]+" RENAME TO "+pair[1]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// splitWorkReceipts is the step to workSchemaVersionWriteReplies: the reclaim
+// claims leave sp_work_receipts for sp_work_reclaim_claims, and what stays is
+// renamed sp_work_write_replies. A slot with no old table has nothing to split.
+// A slot holding the old table beside either new one was written by something
+// this schema did not write, and that is a refusal rather than a merge.
+func splitWorkReceipts(ctx context.Context, tx *sql.Tx) error {
+	oldPresent, err := workTableExists(ctx, tx, "sp_work_receipts")
+	if err != nil || !oldPresent {
+		return err
+	}
+	for _, table := range []string{"sp_work_write_replies", "sp_work_reclaim_claims"} {
+		present, err := workTableExists(ctx, tx, table)
+		if err != nil {
+			return err
+		}
+		if present {
+			return workFail("schema_version", "both sp_work_receipts and "+table+" exist; nothing was read or changed")
+		}
+	}
+	prefix := strconv.Itoa(len(workReclaimKeyPrefix))
+	for _, statement := range []string{
+		workReclaimClaimDDL,
+		"INSERT INTO sp_work_reclaim_claims (uid, fingerprint, outcome) SELECT substr(id, " + prefix + "+1), fingerprint, response FROM sp_work_receipts WHERE substr(id, 1, " + prefix + ") = '" + workReclaimKeyPrefix + "'",
+		"DELETE FROM sp_work_receipts WHERE substr(id, 1, " + prefix + ") = '" + workReclaimKeyPrefix + "'",
+		"ALTER TABLE sp_work_receipts RENAME TO sp_work_write_replies",
+	} {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // workTx runs one read or write against the work records in its own
 // transaction, with the schema gate ahead of it — so a caller can never reach
 // the records of a database this image refuses to serve.
-func (s *sessionDB) workTx(ctx context.Context, db *sql.DB, body func(*sql.Tx) error) error {
+func (s *managerWorkDB) workTx(ctx context.Context, db *sql.DB, body func(*sql.Tx) error) error {
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -705,6 +994,26 @@ func (s *sessionDB) workTx(ctx context.Context, db *sql.DB, body func(*sql.Tx) e
 		return err
 	}
 	return tx.Commit()
+}
+
+// dropWorkTransitionLeftovers drops whichever transition tables a database past
+// workSchemaVersionFinal still holds. Its records already are the work records,
+// so these are copies and logs, never the last copy of anyone's work. It asks
+// before dropping so an open with nothing to clear writes nothing.
+func dropWorkTransitionLeftovers(ctx context.Context, tx *sql.Tx) error {
+	for _, table := range workTransitionTables {
+		present, err := workTableExists(ctx, tx, table)
+		if err != nil {
+			return err
+		}
+		if !present {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, "DROP TABLE "+table); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // endWorkTransitionRecords is the one step that finishes the move for good: it
@@ -735,18 +1044,17 @@ func endWorkTransitionRecords(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// workReceipt replays a mutation's first committed answer. The contract is the
-// ledger's: the same request_id with the same arguments returns what was
-// committed then, and the same id with different arguments is a conflict rather
-// than a second action.
-func workReceipt(ctx context.Context, tx *sql.Tx, name string, a workArgs) (json.RawMessage, string, error) {
+// replayWorkWrite is manager work DB write idempotency: the same request_id
+// with the same arguments returns what was committed then, and the same id with
+// different arguments is a conflict rather than a second action.
+func replayWorkWrite(ctx context.Context, tx *sql.Tx, name string, a workArgs) (json.RawMessage, string, error) {
 	payload, err := json.Marshal(a)
 	if err != nil {
 		return nil, "", err
 	}
 	fingerprint := fmt.Sprintf("%x", sha256.Sum256(append([]byte(name), payload...)))
 	var stored, response string
-	err = tx.QueryRowContext(ctx, "SELECT fingerprint,response FROM sp_work_receipts WHERE id=?", a.RequestID).
+	err = tx.QueryRowContext(ctx, "SELECT fingerprint,response FROM sp_work_write_replies WHERE id=?", a.RequestID).
 		Scan(&stored, &response)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fingerprint, nil
@@ -760,24 +1068,24 @@ func workReceipt(ctx context.Context, tx *sql.Tx, name string, a workArgs) (json
 	return json.RawMessage(response), fingerprint, nil
 }
 
-func storeWorkReceipt(ctx context.Context, tx *sql.Tx, requestID, fingerprint string, result any) error {
+func storeWorkWriteReply(ctx context.Context, tx *sql.Tx, requestID, fingerprint string, result any) error {
 	encoded, err := json.Marshal(result)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO sp_work_receipts VALUES (?,?,?)", requestID, fingerprint, string(encoded))
+	_, err = tx.ExecContext(ctx, "INSERT INTO sp_work_write_replies VALUES (?,?,?)", requestID, fingerprint, string(encoded))
 	return err
 }
 
-// work runs one tool in its own transaction, so a record and the receipt that
-// makes it replayable commit together or not at all.
+// work runs one tool in its own transaction, so a record and the write reply
+// that makes it replayable commit together or not at all.
 //
 // caller is which lane of this manager is calling and which incarnation of it.
 // Both come from the lane's own MCP registration, which the platform renders and
 // the model cannot change, so they are configuration rather than arguments — a
 // lane cannot claim to be the other one, and an incarnation cannot claim to be
-// an earlier one whose work it is recovering (session_db_mcp.go).
-func (s *sessionDB) work(ctx context.Context, caller workCaller, name string, a workArgs) (any, error) {
+// an earlier one whose work it is recovering (manager_work_db_mcp.go).
+func (s *managerWorkDB) work(ctx context.Context, caller workCaller, name string, a workArgs) (any, error) {
 	if err := validateWork(name, a); err != nil {
 		return nil, err
 	}
@@ -799,18 +1107,30 @@ func (s *sessionDB) work(ctx context.Context, caller workCaller, name string, a 
 	// that gets this far is on a database no move can touch.
 	fingerprint := ""
 	if isWorkMutation(name) {
-		replay, print, receiptErr := workReceipt(ctx, tx, name, a)
-		if receiptErr != nil {
-			return nil, receiptErr
+		replay, print, replayErr := replayWorkWrite(ctx, tx, name, a)
+		if replayErr != nil {
+			return nil, replayErr
 		}
 		if replay != nil {
 			return replay, tx.Commit()
 		}
 		fingerprint = print
 	}
+	// Which lane may write one task's records is read here, inside the
+	// transaction that writes them, so the decision and the write cannot be
+	// separated by another writer. The lane check in front of the arguments has
+	// already refused the calls no selection can move (manager_work_db_mcp.go); this
+	// is the one that knows *which* task was named (session_work_direct.go).
+	if isWorkLedgerWrite(name) {
+		if err = checkDirectWrite(ctx, tx, caller, name, workNamedTask(name, a)); err != nil {
+			return nil, err
+		}
+	}
 	now := workClock()
 	var result any
 	switch name {
+	case roundPrepare, roundNext, roundSettle, roundInspect, roundIntent:
+		result, err = runRound(ctx, tx, caller, name, a, now)
 	case "task_get":
 		result, err = readWorkTask(ctx, tx, a.ID)
 	case "task_list":
@@ -823,9 +1143,8 @@ func (s *sessionDB) work(ctx context.Context, caller workCaller, name string, a 
 		result, err = appendWorkTurn(ctx, tx, a, now)
 	case "turn_patch":
 		result, err = patchWorkTurn(ctx, tx, a, now)
-		if err == nil {
-			err = checkObservedPatch(ctx, tx, a)
-		}
+	case turnCollectTool:
+		result, err = collectWorkTurn(ctx, tx, a, now)
 	case "turn_list":
 		result, err = listWorkTurns(ctx, tx, a)
 	case "turn_dispatch":
@@ -840,6 +1159,8 @@ func (s *sessionDB) work(ctx context.Context, caller workCaller, name string, a 
 		result, err = runReviewTool(ctx, tx, name, a, now)
 	case taskCancelBackfillTool:
 		result, err = backfillCancelledTasks(ctx, tx, a, now)
+	case directClaimTool, directReleaseTool, directGetTool:
+		result, err = runDirectTool(ctx, tx, caller, name, a, now)
 	default:
 		return nil, workFail("invalid_argument", "unknown work tool")
 	}
@@ -847,7 +1168,7 @@ func (s *sessionDB) work(ctx context.Context, caller workCaller, name string, a 
 		return nil, err
 	}
 	if fingerprint != "" {
-		if err = storeWorkReceipt(ctx, tx, a.RequestID, fingerprint, result); err != nil {
+		if err = storeWorkWriteReply(ctx, tx, a.RequestID, fingerprint, result); err != nil {
 			return nil, err
 		}
 	}
@@ -860,7 +1181,7 @@ func (s *sessionDB) work(ctx context.Context, caller workCaller, name string, a 
 // callWork is the tools/call entry. Unknown and null-valued fields are refused
 // before anything runs, so a caller that misspells a field learns that rather
 // than having it silently ignored.
-func (s *sessionDB) callWork(ctx context.Context, caller workCaller, name string, raw json.RawMessage) (any, *jsonRPCError) {
+func (s *managerWorkDB) callWork(ctx context.Context, caller workCaller, name string, raw json.RawMessage) (any, *jsonRPCError) {
 	var fields map[string]json.RawMessage
 	err := json.Unmarshal(raw, &fields)
 	var a workArgs
@@ -883,19 +1204,25 @@ func (s *sessionDB) callWork(ctx context.Context, caller workCaller, name string
 		err = readWorkTurnFields(&a, fields["turn"])
 	}
 	if err != nil {
-		return sessionDBToolResult(workError{"invalid_argument", "invalid work arguments"}, true), nil
+		return managerWorkDBToolResult(workError{"invalid_argument", "invalid work arguments"}, true), nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, sessionDBCallTimeout)
+	ctx, cancel := context.WithTimeout(ctx, managerWorkDBCallTimeout)
 	defer cancel()
+	// turn_collect reads the result from the agent that holds it before its
+	// transaction opens: the read is a network call, and the transaction holds
+	// the slot's only connection (session_work_collect.go).
+	if name == turnCollectTool {
+		ctx = s.readCollectEvidence(ctx, caller, raw)
+	}
 	result, err := s.work(ctx, caller, name, a)
 	if err != nil {
 		var known workError
 		if !errors.As(err, &known) {
 			known = workError{"storage_error", "work storage operation failed; whether it committed is unknown"}
 		}
-		return sessionDBToolResult(known, true), nil
+		return managerWorkDBToolResult(known, true), nil
 	}
-	return sessionDBToolResult(result, false), nil
+	return managerWorkDBToolResult(result, false), nil
 }
 
 func checkWorkFields(lane, name string, fields map[string]json.RawMessage) error {

@@ -33,9 +33,9 @@ const (
 	// A K3s MCP write waits for the K3s MCP's own human approval, which codex's
 	// default per-call timeout would cut off.
 	codexK3SToolTimeout = 15 * time.Minute
-	// A session DB statement is bounded by the sidecar (sessionDBCallTimeout);
+	// A manager work DB statement is bounded by the sidecar (managerWorkDBCallTimeout);
 	// this only has to outlast it.
-	codexSessionDBToolTimeout = sessionDBCallTimeout + 15*time.Second
+	codexManagerWorkDBToolTimeout = managerWorkDBCallTimeout + 15*time.Second
 	// refresh_skills waits for a marketplace clone (AC-J7), which codex's
 	// default per-call timeout would cut off.
 	codexSkillsToolTimeout = codexSkillsRefreshTimeout + 15*time.Second
@@ -60,17 +60,22 @@ var codexTaskDisabledFeatures = []string{
 
 // codexConfig is what varies between pods.
 type codexConfig struct {
+	monitorAuth bool
 	// task renders codex-task's surface (AC-M1) instead of codex-manager's.
 	task bool
 	// k3sMCPURL is the sidecar's MCP endpoint, or empty when it holds no token.
 	k3sMCPURL string
-	// sessionDBURL is the sidecar's session DB MCP (AC-N6), or empty.
-	sessionDBURL string
+	// managerWorkDBURL is the sidecar's manager work DB MCP (AC-N6), or empty.
+	managerWorkDBURL string
 	// schedulerURL is the sidecar's scheduler MCP (AC-P1), or empty.
 	schedulerURL string
-	// agentBinary is this binary, which codex spawns as the skills MCP.
+	// agentBinary is this binary, which codex spawns as the skills MCP and,
+	// in codex-task, the GitHub credentials MCP (AC-M5).
 	agentBinary string
-	skillsDir   string
+	// home is the HOME this config is rendered for, where the GitHub
+	// credentials MCP writes git's and gh's files.
+	home      string
+	skillsDir string
 	// agentURL is the agent on loopback; set, the skills MCP offers
 	// refresh_skills (AC-J7).
 	agentURL string
@@ -123,7 +128,7 @@ func renderCodexConfig(cfg codexConfig) []byte {
 
 	// Every server runs its tools without asking: approval_policy=never has
 	// no one to ask, the skills server only reads, the K3s MCP gates its own
-	// writes behind the sidecar's deny filter, and the session DB is the
+	// writes behind the sidecar's deny filter, and the manager work DB is the
 	// session's own (AC-N6).
 	if cfg.k3sMCPURL != "" {
 		doc.table("mcp_servers", codexK3SServerName)
@@ -131,17 +136,30 @@ func renderCodexConfig(cfg codexConfig) []byte {
 		doc.set("default_tools_approval_mode", tomlString("approve"))
 		doc.set("tool_timeout_sec", tomlInt(int64(codexK3SToolTimeout/time.Second)))
 	}
-	if cfg.sessionDBURL != "" {
-		doc.table("mcp_servers", codexSessionDBServerName)
-		doc.set("url", tomlString(cfg.sessionDBURL))
+	if cfg.managerWorkDBURL != "" {
+		doc.table("mcp_servers", codexManagerWorkDBServerName)
+		doc.set("url", tomlString(cfg.managerWorkDBURL))
+		if cfg.monitorAuth {
+			doc.set("bearer_token_env_var", tomlString("SESSION_MONITOR_PROOF"))
+		}
 		doc.set("default_tools_approval_mode", tomlString("approve"))
-		doc.set("tool_timeout_sec", tomlInt(int64(codexSessionDBToolTimeout/time.Second)))
+		doc.set("tool_timeout_sec", tomlInt(int64(codexManagerWorkDBToolTimeout/time.Second)))
 	}
 	if cfg.schedulerURL != "" {
 		doc.table("mcp_servers", codexSchedulerServerName)
 		doc.set("url", tomlString(cfg.schedulerURL))
 		doc.set("default_tools_approval_mode", tomlString("approve"))
 		doc.set("tool_timeout_sec", tomlInt(int64(codexSchedulerToolTimeout/time.Second)))
+	}
+	// codex-task alone: it has the shell that runs git and gh, and the
+	// server's tokens come only through the K3s MCP sidecar (AC-M5).
+	if cfg.task && cfg.k3sMCPURL != "" && cfg.home != "" {
+		doc.table("mcp_servers", githubCredentialsServerName)
+		doc.set("command", tomlString(cfg.agentBinary))
+		doc.set("args", tomlStringArray([]string{githubCredentialsMCPCommand,
+			"--k3s-mcp-url", cfg.k3sMCPURL, "--home", cfg.home}))
+		doc.set("default_tools_approval_mode", tomlString("approve"))
+		doc.set("tool_timeout_sec", tomlInt(int64(codexK3SToolTimeout/time.Second)))
 	}
 	doc.table("mcp_servers", codexSkillsServerName)
 	doc.set("command", tomlString(cfg.agentBinary))

@@ -154,19 +154,19 @@ func TestCodexChat_SlotSplitsLoginAndDatabase(t *testing.T) {
 	if v, _ := envValue(agent, k8s.AuthSlotDirEnvVar); v != k8s.AuthSlotMountPath {
 		t.Errorf("agent %s = %q", k8s.AuthSlotDirEnvVar, v)
 	}
-	if v, _ := envValue(agent, k8s.SessionDBMCPURLEnvVar); v != "http://127.0.0.1:8093/session-db/mcp" {
-		t.Errorf("agent %s = %q, want the sidecar's database MCP", k8s.SessionDBMCPURLEnvVar, v)
+	if v, _ := envValue(agent, k8s.ManagerWorkDBMCPURLEnvVar); v != "http://127.0.0.1:8093/manager-work-db/mcp" {
+		t.Errorf("agent %s = %q, want the sidecar's database MCP", k8s.ManagerWorkDBMCPURLEnvVar, v)
 	}
-	if _, ok := envValue(agent, k8s.SessionDBDirEnvVar); ok {
-		t.Errorf("agent has %s: the workload container must not see the database", k8s.SessionDBDirEnvVar)
+	if _, ok := envValue(agent, k8s.ManagerWorkDBDirEnvVar); ok {
+		t.Errorf("agent has %s: the workload container must not see the database", k8s.ManagerWorkDBDirEnvVar)
 	}
 
 	proxy := container(t, pod, k8s.K3SMCPProxyContainerName)
-	if m, ok := slotMount(proxy); !ok || m.MountPath != k8s.SessionDBMountPath || m.SubPath != "db" {
-		t.Errorf("proxy slot mount = %+v, want %s from the slot-level subPath db", m, k8s.SessionDBMountPath)
+	if m, ok := slotMount(proxy); !ok || m.MountPath != k8s.ManagerWorkDBMountPath || m.SubPath != "db" {
+		t.Errorf("proxy slot mount = %+v, want %s from the slot-level subPath db", m, k8s.ManagerWorkDBMountPath)
 	}
-	if v, _ := envValue(proxy, k8s.SessionDBDirEnvVar); v != k8s.SessionDBMountPath {
-		t.Errorf("proxy %s = %q", k8s.SessionDBDirEnvVar, v)
+	if v, _ := envValue(proxy, k8s.ManagerWorkDBDirEnvVar); v != k8s.ManagerWorkDBMountPath {
+		t.Errorf("proxy %s = %q", k8s.ManagerWorkDBDirEnvVar, v)
 	}
 
 	if n := len(pod.Spec.InitContainers); n != 1 {

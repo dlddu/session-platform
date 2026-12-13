@@ -77,6 +77,7 @@ test("minimalEnv passes only what codex needs", () => {
     "cumulative",
   );
   assert.equal(otel.CODEX_OTEL_TOKEN, undefined);
+  assert.equal(minimalEnv({ SESSION_MONITOR_PROOF: "lane-only" }, "/c").SESSION_MONITOR_PROOF, "lane-only");
 });
 
 test("threadParams pins the read-only, never-ask surface", () => {

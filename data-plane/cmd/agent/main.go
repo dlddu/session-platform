@@ -135,17 +135,18 @@ func main() {
 			os.Exit(1)
 		}
 		claude, err := newClaudeWorkload(claudeConfig{
-			StateDir:    env("CLAUDE_CODE_STATE_DIR", defaultClaudeStateDir),
-			Model:       env("CLAUDE_CODE_MODEL", platformDefaultModel),
-			Binary:      env(claudeRunnerBinaryEnv, defaultClaudeRunnerBinary),
-			RestoreMode: restoreMode,
-			Runner:      execCommandRunner{},
-			Logger:      logger,
-			Redact:      normaliseRedactionLiterals(append(credentialLiteralsFromEnv(), claudeOTelRedactionLiterals(otel)...)),
-			RunTimeout:  runTimeout,
-			Tools:       auth.tools,
-			CLI:         claudeCLI{effort: auth.effort, platform: platform, agentURL: loopbackAgentURL(addr)},
-			RunEnv:      otel.claudeRunEnv(os.Getenv(sessionIDEnv)),
+			StateDir:       env("CLAUDE_CODE_STATE_DIR", defaultClaudeStateDir),
+			Model:          env("CLAUDE_CODE_MODEL", platformDefaultModel),
+			Binary:         env(claudeRunnerBinaryEnv, defaultClaudeRunnerBinary),
+			RestoreMode:    restoreMode,
+			Runner:         execCommandRunner{},
+			Logger:         logger,
+			Redact:         normaliseRedactionLiterals(append(credentialLiteralsFromEnv(), claudeOTelRedactionLiterals(otel)...)),
+			RunTimeout:     runTimeout,
+			Tools:          auth.tools,
+			CLI:            claudeCLI{effort: auth.effort, platform: platform, agentURL: loopbackAgentURL(addr), agentBinary: agentExecutable()},
+			RunEnv:         otel.claudeRunEnv(os.Getenv(sessionIDEnv)),
+			ScrollbackFile: scrollbackMirrorPath(env("CLAUDE_CODE_STATE_DIR", defaultClaudeStateDir)),
 		})
 		if err != nil {
 			logger.Error("failed to initialise agent workload", "workload", workload, "err", err)
@@ -209,9 +210,14 @@ func main() {
 				os.Exit(1)
 			}
 			a.monitor = monitor
+			// Both lanes know the pair before either serves anything, so a
+			// plugin refresh can never reach one HOME and call that the pod's
+			// (manager_lane.go).
+			pairManagerLanes(claude, monitor)
 			logger.Info("monitor lane started", "workload", workload,
 				"state_dir", monitor.stateDir, "path_prefix", managerLanePathPrefix)
 		}
+		startProcessMemorySampler(workload, parentLane.role, claude.stateDir, a.monitor, logger)
 	case workloadMiniMaxCode:
 		claude, err := newMiniMaxWorkloadFromEnv(logger, restoreMode)
 		if err != nil {
@@ -293,21 +299,21 @@ func main() {
 		if proxy.seeder != nil {
 			go proxy.seeder.run(context.Background())
 		}
-		// A codex-manager sidecar also serves the session DB from its slot (AC-N6).
-		if dir := os.Getenv(sessionDBDirEnv); dir != "" {
-			rawSQL, err := sessionDBRawSQLFromEnv()
+		// A codex-manager sidecar also serves the manager work DB from its slot (AC-N6).
+		if dir := os.Getenv(managerWorkDBDirEnv); dir != "" {
+			rawSQL, err := managerWorkDBRawSQLFromEnv()
 			if err != nil {
-				logger.Error("invalid session database raw SQL setting", "err", err)
+				logger.Error("invalid manager work database raw SQL setting", "err", err)
 				os.Exit(1)
 			}
-			db, err := newSessionDB(dir, rawSQL, logger)
+			db, err := newManagerWorkDB(dir, rawSQL, logger)
 			if err != nil {
-				logger.Error("invalid session database directory", "err", err)
+				logger.Error("invalid manager work database directory", "err", err)
 				os.Exit(1)
 			}
 			defer db.Close()
 			if raw := os.Getenv(schedulerAgentURLEnv); raw != "" {
-				db.parentAgent, err = newHTTPSchedulerAgent(raw, false)
+				db.parentAgent, err = newAgentLoopbackClient(raw, false)
 				if err != nil {
 					logger.Error("invalid parent agent address", "err", err)
 					os.Exit(1)
@@ -339,10 +345,12 @@ func main() {
 			}
 			if paired {
 				db.monitorLane = newMonitorLaneClient(writeURL)
+				db.reclaimURL = os.Getenv("MONITOR_RECLAIM_URL")
+				db.reclaimTokenFile = "/run/session-monitor-control/token"
 				logger.Info("manager lane handover enabled", "write_url", writeURL)
 			}
-			handler = withSessionDBMCP(proxy, db)
-			logger.Info("session db mcp enabled", "path", sessionDBMCPPath, "raw_sql", rawSQL)
+			handler = withManagerWorkDBMCP(proxy, db)
+			logger.Info("manager work db mcp enabled", "path", managerWorkDBMCPPath, "raw_sql", rawSQL)
 		}
 		// A codex sidecar also keeps the session's schedules (AC-P1~P4). The
 		// pair's opt-in is read again here rather than carried from above,
@@ -355,7 +363,7 @@ func main() {
 				logger.Error("invalid manager lane configuration", "err", err)
 				os.Exit(1)
 			}
-			agent, err := newHTTPSchedulerAgent(raw, paired)
+			agent, err := newAgentLoopbackClient(raw, paired)
 			if err != nil {
 				logger.Error("invalid scheduler agent URL", "err", err)
 				os.Exit(1)
@@ -483,6 +491,9 @@ type scrollback struct {
 	mu      sync.Mutex
 	buf     []byte
 	changed chan struct{}
+	// mirror, when set, keeps a copy of buf on the pod's own disk so that a
+	// container restart picks the scrollback up again (scrollback_mirror.go).
+	mirror *scrollbackMirror
 }
 
 func (b *scrollback) Append(p []byte) {
@@ -491,6 +502,14 @@ func (b *scrollback) Append(p []byte) {
 	if len(p) == 0 {
 		return
 	}
+	b.appendLocked(p)
+}
+
+// appendLocked is the one way bytes join the buffer. The mirror is written
+// first: a byte a reader can see is then already on disk, so a restart never
+// comes back with less than a reader was given.
+func (b *scrollback) appendLocked(p []byte) {
+	b.mirror.write(p)
 	b.buf = append(b.buf, p...)
 	b.notifyLocked()
 }
@@ -510,17 +529,16 @@ func (b *scrollback) appendClaudeBoundedAt(p []byte, limit int, markerText strin
 		dataLimit = 0
 	}
 	if len(b.buf)+len(p) <= dataLimit {
-		b.buf = append(b.buf, p...)
-		b.notifyLocked()
+		b.appendLocked(p)
 		return false
 	}
+	var tail []byte
 	if remaining := dataLimit - len(b.buf); remaining > 0 {
 		prefix := min(remaining, len(p))
 		prefix = validUTF8PrefixAtMost(p, prefix)
-		b.buf = append(b.buf, p[:prefix]...)
+		tail = append(tail, p[:prefix]...)
 	}
-	b.buf = append(b.buf, marker...)
-	b.notifyLocked()
+	b.appendLocked(append(tail, marker...))
 	return true
 }
 
@@ -601,6 +619,7 @@ func (b *scrollback) snapshot() []byte {
 func (b *scrollback) restore(p []byte) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.mirror.replace(p)
 	b.buf = append(b.buf[:0], p...)
 	b.notifyLocked()
 }

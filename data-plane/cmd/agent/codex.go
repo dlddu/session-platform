@@ -77,8 +77,8 @@ const (
 
 	codexK3SServerName    = "k3s"
 	codexSkillsServerName = "skills"
-	// codexSessionDBServerName is the sidecar's session DB MCP (AC-N6).
-	codexSessionDBServerName = "db"
+	// codexManagerWorkDBServerName is the sidecar's manager work DB MCP (AC-N6).
+	codexManagerWorkDBServerName = "db"
 	// codexSchedulerServerName is the sidecar's scheduler MCP (AC-P1).
 	codexSchedulerServerName = "scheduler"
 
@@ -100,6 +100,7 @@ var codexReasoningEfforts = []string{"minimal", "low", "medium", "high", "xhigh"
 // no key: the runner's codex child signs in with a ChatGPT account — the
 // session's own (AC-J3) or its slot's (AC-M2).
 type codexCLI struct {
+	monitorAuth bool
 	// task selects codex-task's surface (AC-M1) over codex-manager's (AC-J5).
 	task bool
 	// effort is the session's reasoning effort (AC-M4) or the type's
@@ -110,11 +111,14 @@ type codexCLI struct {
 	// agentBinary is what codex spawns as the skills MCP.
 	agentBinary string
 	// agentURL is this agent on loopback, which the skills MCP's
-	// refresh_skills calls (AC-J7); empty offers no refresh tool.
+	// refresh_skills calls (AC-J7); empty offers no refresh tool. On a paired
+	// manager it carries the lane's own prefix, for the reason the database and
+	// scheduler addresses do: the in-turn refresh may only run under a running
+	// turn, and the turn it means is the caller's (manager_lane.go).
 	agentURL string
-	// sessionDBURL is the sidecar's session DB MCP (AC-N6), codex-manager only;
+	// managerWorkDBURL is the sidecar's manager work DB MCP (AC-N6), codex-manager only;
 	// empty registers no `db` server.
-	sessionDBURL string
+	managerWorkDBURL string
 	// schedulerURL is the sidecar's scheduler MCP (AC-P1); empty registers no
 	// `scheduler` server.
 	schedulerURL string
@@ -139,11 +143,16 @@ type codexCLI struct {
 }
 
 func newCodexCLI(k3sProxyURL string, logger *slog.Logger) codexCLI {
-	agentBinary := defaultCodexAgentBinary
+	return codexCLI{k3sProxyURL: k3sProxyURL, agentBinary: agentExecutable(), logger: logger}
+}
+
+// agentExecutable is this binary's path, for the CLIs that spawn it back as a
+// stdio MCP server.
+func agentExecutable() string {
 	if exe, err := os.Executable(); err == nil && exe != "" {
-		agentBinary = exe
+		return exe
 	}
-	return codexCLI{k3sProxyURL: k3sProxyURL, agentBinary: agentBinary, logger: logger}
+	return defaultCodexAgentBinary
 }
 
 func (c codexCLI) workloadName() string {
@@ -171,7 +180,11 @@ func (c codexCLI) argv(binary, model, prompt string, resume bool) []string {
 	if c.effort != "" {
 		argv = append(argv, "--effort", c.effort)
 	}
-	if resume {
+	// The monitor lane starts every turn on a fresh conversation (AC-N11 11).
+	// Where it stands is in the slot's records, which every round reads again;
+	// carrying the run's earlier turns only grows the context each round pays
+	// for and lets a stale turn's account stand in for what the records say.
+	if resume && c.lane != laneMonitor {
 		argv = append(argv, "--resume")
 	}
 	return append(argv, "--", prompt)
@@ -181,13 +194,13 @@ func (c codexCLI) schedulerStateURL() string {
 	return schedulerStateURLFor(c.schedulerURL)
 }
 
-// sessionDBMCPURL makes this workload the relay's workReporter
+// managerWorkDBMCPURL makes this workload the relay's workReporter
 // (session_work_records.go). Without it no type in this package implements that
 // interface, so the relay's capability check fails on every slot and every work
 // read answers 501 — "this session keeps no work records" about a slot that
-// keeps them. codex-task leaves sessionDBURL empty, which is the real 501.
-func (c codexCLI) sessionDBMCPURL() string {
-	return c.sessionDBURL
+// keeps them. codex-task leaves managerWorkDBURL empty, which is the real 501.
+func (c codexCLI) managerWorkDBMCPURL() string {
+	return c.managerWorkDBURL
 }
 
 func (codexCLI) newProjector(dst io.Writer) io.WriteCloser {
@@ -207,12 +220,14 @@ func (c codexCLI) ensureHome(homeDir string, _ toolSurface) error {
 		return err
 	}
 	cfg := codexConfig{
-		task:         c.task,
-		agentBinary:  c.agentBinary,
-		skillsDir:    skillsDir,
-		sessionDBURL: c.sessionDBURL,
-		schedulerURL: c.schedulerURL,
-		otelEndpoint: c.otelEndpoint,
+		monitorAuth:      c.monitorAuth,
+		task:             c.task,
+		agentBinary:      c.agentBinary,
+		home:             homeDir,
+		skillsDir:        skillsDir,
+		managerWorkDBURL: c.managerWorkDBURL,
+		schedulerURL:     c.schedulerURL,
+		otelEndpoint:     c.otelEndpoint,
 	}
 	if cfg.otelEndpoint != "" {
 		cfg.otelEnvironment = c.workloadName()
@@ -373,6 +388,14 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 	if cli.schedulerURL, err = schedulerMCPURLFromEnv(os.Getenv); err != nil {
 		return nil, err
 	}
+	// The monitor lane's refresh_skills calls its own conversation's route. The
+	// refresh is the pod's — one clone, installed into both lanes — but the
+	// in-turn gate is the *caller's* running turn, so a monitor that asked at
+	// the pod's address would be asking whether the person's chat is mid-turn
+	// (manager_lane.go, managerLanePaths).
+	if lane.role == laneMonitor {
+		cli.agentURL += managerLanePathPrefix
+	}
 	// A lane registers the scheduler as itself, for the reason it calls the
 	// database as itself: the address is what says which conversation a round
 	// runs in, so a lane cannot register a schedule that fires in the other
@@ -400,14 +423,14 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 	if workload == workloadCodexTask {
 		cli.task = true
 	} else {
-		if cli.sessionDBURL, err = sessionDBMCPURLFromEnv(); err != nil {
+		if cli.managerWorkDBURL, err = managerWorkDBMCPURLFromEnv(); err != nil {
 			return nil, err
 		}
 		// A lane calls the database as itself. Deriving the address here rather
 		// than taking one from the environment keeps the lane's identity tied to
 		// the workload the platform started as that lane (AC-N11).
-		if cli.sessionDBURL != "" && lane.role != "" {
-			if cli.sessionDBURL, err = sessionDBLaneMCPURL(cli.sessionDBURL, lane.role, lane.incarnation); err != nil {
+		if cli.managerWorkDBURL != "" && lane.role != "" {
+			if cli.managerWorkDBURL, err = managerWorkDBLaneMCPURL(cli.managerWorkDBURL, lane.role, lane.incarnation); err != nil {
 				return nil, err
 			}
 		}
@@ -416,6 +439,17 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 	if lane.stateDir != "" {
 		stateDir = lane.stateDir
 	}
+	redact := codexRedactionLiterals()
+	runEnv := otel.runEnv(os.Getenv(sessionIDEnv), cli.workloadName(), lane.role)
+	if path := os.Getenv("MONITOR_LANE_PROOF_FILE"); lane.role == laneMonitor && path != "" {
+		proof, err := newMonitorProof(path)
+		if err != nil {
+			return nil, err
+		}
+		runEnv = append(runEnv, "SESSION_MONITOR_PROOF="+proof)
+		redact = append(redact, proof)
+		cli.monitorAuth = true
+	}
 	return newClaudeWorkload(claudeConfig{
 		StateDir:    stateDir,
 		Model:       env(codexModelEnv, platformDefaultModel),
@@ -423,11 +457,13 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 		RestoreMode: restoreMode,
 		Runner:      execCommandRunner{},
 		Logger:      logger,
-		Redact:      codexRedactionLiterals(),
+		Redact:      redact,
 		RunTimeout:  runTimeout,
 		CLI:         cli,
 		AuthSlot:    slot,
-		RunEnv:      otel.runEnv(os.Getenv(sessionIDEnv), cli.workloadName(), lane.role),
+		RunEnv:      runEnv,
+		// Each lane has its own state directory, so each keeps its own.
+		ScrollbackFile: scrollbackMirrorPath(stateDir),
 	})
 }
 
@@ -554,6 +590,8 @@ func runAgentSubcommand(args []string, stdin io.Reader, stdout, stderr io.Writer
 			return 1, true
 		}
 		return 0, true
+	case githubCredentialsMCPCommand:
+		return runGitHubCredentialsMCP(args[1:], stdin, stdout, stderr), true
 	case codexRenderConfigCommand:
 		if len(args) < 2 || len(args) > 3 || strings.TrimSpace(args[1]) == "" ||
 			(len(args) == 3 && args[2] != "chat" && args[2] != "task") {
@@ -591,11 +629,11 @@ func renderCodexConfigForHome(home string, task bool) error {
 	if exe, err := os.Executable(); err == nil && exe != "" {
 		agentBinary = exe
 	}
-	cfg := codexConfig{task: task, k3sMCPURL: mcpURL, agentBinary: agentBinary, skillsDir: skillsDir,
+	cfg := codexConfig{task: task, k3sMCPURL: mcpURL, agentBinary: agentBinary, home: home, skillsDir: skillsDir,
 		agentURL:     loopbackAgentURL(defaultAddr),
 		schedulerURL: "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(k3sMCPProxyPort)) + schedulerMCPPath}
 	if !task {
-		cfg.sessionDBURL = "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(k3sMCPProxyPort)) + sessionDBMCPPath
+		cfg.managerWorkDBURL = "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(k3sMCPProxyPort)) + managerWorkDBMCPPath
 	}
 	return writeCodexConfig(filepath.Join(home, codexConfigDirName, codexConfigFileName), renderCodexConfig(cfg))
 }

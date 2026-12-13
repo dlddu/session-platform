@@ -146,10 +146,16 @@ func appendWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 		return nil, err
 	}
 	if shown.Status == workStatusReview {
-		return nil, workFail("conflict", "submit the open review through work/requests; record results on their existing turn")
+		return nil, workFail("conflict", "answer the open review through work/review-answers; record results on their existing turn")
 	}
-	if err := validateTurnQuestion(nil, a.Turn); err != nil {
+	if err := refuseQuestionOutsideReview(a.Turn); err != nil {
 		return nil, err
+	}
+	// A new turn has not been handed to anyone, so there is no worker whose
+	// final it could carry. The response arrives through turn_collect.
+	if a.Turn.Response != nil {
+		return nil, workFail("invalid_argument", "response is not written with turn_append: it is a worker's final answer verbatim, "+
+			"and a new turn has no worker yet — dispatch it, then call "+turnCollectTool)
 	}
 	turn, err := insertWorkTurn(ctx, tx, a.TaskID, a.Turn, now)
 	if err != nil {
@@ -211,16 +217,14 @@ func patchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 		if shown.Status == workStatusReview {
 			return nil, workFail("conflict", "keep the offered decision intact until a request is submitted")
 		}
+		if err := refuseQuestionOutsideReview(a.Turn); err != nil {
+			return nil, err
+		}
 	}
 	if err := validateTurnQuestion(&current, a.Turn); err != nil {
 		return nil, err
 	}
-	if proof, ok := ctx.Value(remoteEvidenceKey{}).(collectedRemote); ok {
-		if err := proof.record(ctx, tx, a.Turn); err != nil {
-			return nil, err
-		}
-	}
-	if err := validateDispatchedTurnPatch(ctx, tx, current, a.Turn); err != nil {
+	if err := refuseUncollectedFields(ctx, tx, current, a.Turn); err != nil {
 		return nil, err
 	}
 	// Taking a turn is writing its started_at, so writing one over a turn that
@@ -338,28 +342,10 @@ func patchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 	if err != nil {
 		return nil, err
 	}
-	if task.Status == workStatusCompleted && input.named("choices") {
-		if err := publishCompletedCorrection(ctx, tx, task, current, turn); err != nil {
-			return nil, err
-		}
-	}
-	if input.EndedAt != nil && current.Request != nil {
-		var assigned bool
-		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sp_work_turn_admin WHERE turn_id=?)", turn.ID).Scan(&assigned); err != nil {
-			return nil, err
-		}
-		if !assigned {
-			proof, ok := ctx.Value(directEvidenceKey{}).(turnTicketAnswer)
-			if !ok || turn.Request == nil || *turn.Request != *current.Request || turn.Explanation == nil || proof.FinalAnswer != *turn.Explanation || proof.EndedAt != *turn.EndedAt {
-				return nil, workFail("conflict", "collect the current parent reply and its matching end before closing this request")
-			}
-			if err := observeDirectWorkAnswer(ctx, tx, a.TaskID, turn.ID, proof); err != nil {
-				return nil, err
-			}
-		}
-	}
-	if current.EndedAt != nil && input.cleared("ended_at") && current.Request != nil {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM sp_work_observed_turn WHERE task_id=? AND turn_id=? AND operation_target IS NULL", turn.TaskID, turn.ID); err != nil {
+	// A judgement stands on a closed result. Reopening the turn it read, or
+	// handing that turn back, takes the judgement with it.
+	if input.cleared("ended_at") || handingBack {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM sp_work_completion_verdict WHERE task_id=? AND result_turn_id=?", turn.TaskID, turn.ID); err != nil {
 			return nil, err
 		}
 	}
@@ -483,9 +469,30 @@ func dispatchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time
 	if err != nil {
 		return nil, err
 	}
+	var recordedKey, recordedTarget, recordedState string
+	err = tx.QueryRowContext(ctx,
+		"SELECT operation_key,operation_target,dispatch_state FROM sp_work_turn_admin WHERE turn_id=?", *a.TurnID).
+		Scan(&recordedKey, &recordedTarget, &recordedState)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
 	// Recording an intent to act for a turn that has already ended would
-	// authorise an action for work that is finished.
+	// authorise an action for work that is finished. Saying again that the
+	// same action went out is not that: collecting a worker's receipt already
+	// recorded it as dispatched, and the turn may have ended in the same
+	// collection, so the restatement is answered with the record as it is.
 	if turn.EndedAt != nil {
+		if recordedKey == a.OperationKey && recordedTarget == a.OperationTarget &&
+			recordedState == dispatchDispatched && a.DispatchState == dispatchDispatched {
+			var stamp string
+			if err := tx.QueryRowContext(ctx, "SELECT dispatched_at FROM sp_work_turn_admin WHERE turn_id=?", *a.TurnID).Scan(&stamp); err != nil {
+				return nil, err
+			}
+			return map[string]any{
+				"turn_id": *a.TurnID, "operation_key": recordedKey, "operation_target": recordedTarget,
+				"dispatch_state": recordedState, "dispatched_at": stamp, "turn_version": turnVersion,
+			}, nil
+		}
 		return nil, workFail("conflict",
 			"this turn ended at "+*turn.EndedAt+"; it cannot dispatch anything further")
 	}
@@ -514,12 +521,21 @@ func dispatchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time
 			"claim_token does not hold this turn; the parent that took it holds it. "+
 				"Do not act outside on its behalf — read the turn again")
 	}
-	var recordedKey, recordedTarget, recordedState string
-	err = tx.QueryRowContext(ctx,
-		"SELECT operation_key,operation_target,dispatch_state FROM sp_work_turn_admin WHERE turn_id=?", *a.TurnID).
-		Scan(&recordedKey, &recordedTarget, &recordedState)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err = guardRoundDispatch(ctx, tx, a, turn); err != nil {
 		return nil, err
+	}
+
+	// A worker's receipt on the dispatch record is the proof that the earlier
+	// dispatch landed, so "it never landed" cannot be said over one.
+	if recordedKey != "" && recordedKey != a.OperationKey && a.Observed == "not_accepted" {
+		var ticket sql.NullString
+		if err := tx.QueryRowContext(ctx, "SELECT ticket FROM sp_work_turn_admin WHERE turn_id=?", *a.TurnID).Scan(&ticket); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(ticket.String) != "" {
+			return nil, workFail("conflict", "operation_key "+recordedKey+" has a collected worker receipt ("+ticket.String+
+				"), so it landed; observed=not_accepted cannot replace it")
+		}
 	}
 	if recordedKey != "" && recordedKey != a.OperationKey && a.Observed != "not_accepted" {
 		return nil, workFail("conflict",
@@ -546,6 +562,8 @@ func dispatchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time
 		`INSERT INTO sp_work_turn_admin (turn_id,operation_key,operation_target,dispatch_state,dispatched_at)
 		 VALUES (?,?,?,?,?)
 		 ON CONFLICT(turn_id) DO UPDATE SET
+		   ticket=CASE WHEN sp_work_turn_admin.operation_key=excluded.operation_key THEN sp_work_turn_admin.ticket END,
+		   worker_ended_at=CASE WHEN sp_work_turn_admin.operation_key=excluded.operation_key THEN sp_work_turn_admin.worker_ended_at END,
 		   operation_key=excluded.operation_key,operation_target=excluded.operation_target,
 		   dispatch_state=excluded.dispatch_state,dispatched_at=excluded.dispatched_at`,
 		*a.TurnID, a.OperationKey, a.OperationTarget, a.DispatchState, stamp); err != nil {
@@ -555,4 +573,22 @@ func dispatchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time
 		"turn_id": *a.TurnID, "operation_key": a.OperationKey, "operation_target": a.OperationTarget,
 		"dispatch_state": a.DispatchState, "dispatched_at": stamp, "turn_version": turnVersion,
 	}, nil
+}
+
+// refuseQuestionOutsideReview keeps the one way a person is asked anything:
+// task_review_open, which writes the question and its choices on the turn and
+// moves the task to review in the same transaction (AC-N13). A question written
+// by a plain turn write would put a decision in front of a person while the
+// task says nobody is waiting on them — and its choices would be offered on a
+// task the review answer route does not receive. Clearing an old question is still
+// allowed: it asks nobody anything.
+func refuseQuestionOutsideReview(input *workTurnInput) error {
+	asks := input.Question != nil && !input.cleared("question")
+	offers := input.rawChoices != nil && len(*input.rawChoices) > 0
+	if asks || offers {
+		return workFail("invalid_argument", "a person is asked only in review — write the question and its "+
+			"choices with "+taskReviewOpenTool+", which moves the task to "+workStatusReview+
+			" in the same transaction; a turn write may only clear them")
+	}
+	return nil
 }
