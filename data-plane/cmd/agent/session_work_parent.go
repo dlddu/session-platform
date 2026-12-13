@@ -196,7 +196,7 @@ func putWorkLegacy(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 		}
 		if preserved {
 			return nil, workFail("conflict",
-				"no work task owns that id — it is a preserved row, which is written with ledger_put as before")
+				"no work task owns that id — it is a row the ledger move preserved, and the ledger tools that wrote it are gone")
 		}
 		return nil, workFail("not_found", "task not found")
 	}
@@ -510,20 +510,4 @@ func workTaskVersionOf(ctx context.Context, tx *sql.Tx, taskID string) (int64, b
 		return 0, false, err
 	}
 	return version, true, nil
-}
-
-// legacyLedgerTaskWrite is a ledger write that changes a task row.
-func legacyLedgerTaskWrite(name string) bool {
-	return name == "ledger_put" || name == "ledger_delete"
-}
-
-// legacyLedgerOwnedWrite is a ledger write the work records took over outright:
-// choices live on a turn now, and a request becomes one.
-func legacyLedgerOwnedWrite(name string) bool {
-	switch name {
-	case "ledger_choices_put", "ledger_choices_clear",
-		"ledger_requests_claim", "ledger_requests_dispatch", "ledger_requests_ack":
-		return true
-	}
-	return false
 }

@@ -23,7 +23,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 )
@@ -286,71 +285,4 @@ func deleteMonitor(ctx context.Context, tx *sql.Tx, a workArgs) (any, error) {
 		return nil, workFail("conflict", "that monitoring row moved; read it again")
 	}
 	return map[string]any{"id": a.ID, "deleted": true}, nil
-}
-
-// adoptMonitorRow writes one monitoring loop retirement carried out of the
-// ledger. It never overwrites a row the parent has already written here: the
-// parent's own write is the current one, and the ledger copy it came from has
-// been standing still since.
-// monitorAdoptionRefusals is why a loop cannot be carried as it stands, or
-// nothing when it can.
-//
-// The adoption writes sp_work_monitor directly, so it does not pass through
-// validateMonitorTool, and the table has no CHECK to fall back on. A row the
-// tool would refuse is one monitor_get reads and monitor_put can never
-// replace — monitor_put is a *full* replacement — so the parent could never
-// record its own loop again: readable for ever, writable never.
-//
-// The answer is to refuse, and it is worth saying why rather than making the
-// row fit. An earlier attempt cut the note to the bound. That was wrong. The
-// note is not scratch a parent rewrites on its next pass: it is where the
-// parent keeps the approval it is acting under, the claim it holds and the
-// cursor it resumes from, and it is JSON. Cutting it destroys state nothing
-// else holds and leaves the remainder unparseable — strictly worse than not
-// moving the row at all. Refusing keeps the ledger row byte for byte as it is
-// and leaves the decision with a person, which is the only honest option when
-// this code cannot tell what the bytes mean.
-//
-// Each refusal says what to do, because a refusal nobody can act on is a dead
-// end. The whole run stops on any of them (verifyRetirement) and the
-// transaction rolls back, so nothing is half-moved.
-func monitorAdoptionRefusals(row workMonitor) []string {
-	refusals := []string{}
-	where := "sp_ledger_tasks monitoring row " + row.ID
-	if strings.TrimSpace(row.Title) == "" {
-		refusals = append(refusals, where+" has no title, and "+monitorPutTool+
-			" requires one, so the carried row could never be written again. Give the loop a title in the"+
-			" ledger, or remove the row deliberately, and run again — nothing was changed.")
-	}
-	if len(row.Title) > workTitleMax {
-		refusals = append(refusals, fmt.Sprintf(
-			"%s has a %d-byte title, over the %d this record holds. Shorten it in the ledger and run again —"+
-				" it is not cut here, because this code cannot tell which part matters.",
-			where, len(row.Title), workTitleMax))
-	}
-	if len(row.Note) > monitorNoteMax {
-		refusals = append(refusals, fmt.Sprintf(
-			"%s keeps %d bytes of state, over the %d a note holds. It is not cut: that state is where the"+
-				" approval in force, the claim held and the cursor to resume from live, and cutting it would"+
-				" destroy what nothing else has and leave the rest unparseable. Reduce what the loop keeps in"+
-				" the ledger — or record the loop with %s yourself and delete the ledger row — then run again."+
-				" Nothing was changed.",
-			where, len(row.Note), monitorNoteMax, monitorPutTool))
-	}
-	if !isMonitorState(row.State) {
-		refusals = append(refusals, fmt.Sprintf(
-			"%s would be recorded as %q, which is not a state this record has (%s). A loop that is finished for"+
-				" good is removed with %s rather than recorded as finished, so which of the two this is needs a"+
-				" person. Nothing was changed.",
-			where, row.State, strings.Join(monitorStates, " or "), monitorDeleteTool))
-	}
-	return refusals
-}
-
-func adoptMonitorRow(ctx context.Context, tx *sql.Tx, row workMonitor) error {
-	_, err := tx.ExecContext(ctx,
-		`INSERT INTO sp_work_monitor (id,title,state,note,version,updated_at)
-		 VALUES (?,?,?,?,1,?) ON CONFLICT(id) DO NOTHING`,
-		row.ID, row.Title, row.State, row.Note, row.UpdatedAt)
-	return err
 }

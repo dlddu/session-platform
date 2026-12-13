@@ -556,7 +556,7 @@ func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time,
 	}
 	if !answered {
 		return nil, workFail("conflict", "this task left "+workStatusReview+
-			" without the person's request being stored on it, so there is nothing here that settled the question — "+
+			" without the person's review answer being stored on it, so there is nothing here that settled the question — "+
 			"the review answer route is the one exit, and it stores their words as the next turn. "+
 			"If the status was moved some other way, put it back with task_put and wait for them")
 	}
