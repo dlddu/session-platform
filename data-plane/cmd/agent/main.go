@@ -313,7 +313,7 @@ func main() {
 			}
 			defer db.Close()
 			if raw := os.Getenv(schedulerAgentURLEnv); raw != "" {
-				db.parentAgent, err = newHTTPSchedulerAgent(raw, false)
+				db.parentAgent, err = newAgentLoopbackClient(raw, false)
 				if err != nil {
 					logger.Error("invalid parent agent address", "err", err)
 					os.Exit(1)
@@ -363,7 +363,7 @@ func main() {
 				logger.Error("invalid manager lane configuration", "err", err)
 				os.Exit(1)
 			}
-			agent, err := newHTTPSchedulerAgent(raw, paired)
+			agent, err := newAgentLoopbackClient(raw, paired)
 			if err != nil {
 				logger.Error("invalid scheduler agent URL", "err", err)
 				os.Exit(1)

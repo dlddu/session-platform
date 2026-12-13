@@ -116,7 +116,7 @@ printf '%%s\n' '{"type":"item.completed","item":{"type":"agent_message","phase":
 	managerRunner.output = func(_ int, opts runnerOptions) { output <- opts.Stdout; <-release }
 	manager, managerServer := newCodexTestServer(t, managerRunner, platformDefaultModel, false, t.TempDir(), newCodexTestCLI(t, codexSidecar{}, nil))
 	defer close(release)
-	s.parentAgent, err = newHTTPSchedulerAgent(managerServer.URL, false)
+	s.parentAgent, err = newAgentLoopbackClient(managerServer.URL, false)
 	if err != nil {
 		t.Fatal(err)
 	}

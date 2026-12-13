@@ -16,9 +16,9 @@ data plane 코드는 Go 패키지 하나(`data-plane/cmd/agent`, `package main`)
 | [레인·인계](interfaces/lanes.md) | 레인 역할과 주소, 부모 → 모니터 인계(`lane_ask`·`lane_answer`), 사이드카가 보는 모니터 레인 | `manager_lane.go`, `session_work_lane.go` | [레인](glossary.md#레인-lane), [인계](glossary.md#인계-handover) |
 | [세션 밖 경로·깨우기](interfaces/outside.md) | 앱이 읽고 쓰는 HTTP 보기(작업·턴·요청·모니터), 에이전트 중계, 요청 저장, 모니터 깨우기, 표시 상태 판정의 읽기 쪽 | `session_work_http.go`, `session_work_views.go`, `session_work_relay_wake.go`, `session_work_monitor_view.go`, `session_work_agent.go` · control plane `internal/session/work.go`, `work_monitor.go`, `lane.go` | [검토 답변](glossary.md#검토-답변-review-answer), [깨우기](glossary.md#깨우기-request-wake) |
 | [모니터 루프·회차·회수](interfaces/monitor.md) | 모니터 루프 행, 회차 준비·다음·의도·정산·조회, 회차 실행 허가로 발송 막기, 잔류 작업자 파드 회수 | `session_work_monitor.go`, `session_work_round.go`, `monitor_reclaim.go` | [모니터 루프](glossary.md#모니터-루프-monitor-row), [모니터 회차](glossary.md#모니터-회차-monitor-round), [회차 실행 허가](glossary.md#회차-실행-허가-round-permit) |
-| [스케줄러](interfaces/scheduler.md) | 레인별 예약(메모리), 레인이 한가할 때 프롬프트 넣기, 사이드카가 에이전트 레인에 닿는 루프백 클라이언트 | `scheduler.go`, `scheduler_agent.go` | [스케줄](glossary.md#스케줄-schedule) |
+| [스케줄러](interfaces/scheduler.md) | 레인별 예약(메모리), 레인이 한가할 때 프롬프트 넣기, 예약 수를 유휴 회수기에 알리기 | `scheduler.go`, `scheduler_agent.go` | [스케줄](glossary.md#스케줄-schedule) |
 
-- 이 도메인 밖에 두지만 이 도메인이 기대는 파일: 워크로드 실행의 `turn_ticket.go`(레인 큐의 접수 번호와 `/turn` 답), `codex_stream.go`(작업자 도구 이벤트로 접수 색인을 채운다), `claude.go`(에이전트 HTTP 서버가 이 도메인의 경로를 단다), `main.go`(사이드카·레인·스케줄러를 시작한다), `session_mcp.go`(JSON-RPC 공용 타입). 그 관계는 [아래](#도메인-밖과의-경계)에 적는다.
+- 이 도메인 밖에 두지만 이 도메인이 기대는 파일: 워크로드 실행의 `turn_ticket.go`(레인 큐의 접수 번호와 `/turn` 답), `codex_stream.go`(작업자 도구 이벤트로 접수 색인을 채운다), `claude.go`(에이전트 HTTP 서버가 [mountManagerWorkRoutes](../interfaces/work.md#mountmanagerworkroutes)로 이 도메인의 경로를 단다), `agent_loopback.go`(같은 파드의 레인에 닿는 클라이언트와 큐 상태), `main.go`(사이드카·레인·스케줄러를 시작한다), `session_mcp.go`(JSON-RPC 공용 타입). 그 관계는 [아래](#도메인-밖과의-경계)에 적는다.
 - 처음 나눔에서 `session_work_agent.go`는 저장소 쪽에 두었으나, 코드가 하는 일이 에이전트가 control plane 요청을 사이드카 보기로 넘기는 중계뿐이라 세션 밖 경로로 옮겼다.
 
 ## 한 호출이 지나는 길
@@ -73,8 +73,6 @@ graph LR
   parent -->|검토 보존| trans
   lanes -->|인계 거절| parent
   lanes -->|배정 관측| results
-  results -->|에이전트 클라이언트| sched
-  lanes -->|큐 상태| sched
   sched -->|레인 주소| lanes
   monitor -->|기장 읽기| parent
   trans -->|기장·출처 읽기| parent
@@ -96,7 +94,6 @@ graph LR
 | 저장소 → 레인·인계 | 함수 호출 | [workCaller와 레인 주소](interfaces/lanes.md#workcaller와-레인-주소), [callLaneHandover](interfaces/lanes.md#calllanehandover) |
 | 저장소 → 결과 수거 | 함수 호출 (결과 읽기, 도구 분배, 스키마 단계) | [turn_collect](interfaces/results.md#turn_collect) |
 | 저장소 → 세션 밖 경로 | 함수 호출 (HTTP 경로 장착) | [사이드카 작업 보기](interfaces/outside.md#사이드카-작업-보기) |
-| 저장소 → 스케줄러 | 함수 호출 | [httpSchedulerAgent](interfaces/scheduler.md#httpscheduleragent) (`managerWorkDB.parentAgent` 필드 타입) |
 | 작업·턴 기록 → 상태 전이 | 함수 호출 | [task_put의 상태 쓰기](interfaces/transitions.md#task_put의-상태-쓰기), [표시 상태 해석](interfaces/transitions.md#표시-상태-해석), [검토 기록 읽기](interfaces/transitions.md#검토-기록-읽기), [턴 질문·발송 검증](interfaces/transitions.md#턴-질문발송-검증) |
 | 상태 전이 → 작업·턴 기록 | 함수 호출 | [작업 읽기·쓰기](interfaces/records.md#작업-읽기쓰기), [턴 읽기·쓰기](interfaces/records.md#턴-읽기쓰기), [선택지 모양](interfaces/records.md#선택지-모양) |
 | 작업·턴 기록 → 결과 수거 | 함수 호출 | [수거한 칸의 거절](interfaces/results.md#수거한-칸의-거절) |
@@ -116,8 +113,6 @@ graph LR
 | 부모 기장·직접 진행 → 레인·인계 | 함수 호출 | [workCaller와 레인 주소](interfaces/lanes.md#workcaller와-레인-주소) |
 | 레인·인계 → 부모 기장·직접 진행 | 함수 호출 | [directRefusesHandover](interfaces/parent.md#directrefuseshandover) |
 | 레인·인계 → 결과 수거 | 함수 호출 | [결과 턴과 결정](interfaces/results.md#결과-턴과-결정) (`captureLaneAssignment`), [turn_collect](interfaces/results.md#turn_collect) (`recordWorkerResult`) |
-| 레인·인계 → 스케줄러 | 함수 호출 (타입·경로) | [agentQueueState](interfaces/scheduler.md#agentqueuestate) |
-| 결과 수거 → 스케줄러 | 함수 호출 (루프백 HTTP 클라이언트) | [httpSchedulerAgent](interfaces/scheduler.md#httpscheduleragent) |
 | 결과 수거 → 작업·턴 기록 | 함수 호출 | [턴 읽기·쓰기](interfaces/records.md#턴-읽기쓰기) (`loadWorkTurn`) |
 | 결과 수거 → 레인·인계 | 함수 호출 | [workCaller와 레인 주소](interfaces/lanes.md#workcaller와-레인-주소) |
 | 스케줄러 → 레인·인계 | 함수 호출 | [workCaller와 레인 주소](interfaces/lanes.md#workcaller와-레인-주소) |
@@ -132,7 +127,8 @@ graph LR
 | 바깥 → 하위 영역 | 닿는 곳 | 근거 |
 |---|---|---|
 | 워크로드 실행 `main.go` → 저장소·레인·스케줄러 | 사이드카에서 `newManagerWorkDB`·`withManagerWorkDBMCP`·`newScheduler`·`withScheduler`, 워크로드에서 `pairManagerLanes`·`withManagerMonitorLane`·`newMonitorLaneClient` | [../interfaces/work.md#db-mcp](../interfaces/work.md#db-mcp), [레인 경로와 GET /lanes](../interfaces/work.md#레인-경로와-get-lanes) |
-| 워크로드 실행 `claude.go` → 세션 밖 경로·레인·스케줄러 | 에이전트 HTTP 서버가 `serveAgentWork*`, `serveManagerLanes`, `serveAgentQueue`, `serveAgentScheduler`를 단다 | [작업 기록 조회·요청 API](../interfaces/work.md#작업-기록-조회요청-api), [GET /scheduler](../interfaces/work.md#get-scheduler) |
+| 워크로드 실행 `claude.go` → 세션 밖 경로 | 에이전트 HTTP 서버가 `mountManagerWorkRoutes`(`session_work_agent.go`)를 한 번 부른다. 그 함수가 레인(`serveManagerLanes`)·스케줄러(`serveAgentScheduler`)·작업 보기 경로를 단다 | [mountManagerWorkRoutes](../interfaces/work.md#mountmanagerworkroutes) |
+| 저장소·결과 수거·스케줄러·레인·인계 → 워크로드 실행 `agent_loopback.go` | 같은 파드의 레인에 닿는 클라이언트(`agentLoopbackClient` — `managerWorkDB.parentAgent` 필드 타입, 스케줄러의 `schedulerAgent` 구현), 큐 상태 모양(`agentQueueState`) | [agentLoopbackClient](../interfaces/workload.md#agentloopbackclient) |
 | 워크로드 실행 `codex_stream.go`·`turn_ticket.go` → 결과 수거 | 작업자 도구 이벤트를 `workerReceiptIndex`에 적고(`workerToolEvent`), 부모 답 맥락을 읽는다(`readParentContext`). `/turn`이 그 색인으로 답한다 | [작업자 접수 색인](interfaces/results.md#작업자-접수-색인) — 레포 수준에서는 [열린 위험](../index.md#열린-위험)으로 적혀 있다 |
 | 워크로드 실행 `codex.go` → 모니터 회차·레인·스케줄러·저장소 | 모니터 레인 증명(`newMonitorProof`), 레인 MCP 주소(`managerWorkDBLaneMCPURL`, `schedulerLaneMCPURL`) | [callMonitorReclaim](interfaces/monitor.md#callmonitorreclaim) |
 | 레인·결과 수거·스케줄러·세션 밖 경로 → 워크로드 실행 `turn_ticket.go` | 접수 번호 형식(`formatTurnTicket`), `/turn` 답 모양(`turnTicketAnswer`), 경로 상수(`agentTurnPath`, `agentTurnsPath`), 실행 id `agentEpoch`(스케줄러의 `/queue` 답, 모니터 보기의 런 비교) | [../interfaces/workload.md](../interfaces/workload.md#에이전트-출력쓰기-api) |
