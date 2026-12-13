@@ -653,12 +653,42 @@ func (s *Service) Steer(ctx context.Context, id string, req session.SteerRequest
 	if req.Seq < 0 || (req.Seq != 0 && !req.Targeted()) {
 		return session.Steered{}, fmt.Errorf("%w: seq names a turn of a receipt, so it needs the ticket it belongs to", session.ErrInvalidInput)
 	}
+	if !req.Lane.IsDefault() && strings.TrimSpace(req.Ticket) == "" {
+		// A message that names a lane must name the request too, and this is a
+		// rule about the request's shape rather than about the session — so it
+		// is refused here, before the session is looked up and before anything
+		// reaches the agent.
+		//
+		// Without it, a lane named with no receipt would relay as the
+		// *untargeted* steer, which the agent delivers to whichever turn is
+		// running in that lane. That would make the monitor lane reachable as
+		// general input by any caller, which is a wider power than naming one
+		// handed-over request — the only thing this field was opened for. The
+		// parent lane keeps its untargeted path untouched: it is the default
+		// lane, so this predicate never fires for it.
+		return session.Steered{}, fmt.Errorf(
+			"%w: a message for the %q lane names the request it is for, because that lane's receipts are its own",
+			session.ErrInvalidInput, req.Lane)
+	}
 	sess, err := s.Get(ctx, id)
 	if err != nil {
 		return session.Steered{}, err
 	}
 	if !session.SteerableWorkload(sess.WorkloadType) {
 		return session.Steered{}, fmt.Errorf("%w: mid-turn messages are taken by codex sessions only", session.ErrInvalidState)
+	}
+	if !req.Lane.IsDefault() {
+		// Naming the second conversation of a session that does not run one is
+		// refused rather than defaulted to the chat: a caller that thinks it is
+		// steering the monitor must never silently reach the person's turn. The
+		// same guard the lane write keeps (laneWriter).
+		if sess.WorkloadType != session.WorkloadTypeCodexManager {
+			return session.Steered{}, fmt.Errorf(
+				"%w: only a manager session runs a second conversation", session.ErrLanesUnsupported)
+		}
+		if _, err := s.laneIO(); err != nil {
+			return session.Steered{}, err
+		}
 	}
 	if sess.State == session.StateSnapshot || sess.Pod == "" {
 		// A session with no pod has no run, so a receipt for it cannot be
