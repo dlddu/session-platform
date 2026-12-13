@@ -60,7 +60,7 @@
 - **종류**: 본질적 — 바깥 사실을 트랜잭션 안의 기록으로 쓰려면 어디선가 가져와야 한다 / 우연적 — 전달 수단이 `context`라 타입으로 드러나지 않는다
 - **이해하려면**: [turn_collect](interfaces/results.md#turn_collect), [작업자 접수 색인](interfaces/results.md#작업자-접수-색인)
 - **바꿀 때 주의**:
-    - 매니저 MCP 응답에서 ticket·accepted_seq·turn이 빠지면 영수증을 읽지 못하는데, 컴파일로 드러나지 않는다.
+    - 매니저 MCP 응답에서 ticket·accepted_seq·turn이 빠지면 작업자 영수증을 읽지 못하는데, 컴파일로 드러나지 않는다.
     - 수거한 칸(`response`, 배정 턴의 `session_seq`·`ended_at`, 요청을 닫는 `ended_at`)을 쓰는 새 경로를 더하면 「쓰는 쪽은 플랫폼 하나」가 깨진다 — `refuseUncollectedFields`와 같은 자리에서 막아야 한다.
 - **신호**: 결과를 싣는 키 1종, 못 읽은 이유를 담는 필드 1개
 

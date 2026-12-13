@@ -13,13 +13,13 @@
 
 작업 하나가 처음부터 끝까지 어느 인터페이스를 지나는지 순서대로 적는다. 각 단계의 계약은 링크한 절에 있다.
 
-1. **인계** — 부모 레인이 사람의 요청을 [lane_ask](#lane_asklane_answer)로 모니터 레인 큐에 넣고 영수증을 받는다. 나중에 `lane_answer`로 그 턴의 답을 묻는다.
+1. **인계** — 부모 레인이 사람의 요청을 [lane_ask](#lane_asklane_answer)로 모니터 레인 큐에 넣고 [접수 번호](../glossary.md#접수-번호-turn-ticket)를 받는다. 나중에 `lane_answer`로 그 턴의 답을 묻는다.
 2. **등록** — 모니터가 [task_put](#task_puttask_delete)(`expected_version: 0`)으로 `planned` 작업을 만들고, [turn_append](#turn_appendturn_patchturn_list)로 첫 턴(`request`)을 쓴다.
 3. **배정** — 모니터가 다음을 차례로 한다.
     1. `turn_patch`로 `instruction`과 `started_at`을 쓴다. 이때 `claim_token`이 발급된다.
     2. [turn_dispatch](#turn_dispatch)로 `intended`를 기록한다.
     3. 작업자 세션에 `session_write`로 지시를 보내고, `dispatched`를 기록한다.
-    4. [turn_collect](#turn_collect)를 부른다. 사이드카가 에이전트의 `/turn`에서 작업자의 영수증을 읽어 접수 번호와 수락 seq를 쓴다.
+    4. [turn_collect](#turn_collect)를 부른다. 사이드카가 에이전트의 `/turn`에서 [작업자 영수증](../manager-work-system/glossary.md#작업자-영수증-worker-receipt)을 읽어 접수 번호와 수락 seq를 쓴다.
     5. `task_put {status: "running"}`을 부른다. 서버는 version만 본다.
 4. **수거** — 작업자가 끝나면 [turn_collect](#turn_collect)를 다시 부른다. 사이드카가 final 원문을 `response`에 쓰고, `close: true`면 작업자의 끝 시각으로 턴을 닫는다. 모델은 이 값을 넘기지 않는다(AC-N18).
 5. **완료 또는 검토**:
@@ -165,12 +165,12 @@
 - **소비**: 모니터 레인과 레인 하나인 매니저, 직접 진행 중이면 부모 레인도 쓴다
 - **입력**: `{task_id, turn_id, close?}` — 결과 값은 받지 않는다. 버전도 받지 않는다
 - **출력**: `{turn, turn_version, collected: accepted|answered|closed, ticket}`
-- **실패**: `conflict` — 읽을 영수증이 없음(작업자가 받지 않았거나 배정한 레인이 재시작함), 배정이 읽은 뒤 바뀜, 이미 다른 영수증·seq·final·끝 시각이 적힘, 작업자가 끝나지 않았는데 `close`, 이 version에 묶인 부모 답 없음, 배정도 요청도 아닌 턴
+- **실패**: `conflict` — 읽을 작업자 영수증이 없음(작업자가 받지 않았거나 배정한 레인이 재시작함), 배정이 읽은 뒤 바뀜, 이미 다른 접수 번호·seq·final·끝 시각이 적힘, 작업자가 끝나지 않았는데 `close`, 이 version에 묶인 부모 답 없음, 배정도 요청도 아닌 턴
 - **지켜야 할 조건**:
   - 작업자 배정 턴: 접수 번호를 발송 기록에, 수락 seq를 `session_seq`에, 작업자가 끝났으면 final 원문을 `response`에 쓰고 작업자 끝 시각을 발송 기록(`worker_ended_at`)에 남긴다. `close`면 그 끝 시각으로 턴을 닫는다. 닫지 않으면 결과 턴에 검토 질문을 물을 수 있다.
   - 부모가 답한 요청: final 원문을 `explanation`에 쓰고 그 끝 시각으로 닫는다.
   - 같은 값이면 아무것도 바꾸지 않는다. 턴을 바꾸면 `turn_version`을 올린다.
-  - 영수증을 적으면 발송 상태를 `dispatched`로 정하고, 그 뒤로 `observed=not_accepted` 재발송은 거절된다.
+  - 접수 번호를 적으면 발송 상태를 `dispatched`로 정하고, 그 뒤로 `observed=not_accepted` 재발송은 거절된다.
 - **사용 용어**: [수거](../manager-work-system/glossary.md#수거-collection), [발송 기록](../manager-work-system/glossary.md#발송-기록-dispatch)
 
 ## turn_dispatch
@@ -313,12 +313,12 @@
   - `lane_ask {request(1~16,384자), request_id, task_id?, turn_id?}` — `task_id`·`turn_id`를 주면 `request_id`가 그 턴의 `operation_key`여야 한다. 그 배정은 이후 접수 관측에 쓰인다(`captureLaneAssignment`).
   - `lane_answer {ticket}`
 - **출력**:
-  - `lane_ask`: 레인이 발급한 영수증(ticket). 턴을 기다리지 않는다.
+  - `lane_ask`: 레인이 발급한 접수 번호(ticket). 턴을 기다리지 않는다.
   - `lane_answer`: 그 턴의 상태(`queued`·`running`·`done`)와 답. 거절도 답이다 — `unknown_run`(레인이 재시작해서 사라짐), `absent`(발급한 적 없음), `expired`(너무 오래됨).
 - **지켜야 할 조건**:
-  - 같은 `request_id`에 같은 요청이면 처음 영수증을 돌려주고, 다른 요청이면 `conflict`다.
+  - 같은 `request_id`에 같은 요청이면 처음 접수 번호를 돌려주고, 다른 요청이면 `conflict`다.
   - 이 기억은 사이드카 메모리에만 있다(최대 256, `laneAskIdempotencyKept`). 사이드카가 재시작하면 같은 `request_id`가 새 턴을 연다.
-  - 레인이 받지 않으면 영수증도 기억도 남기지 않는다.
+  - 레인이 받지 않으면 접수 번호도 기억도 남기지 않는다.
   - 사라진 요청을 다시 보내지 않는다. 다시 물을지는 사람과 대화하는 부모가 정한다.
 - **사용 용어**: [인계](../manager-work-system/glossary.md#인계-handover), [레인](../manager-work-system/glossary.md#레인-lane), [턴](../glossary.md#턴-turn)
 
@@ -435,7 +435,7 @@
 - **출력**:
   - `paired` — 레인 하나인 매니저는 `false`이고 큐가 없다.
   - `lane` — 모니터 레인 자신의 `/queue` 답. 답하지 않으면 `observed: false`와 그 이유가 온다.
-  - `queue` — 깨우기 행. 최대 50개이고 넘으면 `truncated`가 붙는다. 행마다 `waiting`·`lost_with_lane_restart`·`unobserved` 중 하나이며, 레인 영수증 조회는 한 번에 8개까지다.
+  - `queue` — 깨우기 행. 최대 50개이고 넘으면 `truncated`가 붙는다. 행마다 `waiting`·`lost_with_lane_restart`·`unobserved` 중 하나이며, 레인 접수 번호 조회는 한 번에 8개까지다.
   - `activity` — 이번 레인 실행의 최근 턴(`scope: "this_lane_run"`). 레인이 재시작하면 비어서 시작한다.
 - **지켜야 할 조건**: 모든 홉이 GET이고, 시작·취소·재전송을 하지 않는다. 턴의 말이나 최종 답은 싣지 않는다 — 원본은 레인 대화와 작업 기록에 있다.
 
