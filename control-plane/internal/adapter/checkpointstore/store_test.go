@@ -174,9 +174,9 @@ func TestNewS3_ValidatesConfig(t *testing.T) {
 	ctx := context.Background()
 	for _, cfg := range []Config{
 		{},
-		{Bucket: "b"}, // missing region
-		{Bucket: "b", RoleARN: "arn:aws:iam::123:role/r"}, // missing region
-		{Region: "us-east-1"},                             // missing bucket
+		{Bucket: "b"},
+		{Bucket: "b", RoleARN: "arn:aws:iam::123:role/r"},
+		{Region: "us-east-1"},
 	} {
 		if _, err := NewS3(ctx, cfg); err == nil {
 			t.Errorf("NewS3(%+v) succeeded; want error for incomplete config", cfg)

@@ -82,7 +82,7 @@ func (r *IdleReaper) ScanOnce(ctx context.Context) (int, error) {
 	snapshotted := 0
 	for _, sess := range sessions {
 		if sess.State == session.StateSnapshot {
-			continue // already frozen
+			continue
 		}
 		if lost != nil {
 			handled, err := lost.ReconcileLostPod(ctx, sess)
@@ -97,7 +97,7 @@ func (r *IdleReaper) ScanOnce(ctx context.Context) (int, error) {
 		}
 		idle := sess.IdleFor(now)
 		if idle < r.maxIdle {
-			continue // still within the idle budget (e.g. the 59-minute boundary)
+			continue
 		}
 		didSnapshot := true
 		var snapshotErr error

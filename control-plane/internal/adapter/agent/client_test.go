@@ -32,19 +32,19 @@ type fakeAgent struct {
 	streamStatus      int
 	streamContentType string
 
-	checkpointBody      []byte // archive returned by /checkpoint
-	checkpointStatus    int    // non-200 to force a checkpoint error
+	checkpointBody      []byte
+	checkpointStatus    int
 	checkpointID        string
 	checkpointRequestID string
-	restoreBody         []byte // archive received by /restore
-	restoreStatus       int    // non-200 to force a restore error
+	restoreBody         []byte
+	restoreStatus       int
 	abortCalls          int
-	abortStatus         int // non-200 to force an abort error
+	abortStatus         int
 	abortCheckpointID   string
-	refreshStatus       int // non-200 to force a plugin refresh error
+	refreshStatus       int
 	refreshCalls        int
-	schedulerBody       string // GET /scheduler response; empty answers 503
-	answerStatus        int    // non-200 to force an answer error
+	schedulerBody       string
+	answerStatus        int
 	answerPath          string
 	answerBody          string
 }
