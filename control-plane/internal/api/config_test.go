@@ -28,7 +28,7 @@ type workloadTypeEntry struct {
 	ApprovalGate bool     `json:"approvalGate"`
 	DefaultModel *string  `json:"defaultModel"`
 	Models       []string `json:"models"`
-	// ReasoningEfforts is AC-E8's per-type list.
+
 	ReasoningEfforts []string `json:"reasoningEfforts"`
 }
 
