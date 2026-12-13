@@ -21,6 +21,49 @@ import (
 	"strings"
 )
 
+// mountManagerWorkRoutes is the manager work system's one seam into an agent's
+// HTTP server (claude.go claudeRoutes). The workload calls it once and names
+// none of these handlers itself, so a route this domain adds or retires
+// changes this function and not the workload's server. monitor is the second
+// lane of a manager pod and nil everywhere else, as in claudeRoutes.
+func mountManagerWorkRoutes(mux *http.ServeMux, c, monitor *claudeWorkload) {
+	// Which conversations this pod runs. It is the pod's answer rather than a
+	// lane's, and it is passive: asking changes nothing and wakes nothing.
+	mux.HandleFunc("GET "+agentLanesPath, func(w http.ResponseWriter, _ *http.Request) {
+		serveManagerLanes(w, c, monitor)
+	})
+
+	// The sidecar's schedule count, relayed to the control plane's idle reaper
+	// (AC-P3, scheduler_agent.go).
+	mux.HandleFunc("GET "+agentSchedulerPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentScheduler(w, r, c)
+	})
+
+	// AC-N9/AC-N10: the agreed work records, relayed from the sidecar that
+	// mounts the slot's database. Read-only and passive — a read starts no turn,
+	// counts as no access and restores no snapshot.
+	mux.HandleFunc("GET "+agentWorkTasksPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentWorkTasks(w, r, c)
+	})
+	mux.HandleFunc("GET "+agentWorkTurnsPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentWorkTurns(w, r, c)
+	})
+
+	// AC-N16: where the monitor lane stands — what it is working on, what is
+	// still owed to it, and what became of each request. Read-only and passive
+	// like the two above, and it starts, cancels and re-sends nothing.
+	mux.HandleFunc("GET "+agentWorkMonitorPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentWorkMonitor(w, r, c)
+	})
+
+	// The one write: a person's review answer becomes the next turn of a task.
+	// It starts no turn of the session's own — the monitor picks it up from the
+	// wake or its next round.
+	mux.HandleFunc("POST "+agentReviewAnswersPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentReviewAnswers(w, r, c)
+	})
+}
+
 const (
 	// agentWorkTasksPath and agentWorkTurnsPath are the control plane's reads of
 	// the agreed work records, and agentReviewAnswersPath its one write. Keep in

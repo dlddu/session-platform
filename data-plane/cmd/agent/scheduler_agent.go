@@ -1,7 +1,7 @@
 // The workload agent's half of the session scheduler (docs/prd/session-scheduler.md):
-// GET /queue tells the loopback sidecar when the agent is idle and how many
-// turns it has finished (AC-P2), and GET /scheduler relays the sidecar's
-// schedule count to the control plane's idle reaper (AC-P3).
+// GET /scheduler relays the sidecar's schedule count to the control plane's
+// idle reaper (AC-P3). When the agent is idle and how many turns it has
+// finished (AC-P2) is the agent's own GET /queue (agent_loopback.go).
 package main
 
 import (
@@ -16,7 +16,6 @@ import (
 )
 
 const (
-	agentQueuePath     = "/queue"
 	agentSchedulerPath = "/scheduler"
 
 	schedulerStateCall = 3 * time.Second
@@ -25,25 +24,6 @@ const (
 // schedulerReporter is the agentCLI that has a scheduler beside it.
 type schedulerReporter interface {
 	schedulerStateURL() string
-}
-
-// queueState is idle only when a new prompt would start a turn right away:
-// nothing running or queued, and nothing holding the worker or admission.
-func (c *claudeWorkload) queueState() agentQueueState {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	idle := c.ready && c.accepting && !c.stopping && !c.active && !c.refreshing &&
-		!c.checkpointing && !c.restoring && c.queue.Len() == 0
-	return agentQueueState{Idle: idle, Finished: c.finished, Epoch: agentEpoch}
-}
-
-func serveAgentQueue(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
-	if !fromLoopback(r) {
-		http.Error(w, "the queue state is only for the session's own scheduler", http.StatusForbidden)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(c.queueState())
 }
 
 // serveAgentScheduler answers {"active": n}. An agent without a scheduler
