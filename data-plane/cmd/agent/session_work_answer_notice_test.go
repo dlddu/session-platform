@@ -25,9 +25,9 @@ type stubLane struct {
 	// ticketState is what /turn says about any receipt. The default is this
 	// run still holding it; turnTicketUnknownRun is the lane having restarted.
 	ticketState string
-	// ticketSeq is the turn the receipt became, carried only when set — a
-	// receipt that has not started has no turn number, and the two readings are
-	// what a reader of the standing has to tell apart.
+	// A receipt that has not started carries no turn number, and the two
+	// readings — queued without one, started with one — are what a reader of
+	// the standing must tell apart.
 	ticketSeq int
 	issued    int
 
@@ -56,10 +56,9 @@ func (l *stubLane) set(mutate func(*stubLane)) {
 	mutate(l)
 }
 
-// newNoticeTestSlot is one slot's database behind the real sidecar routes, with a
-// stub monitor lane wired to the real hop. The returned server is the sidecar:
-// every request in these tests goes through it rather than calling the store
-// path directly, because the route is what the control plane actually talks to.
+// Every request in these tests goes through the sidecar route rather than
+// calling the store path directly, because the route is what the control plane
+// actually talks to.
 func newNoticeTestSlot(t *testing.T) (*managerWorkDB, *httptest.Server, *stubLane) {
 	t.Helper()
 	db, err := newManagerWorkDB(t.TempDir(), false, testLogger())
@@ -98,8 +97,6 @@ func newNoticeTestSlot(t *testing.T) (*managerWorkDB, *httptest.Server, *stubLan
 		}
 		_ = json.NewEncoder(w).Encode(answer)
 	})
-	// The two reads behind the lane's standing. Both are the real paths on the
-	// real methods, so what is stubbed is the conversation and not the contract.
 	mux.HandleFunc(managerLanePathPrefix+agentQueuePath, func(w http.ResponseWriter, _ *http.Request) {
 		lane.mu.Lock()
 		refusal, epoch, idle, finished := lane.queueRefusal, lane.epoch, lane.idle, lane.finished
@@ -141,11 +138,6 @@ func newNoticeTestSlot(t *testing.T) (*managerWorkDB, *httptest.Server, *stubLan
 	return db, sidecar, lane
 }
 
-// noticeTestTask puts one task in one status **by walking the real path to it**
-// as the monitor lane would, because a task is created at `planned` and every
-// move after that needs its event's evidence (AC-N15,
-// session_work_transitions.go).
-//
 // It walks in the monitor lane rather than through the plain caller on purpose:
 // this slot is the paired-lane manager, the records are the monitor's to write,
 // and a fixture that reached around that would be setting up a state the lane
@@ -168,7 +160,6 @@ func noticeTestTask(t *testing.T, db *managerWorkDB, id, status string) {
 		}
 		return payload
 	}
-	// The cursors a writer has to hold, read the way the lane reads them.
 	cursors := func() (int64, int64, int64) {
 		t.Helper()
 		got := call("read", "task_get", map[string]any{"id": id})
@@ -183,12 +174,7 @@ func noticeTestTask(t *testing.T, db *managerWorkDB, id, status string) {
 			"expected_version": version, "task": fields(want),
 		})
 	}
-	// Somebody actually taking the work, the whole hand-over in the order it
-	// happens: the instruction that went out, the ownership the platform mints
-	// when that turn is picked up, the operation key recorded **before**
-	// anything leaves, the other side's own position for the exchange, and only
-	// then the hand-over as a fact. Each step is something a writer could not
-	// have asserted by itself (AC-N15).
+	// Each step is something a writer could not have asserted by itself (AC-N15).
 	claim := func() (int64, fixtureWorkerAnswer) {
 		t.Helper()
 		version, turnVersion, _ := cursors()
@@ -261,9 +247,9 @@ func noticeTestTask(t *testing.T, db *managerWorkDB, id, status string) {
 	t.Fatalf("noticeTestTask cannot reach %q through any event the table allows", status)
 }
 
-// noticeCursors reads the cursors a lane writer has to hold. Fixtures read them
-// rather than naming numbers: the task got where it is by walking real events,
-// so its version and turn counter are whatever that walk produced.
+// Fixtures read the cursors rather than naming numbers: the task got where it
+// is by walking real events, so its version and turn counter are whatever
+// that walk produced.
 func noticeCursors(t *testing.T, db *managerWorkDB, id string) (int64, int64, int64) {
 	t.Helper()
 	got, refusal := laneTool(t, db, laneCaller(laneMonitor, "monitor-run-1"), "task_get",
@@ -275,7 +261,6 @@ func noticeCursors(t *testing.T, db *managerWorkDB, id string) (int64, int64, in
 		int64(got["turn_version"].(float64)), int64(got["book_version"].(float64))
 }
 
-// storeReviewAnswerOverHTTP is one app request as the control plane sends it.
 func storeReviewAnswerOverHTTP(
 	t *testing.T, sidecar *httptest.Server, body map[string]any,
 ) (int, map[string]any) {
@@ -422,13 +407,9 @@ func TestARequestOnATaskWaitingForAPersonReachesTheMonitorLaneAtOnce(t *testing.
 			t.Errorf("the delivery does not name %s:\n%s", want, prompt)
 		}
 	}
-	// The words are not in the delivery. The record is the one copy, and a
-	// second one in a prompt can disagree with it.
 	if strings.Contains(prompt, theWords) {
 		t.Errorf("the delivery quoted the person's words:\n%s", prompt)
 	}
-	// Nothing was sent into the person's own conversation: the only prompt
-	// either lane was given in this test is the one the monitor got.
 	runner.mu.Lock()
 	seen := append([]string(nil), runner.seen...)
 	runner.mu.Unlock()
@@ -653,7 +634,6 @@ func TestTheNoticeCanOnlyReachThisPodsOwnMonitorLane(t *testing.T) {
 			t.Errorf("%s was accepted as this pod's monitor lane: %s", c.name, c.raw)
 		}
 	}
-	// And the one address that is one.
 	ok := "http://127.0.0.1:8093" + managerLanePathPrefix + "/write"
 	if got, err := monitorWriteURLFromEnv(func(string) string { return ok }); err != nil || got != ok {
 		t.Errorf("this pod's own lane address = %q, %v", got, err)

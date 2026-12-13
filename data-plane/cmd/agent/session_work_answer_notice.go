@@ -1,21 +1,12 @@
 // The review answer notice: telling the monitor lane that a person has
 // answered (AC-N14).
 //
-// A task in review is one the monitor stops looking at until the person acts,
-// so without this a review answer sat in the records until the monitor's next
-// standing round. The review answer route (session_work_http.go) stores the
-// turn and then names the task and the turn to this pod's monitor lane over the
+// A task in review is one the monitor stops looking at until the person acts
+// (AC-N14). The review answer route (session_work_http.go) stores the turn
+// and then names the task and the turn to this pod's monitor lane over the
 // hop the parent's own handover uses (session_work_lane.go).
 //
-// The notice is sent once and not recorded (2026-12-13). A hop that fails, a
-// lane that restarts with the prompt still queued, or a sidecar that dies
-// between the commit and the hop all fall back to the monitor's standing round,
-// which rediscovers the open turn from the records regardless. That costs the
-// delay this path exists to remove, never the answer itself — the turn is the
-// record. What took the durable notice row, its claim lease and its
-// re-delivery away is that this fallback was always there: they bought a faster
-// recovery of a rare failure at the price of a table, a state machine and a
-// view of its queue.
+// The notice is sent once and not recorded (AC-N14).
 //
 // The words are not in the prompt. They are in the turn, and a second copy
 // could disagree with the record.
@@ -44,8 +35,6 @@ func (s *managerWorkDB) sendAnswerNotice(ctx context.Context, taskID string, tur
 	}
 }
 
-// answerNoticePrompt is the whole of what the monitor lane is told.
-//
 // Keep this in step with the consuming contract in the plugin marketplace
 // (skillset/task-lifecycle/references/review-answer-notice.md), which quotes
 // it: a prompt the skill cannot recognise is a prompt that reads as a person
