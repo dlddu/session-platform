@@ -21,6 +21,24 @@ control plane은 `control-plane/internal/adapter/agent/client.go` `HTTPClient`�
 - **지켜야 할 조건**: 출력 커서는 바이트 오프셋이고, Claude 출력에서는 모든 커서가 UTF-8 경계다(README §Architecture). 한 대화의 프롬프트는 직렬 워커 하나가 차례로 처리한다.
 - **사용 용어**: [턴](../glossary.md#턴-turn), [접수 번호](../glossary.md#접수-번호-turn-ticket), [출력 버퍼](../glossary.md#출력-버퍼-scrollback), [레인](../manager-work-system/glossary.md#레인-lane)
 
+## agentLoopbackClient
+
+- **방식**: 함수 호출 (같은 파드 사이드카 → 에이전트 루프백 HTTP)
+- **코드 위치**: `data-plane/cmd/agent/agent_loopback.go` `agentLoopbackClient{base, monitor, client}`, `newAgentLoopbackClient`, 메서드 `reaches`·`laneBase`·`queueState`·`write`·`turnState` · 에이전트 쪽 `agentQueuePath`(`/queue`), `serveAgentQueue`, `claudeWorkload.queueState`, 답 모양 `agentQueueState{Idle, Finished, Epoch}` · 주소는 환경 변수 `SESSION_SCHEDULER_AGENT_URL`(이름은 처음 쓴 스케줄러의 것이 남았다)
+- **소비 도메인**: 매니저 작업 체계 — 모두 같은 파드의 사이드카다.
+    - 스케줄러(`scheduler.go`): `schedulerAgent` 인터페이스로 받아 예약 회차를 쓰고, 큐 상태로 한가한지 보고, 접수 번호로 회차를 정산한다. `main.go`가 `newAgentLoopbackClient(raw, paired)`로 만든다.
+    - 결과 수거(`session_work_collect.go` `readWorkerReceipt`·`readParentReply`): `managerWorkDB.parentAgent`로 들고 `laneBase`로 `GET /turn` 주소를 만든다. `main.go`가 같은 주소로 **따로** 하나를 만든다(`newAgentLoopbackClient(raw, false)`).
+    - 레인·인계(`session_work_lane.go` `monitorLaneClient`)와 모니터 보기: 답 모양 `agentQueueState`를 쓴다.
+- **출력**: 레인의 기본 주소(부모는 `base`, 모니터는 `base + managerLanePathPrefix`(`/monitor`)), 큐 상태, 쓰기가 받은 [접수 번호](../glossary.md#접수-번호-turn-ticket), `/turn`의 상태
+- **실패**: 루프백이 아닌 주소는 만들 때 거절(`errAgentLoopbackURL`), 호출 하나는 10초(`agentLoopbackCall`), 2xx가 아니면 앞 512바이트를 붙인 오류. 접수 번호를 내지 않는 옛 레인의 쓰기는 빈 번호로 받는다.
+- **지켜야 할 조건**:
+    - `Idle`은 새 프롬프트가 곧바로 턴을 시작할 때만 참이다. 돌고 있는 턴, 큐에 든 것, 워커나 승인을 쥔 것이 하나도 없어야 한다. `Epoch`는 접수 번호와 같은 실행 id(`agentEpoch`)다.
+    - 쌍이 아닌 파드(`monitor == false`)에서는 모니터 레인 앞으로 온 것을 사람의 채팅에서 조용히 돌리지 않고 거절한다(`reaches`).
+    - `laneBase`는 그 플래그를 보지 않는다. `parentAgent`는 `monitor == false`로 만들어지지만 모니터 레인 호출자에게 `laneBase(laneMonitor)`를 부르면 `/monitor` 주소가 나온다.
+    - `/queue`·`/turn`은 루프백 전용이다(`fromLoopback`).
+- **생긴 목적**: 세션 스케줄러(`session-scheduler.md` AC-P2)가 처음 만들었고, 결과 수거(`manager-work-system.md` AC-N18)가 같은 길을 쓰게 되면서 어느 한 호출자의 것이 아니라 에이전트의 것으로 옮겼다.
+- **사용 용어**: [접수 번호](../glossary.md#접수-번호-turn-ticket), [레인](../manager-work-system/glossary.md#레인-lane)
+
 ## 셸 쓰기·attach
 
 - **방식**: HTTP·WebSocket (파드 IP:8090)

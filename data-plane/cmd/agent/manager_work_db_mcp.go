@@ -84,7 +84,7 @@ type managerWorkDB struct {
 	// nil is not a degraded mode — it is a sidecar with no second lane to hand
 	// anything to, which is what every unpaired manager is.
 	monitorLane *monitorLaneClient
-	parentAgent *httpSchedulerAgent
+	parentAgent *agentLoopbackClient
 
 	mu sync.Mutex
 	db *sql.DB
