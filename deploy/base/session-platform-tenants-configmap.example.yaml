@@ -7,24 +7,12 @@
 # `codex-chat`, the name `codex-manager` carried before 2026-11-17 — it is read
 # as `codex-manager`, so a tenant set written before the rename keeps working
 # unchanged (AC-J1). The older `codex` is refused here and read only from stored
-# session records. A request carrying
-#   Authorization: Bearer <projected token, audience "session-platform">
-# from one of those accounts sees and creates only that tenant's sessions. A
-# request with no Authorization header is the operator (the Authelia-fronted
-# SPA): it sees every session. Unknown accounts get 403, unproven tokens 401.
+# session records. A tenant's pod mounts its token as a projected
+# serviceAccountToken with audience "session-platform" (expirationSeconds 3600).
 #
 # The control plane proves tokens with TokenReview, so its ServiceAccount needs
 # a ClusterRoleBinding to system:auth-delegator (cluster-scoped, kept out of
-# this base — see rbac.yaml). A tenant's pod mounts its token like this:
-#
-#   volumes:
-#     - name: session-platform-token
-#       projected:
-#         sources:
-#           - serviceAccountToken:
-#               audience: session-platform
-#               expirationSeconds: 3600
-#               path: token
+# this base — see rbac.yaml).
 #
 # EXAMPLE-ONLY, not in kustomization.yaml (production: flux-cd-apps).
 apiVersion: v1
