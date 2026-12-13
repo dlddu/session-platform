@@ -4,24 +4,9 @@
 > 기록하고 움직이는 **매니저 작업 체계**. 사람의 검토 답변과 선택지, 작업 기록, 매니저 파드의 부모·모니터 두 레인, 취소, 검토 상태,
 > 모니터 깨우기, 분리된 모니터의 가시성, 부모 레인의 직접 진행, 결과 수거, 완료 판정을 정한다.
 
-> 📖 이 문서는 [PRD 읽는 법](README.md)을 따른다 — 본문은 지금의 계약만 적고, 번호는 바꾸지 않으며, 2026-12-13 정리 전의 원문
-> (옛 조항·보완 단락·퇴역한 AC-N15)은 [이력](history/manager-work-system.md)에 그대로 있다.
->
-> - 이 AC 들은 2026-12-10 [`agent-auth-pool.md`](agent-auth-pool.md) 에서 옮겨 왔다. 이 문서 안에서 AC-N1~N6 은 그 문서의 AC 다.
-> - 「원장(ledger)」은 스키마 버전 3에서 퇴역한 옛 저장 모양이다([매니저 작업 체계 계약](../manager-work-system-contract.md) 「The ledger, and the
->   move that is over」). 지금의 기록은 **작업 기록**(작업·턴과 그 옆의 기장)이다. 같은 `request_id` 의 쓰기 규칙(AC-N9 2번)은
->   [매니저 작업 DB 쓰기 멱등성](../codebase/manager-work-system/glossary.md#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency)(줄여서 쓰기 멱등성)이라 부른다.
->   이 문서에 남은 「영수증」은 접수 번호(ticket)와 작업자 영수증, 검토 답변의 접수를 가리킨다.
-
 ## 달성 가치
 - **V3 끊김 없는 세션 연속성(장기 세션)** — 사람이 맡긴 일과 그 진행이 대화가 아니라 슬롯의 기록에 남아, 동결·복원·파드 재시작·레인 재시작을 건너 이어진다 (AC-N7·N9·N11·N14·N18·N19)
 - **V1 세션 격리** — 기록을 쓰는 쪽과 그 권리가 정해져 있다. 사람의 요청은 권한을 넓히지 않고, 한 작업을 두 레인이 동시에 쓰지 않는다 (AC-N7·N11·N17)
-
-> 📌 **가치 연결 규칙**: 다른 PRD와 같이 각 AC는 자신이 구체화하는 상위 AC의 가치를 상속한다.
-
-> 저장소·마운트·매니저 작업 DB MCP 의 기본 표면과 디버그 전용 raw SQL 은 `agent-auth-pool.md` AC-N6 이 정한다. 도구·스키마의
-> 계약 원문은 [매니저 작업 체계 계약](../manager-work-system-contract.md), 코드 기준의 구조는 [코드베이스 문서 — 매니저 작업 체계](../codebase/interfaces/work.md)이고,
-> 지금의 스키마는 [코드베이스 문서 — 데이터](../codebase/data.md)와 [설계 문서](../design/manager-work-system.md) 3장에 있다.
 
 ## Acceptance Criteria
 
