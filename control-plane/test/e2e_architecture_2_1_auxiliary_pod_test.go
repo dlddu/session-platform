@@ -1,10 +1,6 @@
 //go:build e2e
 
 // 검증 시나리오: architecture.md#시나리오 2-1
-//
-// docs/prd/architecture.md AC-A2 (보조 파드 절, AC-F4가 구체화한다), asserted on the
-// deployed SUT. 무엇을 단언하는지·무엇이 대조군이고 어느 이웃 파일이 그것을 소유하는지는
-// docs/test/e2e.md 의 이 파일 매핑 행에 있다.
 package e2e_test
 
 import (
