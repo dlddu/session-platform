@@ -478,3 +478,26 @@ func TestRoundInheritsActualDirectHold(t *testing.T) {
 		t.Fatal(batch)
 	}
 }
+
+// A person's unstarted review answer comes ahead of other open turns in a
+// round. The turn's own origin says it is one, so this holds whether or not the
+// wake reached the monitor lane — the case the round exists to catch.
+func TestRoundPutsAnUnstartedReviewAnswerFirst(t *testing.T) {
+	s, _ := newTestManagerWorkDB(t)
+	createRoundMonitor(t, s)
+	for _, id := range []string{"a", "b"} {
+		newWorkTask(t, s, id, "make-"+id, nil)
+		mustWork(t, s, "turn_append", map[string]any{"task_id": id, "turn": map[string]any{"request": "fixture"}, "request_id": "turn-" + id})
+	}
+	answered := workRow(t, s, "SELECT id FROM sp_work_turns WHERE task_id='b'")["id"].(int64)
+	workExec(t, s, "INSERT INTO sp_work_turn_origin (turn_id,origin,source_id,author) VALUES (?,?,?,?)",
+		answered, workTurnOriginReviewAnswer, "app-req-1", "user-1")
+
+	if got := callTestRound(t, s, roundPrepare, map[string]any{"dry_run": false}); got["items"] != float64(2) {
+		t.Fatal(got)
+	}
+	batch := callTestRound(t, s, roundNext, map[string]any{"limit": 1})["items"].([]any)
+	if len(batch) != 1 || batch[0].(map[string]any)["task_id"] != "b" {
+		t.Fatalf("the first item = %v, want the task holding the review answer", batch)
+	}
+}

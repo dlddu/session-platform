@@ -21,7 +21,7 @@ DB를 열고, 호출 하나를 트랜잭션 하나로 감싸고, 도구 이름�
 - **방식**: 함수 호출
 - **코드 위치**: `session_work.go` `managerWorkDB.workTx(ctx, db, body func(*sql.Tx) error) error`
 - **소비 하위 영역**: 도구 분배(`managerWorkDB.work`)를 거치지 않는 쓰기·읽기 전부.
-    - 세션 밖 경로: `storeReviewAnswer`, `workTasksView`, `workTurnsView`, 답변 통지 행 claim·확인·반납, `workMonitorView`
+    - 세션 밖 경로: `storeReviewAnswer`, `workTasksView`, `workTurnsView`
     - 레인·인계: `lane_answer`의 `recordWorkerResult`
     - 결과 수거: `readCollectEvidence`, `captureLaneAssignment`, `directReplyContext`
     - 직접 진행: `directRefusesHandover`

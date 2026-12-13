@@ -81,7 +81,7 @@
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [세션 밖 경로·답변 통지](interfaces/outside.md)
 - **코드 이름**: `POST /api/v1/sessions/{id}/work/tasks/{taskID}/review-answers`, `session.ReviewAnswerInput`·`ReviewAnswerStored` (`control-plane/internal/session/work.go`), 사이드카 `storeReviewAnswerAsTurn` (`data-plane/cmd/agent/session_work_views.go`), 턴 출처 `review_answer`, 테이블 `sp_work_review_answer_decision`·`sp_work_review_answer_wake`, 거절 코드 `not_in_review`
-- **혼동 주의**: 2026-12-12 전 이름은 "사람 요청"(work request)이고, 그때는 `planned`·`running` 작업에 덧붙이는 말도 같은 경로로 받았다. 옛 이름이 남은 자리: 이미 저장된 턴 출처 `app_request`(검토 답변이 아닌 말도 섞여 있어 고쳐 쓰지 않는다), 스키마 버전 7 전의 테이블 이름. 턴의 `request` 칸은 처음 맡긴 일도 담는 넓은 칸이라 이름을 바꾸지 않았고, 선택지의 `request_text`도 그대로다. 저장은 턴을 시작하지 않는다 — 응답의 `relay`는 모니터에 알렸는지일 뿐 일이 처리됐다는 뜻이 아니다. [턴](#작업-기록의-턴-work-turn)의 `response`(응답)는 작업자가 돌려준 결과이고, 선택지의 [결정](#선택지-choice)은 검토 답변 가운데 `action`이 붙은 것만 남는 기록이다. 옛 원장의 `sp_ledger_user_requests`(claim·ack 수명주기)와는 모양이 다르다.
+- **혼동 주의**: 2026-12-12 전 이름은 "사람 요청"(work request)이고, 그때는 `planned`·`running` 작업에 덧붙이는 말도 같은 경로로 받았다. 옛 이름이 남은 자리: 이미 저장된 턴 출처 `app_request`(검토 답변이 아닌 말도 섞여 있어 고쳐 쓰지 않는다), 스키마 버전 7 전의 테이블 이름. 턴의 `request` 칸은 처음 맡긴 일도 담는 넓은 칸이라 이름을 바꾸지 않았고, 선택지의 `request_text`도 그대로다. 저장은 턴을 시작하지 않는다 — 모니터에 한 번 알릴 뿐이고, 응답은 일이 처리됐는지 말하지 않는다. [턴](#작업-기록의-턴-work-turn)의 `response`(응답)는 작업자가 돌려준 결과이고, 선택지의 [결정](#선택지-choice)은 검토 답변 가운데 `action`이 붙은 것만 남는 기록이다. 옛 원장의 `sp_ledger_user_requests`(claim·ack 수명주기)와는 모양이 다르다.
 
 ### 선택지 (Choice)
 
@@ -135,11 +135,11 @@
 
 ### 검토 답변 통지 (Review answer notice)
 
-- **정의**: 사람의 판단을 기다리던(`review`) 작업에 [검토 답변](#검토-답변-review-answer)이 저장되면, 같은 파드의 모니터 레인 큐에 "이 작업의 이 턴을 읽어라"라는 고정 문장을 한 번 넣어, 다음 정기 회차를 기다리지 않고 바로 처리하게 하는 일. 답을 저장하는 트랜잭션에서 남기는 통지 행과, 커밋 뒤의 전달·재전달을 함께 가리킨다. 사람의 답 자체는 싣지 않는다 — 넘어가는 것은 "답이 왔다"는 사실과 두 id뿐이다. 줄여서 답변 통지라고 부른다.
+- **정의**: 사람의 판단을 기다리던(`review`) 작업에 [검토 답변](#검토-답변-review-answer)이 저장되면, 같은 파드의 모니터 레인 큐에 "이 작업의 이 턴을 읽어라"라는 고정 문장을 한 번 넣어, 다음 정기 회차를 기다리지 않고 바로 처리하게 하는 일. 커밋 뒤에 한 번 보내고 기록하지 않는다(2026-12-13 — 그 전에는 통지 행을 남기고 재전달했다). 사람의 답 자체는 싣지 않는다 — 넘어가는 것은 "답이 왔다"는 사실과 두 id뿐이다. 줄여서 답변 통지라고 부른다.
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [세션 밖 경로·답변 통지](interfaces/outside.md)
-- **코드 이름**: `recordReviewAnswerNotice`, `sendReviewAnswerNotice`, `deliverNoticeRow`, `answerNoticePrompt`(전달 이름 `notice-<턴 id>`) (`data-plane/cmd/agent/session_work_answer_notice.go`), 테이블 `sp_work_review_answer_notice`(스키마 버전 11), 검토 답변 저장 응답의 필드 `notice`, 모니터 보기의 `queue.notices`, control plane `session.ReviewAnswerNotice`·`WorkMonitorNotice`. 옛 이름(wake·relay·handovers)은 [퇴역 용어](retired-terms.md#깨우기-request-wake)에 있다.
-- **혼동 주의**: 정기 [모니터 회차](#모니터-회차-monitor-round)를 대신하지 않는다. 회차가 백스톱으로 남는다. [인계](#인계-handover)와 다르다 — 인계는 부모가 사람의 요청 원문을 모니터 큐에 넣는 일이고, 답변 통지는 플랫폼이 답을 싣지 않고 넣는다. 레포의 다른 「알림」(완료 알림, 승인 알림, PocketAide push)은 사람이 받는 것이고, 답변 통지는 모니터 레인이 받는다. 레인 하나인 매니저에는 알릴 레인이 없어 통지 행도 응답 필드도 없다.
+- **코드 이름**: `managerWorkDB.sendAnswerNotice`, `answerNoticePrompt`(전달 이름 `notice-<턴 id>`) (`data-plane/cmd/agent/session_work_answer_notice.go`). 2026-12-13에 함께 없어진 것: 테이블 `sp_work_review_answer_notice`, 검토 답변 저장 응답의 필드 `notice`, 모니터 보기의 `queue.notices`, control plane `session.ReviewAnswerNotice`·`WorkMonitorNotice`. 옛 이름(wake·relay·handovers)은 [퇴역 용어](retired-terms.md#깨우기-request-wake)에 있다.
+- **혼동 주의**: 정기 [모니터 회차](#모니터-회차-monitor-round)를 대신하지 않는다. 회차가 백스톱으로 남는다. [인계](#인계-handover)와 다르다 — 인계는 부모가 사람의 요청 원문을 모니터 큐에 넣는 일이고, 답변 통지는 플랫폼이 답을 싣지 않고 넣는다. 레포의 다른 「알림」(완료 알림, 승인 알림, PocketAide push)은 사람이 받는 것이고, 답변 통지는 모니터 레인이 받는다. 놓친 답변 통지는 회차가 찾는다. 레인 하나인 매니저에는 알릴 레인이 없다.
 
 ### 모니터 회차 (Monitor round)
 

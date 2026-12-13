@@ -43,7 +43,6 @@
 | `sp_work_turn_admin` | 저장소 | 기록 | — | 모니터, 기장, 결과, 전이 | [턴 부기](../data.md#턴-부기) |
 | `sp_work_turn_origin` | 저장소 | 기장(`recordTurnOrigin`, 검토 답변 경로가 부른다) | — | 전이 | [턴 부기](../data.md#턴-부기) |
 | `sp_work_review_answer_decision` | 저장소 | 밖 | — | 기록, 결과, 전이 | [턴 부기](../data.md#턴-부기) |
-| `sp_work_review_answer_notice` | 저장소 | 밖 | 밖 | 모니터 | [답변 통지 행](../data.md#답변-통지-행) |
 
 ### 부모 기장
 
