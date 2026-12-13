@@ -27,7 +27,7 @@
     - 워크로드 실행 `claude.go`가 `serveAgentQueue`를 단다
 - **지켜야 할 조건**:
     - `Idle`은 새 프롬프트가 곧바로 턴을 시작할 때만 참이다. 돌고 있는 턴, 큐에 든 것, 워커나 승인을 쥔 것이 하나도 없어야 한다.
-    - `Epoch`는 에이전트 프로세스가 재시작하면 바뀐다(`agentEpoch`).
+    - `Epoch`는 에이전트 프로세스가 재시작하면 바뀐다(워크로드 실행 `turn_ticket.go`의 `agentEpoch` — 접수 번호와 같은 실행 id).
 
 ## scheduler
 

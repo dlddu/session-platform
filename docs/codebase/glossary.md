@@ -152,7 +152,7 @@
 - **정의**: 에이전트 워크로드가 프롬프트 하나를 큐에 받을 때 그 자리에서 돌려주는 번호. 형식은 `<실행>-<순번>`이고, 쓴 쪽은 턴을 기다리지 않고 나중에 이 번호로 그 [턴](#턴-turn)이 어떻게 됐는지(`queued`·`running`·`done`과 그 턴의 답만)를 묻는다. 다른 턴의 답으로는 절대 답하지 않고, 답할 수 없으면 이름 붙은 거절을 준다 — 발급한 적 없는 번호 `absent`, 앞 실행(재시작 전)의 번호 `unknown_run`, 오래돼 버린 번호 `expired`.
 - **도메인**: 워크로드 실행
 - **생긴 목적**: 매니저의 부모 레인이 모니터 레인에 요청을 넘기고 기다리지 않게 하려고 생겼다(`manager-work-system.md` AC-N11). 지금은 모든 에이전트 쓰기에 발급되는 범용 장치라 워크로드 실행에 둔다. 공개 API의 쓰기 응답, 레인·번호를 지목한 읽기(AC-N16), 번호로 겨누는 steer(`codex-workload.md` AC-J9), 스케줄 회차 소유(`session-scheduler.md`)가 함께 쓴다.
-- **코드 이름**: `data-plane/cmd/agent/turn_ticket.go` `turnTicketBook`·`formatTurnTicket`·`turnTicketAnswer`, 발급 `claude.go` `enqueueWithReceipt`, `GET /turn`·`GET /turns`, 실행 id `agentEpoch`(`scheduler_agent.go`), control plane `session.TurnAcceptance`·`session.TicketTurn`, JSON 필드 `ticket`
+- **코드 이름**: `data-plane/cmd/agent/turn_ticket.go` `turnTicketBook`·`formatTurnTicket`·`turnTicketAnswer`, 발급 `claude.go` `enqueueWithReceipt`, `GET /turn`·`GET /turns`, 실행 id `agentEpoch`(같은 파일), control plane `session.TurnAcceptance`·`session.TicketTurn`, JSON 필드 `ticket`
 - **혼동 주의**: 번호는 메모리에만 있고 발급한 실행 안에서만 뜻이 있다 — 에이전트가 재시작하면 큐의 요청은 사라지고 앞 번호는 `unknown_run`이다(매니저 파드는 레인마다 따로 번호를 매긴다). 다시 보낼지는 쓴 쪽이 정한다. 문서·주석·식별자에 "영수증"(receipt)이라고 적힌 곳이 많다(`enqueueWithReceipt`, `queuedTurnReceipt`). PRD 이름은 접수 번호다. [작업자 영수증](manager-work-system/glossary.md#작업자-영수증-worker-receipt)은 작업자의 접수 번호를 배정으로 색인한 매니저 쪽 기록이고, [매니저 작업 DB 쓰기 멱등성](manager-work-system/glossary.md#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency)(옛 "멱등 영수증")은 DB 쓰기의 `request_id` 규칙이라 둘 다 이것과 다르다.
 
 ## 출력 버퍼 (Scrollback)
