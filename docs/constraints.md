@@ -88,7 +88,7 @@
   에이전트의 기동 거부 검사(`claudePlatformFromEnv`)가 주 컨테이너 쪽을 한 번 더 막는다.
 - **리팩토링 제안**: 「Secret 을 받을 수 있는 컨테이너」를 파드 조립의 한 함수(또는 타입 카탈로그의 필드)로 모으고,
   모든 타입·모드의 파드 스펙을 만들어 주 컨테이너에 플랫폼 Secret 참조가 없음을 단언하는 테스트 하나를 둔다
-  (`subscription` 의 `oauth-token` 은 그 단언의 명시적 예외). C6 리팩토링과 함께 할 수 있다.
+  (`subscription` 의 `oauth-token` 은 그 단언의 명시적 예외). 「받을 수 있는 컨테이너」는 `workloadPodProfiles` 의 필드로 둘 수 있다.
 
 ### C4: 워크로드는 플랫폼과 클러스터를 건드리지 못한다
 - **종류**: 규제·보안
@@ -116,11 +116,12 @@
   파드에는 egress 정책이 없다 — 이 파드 안의 에이전트가 운영자로 control plane API 를 부를 수 있다
   (2026-12-12 설정으로 판정, 실측은 안 함). 2026-12-12 소유자가 이 길을 **수용된 위험**으로 두기로 했다 —
   사유와 다시 꺼낼 때의 출발점은 상태 추적 2026-12 판 「수용된 위험」.
-  (b) `shell_security.go` — `client_orchestrator.go` 의 `shell` 분기에서 부른다.
+  (b) `workloadPodProfiles` 의 `hardened` 필드(지금은 `shell` 만 켜짐) — 켜진 타입의 주 컨테이너에 `shell_security.go` 의
+  보안 설정을, 파드에 fsGroup 을 준다(#390).
 - **리팩토링 제안**: (a) 둘 중 하나 — ① 모든 워크로드 파드에 traefik·control plane 으로 가는 egress 를 막는 정책을
   건다(`shell-workload-egress` 를 타입 공통으로, C6 의 카탈로그 필드로 선언). ② 내부 게이트웨이에서 토큰 없는 호출을
   운영자로 받지 않는다(테넌트 토큰을 요구하고, 운영자는 외부 forward-auth 길로만). 어느 쪽이든 「워크로드 파드에서
-  게이트웨이로 가는 연결이 실패한다」를 단언하는 e2e 를 둔다. (b) 보안 설정을 C6 의 카탈로그 필드로 옮긴다.
+  게이트웨이로 가는 연결이 실패한다」를 단언하는 e2e 를 둔다. (b) 없음 — #390 으로 `hardened` 필드가 됐다.
 
 ### C5: 세션 레코드는 CAS 저장소로만 쓴다
 - **종류**: 기술
@@ -149,13 +150,14 @@
 - **소유자**: dlddu
 - **적용 범위**: 전체
 - **검증 방식**: 상시 검사 — CI 단위 테스트 `control-plane/internal/session/workload_catalog_test.go`
-  (`TestWorkloadTypeCatalogMatchesValidation` 등 — 카탈로그와 검증 함수가 어긋나지 않음).
-- **강제 지점**: 공개 속성은 카탈로그 한 곳. **빠진 경로**: 파드 모양은 `control-plane/internal/adapter/k8s/` 에서
-  타입 이름을 직접 비교한다 — `client_orchestrator.go` 6곳(사이드카 구성 `switch`, 인증 슬롯, 서비스 어카운트 토큰),
-  `auth_pool.go` 3곳, `minimax_code.go` 2곳, `codex.go` 1곳, `shell_security.go` 1곳.
-- **리팩토링 제안**: 파드 모양을 정하는 속성(보안 프로필, 사이드카 묶음, 서비스 어카운트 토큰 마운트, 인증 슬롯 사용,
-  egress 정책)을 카탈로그 필드(또는 카탈로그와 짝을 이루는 표 하나)로 옮기고, 어댑터는 그 필드로 분기한다.
-  어댑터에서 `session.WorkloadType…` 상수를 비교하면 실패하는 정적 테스트로 되돌아감을 막는다.
+  (`TestWorkloadTypeCatalogMatchesValidation` 등 — 카탈로그와 검증 함수가 어긋나지 않음)와
+  `control-plane/internal/adapter/k8s/workload_pod_profile_test.go`(#390 — 프로필 표 밖에서 타입 이름을 `==`·`!=`·`case` 로
+  비교하면 실패, 카탈로그와 프로필 표가 어긋나면 실패).
+- **강제 지점**: 두 곳, 짝으로 묶임 — 공개 속성(모델·플러그인·입력 방식·추론 수준·승인 게이트)은 카탈로그
+  `workloadTypeCatalog`, 파드 구성(기본 이미지·주 컨테이너 조립·보안 강화·셸 유무·인증 풀·매니저 작업 DB·codex-task
+  설정·헬퍼 프록시)은 k8s 어댑터의 `workloadPodProfiles`(`control-plane/internal/adapter/k8s/workload_pod_profile.go`).
+  두 표가 같은 타입 목록을 갖는지 테스트가 본다.
+- **리팩토링 제안**: 없음 — 2026-12-13 #390 로 해소.
 
 ### C7: 테넌트는 다른 테넌트의 세션에 닿지 못한다
 - **종류**: 규제·보안
@@ -186,3 +188,5 @@
   게이트웨이를 배포 레포 설정으로 확인했고, 셸·게이트 타입 밖의 워크로드 파드가 운영자로 control plane 에 닿는 길이
   있어 C4 (a) 의 새 충돌로 기록했다. 이 문서는 수동 승인 정책 MA1 대상이 됐다.
 - 2026-12-12 C5·C7 리팩토링 머지(#388·#389) — 두 제약의 검증 방식·강제 지점을 갱신하고 리팩토링 제안을 지웠다.
+- 2026-12-13 C6 리팩토링 머지(#390) — 파드 구성의 타입별 차이가 `workloadPodProfiles` 한 표로 모였다. C6 의 구현 충돌이
+  해소됐고, C4 (b) 의 강제 지점이 그 표의 `hardened` 필드가 됐다.

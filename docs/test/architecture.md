@@ -13,7 +13,7 @@
 ## 상시 검사
 
 - C1: CI 단위 테스트 `data-plane/cmd/agent/prompt_harness_guard_test.go`(`TestNoPromptHarnessInPlatformSources`, `TestToolDescriptionsStateFunctionOnly`) — 플랫폼 소스에 지시 키·시스템 프롬프트 덧붙이기·`CLAUDE.md`·`AGENTS.md`·MCP `instructions`가 없고 도구 설명에 지시 문장이 없음
-- C6: CI 단위 테스트 `control-plane/internal/session/workload_catalog_test.go`(`TestWorkloadTypeCatalogMatchesValidation` 등) — 카탈로그와 타입 검증·모델·플러그인·승인 게이트 판정이 어긋나지 않음. 파드 모양의 타입 분기는 검사 대상이 아니다(제약 문서 C6 「빠진 경로」)
+- C6: CI 단위 테스트 `control-plane/internal/session/workload_catalog_test.go`(`TestWorkloadTypeCatalogMatchesValidation` 등 — 카탈로그와 타입 검증·모델·플러그인·승인 게이트 판정이 어긋나지 않음)와 `control-plane/internal/adapter/k8s/workload_pod_profile_test.go`(파드 구성의 타입별 차이는 `workloadPodProfiles` 밖에서 타입 이름으로 비교하지 않음, 카탈로그와 프로필 표가 같은 타입 목록)
 
 ## 테스트 시나리오
 
