@@ -108,7 +108,6 @@ func (e *dropAPIError) Error() string {
 	return fmt.Sprintf("drop 이 %d 를 돌려줬다: %s", e.status, e.message)
 }
 
-// do 는 요청 하나를 보내고 JSON 본문을 out 에 푼다. 상태가 want 가 아니면 *dropAPIError 다.
 // 본문은 GetBody 로 다시 만들 수 있어야 한다 — Sablier 의 307 을 따라갈 때 본문을 다시 보낸다.
 func (c *dropClient) do(req *http.Request, want int, out any) error {
 	req.Header.Set("Accept", "application/json")
@@ -221,7 +220,6 @@ func (c *dropClient) exchangeKey(ctx context.Context, sessionID string, maxDays 
 	return out.Token, nil
 }
 
-// ---- 공유 볼륨 경로 ----
 
 // sharedRelPath 는 에이전트가 준 경로를 공유 볼륨 기준 상대 경로로 바꾼다. 볼륨의 마운트
 // 경로로 시작하는 절대 경로도 받는다(에이전트는 같은 볼륨을 같은 경로에 갖는다, AC-F5).
@@ -304,7 +302,6 @@ func dropSafeName(name string, index int) string {
 	return name
 }
 
-// ---- drop_upload ----
 
 type dropUploadArgs struct {
 	Paths    []string `json:"paths"`
@@ -478,7 +475,6 @@ func (c *dropClient) upload(ctx context.Context, key string, files []dropFile, o
 	}, nil
 }
 
-// keyed 는 drk_ 키로 메타데이터 요청 하나를 보낸다.
 func (c *dropClient) keyed(ctx context.Context, key, method, target string, body any, want int, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, dropRequestTimeout)
 	defer cancel()
@@ -562,7 +558,6 @@ func (c *dropClient) chunkStatus(ctx context.Context, key, target string) (int64
 	return *out.Received, nil
 }
 
-// ---- drop_download ----
 
 type dropDownloadArgs struct {
 	ID        string            `json:"id"`
@@ -831,7 +826,6 @@ func renameIn(root *os.Root, from, to string) error {
 	return syscall.Renameat(fd, from, fd, to)
 }
 
-// stallReader 는 읽을 때마다 정체 타이머를 다시 건다.
 type stallReader struct {
 	r     io.Reader
 	timer *time.Timer
