@@ -23,7 +23,7 @@ type monitorViewPage struct {
 		Finished   uint64 `json:"finished"`
 	} `json:"lane"`
 	Queue *struct {
-		Durable   bool `json:"durable"`
+		Durable bool `json:"durable"`
 		Notices []struct {
 			TurnID     int64  `json:"turn_id"`
 			TaskID     string `json:"task_id"`
