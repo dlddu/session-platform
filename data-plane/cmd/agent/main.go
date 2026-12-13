@@ -299,16 +299,16 @@ func main() {
 		if proxy.seeder != nil {
 			go proxy.seeder.run(context.Background())
 		}
-		// A codex-manager sidecar also serves the session DB from its slot (AC-N6).
-		if dir := os.Getenv(sessionDBDirEnv); dir != "" {
-			rawSQL, err := sessionDBRawSQLFromEnv()
+		// A codex-manager sidecar also serves the manager work DB from its slot (AC-N6).
+		if dir := os.Getenv(managerWorkDBDirEnv); dir != "" {
+			rawSQL, err := managerWorkDBRawSQLFromEnv()
 			if err != nil {
-				logger.Error("invalid session database raw SQL setting", "err", err)
+				logger.Error("invalid manager work database raw SQL setting", "err", err)
 				os.Exit(1)
 			}
-			db, err := newSessionDB(dir, rawSQL, logger)
+			db, err := newManagerWorkDB(dir, rawSQL, logger)
 			if err != nil {
-				logger.Error("invalid session database directory", "err", err)
+				logger.Error("invalid manager work database directory", "err", err)
 				os.Exit(1)
 			}
 			defer db.Close()
@@ -349,8 +349,8 @@ func main() {
 				db.reclaimTokenFile = "/run/session-monitor-control/token"
 				logger.Info("manager lane handover enabled", "write_url", writeURL)
 			}
-			handler = withSessionDBMCP(proxy, db)
-			logger.Info("session db mcp enabled", "path", sessionDBMCPPath, "raw_sql", rawSQL)
+			handler = withManagerWorkDBMCP(proxy, db)
+			logger.Info("manager work db mcp enabled", "path", managerWorkDBMCPPath, "raw_sql", rawSQL)
 		}
 		// A codex sidecar also keeps the session's schedules (AC-P1~P4). The
 		// pair's opt-in is read again here rather than carried from above,

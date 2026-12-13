@@ -11,7 +11,7 @@ import (
 )
 
 func TestRoundDiscoveryParity(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	for i := 0; i < 27; i++ {
 		id := fmt.Sprintf("item-%02d", i)
 		newWorkTask(t, s, id, "create-"+id, nil)
@@ -143,7 +143,7 @@ func TestRoundDiscoveryParity(t *testing.T) {
 
 }
 
-func callTestRound(t *testing.T, s *sessionDB, name string, params map[string]any) map[string]any {
+func callTestRound(t *testing.T, s *managerWorkDB, name string, params map[string]any) map[string]any {
 	t.Helper()
 	args := map[string]any{"id": "monitor", "generation": 1, "run_id": "one"}
 	if name != roundInspect {
@@ -167,11 +167,11 @@ func callTestRound(t *testing.T, s *sessionDB, name string, params map[string]an
 	}
 	return decoded
 }
-func createRoundMonitor(t *testing.T, s *sessionDB) {
+func createRoundMonitor(t *testing.T, s *managerWorkDB) {
 	mustWork(t, s, monitorPutTool, map[string]any{"id": "monitor", "request_id": "monitor-create", "expected_version": 0, "monitor": map[string]any{"title": "fixture", "state": "running", "note": `{"dispatch_mode":"platform","generation":1,"run":{"id":"one"}}`}})
 }
 func TestRoundEffectRecoveryAndAuthority(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "a", "create-a", nil)
 	createRoundMonitor(t, s)
 	callTestRound(t, s, roundPrepare, map[string]any{"dry_run": false})
@@ -203,7 +203,7 @@ func TestRoundEffectRecoveryAndAuthority(t *testing.T) {
 	}
 	path := filepath.Dir(s.path)
 	s.Close()
-	resumed, err := newSessionDB(path, false, testLogger())
+	resumed, err := newManagerWorkDB(path, false, testLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +270,7 @@ func TestRoundEffectRecoveryAndAuthority(t *testing.T) {
 func TestRoundWorkerWaitAndSettlement(t *testing.T) {
 	for _, mode := range []string{"legacy", "platform"} {
 		t.Run(mode, func(t *testing.T) {
-			s, _ := newTestSessionDB(t)
+			s, _ := newTestManagerWorkDB(t)
 			createRoundMonitor(t, s)
 			ids := []string{"task-a", "task-b"}
 			for _, id := range ids {
@@ -348,7 +348,7 @@ func TestRoundWorkerWaitAndSettlement(t *testing.T) {
 }
 
 func TestRoundRollbackRefusesAnAmbiguousSend(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	createRoundMonitor(t, s)
 	newWorkTask(t, s, "a", "create-a", nil)
 	appendResult := mustWork(t, s, "turn_append", map[string]any{"task_id": "a", "turn": map[string]any{"request": "original request"}, "request_id": "submit"})
@@ -384,7 +384,7 @@ func TestRoundRollbackRefusesAnAmbiguousSend(t *testing.T) {
 }
 
 func TestRoundPartialInventoryAndFairBatches(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	createRoundMonitor(t, s)
 	for _, id := range []string{"a", "b", "c"} {
 		newWorkTask(t, s, id, "make-"+id, nil)
@@ -448,7 +448,7 @@ func TestRoundInheritsActualDirectHold(t *testing.T) {
 	if !isWorkTool("task_direct_claim") {
 		t.Skip("slot version predates the direct writer")
 	}
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "a", "create-a", nil)
 	createRoundMonitor(t, s)
 	callTestRound(t, s, roundPrepare, map[string]any{"dry_run": false})

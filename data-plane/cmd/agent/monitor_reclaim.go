@@ -57,7 +57,7 @@ func newMonitorProof(path string) (string, error) {
 // parent's alone, and the parent is the slot's administrator: rows it writes
 // with raw_exec are as trusted as the ones its typed tools write, so a debug
 // sidecar keeps its monitor's recovery tool rather than losing it.
-func (s *sessionDB) canReclaim(ctx context.Context, caller workCaller) bool {
+func (s *managerWorkDB) canReclaim(ctx context.Context, caller workCaller) bool {
 	if s.monitorLane == nil || caller.lane != laneMonitor || caller.incarnation == "" || s.reclaimURL == "" {
 		return false
 	}
@@ -79,7 +79,7 @@ func monitorReclaimDefinition() map[string]any {
 	return map[string]any{"name": monitorReclaimTool, "description": "Reclaim one explicitly authorized leftover pod of a snapshotted worker after checking this slot's stored results. Verify absence separately.", "inputSchema": map[string]any{"type": "object", "properties": props, "additionalProperties": false, "required": []string{"session_id", "name", "uid", "node"}}}
 }
 
-func (s *sessionDB) callMonitorReclaim(ctx context.Context, caller workCaller, raw json.RawMessage) (any, *jsonRPCError) {
+func (s *managerWorkDB) callMonitorReclaim(ctx context.Context, caller workCaller, raw json.RawMessage) (any, *jsonRPCError) {
 	if !s.canReclaim(ctx, caller) {
 		return nil, &jsonRPCError{Code: jsonRPCInvalidParams, Message: "authenticated monitor required"}
 	}
@@ -93,12 +93,12 @@ func (s *sessionDB) callMonitorReclaim(ctx context.Context, caller workCaller, r
 	defer cancel()
 	outcome, err := s.reclaimStoredWorker(ctx, target)
 	if err != nil {
-		return sessionDBToolResult(map[string]string{"error": err.Error()}, true), nil
+		return managerWorkDBToolResult(map[string]string{"error": err.Error()}, true), nil
 	}
-	return sessionDBToolResult(map[string]any{"target": target, "outcome": outcome}, false), nil
+	return managerWorkDBToolResult(map[string]any{"target": target, "outcome": outcome}, false), nil
 }
 
-func (s *sessionDB) reclaimStoredWorker(ctx context.Context, target monitorPodTarget) (string, error) {
+func (s *managerWorkDB) reclaimStoredWorker(ctx context.Context, target monitorPodTarget) (string, error) {
 	db, err := s.handle(ctx)
 	if err != nil {
 		return "", err
@@ -155,8 +155,7 @@ func (s *sessionDB) reclaimStoredWorker(ctx context.Context, target monitorPodTa
 func verifyWorkerResults(ctx context.Context, tx *sql.Tx, sid string) error {
 	const tasks = `SELECT k.id,k.status FROM sp_work_tasks k LEFT JOIN sp_work_task_book b ON b.task_id=k.id
  WHERE k.session_id=?1 OR EXISTS(SELECT 1 FROM json_each(b.sessions) j WHERE json_extract(j.value,'$.id')=?1)
- OR EXISTS(SELECT 1 FROM sp_work_turns t JOIN sp_work_turn_admin a ON a.turn_id=t.id WHERE t.task_id=k.id AND a.operation_target IN (?1,'session/'||?1))
- OR EXISTS(SELECT 1 FROM sp_work_observed_turn o WHERE o.task_id=k.id AND (o.session_id=?1 OR o.operation_target IN (?1,'session/'||?1)))`
+ OR EXISTS(SELECT 1 FROM sp_work_turns t JOIN sp_work_turn_admin a ON a.turn_id=t.id WHERE t.task_id=k.id AND a.operation_target IN (?1,'session/'||?1))`
 	rows, err := tx.QueryContext(ctx, tasks, sid)
 	if err != nil {
 		return err
@@ -188,19 +187,17 @@ func verifyWorkerResults(ctx context.Context, tx *sql.Tx, sid string) error {
 }
 
 func verifyTaskWorkerTurns(ctx context.Context, tx *sql.Tx, id, sid string) error {
-	// A later assignment can change the task's current SID. Compare each worker
-	// turn with its own dispatched ticket and captured final, including an open
-	// historical request whose result was already collected without closing it.
-	rows, err := tx.QueryContext(ctx, `SELECT t.id,coalesce(a.operation_target,''),coalesce(o.operation_target,''),
- COALESCE(o.session_id=? AND a.dispatch_state='dispatched' AND a.operation_key=o.operation_key
- AND c.claim_token=o.claim_token AND o.instruction=t.instruction AND length(trim(o.ticket))>0
- AND t.session_seq=o.session_seq AND o.session_seq>0 AND length(trim(o.final_text))>0
- AND length(trim(o.ended_at))>0 AND (t.response IS NULL OR t.response=o.final_text)
- AND (t.ended_at IS NULL OR t.ended_at=o.ended_at),0)
+	// A later assignment can change the task's current SID. Check each worker
+	// turn against its own dispatch record: the worker's receipt and end are
+	// there, and its accepted seq and final are on the turn — including a turn
+	// still open because a question about the result is pending on it
+	// (session_work_collect.go).
+	rows, err := tx.QueryContext(ctx, `SELECT t.id,coalesce(a.operation_target,''),length(trim(coalesce(a.ticket,'')))>0,
+ COALESCE(a.dispatch_state='dispatched' AND t.session_seq>0 AND length(trim(coalesce(t.response,'')))>0
+ AND length(trim(coalesce(t.ended_at,a.worker_ended_at,'')))>0,0)
  FROM sp_work_turns t LEFT JOIN sp_work_turn_admin a ON a.turn_id=t.id
- LEFT JOIN sp_work_turn_claim c ON c.turn_id=t.id LEFT JOIN sp_work_observed_turn o ON o.turn_id=t.id AND o.task_id=t.task_id
- WHERE t.task_id=? AND (t.session_seq IS NOT NULL OR t.instruction IS NOT NULL OR a.turn_id IS NOT NULL OR o.operation_target IS NOT NULL)
- ORDER BY t.id`, sid, id)
+ WHERE t.task_id=? AND (t.session_seq IS NOT NULL OR t.instruction IS NOT NULL OR a.turn_id IS NOT NULL)
+ ORDER BY t.id`, id)
 	if err != nil {
 		return err
 	}
@@ -208,17 +205,17 @@ func verifyTaskWorkerTurns(ctx context.Context, tx *sql.Tx, id, sid string) erro
 	bound := false
 	for rows.Next() {
 		var n int64
-		var assigned, observed string
-		var preserved bool
-		if err := rows.Scan(&n, &assigned, &observed, &preserved); err != nil {
+		var assigned string
+		var received, preserved bool
+		if err := rows.Scan(&n, &assigned, &received, &preserved); err != nil {
 			return err
 		}
-		if assigned == "" || assigned != observed {
-			return fmt.Errorf("task %s turn %d lacks a bound worker receipt", id, n)
+		if assigned == "" || !received {
+			return fmt.Errorf("task %s turn %d lacks a collected worker receipt", id, n)
 		}
 		if assigned == sid || assigned == "session/"+sid {
 			if !preserved {
-				return fmt.Errorf("task %s turn %d lacks its observed final and end", id, n)
+				return fmt.Errorf("task %s turn %d lacks its collected final and end", id, n)
 			}
 			bound = true
 		}
@@ -232,7 +229,7 @@ func verifyTaskWorkerTurns(ctx context.Context, tx *sql.Tx, id, sid string) erro
 	return nil
 }
 
-func (s *sessionDB) submitMonitorReclaim(ctx context.Context, target monitorPodTarget) (string, error) {
+func (s *managerWorkDB) submitMonitorReclaim(ctx context.Context, target monitorPodTarget) (string, error) {
 	token, err := os.ReadFile(s.reclaimTokenFile)
 	if err != nil {
 		return "", err

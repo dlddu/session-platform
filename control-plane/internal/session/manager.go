@@ -265,10 +265,10 @@ type Manager interface {
 	// a past management event was never a turn (AC-N10).
 	WorkTasks(ctx context.Context, id string, limit int, afterID, status, sessionID string) (WorkTaskPage, error)
 	WorkTurns(ctx context.Context, id, taskID string, cursor WorkTurnCursor, limit int, openOnly bool) (WorkTurnPage, error)
-	// CreateWorkRequest stores one person's request as the next turn of a
+	// CreateReviewAnswer stores one person's request as the next turn of a
 	// task. It writes no task field and starts no turn of the session's own:
 	// the parent finds it when it next reads the task's open turns (AC-N10).
-	CreateWorkRequest(ctx context.Context, id string, in WorkRequestInput) (WorkRequestStored, error)
+	CreateReviewAnswer(ctx context.Context, id string, in ReviewAnswerInput) (ReviewAnswerStored, error)
 	// WorkMonitor reads where the session's monitor lane stands — whether it is
 	// working, what is still owed to it, and what became of each request
 	// (AC-N16). It is about the lane rather than the records, and it is the

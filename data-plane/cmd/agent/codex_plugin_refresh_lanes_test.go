@@ -276,13 +276,16 @@ func TestMonitorLaneRefreshesFromItsOwnTurn(t *testing.T) {
 // The monitor lane's skills MCP has to be pointed at the lane's own route, or
 // the fix above is unreachable from the thing that actually calls it.
 func TestMonitorLaneSkillsMCPCallsItsOwnRefreshRoute(t *testing.T) {
+	for _, name := range codexCredentialEnv {
+		t.Setenv(name, "")
+	}
 	t.Setenv("DATA_PLANE_AGENT_ADDR", "127.0.0.1:8090")
 	t.Setenv("CLAUDE_CODE_STATE_DIR", filepath.Join(t.TempDir(), "state"))
 	t.Setenv(k3sMCPProxyURLEnv, "http://127.0.0.1:8093")
 	t.Setenv(authSlotDirEnv, t.TempDir())
 	t.Setenv(codexModelEnv, "gpt-6")
 	t.Setenv(codexReasoningEffortEnv, "")
-	t.Setenv(sessionDBMCPURLEnv, "")
+	t.Setenv(managerWorkDBMCPURLEnv, "")
 	for _, tc := range []struct {
 		lane managerLane
 		want string
@@ -291,7 +294,8 @@ func TestMonitorLaneSkillsMCPCallsItsOwnRefreshRoute(t *testing.T) {
 		{managerLane{role: laneParent, incarnation: "abc"}, "http://127.0.0.1:8090"},
 		{managerLane{role: laneMonitor, incarnation: "abc"}, "http://127.0.0.1:8090/monitor"},
 	} {
-		c, err := newCodexWorkloadFromEnv(workloadCodexManager, testLogger(), false, tc.lane)
+		// Restore mode: a boot would wait out codexSidecarWait for the absent proxy.
+		c, err := newCodexWorkloadFromEnv(workloadCodexManager, testLogger(), true, tc.lane)
 		if err != nil {
 			t.Fatalf("lane %q: %v", tc.lane.role, err)
 		}

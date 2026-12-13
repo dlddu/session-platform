@@ -77,8 +77,8 @@ const (
 
 	codexK3SServerName    = "k3s"
 	codexSkillsServerName = "skills"
-	// codexSessionDBServerName is the sidecar's session DB MCP (AC-N6).
-	codexSessionDBServerName = "db"
+	// codexManagerWorkDBServerName is the sidecar's manager work DB MCP (AC-N6).
+	codexManagerWorkDBServerName = "db"
 	// codexSchedulerServerName is the sidecar's scheduler MCP (AC-P1).
 	codexSchedulerServerName = "scheduler"
 
@@ -116,9 +116,9 @@ type codexCLI struct {
 	// scheduler addresses do: the in-turn refresh may only run under a running
 	// turn, and the turn it means is the caller's (manager_lane.go).
 	agentURL string
-	// sessionDBURL is the sidecar's session DB MCP (AC-N6), codex-manager only;
+	// managerWorkDBURL is the sidecar's manager work DB MCP (AC-N6), codex-manager only;
 	// empty registers no `db` server.
-	sessionDBURL string
+	managerWorkDBURL string
 	// schedulerURL is the sidecar's scheduler MCP (AC-P1); empty registers no
 	// `scheduler` server.
 	schedulerURL string
@@ -189,13 +189,13 @@ func (c codexCLI) schedulerStateURL() string {
 	return schedulerStateURLFor(c.schedulerURL)
 }
 
-// sessionDBMCPURL makes this workload the relay's workReporter
+// managerWorkDBMCPURL makes this workload the relay's workReporter
 // (session_work_records.go). Without it no type in this package implements that
 // interface, so the relay's capability check fails on every slot and every work
 // read answers 501 — "this session keeps no work records" about a slot that
-// keeps them. codex-task leaves sessionDBURL empty, which is the real 501.
-func (c codexCLI) sessionDBMCPURL() string {
-	return c.sessionDBURL
+// keeps them. codex-task leaves managerWorkDBURL empty, which is the real 501.
+func (c codexCLI) managerWorkDBMCPURL() string {
+	return c.managerWorkDBURL
 }
 
 func (codexCLI) newProjector(dst io.Writer) io.WriteCloser {
@@ -215,14 +215,14 @@ func (c codexCLI) ensureHome(homeDir string, _ toolSurface) error {
 		return err
 	}
 	cfg := codexConfig{
-		monitorAuth:  c.monitorAuth,
-		task:         c.task,
-		agentBinary:  c.agentBinary,
-		home:         homeDir,
-		skillsDir:    skillsDir,
-		sessionDBURL: c.sessionDBURL,
-		schedulerURL: c.schedulerURL,
-		otelEndpoint: c.otelEndpoint,
+		monitorAuth:      c.monitorAuth,
+		task:             c.task,
+		agentBinary:      c.agentBinary,
+		home:             homeDir,
+		skillsDir:        skillsDir,
+		managerWorkDBURL: c.managerWorkDBURL,
+		schedulerURL:     c.schedulerURL,
+		otelEndpoint:     c.otelEndpoint,
 	}
 	if cfg.otelEndpoint != "" {
 		cfg.otelEnvironment = c.workloadName()
@@ -407,14 +407,14 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 	if workload == workloadCodexTask {
 		cli.task = true
 	} else {
-		if cli.sessionDBURL, err = sessionDBMCPURLFromEnv(); err != nil {
+		if cli.managerWorkDBURL, err = managerWorkDBMCPURLFromEnv(); err != nil {
 			return nil, err
 		}
 		// A lane calls the database as itself. Deriving the address here rather
 		// than taking one from the environment keeps the lane's identity tied to
 		// the workload the platform started as that lane (AC-N11).
-		if cli.sessionDBURL != "" && lane.role != "" {
-			if cli.sessionDBURL, err = sessionDBLaneMCPURL(cli.sessionDBURL, lane.role, lane.incarnation); err != nil {
+		if cli.managerWorkDBURL != "" && lane.role != "" {
+			if cli.managerWorkDBURL, err = managerWorkDBLaneMCPURL(cli.managerWorkDBURL, lane.role, lane.incarnation); err != nil {
 				return nil, err
 			}
 		}
@@ -617,7 +617,7 @@ func renderCodexConfigForHome(home string, task bool) error {
 		agentURL:     loopbackAgentURL(defaultAddr),
 		schedulerURL: "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(k3sMCPProxyPort)) + schedulerMCPPath}
 	if !task {
-		cfg.sessionDBURL = "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(k3sMCPProxyPort)) + sessionDBMCPPath
+		cfg.managerWorkDBURL = "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(k3sMCPProxyPort)) + managerWorkDBMCPPath
 	}
 	return writeCodexConfig(filepath.Join(home, codexConfigDirName, codexConfigFileName), renderCodexConfig(cfg))
 }

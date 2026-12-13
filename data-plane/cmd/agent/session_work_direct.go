@@ -23,7 +23,7 @@
 // Four properties are the whole point, and each is enforced rather than
 // described:
 //
-//   - **One writer.** While a direct hold is in place, the five record writes
+//   - **One writer.** While a direct hold is in place, the six record writes
 //     it unlocks are refused *for that task* on the monitor lane and allowed
 //     on the parent lane. The right moves; it is never held twice. Every other
 //     task is exactly as it was: the monitor keeps writing them and the parent
@@ -42,14 +42,14 @@
 //     — so "who held this, from when, until when, and why they let go"
 //     survives the next claim instead of being overwritten by it.
 //
-// What this deliberately does not do. It unlocks five calls and no more
+// What this deliberately does not do. It unlocks six calls and no more
 // (directUnlockedWrites): deleting a task retires its id for good, the
 // monitoring rows and the cancellation one-off are not one task's, and the
-// three review calls are where a person's judgement is recorded, which AC-N15
-// entitles to the monitor. A parent that needs one of those releases the
+// three review calls are where a person's judgement is recorded, which
+// belongs to the monitor. A parent that needs one of those releases the
 // direct hold and hands the task back. And a direct hold grants nothing
 // outside this database: no approval, no tool, no merge, no session command.
-// It decides which lane may write five records about one task.
+// It decides which lane may write one task's records with those six calls.
 package main
 
 import (
@@ -124,7 +124,7 @@ const (
 // lane's own turn (session_work_remote_receipt.go), so a parent that wrote to
 // a worker inside its own turn is the lane that can prove what came back.
 var directUnlockedWrites = []string{
-	"task_put", "turn_append", "turn_patch", "turn_dispatch", taskBookPutTool,
+	"task_put", "turn_append", "turn_patch", "turn_dispatch", turnCollectTool, taskBookPutTool,
 }
 
 func isDirectUnlockedWrite(name string) bool { return containsString(directUnlockedWrites, name) }
@@ -213,7 +213,7 @@ func directToolDefinitions(lane string) []map[string]any {
 				"and with whatever its dispatch record already says left, so an assignment that has gone out is not sent twice. " +
 				"expected_version is the task version you read, selection_id names this selection in your own bookkeeping, and basis is why the person chose it. " +
 				"request_id replays the original answer, so a lost reply costs a repeated call and never a second generation. " +
-				"One direct hold is in place at a time: claiming while another task is held is a conflict naming it. This grants no approval, no tool and no merge — it decides which lane writes five records about one task.",
+				"One direct hold is in place at a time: claiming while another task is held is a conflict naming it. This grants no approval, no tool and no merge — it decides which lane writes one task's records with six calls (task_put, turn_append, turn_patch, turn_dispatch, turn_collect, task_book_put).",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 				"task_id": str(), "request_id": str(), "selection_id": str(),
 				"expected_version": map[string]any{"type": "integer", "minimum": 1},
@@ -299,7 +299,7 @@ func scanDirect(row *sql.Row) (*workDirect, error) {
 // transaction for every record write that names one task.
 //
 // It is in the transaction rather than in front of the arguments because,
-// unlike the lane check it sits beside (session_db_mcp.go), the answer depends
+// unlike the lane check it sits beside (manager_work_db_mcp.go), the answer depends
 // on which task the call names and on what the database says about it — and a
 // decision read outside the transaction that writes could be stale by the time
 // the write landed. The lane check still runs first and still refuses the
@@ -349,7 +349,7 @@ func workNamedTask(name string, a workArgs) string {
 	switch name {
 	case "task_put", "task_delete":
 		return a.ID
-	case "turn_append", "turn_patch", "turn_dispatch", taskBookPutTool,
+	case "turn_append", "turn_patch", "turn_dispatch", turnCollectTool, taskBookPutTool,
 		taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool:
 		return a.TaskID
 	}
@@ -388,7 +388,7 @@ func validateDirect(name string, a workArgs) error {
 
 // runDirectTool is the three calls. Only the parent lane reaches claim and
 // release; the lane check in front of the arguments has already refused the
-// monitor and a single-lane manager by name (session_db_mcp.go).
+// monitor and a single-lane manager by name (manager_work_db_mcp.go).
 func runDirectTool(ctx context.Context, tx *sql.Tx, caller workCaller, name string, a workArgs, now time.Time) (any, error) {
 	switch name {
 	case directGetTool:
@@ -667,7 +667,7 @@ func derefOr(value *string, fallback string) string {
 // cannot be checked against one, and this does not guess — the skill contract
 // is what asks for the id, and a request that withholds it is a request this
 // code cannot tell apart from one about something else.
-func (s *sessionDB) directRefusesHandover(ctx context.Context, taskID string) (string, error) {
+func (s *managerWorkDB) directRefusesHandover(ctx context.Context, taskID string) (string, error) {
 	db, err := s.handle(ctx)
 	if err != nil {
 		return "", err

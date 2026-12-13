@@ -18,9 +18,7 @@ package main
 // the turn count unchanged and zero request turns.
 
 import (
-	"encoding/json"
 	"net/http"
-	"reflect"
 	"testing"
 )
 
@@ -30,14 +28,14 @@ type reviewExitFixture struct {
 	// shown is the status the read path answers for it, which is what the guard
 	// asks — not the byte on disk.
 	shown string
-	build func(t *testing.T, s *sessionDB, h http.Handler, id string)
+	build func(t *testing.T, s *managerWorkDB, h http.Handler, id string)
 }
 
 // everyExitFromShownReviewIsRefused is the status set a writer could try. It is
 // the whole write domain, so a status added to the domain is covered here the
 // day it lands; `cancelled` (dlddu/session-platform#274) joins it that way
 // without this file naming it.
-func everyExitFromShownReviewIsRefused(t *testing.T, s *sessionDB, id string) {
+func everyExitFromShownReviewIsRefused(t *testing.T, s *managerWorkDB, id string) {
 	t.Helper()
 	for _, want := range workStatuses {
 		if want == workStatusReview {
@@ -78,42 +76,28 @@ func everyExitFromShownReviewIsRefused(t *testing.T, s *sessionDB, id string) {
 }
 
 // No writer leaves a task shown as `review` without the person's own submitted
-// request: not the two review calls, not the ordinary task writer, and not the
-// legacy alias. Three starting shapes, because the guard asks the read path and
-// a row an older image wrote is shown as review just as a formally opened one
-// is.
+// request: not the two review calls and not the ordinary task writer. Two
+// starting shapes, because the guard asks the read path rather than the record.
 func TestNoWriterLeavesShownReviewWithoutASubmission(t *testing.T) {
 	for _, fixture := range []reviewExitFixture{
 		{
 			id: "task-with-record", shown: workStatusReview,
-			build: func(t *testing.T, s *sessionDB, _ http.Handler, id string) {
+			build: func(t *testing.T, s *managerWorkDB, _ http.Handler, id string) {
 				newWorkTask(t, s, id, "c-"+id, map[string]any{"status": workStatusRunning})
 				openOneReview(t, s, id, id, repoApproval())
 			},
 		},
 		{
-			// No formal review recorded — the alias is the one door into review
-			// that records nothing. The guard must not depend on the record.
+			// No formal review recorded — a bare write is the one door into
+			// review that records nothing. The guard must not depend on it.
 			id: "task-no-record", shown: workStatusReview,
-			build: func(t *testing.T, s *sessionDB, _ http.Handler, id string) {
+			build: func(t *testing.T, s *managerWorkDB, _ http.Handler, id string) {
 				seedStoredStatus(t, s, id, workStatusReview)
-			},
-		},
-		{
-			// The byte on disk is the old word, written by an image this one
-			// replaced. It is shown as review because nothing explains it.
-			id: "task-raw-blocked", shown: workStatusReview,
-			build: func(t *testing.T, s *sessionDB, _ http.Handler, id string) {
-				// A live task first: the work tables are created on the first
-				// work call, and raw SQL is how a row an older image left is
-				// built — there is no tool in this image that writes that word.
-				seedStoredStatus(t, s, id, workStatusBlockedLegacy)
-				newWorkTask(t, s, "task-live", "c-live", nil)
 			},
 		},
 	} {
 		t.Run(fixture.id, func(t *testing.T) {
-			s, _ := newTestSessionDB(t)
+			s, _ := newTestManagerWorkDB(t)
 			h := workViewHandler(t, s)
 			fixture.build(t, s, h, fixture.id)
 			if got := taskStatusOf(t, s, fixture.id); got != fixture.shown {
@@ -161,14 +145,12 @@ func TestNoWriterLeavesShownReviewWithoutASubmission(t *testing.T) {
 }
 
 // A write that keeps the task shown as `review` is bookkeeping about the
-// question rather than an answer to it, so it is not refused — including the
-// legacy alias, which resolves to `review` and must never be refused by a raw
-// string comparison against the shown word.
+// question rather than an answer to it, so it is not refused.
 func TestShownReviewMetaUpdatesAreNotRefused(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": workStatusRunning})
 	openOneReview(t, s, "task-a", "a", repoApproval())
-	for i, status := range []string{workStatusReview, workStatusBlockedLegacy, workStatusReview} {
+	for i, status := range []string{workStatusReview, workStatusReview} {
 		before := taskVersionOf(t, s, "task-a")
 		answer, code := workCall(t, s, "task_put", map[string]any{
 			"id": "task-a", "request_id": "meta-" + status + "-" + string(rune('a'+i)),
@@ -188,9 +170,6 @@ func TestShownReviewMetaUpdatesAreNotRefused(t *testing.T) {
 		if task["version"].(float64) != before+1 {
 			t.Fatalf("[%d] version %v → %v", i, before, task["version"])
 		}
-		if status == workStatusBlockedLegacy && answer["alias_applied"] != workStatusBlockedLegacy {
-			t.Fatalf("[%d] the alias was not reported: %v", i, answer)
-		}
 		if on := storedStatusOf(t, s, "task-a"); on != workStatusReview {
 			t.Fatalf("[%d] a meta update wrote the byte %q", i, on)
 		}
@@ -200,92 +179,13 @@ func TestShownReviewMetaUpdatesAreNotRefused(t *testing.T) {
 	}
 }
 
-// A legacy row whose bookkeeping states a pre-approved technical wait is shown
-// as `running`, not as review — so the guard is not its business and the
-// ordinary moves still work on it.
-func TestLegacyTechnicalWaitIsNotFencedAsReview(t *testing.T) {
-	s, parent, monitor := newLaneTestDB(t)
-	seedStoredStatus(t, s, "task-wait", workStatusBlockedLegacy)
-	newWorkTask(t, s, "task-live", "c0", nil)
-	seedTaskBook(t, s, "task-wait", map[string]any{
-		workTechnicalWaitKey: map[string]any{
-			"owner": "ci", "due": "2026-11-30T14:00:00Z", "retry": true,
-		},
-	})
-	if got := taskStatusOf(t, s, "task-wait"); got != workStatusRunning {
-		t.Fatalf("a stated technical wait is shown as %q, want running", got)
-	}
-	const id = "task-wait"
-	snapshot := func() []any {
-		return []any{storedStatusOf(t, s, id), mustWork(t, s, "task_get", map[string]any{"id": id}), mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id}), taskTurnCount(t, s, id)}
-	}
-	before := snapshot()
-	wantWorkCode(t, s, "task_put", terminalTaskPut(t, s, id, "no-legacy-result", workStatusCompleted), "conflict")
-	if after := snapshot(); !reflect.DeepEqual(before, after) {
-		t.Fatalf("rejected legacy completion changed %v to %v", before, after)
-	}
-	const prompt = "CI 결과와 완료 조건을 대조해 주세요"
-	if code := submitRequest(t, workViewHandler(t, s), "check-ci", id, prompt, nil); code != http.StatusCreated {
-		t.Fatalf("submit: %d", code)
-	}
-	args := map[string]any{"task_id": id, "turn_id": latestRequestTurn(t, s, id), "request_id": "direct-result", "turn": map[string]any{}}
-	fillWorkCASArgs(t, s, "turn_patch", args)
-	runner := newFakeClaudeRunner()
-	reply := mergedPRObservation(t)
-	runner.output = func(_ int, opts runnerOptions) {
-		binding, err := laneTool(t, s, parent, parentReplyTool, map[string]any{"task_id": id, "turn_id": args["turn_id"]})
-		if err != "" || binding["task_id"] != id {
-			t.Errorf("parent context %v %s", binding, err)
-			return
-		}
-		event := map[string]any{"type": "item.completed", "item": map[string]any{"type": "mcp_tool_call", "server": "db", "tool": parentReplyTool, "status": "completed", "result": sessionDBToolResult(binding, false)}}
-		enc := json.NewEncoder(opts.Stdout)
-		if err := enc.Encode(event); err != nil {
-			t.Error(err)
-		}
-		if err := enc.Encode(map[string]any{"type": "item.completed", "item": map[string]any{"type": "agent_message", "phase": "final_answer", "text": reply}}); err != nil {
-			t.Error(err)
-		}
-	}
-	cli := newCodexTestCLI(t, codexSidecar{}, nil)
-	agent, server := newCodexTestServer(t, runner, platformDefaultModel, false, t.TempDir(), cli)
-	s.parentAgent, _ = newHTTPSchedulerAgent(server.URL, false)
-	queued, err := agent.enqueueWithReceipt(prompt, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	waitForIdleLane(t, agent)
-	final, err := agent.answerTurnTicket(queued.Ticket)
-	if err != nil || final.FinalAnswer != reply {
-		t.Fatalf("parent utterance %+v %v", final, err)
-	}
-	args["turn"].(map[string]any)["ended_at"] = final.EndedAt
-	args["turn"].(map[string]any)["explanation"] = final.FinalAnswer
-	recorded, denied := laneTool(t, s, monitor, "turn_patch", args)
-	if denied != "" || recorded["code"] != nil {
-		t.Fatalf("record parent reply: %v %s", recorded, denied)
-	}
-	verifyWorkResult(t, s, id, "verify-direct", args["turn_id"].(int64), final)
-	moved, code := workCall(t, s, "task_put", map[string]any{
-		"id": "task-wait", "request_id": "wait-done", "expected_version": taskVersionOf(t, s, "task-wait"),
-		"task": map[string]any{
-			"session_id": "worker-1", "title": "옛 이미지가 적은 작업 task-wait",
-			"description": "목적과 요구", "completion_criteria": "PR 이 머지되면 끝",
-			"status": workStatusCompleted,
-		},
-	})
-	if code != "" || moved["task"].(map[string]any)["status"] != workStatusCompleted {
-		t.Fatalf("a technical wait could not be completed: %q %v", code, moved)
-	}
-}
-
 // The one exit, both ways a person can take it, measured end to end: the
 // request turn, the receipt and the version move together once, and a resend of
 // the same id does nothing a second time.
-func TestASubmittedRequestIsTheOneExitFromReview(t *testing.T) {
+func TestASubmittedReviewAnswerIsTheOneExitFromReview(t *testing.T) {
 	for _, mode := range []string{"pick", "free"} {
 		t.Run(mode, func(t *testing.T) {
-			s, _ := newTestSessionDB(t)
+			s, _ := newTestManagerWorkDB(t)
 			h := workViewHandler(t, s)
 			newWorkTask(t, s, "task-a", "c1", map[string]any{"status": workStatusRunning})
 			openOneReview(t, s, "task-a", "a", repoApproval())
@@ -313,7 +213,7 @@ func TestASubmittedRequestIsTheOneExitFromReview(t *testing.T) {
 				id := int64(last["id"].(float64))
 				choiceTurn = &id
 			}
-			body := func() int { return submitRequest(t, h, "req-1", "task-a", text, choiceTurn) }
+			body := func() int { return submitReviewAnswer(t, h, "req-1", "task-a", text, choiceTurn) }
 			if got := body(); got != http.StatusCreated {
 				t.Fatalf("the submission = %d", got)
 			}
@@ -363,7 +263,7 @@ func TestASubmittedRequestIsTheOneExitFromReview(t *testing.T) {
 }
 
 // taskOpenRequests counts the turns that carry a person's words on this task.
-func taskOpenRequests(t *testing.T, s *sessionDB, id string) int {
+func taskOpenRequests(t *testing.T, s *managerWorkDB, id string) int {
 	t.Helper()
 	stored := 0
 	for _, raw := range mustWork(t, s, "turn_list", map[string]any{"task_id": id})["turns"].([]any) {

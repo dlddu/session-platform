@@ -61,7 +61,7 @@ const (
 
 	// laneAskRequestMax bounds one request for the reason a task's text is
 	// bounded: a request is a request rather than a transcript, and long
-	// material belongs in the work ledger the monitor writes.
+	// material belongs in the work records the monitor writes.
 	laneAskRequestMax = 16384
 
 	// laneCallTimeout bounds one loopback call. Both calls are meant to return
@@ -321,7 +321,10 @@ func laneHandoverToolDefinitions(lane string) []map[string]any {
 			"description": "What came of one request you handed over, by its receipt: queued (the monitor has not started it), running (started, with whatever it has written so far), " +
 				"or done with that turn's own answer and its end status. It is the answer of that turn and no other. " +
 				"Three refusals are answers too — unknown_run means the monitor lane restarted and the request went with it, absent means no such receipt was ever issued, " +
-				"and expired means it was issued too long ago to still be held. Asking changes nothing and starts nothing.",
+				"and expired means it was issued too long ago to still be held. Asking starts nothing. " +
+				"When the request was handed over for a task's turn (lane_ask with task_id and turn_id), the answer is also written onto that turn — " +
+				"the receipt and accepted session_seq once the monitor has taken it, and its final answer as response once it is done — " +
+				"and collected says which (accepted or answered). " + turnCollectTool + " with close=true ends that turn with the monitor's end; turn_patch does not write those fields.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"ticket": str()},
 				"required": []string{"ticket"}, "additionalProperties": false},
 		},
@@ -335,7 +338,7 @@ func isLaneHandoverTool(name string) bool { return containsString(laneHandoverTo
 // callLaneHandover runs lane_ask or lane_answer. The refusals are deliberately
 // specific: a caller that cannot use these has to learn why, not that its
 // arguments were wrong.
-func (s *sessionDB) callLaneHandover(ctx context.Context, caller workCaller, name string, raw json.RawMessage) (any, *jsonRPCError) {
+func (s *managerWorkDB) callLaneHandover(ctx context.Context, caller workCaller, name string, raw json.RawMessage) (any, *jsonRPCError) {
 	if caller.lane != laneParent {
 		if caller.lane == laneMonitor {
 			return nil, &jsonRPCError{Code: jsonRPCInvalidParams, Message: name +
@@ -343,7 +346,7 @@ func (s *sessionDB) callLaneHandover(ctx context.Context, caller workCaller, nam
 				laneAnswerTool + " on the receipt it already holds. Record what lasts in the work records."}
 		}
 		return nil, &jsonRPCError{Code: jsonRPCInvalidParams, Message: name +
-			" hands work to a manager's monitor lane; this session database is serving a single lane, so there is no other lane to hand anything to"}
+			" hands work to a manager's monitor lane; this manager work database is serving a single lane, so there is no other lane to hand anything to"}
 	}
 	if s.monitorLane == nil {
 		return nil, &jsonRPCError{Code: jsonRPCInvalidParams, Message: name +
@@ -371,11 +374,11 @@ func (s *sessionDB) callLaneHandover(ctx context.Context, caller workCaller, nam
 			return nil, &jsonRPCError{Code: jsonRPCInvalidParams, Message: "lane_answer takes only the ticket"}
 		}
 		if strings.TrimSpace(args.Ticket) == "" {
-			return sessionDBToolResult(map[string]string{"error": "ticket required — it is what names the turn you asked for"}, true), nil
+			return managerWorkDBToolResult(map[string]string{"error": "ticket required — it is what names the turn you asked for"}, true), nil
 		}
 		answer, err := s.monitorLane.answer(ctx, args.Ticket)
 		if err != nil {
-			return sessionDBToolResult(map[string]string{"error": err.Error()}, true), nil
+			return managerWorkDBToolResult(map[string]string{"error": err.Error()}, true), nil
 		}
 		if assignment, acceptedSeq := s.monitorLane.assignmentFor(args.Ticket); assignment != nil && (answer["state"] == turnTicketRunning || answer["state"] == turnTicketDone) {
 			var observation turnTicketAnswer
@@ -384,31 +387,41 @@ func (s *sessionDB) callLaneHandover(ctx context.Context, caller workCaller, nam
 				err = json.Unmarshal(body, &observation)
 			}
 			if err != nil || observation.Ticket != args.Ticket || acceptedSeq < 1 || observation.Seq != acceptedSeq {
-				return sessionDBToolResult(map[string]string{"error": "invalid worker receipt"}, true), nil
+				return managerWorkDBToolResult(map[string]string{"error": "invalid worker receipt"}, true), nil
 			}
-			observation.Response, _ = answer["final_answer"].(string)
+			// The answer is written onto the turn it was asked for: the receipt
+			// and accepted seq as soon as the lane has taken it, the final and
+			// end once its turn is over (session_work_collect.go).
+			var collected any
 			db, err := s.handle(ctx)
 			if err == nil {
-				err = s.workTx(ctx, db, func(tx *sql.Tx) error { return observeWorkIntake(ctx, tx, *assignment, observation) })
+				err = s.workTx(ctx, db, func(tx *sql.Tx) error {
+					var recordErr error
+					collected, recordErr = recordWorkerResult(ctx, tx, *assignment, observation.Ticket, observation.Seq, &observation, false, workClock())
+					return recordErr
+				})
 			}
 			if err != nil {
-				return sessionDBToolResult(map[string]string{"error": err.Error()}, true), nil
+				return managerWorkDBToolResult(map[string]string{"error": err.Error()}, true), nil
+			}
+			if written, ok := collected.(map[string]any); ok {
+				answer["collected"], answer["turn_version"] = written["collected"], written["turn_version"]
 			}
 		}
 		answer["lane"] = laneMonitor
-		return sessionDBToolResult(answer, false), nil
+		return managerWorkDBToolResult(answer, false), nil
 	}
 
 	request := strings.TrimSpace(args.Request)
 	switch {
 	case request == "":
-		return sessionDBToolResult(map[string]string{"error": "request must not be empty"}, true), nil
+		return managerWorkDBToolResult(map[string]string{"error": "request must not be empty"}, true), nil
 	case len(args.Request) > laneAskRequestMax:
-		return sessionDBToolResult(map[string]string{
+		return managerWorkDBToolResult(map[string]string{
 			"error": fmt.Sprintf("request must be at most %d characters — long material belongs in a task's record", laneAskRequestMax),
 		}, true), nil
 	case !workID.MatchString(args.RequestID):
-		return sessionDBToolResult(map[string]string{
+		return managerWorkDBToolResult(map[string]string{
 			"error": "request_id must be 1..128 letters, digits, _ or -",
 		}, true), nil
 	}
@@ -418,11 +431,11 @@ func (s *sessionDB) callLaneHandover(ctx context.Context, caller workCaller, nam
 	defer s.monitorLane.sendMu.Unlock()
 	if prior, ok := s.monitorLane.replay(args.RequestID); ok {
 		if prior.request != request || (prior.assignment == nil && (args.TaskID != "" || args.TurnID != 0)) || (prior.assignment != nil && (prior.assignment.TaskID != args.TaskID || prior.assignment.TurnID != args.TurnID)) {
-			return sessionDBToolResult(map[string]string{
+			return managerWorkDBToolResult(map[string]string{
 				"error": "conflict: that request_id was used for a different request — use a new id for new words",
 			}, true), nil
 		}
-		return sessionDBToolResult(map[string]any{
+		return managerWorkDBToolResult(map[string]any{
 			"ticket": prior.ticket, "accepted_seq": prior.acceptedSeq, "lane": laneMonitor, "state": turnTicketQueued, "replayed": true,
 		}, false), nil
 	}
@@ -437,24 +450,24 @@ func (s *sessionDB) callLaneHandover(ctx context.Context, caller workCaller, nam
 		// either lane would know the other had started. So the selection is the
 		// answer: write the task yourself, or hand it back first (AC-N17).
 		if refusal, err := s.directRefusesHandover(ctx, args.TaskID); err != nil {
-			return sessionDBToolResult(map[string]string{"error": err.Error()}, true), nil
+			return managerWorkDBToolResult(map[string]string{"error": err.Error()}, true), nil
 		} else if refusal != "" {
-			return sessionDBToolResult(map[string]string{"error": refusal}, true), nil
+			return managerWorkDBToolResult(map[string]string{"error": refusal}, true), nil
 		}
 		var err error
 		assignment, err = s.captureLaneAssignment(ctx, args.TaskID, args.TurnID, args.RequestID, request)
 		if err != nil {
-			return sessionDBToolResult(map[string]string{"error": err.Error()}, true), nil
+			return managerWorkDBToolResult(map[string]string{"error": err.Error()}, true), nil
 		}
 	}
 	receipt, err := s.monitorLane.askQueued(ctx, request)
 	if err != nil {
 		// No receipt is issued for a request the lane did not take, so there is
 		// nothing dangling for the caller to ask about later.
-		return sessionDBToolResult(map[string]string{"error": err.Error()}, true), nil
+		return managerWorkDBToolResult(map[string]string{"error": err.Error()}, true), nil
 	}
 	s.monitorLane.rememberAssignment(args.RequestID, request, receipt, assignment)
-	return sessionDBToolResult(map[string]any{
+	return managerWorkDBToolResult(map[string]any{
 		"ticket": receipt.Ticket, "accepted_seq": receipt.AcceptedSeq, "lane": laneMonitor, "state": turnTicketQueued, "replayed": false,
 	}, false), nil
 }

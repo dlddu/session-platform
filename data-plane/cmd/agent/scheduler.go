@@ -58,7 +58,7 @@ const (
 	schedulerStatePath   = "/scheduler/state"
 	// schedulerLanePathPrefix is where a manager's lane registers the
 	// scheduler: <prefix>/<role>/<incarnation>, the same shape the slot's
-	// database uses (session_db_mcp.go). The role is in the address because
+	// database uses (manager_work_db_mcp.go). The role is in the address because
 	// the address is in the lane's managed config, so a lane cannot register a
 	// schedule that runs in the other lane's conversation (AC-P4).
 	schedulerLanePathPrefix = schedulerMCPPath + "/lane"
@@ -917,12 +917,12 @@ func (s *scheduler) callTool(caller workCaller, params json.RawMessage) (any, *j
 		return nil, &jsonRPCError{Code: jsonRPCInvalidParams, Message: "unknown tool " + call.Name}
 	}
 	if err != nil {
-		return sessionDBToolResult(map[string]string{"error": err.Error()}, true), nil
+		return managerWorkDBToolResult(map[string]string{"error": err.Error()}, true), nil
 	}
-	return sessionDBToolResult(result, false), nil
+	return managerWorkDBToolResult(result, false), nil
 }
 
-// serveMCP has the session DB MCP's JSON-RPC-over-POST shape. The caller is
+// serveMCP has the manager work DB MCP's JSON-RPC-over-POST shape. The caller is
 // the lane whose address this arrived on, never an argument (AC-P4).
 func (s *scheduler) serveMCP(w http.ResponseWriter, r *http.Request, caller workCaller) {
 	if r.Method != http.MethodPost {
@@ -1131,7 +1131,7 @@ func (a *httpSchedulerAgent) turnState(ctx context.Context, lane, ticket string)
 
 // schedulerLaneMCPURL is the address one lane registers the scheduler at: the
 // sidecar's own, with the lane and this run in the path (AC-P4). It mirrors
-// the slot database's derivation (sessionDBLaneMCPURL) and refuses an address
+// the manager work database's derivation (managerWorkDBLaneMCPURL) and refuses an address
 // whose path is not the scheduler MCP's, because a lane address derived from
 // some other path would be this code guessing.
 func schedulerLaneMCPURL(raw, lane, incarnation string) (string, error) {

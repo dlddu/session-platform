@@ -33,7 +33,7 @@
 // to the monitor and is given a receipt it can ask about later, without waiting
 // for the turn (session_work_lane.go, turn_ticket.go); nothing about this
 // division is advisory — the records' write tools are not on the parent lane's
-// surface (session_db_mcp.go).
+// surface (manager_work_db_mcp.go).
 //
 // What a lane does *not* keep: the monitor's conversation is not in the
 // session's archive. Its state directory sits beside the archived tree rather
@@ -61,7 +61,7 @@ import (
 
 const (
 	// managerMonitorLaneEnv turns the pair on. The control plane sets it on a
-	// codex-manager pod that has a session database to coordinate through;
+	// codex-manager pod that has a manager work database to coordinate through;
 	// unset is a manager with one lane, which is what every session created
 	// before the pair keeps being. Keep in sync with
 	// control-plane/internal/adapter/k8s (ManagerMonitorLaneEnvVar).
@@ -91,7 +91,7 @@ const (
 	agentLanesPath = "/lanes"
 
 	// The two lanes of a manager. They are also the two values of the role a
-	// lane's MCP registration carries (session_db_mcp.go): a caller's role is
+	// lane's MCP registration carries (manager_work_db_mcp.go): a caller's role is
 	// never an argument, because a lane that could name itself could act as the
 	// other one.
 	laneParent  = "parent"
@@ -116,7 +116,7 @@ func otherLane(lane string) string {
 // and which incarnation of that lane. Both are configuration — the lane's MCP
 // registration, rendered by the platform on every boot — rather than arguments,
 // which is what makes them an identity the model cannot assert
-// (session_db_mcp.go). An empty lane is a manager running a single lane, which
+// (manager_work_db_mcp.go). An empty lane is a manager running a single lane, which
 // is every slot provisioned before the pair.
 type workCaller struct {
 	lane        string
@@ -137,7 +137,7 @@ func laneMCPPath(prefix, lane, incarnation string) string {
 // than falling through to whatever handler sits behind it.
 //
 // Two of the sidecar's servers are addressed this way — the slot's database
-// (session_db_mcp.go) and the scheduler (scheduler.go) — and they read it with
+// (manager_work_db_mcp.go) and the scheduler (scheduler.go) — and they read it with
 // this one function on purpose: the role a caller acts as is the address it
 // arrived on, so two parsers that could disagree about what an address means
 // would be two different answers to "which lane is this".
@@ -201,7 +201,7 @@ type managerLane struct {
 	role string
 	// incarnation is this run of this lane. It is minted at start and reaches
 	// the database through the lane's MCP address, so the role a caller acts as
-	// is configuration rather than an argument (session_db_mcp.go).
+	// is configuration rather than an argument (manager_work_db_mcp.go).
 	incarnation string
 	// stateDir overrides the pod's state directory; empty keeps it.
 	stateDir string
@@ -217,7 +217,7 @@ type managerLane struct {
 // to.
 //
 // A value that is neither off nor on is an error rather than off, for the reason
-// the raw SQL opt-in is (session_db_mcp.go): a deployment that meant to turn the
+// the raw SQL opt-in is (manager_work_db_mcp.go): a deployment that meant to turn the
 // pair on and misspelled it would otherwise run a single-lane manager that looks
 // exactly like one that was never paired.
 func managerPairEnabled(workload string) (bool, error) {
@@ -272,17 +272,17 @@ func newLaneIncarnation() (string, error) {
 	return hex.EncodeToString(raw), nil
 }
 
-// errNotALaneDBURL is a SESSION_DB_MCP_URL a lane cannot be derived from. The
+// errNotALaneDBURL is a MANAGER_WORK_DB_MCP_URL a lane cannot be derived from. The
 // lane address is this address with the lane's own path, so an address whose
 // path is not the database MCP's is one this code would be guessing at.
-var errNotALaneDBURL = errors.New(sessionDBMCPURLEnv + " must end in " + sessionDBMCPPath + " for a lane address to be derived from it")
+var errNotALaneDBURL = errors.New(managerWorkDBMCPURLEnv + " must end in " + managerWorkDBMCPPath + " for a lane address to be derived from it")
 
-// sessionDBLaneMCPURL is the address this lane calls the database from: the
+// managerWorkDBLaneMCPURL is the address this lane calls the database from: the
 // sidecar's own, with the lane and this run in the path. The role is in the
 // address because the address is in the lane's managed config, which the
 // platform rewrites on every boot — so a lane cannot call as the other one, and
-// a run cannot call as an earlier one (session_db_mcp.go).
-func sessionDBLaneMCPURL(raw, lane, incarnation string) (string, error) {
+// a run cannot call as an earlier one (manager_work_db_mcp.go).
+func managerWorkDBLaneMCPURL(raw, lane, incarnation string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", nil
@@ -291,7 +291,7 @@ func sessionDBLaneMCPURL(raw, lane, incarnation string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if parsed.Path != sessionDBMCPPath {
+	if parsed.Path != managerWorkDBMCPPath {
 		return "", errNotALaneDBURL
 	}
 	if !isLaneRole(lane) {
@@ -300,7 +300,7 @@ func sessionDBLaneMCPURL(raw, lane, incarnation string) (string, error) {
 	if !workID.MatchString(incarnation) {
 		return "", errors.New("an incarnation is 1..128 letters, digits, _ or -")
 	}
-	parsed.Path = sessionDBLaneMCPPath(lane, incarnation)
+	parsed.Path = managerWorkDBLaneMCPPath(lane, incarnation)
 	return parsed.String(), nil
 }
 

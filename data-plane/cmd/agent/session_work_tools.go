@@ -22,17 +22,17 @@ func workToolDefinitions(lane string) []map[string]any {
 	integer := func(min int64) map[string]any { return map[string]any{"type": "integer", "minimum": min} }
 	limit := map[string]any{"type": "integer", "minimum": 1, "maximum": workListLimitMax, "default": workListLimitDefault}
 	turnProperties := map[string]any{
-		"session_seq":  map[string]any{"type": "integer", "minimum": 0, "description": "The assignee session's own request number for this turn. Omit when it is not known; null clears it."},
+		"session_seq":  map[string]any{"type": "integer", "minimum": 0, "description": "The assignee session's own request number for this turn. On a dispatched turn it is written only by " + turnCollectTool + ", from the worker's receipt."},
 		"request":      map[string]any{"type": "string", "description": "The person's words, verbatim."},
 		"instruction":  map[string]any{"type": "string", "description": "What the parent passed to the session doing the work, verbatim."},
-		"response":     map[string]any{"type": "string", "description": "The assignee session's final answer, verbatim. Never a summary written by the parent — that is explanation."},
+		"response":     map[string]any{"type": "string", "description": "The assignee session's final answer, verbatim. Written only by " + turnCollectTool + " (or " + laneAnswerTool + "), never typed here; a summary written by the parent is explanation."},
 		"explanation":  map[string]any{"type": "string", "description": "The parent's own account of the result for the person."},
-		"question":     map[string]any{"type": "string", "description": "What the parent is asking the person on this turn. null clears it."},
-		"choices":      workChoicesSchema(),
+		"question":     map[string]any{"type": "string", "description": "Only null, to clear an old question. A person is asked only through task_review_open."},
+		"choices":      workChoicesSchemaDescribed("Only null or [], to clear old choices. Choices are offered only through task_review_open."),
 		"artifacts":    map[string]any{"type": "array", "maxItems": workArtifactMax, "items": str()},
 		"requested_at": str(),
 		"started_at":   str(),
-		"ended_at":     str(),
+		"ended_at":     map[string]any{"type": "string", "description": "When the turn ended. A dispatched turn and a request the parent answered are ended by " + turnCollectTool + "; clearing it reopens a request."},
 	}
 	return append([]map[string]any{
 		{
@@ -43,7 +43,7 @@ func workToolDefinitions(lane string) []map[string]any {
 		},
 		{
 			"name":        "task_list",
-			"description": "Tasks on this slot, id-keyset ordered. Filters: status, session_id (the literal \"none\" selects the unassigned ones), after_id, limit (1..100, default 20). Pass next_cursor unchanged as after_id; an empty cursor means done — a page that comes back short with a cursor is not the end. A page is not a snapshot, so dedupe by id. status=\"blocked\" is accepted and selects the same work as \"review\", so a filter saved while that was a status still finds it. A task an older image stored as blocked answers with the status it resolves to plus stored_status and status_basis, so the resolution can be checked.",
+			"description": "Tasks on this slot, id-keyset ordered. Filters: status, session_id (the literal \"none\" selects the unassigned ones), after_id, limit (1..100, default 20). Pass next_cursor unchanged as after_id; an empty cursor means done — a page that comes back short with a cursor is not the end. A page is not a snapshot, so dedupe by id. A task whose stored status this image does not know answers as unknown, with stored_status and status_basis beside it.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 				"status": str(), "session_id": str(), "after_id": str(), "limit": limit,
 			}, "required": []string{}, "additionalProperties": false},
@@ -58,7 +58,7 @@ func workToolDefinitions(lane string) []map[string]any {
 					"title":               str(),
 					"description":         map[string]any{"type": "string", "description": "What the task is for and what it requires."},
 					"completion_criteria": map[string]any{"type": "string", "description": "How this task will be known to be done."},
-					"status":              map[string]any{"type": "string", "description": "Create at planned. Metadata amendments preserve the stored status. Running requires the dispatched assignment and its observed intake; a request the person submits from review is received as planned. Use task_review_open to ask and task_review_resume to take the actual receipt. Verify the result against its original criterion in a preceding task_book_put completion_check before completing pre-approved work; task_review_complete settles the accepted result. Cancelled does not resume."},
+					"status":              map[string]any{"type": "string", "description": "planned, running, review, completed, cancelled or unknown. completed means the completion criteria were met, and writing it needs your completion verdict on record (" + taskBookPutTool + " record.completion_verdict) quoting the criteria this write leaves on the task; cancelled means the task was called off and will not be finished. Both are terminal, and they are not interchangeable — a reader that cannot tell them apart counts abandoned work as delivered. review is the one status a person's judgement puts a task in. Writing it here lands, but it is a task whose decision nobody recorded — " + taskReviewOpenTool + " is what moves a task there with the question, the route and the basis in the same transaction. Taking a task *off* review is what this call will not do: every other status is refused while a task is shown as review, planned and unknown included, because the one thing that leaves review is the person it is waiting on submitting their request, which receives the task as planned in the transaction that stores their words. " + taskReviewResumeTool + "/" + taskReviewCompleteTool + " then run on the task from there; they are not an exit either. A task that is off review but still carries an open review record is also not moved to running or completed here, so the record is not left behind. cancelled is reached the same way as any other status once they have answered, and the backfill never writes it over live work."},
 				}, "required": []string{"session_id", "title", "description", "completion_criteria", "status"}, "additionalProperties": false},
 			}, "required": []string{"id", "request_id", "expected_version", "task"}, "additionalProperties": false},
 		},
@@ -71,7 +71,7 @@ func workToolDefinitions(lane string) []map[string]any {
 		},
 		{
 			"name":        "turn_append",
-			"description": "Appends one turn to a task outside review. During review, record results on their existing turn. A new user request goes through work/requests. turn.id is assigned by the database and increases across the whole database, so it is also the order turns happened in. expected_version must be the task's current version; appending a turn moves the task's updated_at and leaves its version alone. Omitted fields are null: a turn is written as it happens rather than all at once.",
+			"description": "Appends one turn to a task outside review. During review, record results on their existing turn. A person's answer to an open review goes through work/review-answers. turn.id is assigned by the database and increases across the whole database, so it is also the order turns happened in. expected_version must be the task's current version; appending a turn moves the task's updated_at and leaves its version alone. Omitted fields are null: a turn is written as it happens rather than all at once.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 				"task_id": str(), "request_id": str(), "expected_version": integer(1),
 				"expected_turn_version": integer(1),
@@ -80,7 +80,7 @@ func workToolDefinitions(lane string) []map[string]any {
 		},
 		{
 			"name":        "turn_patch",
-			"description": "Fills in fields of one existing turn — the instruction that went out, the session's final answer, the parent's explanation, a question and its choices, timestamps. During review, keep the question and its choices intact. Only the fields named are touched; an explicit null clears one. Writing started_at takes the turn and the reply carries a claim_token that turn_dispatch requires; clearing started_at hands the turn back and destroys that token. Taking a turn that is already taken is refused.",
+			"description": "Fills in fields of one existing turn — the instruction that went out, the parent's explanation, clearing a question and its choices, timestamps. What came back is not written here: " + turnCollectTool + " writes a dispatched turn's session_seq, response and ended_at, and closes a request the parent answered. During review, keep the question and its choices intact. Only the fields named are touched; an explicit null clears one. Writing started_at takes the turn and the reply carries a claim_token that turn_dispatch requires; clearing started_at hands the turn back and destroys that token. Taking a turn that is already taken is refused.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 				"task_id": str(), "turn_id": integer(1), "request_id": str(), "expected_version": integer(1),
 				"expected_turn_version": integer(1),
@@ -89,7 +89,7 @@ func workToolDefinitions(lane string) []map[string]any {
 		},
 		{
 			"name":        "turn_list",
-			"description": "One task's turns, oldest id first. open=true selects only the turns that still need the parent: a request arrived and the turn has no ended_at. after_turn_id is the keyset cursor, limit 1..100 (default 20). Reading changes nothing — a turn is consumed by writing its response and ended_at.",
+			"description": "One task's turns, oldest id first. open=true selects only the turns that still need the parent: a request arrived and the turn has no ended_at. after_turn_id is the keyset cursor, limit 1..100 (default 20). Reading changes nothing — a turn is consumed when its result is collected (" + turnCollectTool + ").",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 				"task_id": str(), "open": map[string]any{"type": "boolean"},
 				"after_turn_id": integer(0), "limit": limit,
@@ -105,6 +105,7 @@ func workToolDefinitions(lane string) []map[string]any {
 				"operation_key":         str(), "operation_target": str(), "dispatch_state": str(), "observed": str(), "proof_id": str(), "expected_book_version": integer(1),
 			}, "required": []string{"task_id", "turn_id", "request_id", "expected_version", "expected_turn_version", "claim_token", "operation_key", "dispatch_state"}, "additionalProperties": false},
 		},
+		turnCollectDefinition(),
 	}, workSurfaceTail(lane)...)
 }
 
@@ -159,11 +160,14 @@ func validateWork(name string, a workArgs) error {
 		if !workID.MatchString(a.ID) {
 			return bad("id must be 1..128 letters, digits, _ or -")
 		}
-	case "turn_append", "turn_patch", "turn_list", "turn_dispatch",
+	case "turn_append", "turn_patch", "turn_list", "turn_dispatch", turnCollectTool,
 		taskBookGetTool, taskBookPutTool:
 		if !workID.MatchString(a.TaskID) {
 			return bad("task_id must be 1..128 letters, digits, _ or -")
 		}
+	}
+	if name == turnCollectTool && (a.TurnID == nil || *a.TurnID < 1) {
+		return bad("turn_id is required")
 	}
 	if (name == "task_put" || name == taskReviewCompleteTool) && a.Legacy != nil {
 		return bad("bookkeeping must be committed by task_book_put before completing")
@@ -182,8 +186,7 @@ func validateWork(name string, a workArgs) error {
 			return bad("invalid after_id")
 		}
 		if _, known := workStatusFilter(a.Status); !known {
-			return bad("status must be " + strings.Join(workStatuses, ", ") +
-				" (\"" + workStatusBlockedLegacy + "\" is accepted too and selects " + workStatusReview + ")")
+			return bad("status must be " + strings.Join(workStatuses, ", "))
 		}
 		if a.SessionID != "" && a.SessionID != "none" && !workID.MatchString(a.SessionID) {
 			return bad("session_id must be 1..128 letters, digits, _ or - (or \"none\")")
@@ -218,6 +221,13 @@ func validateWork(name string, a workArgs) error {
 	// could be holding, so there is no counter for them to hold.
 	switch name {
 	case "task_get", taskBookGetTool:
+		return nil
+	}
+	// A collection takes no version either: it writes what the platform read,
+	// not something a caller decided while holding a view of the task, and
+	// calling it again is a repeat rather than a second change
+	// (session_work_collect.go). It still moves the turn counter.
+	if name == turnCollectTool {
 		return nil
 	}
 	// The bookkeeping lane has its own counter and does not take the task
@@ -305,9 +315,7 @@ func validateWorkTaskInput(task *workTaskInput) error {
 			return bad(fmt.Sprintf("%s must be at most %d characters", field, workTextMax))
 		}
 	}
-	// The legacy word is accepted here and nowhere stored: putWorkTask turns it
-	// into review, and the answer says so (session_work_review.go).
-	if task.Status == nil || (!isWorkStatus(*task.Status) && *task.Status != workStatusBlockedLegacy) {
+	if task.Status == nil || !isWorkStatus(*task.Status) {
 		return bad("status must be " + strings.Join(workStatuses, ", "))
 	}
 	return nil

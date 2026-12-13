@@ -47,10 +47,10 @@ import (
 )
 
 const (
-	// sessionDBWorkMonitorPath is this view's path on the sidecar. Keep in sync
+	// managerWorkDBWorkMonitorPath is this view's path on the sidecar. Keep in sync
 	// with data-plane/cmd/agent (agentWorkMonitorPath derivation) and
 	// control-plane/internal/adapter/agent (WorkMonitor).
-	sessionDBWorkMonitorPath = "/session-db/work/monitor"
+	managerWorkDBWorkMonitorPath = "/manager-work-db/work/monitor"
 
 	// monitorQueueReported bounds the handover rows one answer carries. A
 	// person's requests arrive a human round trip apart and a row leaves as soon
@@ -186,11 +186,11 @@ type monitorLaneView struct {
 const monitorActivityScope = "this_lane_run"
 
 // serveWorkMonitor answers where the monitor lane stands.
-func (s *sessionDB) serveWorkMonitor(w http.ResponseWriter, r *http.Request) {
+func (s *managerWorkDB) serveWorkMonitor(w http.ResponseWriter, r *http.Request) {
 	if !workViewPreamble(w, r, "the monitor lane view") {
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), sessionDBCallTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), managerWorkDBCallTimeout)
 	defer cancel()
 	result, err := s.workMonitorView(ctx)
 	writeWorkView(w, s, "monitor lane view", result, err)
@@ -203,7 +203,7 @@ func (s *sessionDB) serveWorkMonitor(w http.ResponseWriter, r *http.Request) {
 // hop is made. Holding the slot's single connection across a loopback call would
 // stop every other reader of this database for its duration — the same reason
 // the handover sweep does its hops outside its transactions.
-func (s *sessionDB) workMonitorView(ctx context.Context) (monitorLaneView, error) {
+func (s *managerWorkDB) workMonitorView(ctx context.Context) (monitorLaneView, error) {
 	if !s.wakesMonitorLane() {
 		return monitorLaneView{Paired: false}, nil
 	}
@@ -351,7 +351,7 @@ func ticketBelongsToRun(ticket, epoch string) bool {
 func monitorHandovers(ctx context.Context, tx *sql.Tx, limit int) ([]workWakeIntent, error) {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT turn_id,task_id,source_id,state,attempts,ticket,recorded_at,claimed_at
-		   FROM sp_work_request_wake ORDER BY turn_id LIMIT ?`, limit)
+		   FROM sp_work_review_answer_wake ORDER BY turn_id LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}

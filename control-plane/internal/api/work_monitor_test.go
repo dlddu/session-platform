@@ -136,8 +136,8 @@ func TestWorkMonitor_CarriesTheDistinctionsAReaderCannotRecover(t *testing.T) {
 	if stub.MonitorReads == 0 {
 		t.Error("the stub served no monitor view")
 	}
-	if len(stub.WorkRequests) != 0 {
-		t.Fatalf("reading where the monitor stands stored something: %+v", stub.WorkRequests)
+	if len(stub.ReviewAnswers) != 0 {
+		t.Fatalf("reading where the monitor stands stored something: %+v", stub.ReviewAnswers)
 	}
 	if writes := stub.LaneWrites(s.Pod, session.LaneMonitor); len(writes) != 0 {
 		t.Fatalf("reading where the monitor stands wrote to the lane: %+v", writes)

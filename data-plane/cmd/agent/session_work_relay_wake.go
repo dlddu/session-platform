@@ -4,13 +4,13 @@
 // stops looking at: there is nothing to observe until the person acts, so
 // polling it would be nagging. The consequence was that when the person finally
 // did act — picked one of the sentences the session offered, or wrote their own,
-// and pressed 요청 등록 — the words sat in the ledger until the monitor's next
+// and pressed 답변 보내기 — the words sat in the ledger until the monitor's next
 // scheduled round came past. The work was already decided and nothing was
 // running.
 //
-// So the slot says so, once, at the moment the request lands. The request route
-// already writes the turn (session_work_views.go); when that turn is on a task
-// that was waiting for a person's judgement, this hands the task and the turn to
+// So the slot says so, once, at the moment the answer lands. The review answer
+// route already writes the turn (session_work_views.go), and only on a task
+// that was waiting for a person's judgement; this hands the task and the turn to
 // the monitor lane of this very pod over the hop the parent's own handover
 // already uses (session_work_lane.go). If the lane is idle its worker starts
 // immediately; if it is busy the prompt waits in that lane's queue. There is no
@@ -95,7 +95,7 @@ const (
 	// up. What is left behind is logged rather than dropped silently.
 	workWakeSweepMax = 16
 
-	// The states the request route reports back for one handover. `accepted` is
+	// The states the review answer route reports back for one handover. `accepted` is
 	// the lane having taken the prompt; `pending` is the intent recorded and
 	// the lane not reachable. Neither says the work is done — only the turn
 	// ending says that.
@@ -121,10 +121,10 @@ type workWakeIntent struct {
 	ClaimedAt  string
 }
 
-// workRequestRelay is what the request route says about the handover. It is
+// reviewAnswerRelay is what the review answer route says about the handover. It is
 // deliberately not the receipt: a receipt names a run of a lane inside this pod,
 // and the reader of this answer is an app outside the session.
-type workRequestRelay struct {
+type reviewAnswerRelay struct {
 	State string `json:"state"`
 	// Attempts is how many hops this handover has taken, so a reader can tell a
 	// first delivery from a re-delivery after a lost acknowledgement.
@@ -136,26 +136,18 @@ type workRequestRelay struct {
 // mode: the single lane is the one that reads the records, so there is nobody to
 // notify. Handing the request to the parent instead would be answering a
 // question nobody asked, so nothing is recorded and nothing is reported.
-func (s *sessionDB) wakesMonitorLane() bool { return s.monitorLane != nil }
+func (s *managerWorkDB) wakesMonitorLane() bool { return s.monitorLane != nil }
 
 // taskAwaitsPersonsJudgement reports whether a task was waiting on the person
 // who just wrote. Only then is there a monitor to unblock: a request on a task
 // that is planned, running or completed is an ordinary exchange the monitor
 // finds on its own round, and waking it for one would be the nagging this
-// avoids.
-//
-// `blocked` is here because it is the same fact under the older word — the
-// status domain carries both (session_work.go), and the readers above this
-// treat the old one as an alias for `review`. A row that the review record
-// resolves to `running` on evidence (AC-N13's technical_wait) can therefore
-// still be delivered; that costs one prompt the monitor no-ops on after reading
-// the task, and it is the safe direction to be wrong in. Keep this predicate
-// the single place that decides, so the two words cannot drift apart here.
+// avoids. Keep this predicate the single place that decides.
 func taskAwaitsPersonsJudgement(status string) bool {
-	return status == "review" || status == "blocked"
+	return status == workStatusReview
 }
 
-// requestAwaitedPersonsJudgement answers whether the task a request is about to
+// reviewAnswerAwaitedPersonsJudgement answers whether the task a request is about to
 // be stored on was, at that moment, one its person was being waited on — which
 // is the only thing that makes a handover due.
 //
@@ -169,17 +161,12 @@ func taskAwaitsPersonsJudgement(status string) bool {
 // The question is put to the **read path**, not to the status byte. readWorkTask
 // is what the `db` tool, the sidecar views and the control plane all answer
 // with, so its `status` is the word the person was actually looking at when they
-// pressed send, and a handover is owed for what they saw. It also means the
-// classification of a word this image does not itself write — an older row's
-// `blocked` standing either for a person's judgement or for a technical wait —
-// is resolved wherever that fold lives, and is not restated here. Where no fold
-// exists, the stored word is what is shown, and this asks the same question of
-// it.
+// pressed send, and a handover is owed for what they saw. A word this image
+// does not know is shown as unknown there, and is not restated here.
 //
 // The status is read as the JSON the read path serves on purpose: which struct
-// carries it is the status domain's business, and a tree that resolves an older
-// word answers with a richer record than one that does not.
-func requestAwaitedPersonsJudgement(ctx context.Context, tx *sql.Tx, taskID string) (bool, error) {
+// carries it is the status domain's business.
+func reviewAnswerAwaitedPersonsJudgement(ctx context.Context, tx *sql.Tx, taskID string) (bool, error) {
 	answered, err := readWorkTask(ctx, tx, taskID)
 	if err != nil {
 		return false, err
@@ -204,10 +191,10 @@ func requestAwaitedPersonsJudgement(ctx context.Context, tx *sql.Tx, taskID stri
 	return taskAwaitsPersonsJudgement(shown.Status), nil
 }
 
-// noteRequestWake records the intent to hand one stored request over, inside the
+// noteReviewAnswerWake records the intent to hand one stored request over, inside the
 // transaction that stored it. It reports whether there is a handover to attempt.
 //
-// awaited is requestAwaitedPersonsJudgement's answer from **before** the store,
+// awaited is reviewAnswerAwaitedPersonsJudgement's answer from **before** the store,
 // and this function does not second-guess it by re-reading the task: by the time
 // it runs, the status it would read may be the receipt of this very request.
 // That ordering is the fix for losing a request to its own receipt, and it is
@@ -217,7 +204,7 @@ func requestAwaitedPersonsJudgement(ctx context.Context, tx *sql.Tx, taskID stri
 // "no delivery" the default rather than a thing to remember to skip: no monitor
 // lane, a task that was not waiting on anybody, or a turn that has already been
 // dealt with.
-func noteRequestWake(
+func noteReviewAnswerWake(
 	ctx context.Context, tx *sql.Tx, sourceID, taskID string,
 	awaited bool, turn workTurn, paired bool, now time.Time,
 ) (bool, error) {
@@ -245,13 +232,13 @@ func noteRequestWake(
 	// recorded with its own attempt count rather than resetting it to a first
 	// delivery that never happened.
 	_, err := tx.ExecContext(ctx,
-		`INSERT INTO sp_work_request_wake (turn_id,task_id,source_id,state,attempts,ticket,recorded_at,claimed_at)
+		`INSERT INTO sp_work_review_answer_wake (turn_id,task_id,source_id,state,attempts,ticket,recorded_at,claimed_at)
 		 VALUES (?,?,?,?,0,'',?,'') ON CONFLICT(turn_id) DO NOTHING`,
 		turn.ID, taskID, sourceID, workWakePending, stamp)
 	return err == nil, err
 }
 
-// relayRequestWake hands over what is waiting and reports what became of this
+// relayReviewAnswerWake hands over what is waiting and reports what became of this
 // request's own handover.
 //
 // It runs after the storing transaction has committed, never inside it: the hop
@@ -264,11 +251,11 @@ func noteRequestWake(
 // wake a lane nobody asked for. A row left behind by a sidecar that died has to
 // wait for the next request or for the monitor's own standing round, which reads
 // the ledger and finds the open turn regardless.
-func (s *sessionDB) relayRequestWake(ctx context.Context, turnID int64) *workRequestRelay {
+func (s *managerWorkDB) relayReviewAnswerWake(ctx context.Context, turnID int64) *reviewAnswerRelay {
 	db, err := s.handle(ctx)
 	if err != nil {
 		s.logger.Info("the monitor lane handover could not reach the work records", "err", err)
-		return &workRequestRelay{State: workRelayPending}
+		return &reviewAnswerRelay{State: workRelayPending}
 	}
 	var target workWakeIntent
 	var found bool
@@ -282,13 +269,13 @@ func (s *sessionDB) relayRequestWake(ctx context.Context, turnID int64) *workReq
 		return readErr
 	}); err != nil {
 		s.logger.Info("the waiting monitor lane handovers could not be read", "err", err)
-		return &workRequestRelay{State: workRelayPending}
+		return &reviewAnswerRelay{State: workRelayPending}
 	}
 	if !found {
 		// The row only leaves when the turn it names has been taken or the task
 		// it names is gone (deliverWakeIntent), so its absence here is the
 		// handover having already served its purpose.
-		return &workRequestRelay{State: workRelayAccepted}
+		return &reviewAnswerRelay{State: workRelayAccepted}
 	}
 	// This request's own handover goes first: it is the one the person is
 	// waiting on an answer about, and the pass is bounded.
@@ -303,12 +290,12 @@ func (s *sessionDB) relayRequestWake(ctx context.Context, turnID int64) *workReq
 	for _, intent := range others {
 		s.deliverWakeIntent(ctx, db, intent)
 	}
-	return &workRequestRelay{State: state, Attempts: attempts}
+	return &reviewAnswerRelay{State: state, Attempts: attempts}
 }
 
 // deliverWakeIntent carries one handover: narrow re-read, claim, hop,
 // acknowledge. Each step is its own transaction, so the hop is never inside one.
-func (s *sessionDB) deliverWakeIntent(ctx context.Context, db *sql.DB, intent workWakeIntent) (string, int64) {
+func (s *managerWorkDB) deliverWakeIntent(ctx context.Context, db *sql.DB, intent workWakeIntent) (string, int64) {
 	attempt := intent.Attempts
 	pruned := false
 	if err := s.workTx(ctx, db, func(tx *sql.Tx) error {
@@ -396,11 +383,11 @@ func (s *sessionDB) deliverWakeIntent(ctx context.Context, db *sql.DB, intent wo
 // do on the strength of being woken.
 //
 // Keep this in step with the consuming contract in the plugin marketplace
-// (skillset/task-monitoring-lifecycle/references/review-request-wake.md), which
+// (skillset/task-monitoring-lifecycle/references/review-answer-wake.md), which
 // quotes it: a prompt the skill cannot recognise is a prompt that reads as a
 // person speaking.
 func wakeDeliveryPrompt(intent workWakeIntent, attempt int64) string {
-	return "session-platform: a person has answered on a task that was waiting for their judgement.\n\n" +
+	return "session-platform: a person has sent a review answer on a task that was waiting for their judgement.\n\n" +
 		"task_id=" + intent.TaskID +
 		" turn_id=" + strconv.FormatInt(intent.TurnID, 10) +
 		" delivery=" + wakeDeliveryID(intent.TurnID) +
@@ -431,7 +418,7 @@ func openWakeIntents(ctx context.Context, tx *sql.Tx, except int64, now time.Tim
 	expired := workNow(now.Add(-workWakeClaimLease))
 	rows, err := tx.QueryContext(ctx,
 		`SELECT turn_id,task_id,source_id,state,attempts,ticket,recorded_at,claimed_at
-		   FROM sp_work_request_wake
+		   FROM sp_work_review_answer_wake
 		  WHERE turn_id<>?
 		    AND (state=? OR (state=? AND claimed_at<=?) OR state=?)
 		  ORDER BY turn_id LIMIT ?`,
@@ -465,7 +452,7 @@ func claimWakeIntent(ctx context.Context, tx *sql.Tx, turnID int64, now time.Tim
 	stamp := workNow(now)
 	expired := workNow(now.Add(-workWakeClaimLease))
 	result, err := tx.ExecContext(ctx,
-		`UPDATE sp_work_request_wake
+		`UPDATE sp_work_review_answer_wake
 		    SET state=?, attempts=attempts+1, claimed_at=?
 		  WHERE turn_id=? AND (state=? OR (state=? AND claimed_at<=?))`,
 		workWakeDelivering, stamp, turnID,
@@ -487,7 +474,7 @@ func claimWakeIntent(ctx context.Context, tx *sql.Tx, turnID int64, now time.Tim
 // its age alone.
 func claimWakeIntentForRedelivery(ctx context.Context, tx *sql.Tx, turnID int64, ticket string, now time.Time) (bool, int64, error) {
 	result, err := tx.ExecContext(ctx,
-		`UPDATE sp_work_request_wake SET state=?, attempts=attempts+1, claimed_at=?
+		`UPDATE sp_work_review_answer_wake SET state=?, attempts=attempts+1, claimed_at=?
 		  WHERE turn_id=? AND state=? AND ticket=?`,
 		workWakeDelivering, workNow(now), turnID, workWakeDelivered, ticket)
 	if err != nil {
@@ -504,13 +491,13 @@ func claimWakeIntentForRedelivery(ctx context.Context, tx *sql.Tx, turnID int64,
 func wakeIntentAttempts(ctx context.Context, tx *sql.Tx, turnID int64) (int64, error) {
 	var attempts int64
 	err := tx.QueryRowContext(ctx,
-		"SELECT attempts FROM sp_work_request_wake WHERE turn_id=?", turnID).Scan(&attempts)
+		"SELECT attempts FROM sp_work_review_answer_wake WHERE turn_id=?", turnID).Scan(&attempts)
 	return attempts, err
 }
 
 func markWakeDelivered(ctx context.Context, tx *sql.Tx, turnID int64, ticket string, now time.Time) error {
 	_, err := tx.ExecContext(ctx,
-		"UPDATE sp_work_request_wake SET state=?, ticket=?, claimed_at=? WHERE turn_id=?",
+		"UPDATE sp_work_review_answer_wake SET state=?, ticket=?, claimed_at=? WHERE turn_id=?",
 		workWakeDelivered, ticket, workNow(now), turnID)
 	return err
 }
@@ -519,13 +506,13 @@ func markWakeDelivered(ctx context.Context, tx *sql.Tx, turnID int64, ticket str
 // attempt count is not wound back: it counts hops, and a refused hop happened.
 func releaseWakeIntent(ctx context.Context, tx *sql.Tx, turnID int64) error {
 	_, err := tx.ExecContext(ctx,
-		"UPDATE sp_work_request_wake SET state=?, claimed_at='' WHERE turn_id=? AND state=?",
+		"UPDATE sp_work_review_answer_wake SET state=?, claimed_at='' WHERE turn_id=? AND state=?",
 		workWakePending, turnID, workWakeDelivering)
 	return err
 }
 
 func dropWakeIntent(ctx context.Context, tx *sql.Tx, turnID int64) error {
-	_, err := tx.ExecContext(ctx, "DELETE FROM sp_work_request_wake WHERE turn_id=?", turnID)
+	_, err := tx.ExecContext(ctx, "DELETE FROM sp_work_review_answer_wake WHERE turn_id=?", turnID)
 	return err
 }
 
@@ -534,7 +521,7 @@ func readWakeIntent(ctx context.Context, tx *sql.Tx, turnID int64) (workWakeInte
 	var intent workWakeIntent
 	err := tx.QueryRowContext(ctx,
 		`SELECT turn_id,task_id,source_id,state,attempts,ticket,recorded_at,claimed_at
-		   FROM sp_work_request_wake WHERE turn_id=?`, turnID).
+		   FROM sp_work_review_answer_wake WHERE turn_id=?`, turnID).
 		Scan(&intent.TurnID, &intent.TaskID, &intent.SourceID, &intent.State,
 			&intent.Attempts, &intent.Ticket, &intent.RecordedAt, &intent.ClaimedAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -555,7 +542,7 @@ func readWakeIntent(ctx context.Context, tx *sql.Tx, turnID int64) (workWakeInte
 // interpret — is treated as "still there". Being wrong in that direction costs
 // the monitor's standing round finding the turn a little later; being wrong the
 // other way queues a second turn about work in hand.
-func (s *sessionDB) wakeIntentLaneIsGone(ctx context.Context, intent workWakeIntent) bool {
+func (s *managerWorkDB) wakeIntentLaneIsGone(ctx context.Context, intent workWakeIntent) bool {
 	if intent.State != workWakeDelivered || intent.Ticket == "" {
 		return false
 	}
