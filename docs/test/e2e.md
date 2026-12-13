@@ -476,6 +476,7 @@ e2e 자동 검증이 곤란해 전용 파일을 두지 않는 시나리오. 등�
 <!-- scenario-exceptions:begin -->
 | 시나리오 | 사유 | 대체 검증 수단 |
 | --- | --- | --- |
+| `manager-work-system.md#시나리오 15` | 이 시나리오의 기대 결과는 **파드 안의 MCP 도구 호출**(모니터 전용 회차 도구 다섯 개)과 **슬롯 DB의 회차 표 읽기**다 — 브라우저에도 control plane 의 공개 API 에도 닿는 표면이 없다. 도구는 **모니터 레인**의 사이드카 MCP 주소에만 서고 호출은 그 레인의 증명을 요구하므로 Playwright 가 대신할 수 없다. | `data-plane/cmd/agent/session_work_round_test.go`(준비한 집합의 완전성·묶음 크기·예약 키 1회·증거 1회 소비·직접 진행 상속·정산 반복 안전) |
 | `lifecycle.md#시나리오 1` | 운영 트리거가 **60분 실시간 유휴 대기**라 e2e에서 그대로 재현할 수 없고, 트리거 정책(grace/override, 바쁜 쉘 처리) 자체가 아직 미확정이다 — `control-plane/internal/service/session.go`·`reaper.go`의 `TODO(policy)`. 상태 전이·pod 회수라는 **관측 계약**은 제품 `POST /sessions/{id}/snapshot`으로 이미 `architecture.md#시나리오 3`·`lifecycle.md#시나리오 2`·`lifecycle.md#시나리오 3`·`shell-workload.md#시나리오 4`의 파일이 검증하고 있어, 남은 미검증분은 **타이밍 정책** 하나다. | `internal/service/reaper_test.go`(유휴 경계 60분 전/후 동작을 가짜 시계로 단위 검증) + 위 네 시나리오의 e2e(동결→회수→복원 계약). 트리거 정책이 확정되면 예외를 걷고 전용 파일을 신설한다. |
 | `approval-gate.md#시나리오 5` | 기대 결과의 후반이 **유휴 한계 도달 시 동결**이라 `lifecycle.md#시나리오 1`과 같은 60분 실시간 대기에 걸린다. 시계를 앞당길 경로가 없다 — 한계는 컴파일 상수 `session.MaxIdle`이고 `control-plane/cmd/control-plane/main.go`가 그것을 그대로 리퍼에 넘긴다(env로 조절되는 것은 `IDLE_SCAN_INTERVAL` **스캔 주기**뿐이라 한계 자체는 움직이지 않는다). 앞부분(승인 대기 중 `lastAccess` 갱신)만 떼어 e2e로 사면 시나리오가 기술한 대조(결정 후 갱신이 멈추고 정상 동결)를 잃어 **반쪽이 초록으로 위장**한다. 미구현이 사유가 아니다 — 승인 중 갱신은 실재한다. | `control-plane/internal/service/approval_idle_test.go`(가짜 시계로 승인 대기 중 갱신 / 결정 후 정지를 둘 다 단위 검증 — 파일 헤더가 스스로 이 시나리오를 지목한다) + `reaper_test.go`(60분 경계) + `shell-workload.md#시나리오 5`의 e2e(클라이언트 I/O 기준 유휴 판정). `session.MaxIdle`이 주입 가능해지면(트리거 정책 확정과 같은 선행) 예외를 걷고 전용 파일을 신설한다. |
 | `claude-code-workload.md#시나리오 5` | 기대 결과가 **실 모델의 의미 응답**이다 — 두 번째 답에 「다르마」가 들어 있고, 세 번째 답이 `marker.txt`를 언급해야 한다. SUT의 공급자는 상수 응답 대역이라(`deploy/overlays/e2e/e2e-anthropic-fake.yaml`이 스스로 「여기 응답은 결정적 상수」라 적는다) 그 문장들을 만들 수 없고, 실 공급자를 붙이면 외부 자격 증명·과금과 비결정적 산출물에 판정을 맡기게 된다. 문서 자신의 비고도 같은 결론을 적는다 — 「실제 응답 의미(“다르마” 포함)는 provider opt-in smoke 대상」. | `data-plane/cmd/agent/claude_test.go`(첫 성공 실행 뒤에만 `--resume`이 붙고 실패 뒤에는 붙지 않음, 세션 고정 HOME·workdir argv) + `data-plane/claude-runner/runner.test.mjs`(기록한 SDK 세션 ID로 재개하는 계획) + `claude_archive_test.go`(아카이브 왕복 뒤에도 같은 대화 상태로 재개) + `architecture.md#시나리오 2`의 e2e(세션 간 격리를 파드 1:1로) + provider opt-in smoke. 배선이 아니라 **의미**만 남은 잔여이므로, opt-in smoke가 상설 잡이 되면 예외를 걷는다. |
@@ -617,8 +618,8 @@ e2e 자동 검증이 곤란해 전용 파일을 두지 않는 시나리오. 등�
 ## 집계
 
 <!-- scenario-summary:begin -->
-- 시나리오 총계: 93
-- 예외: 13
+- 시나리오 총계: 94
+- 예외: 14
 - 유예: 74
 - 시나리오 매칭 파일: 6
 - 공백: 0
