@@ -1,24 +1,33 @@
 # Manager work system contract
 
-The `db` MCP on the codex-manager loopback sidecar offers `ledger_get`,
-`ledger_list`, `ledger_put`, and `ledger_delete`. These four are the whole
-default surface: `raw_query` and `raw_exec` are debug tools, left out of
-`tools/list` and refused in `tools/call` unless the deployment opted that
-sidecar in with `MANAGER_WORK_DB_RAW_SQL=debug` (ConfigMap key
-`manager-work-db-raw-sql`). Even then the pair is the parent lane's alone (or a
-single-lane manager's): a paired manager's monitor lane is neither shown nor
-allowed it. The ledger API is unchanged either way.
+> **Read this first (2026-12-13).** The ledger is gone: its tables, its tools
+> (`ledger_*`), its HTTP views (`/session-db/ledger/...`) and the move off it
+> were removed at schema version 3 (AC-N10) — see
+> [The ledger, and the move that is over](#the-ledger-and-the-move-that-is-over).
+> The sections [API](#api), [Read-only HTTP view](#read-only-http-view),
+> [User requests](#user-requests), [Offered choices](#offered-choices) and
+> [Task history](#task-history) describe that ledger and are kept as the record
+> of what it was, because code, tests and the PRD point at them. **None of them
+> is the current contract.** The current contract starts at
+> [Work records (tasks and turns)](#work-records-tasks-and-turns): the tool
+> surface is under its [API](#api-1), what the app writes is the
+> [review answer](#the-one-write-and-the-receipt-it-records), and what is read
+> from outside is [Reading the work from outside the session](#reading-the-work-from-outside-the-session).
+
+The `db` MCP on the codex-manager loopback sidecar offers the **work records** —
+`task_*` and `turn_*`, the parent's bookkeeping beside a task
+(`task_book_get`/`task_book_put`) and its monitoring loops (`monitor_*`).
+Which of them a lane may call is the lane's (AC-N11, AC-N17). `raw_query` and
+`raw_exec` are debug tools, left out of `tools/list` and refused in
+`tools/call` unless the deployment opted that sidecar in with
+`MANAGER_WORK_DB_RAW_SQL=debug` (ConfigMap key `manager-work-db-raw-sql`). Even
+then the pair is the parent lane's alone (or a single-lane manager's): a paired
+manager's monitor lane is neither shown nor allowed it.
 This is the chat slot's bookkeeping, not a global task service or authoritative
 platform session inventory. No tool calls session create/delete, sends push,
 starts turns, or schedules work. codex-task and Claude workers do not receive
 this DB. The parent collects their final result and records it on return;
 never pass a parent's token or DB access to a worker.
-
-The same `db` MCP also offers the **work records** — `task_*` and `turn_*` —
-which are the shape the repository owner agreed on and the one new work is
-written in. The ledger stays: it is where a migrated slot's parent bookkeeping
-and task history keep living, and it is what an older image still reads. See
-[Work records](#work-records-tasks-and-turns).
 
 ## Storage
 
@@ -26,12 +35,12 @@ The codex-manager slot PVC mounts `auth/` into the workload and `db/` into the
 sidecar at `/var/run/session-platform/manager-work-db`. Only slot-init mounts the
 whole PVC. The database belongs to the **slot**, not to a session: a chat
 session that is deleted and recreated, and lands on the same slot, opens the
-same `manager-work.db` and continues the same ledger (AC-N6). The workload gets a
+same `manager-work.db` and continues the same work records (AC-N6). The workload gets a
 loopback endpoint, not a file mount; the existing pod/network boundary is the
-authorization boundary. Ledger `owner` is a bookkeeping field, not an
+authorization boundary. A task's `owner` is a bookkeeping field, not an
 authorization claim, and records written by an earlier session on the slot
 keep that session's ID as owner. Raw SQL, where a debug sidecar offers it, can
-modify ledger tables: these APIs are not a security boundary against the same
+modify any table: these APIs are not a security boundary against the same
 slot.
 
 SQLite uses DELETE journaling (NFS/EFS cannot use WAL shared memory), a 5s busy
@@ -72,6 +81,9 @@ older image with an empty `session.db`. Routes removed before the rename
 (`/session-db/ledger/...`) keep their old spelling in this document.
 
 ## API
+
+> **Retired (schema version 3, AC-N10).** The four `ledger_*` tools below no longer exist; calling one is answered with the name of the call that does the job. The current contract is in
+> [Work records (tasks and turns)](#work-records-tasks-and-turns); this section is the record of the ledger.
 
 IDs/request IDs use 1–128 ASCII letters, digits, `_` or `-`. Caller-generated
 stable IDs let an ambiguous first response be retried. Deleted task IDs are
@@ -130,6 +142,9 @@ ledger to a person (the app's task panel) leaves them out. A row with no
 
 ## Read-only HTTP view
 
+> **Retired (schema version 3, AC-N10).** `/session-db/ledger/tasks` and its relays were removed; the work is read through `/api/v1/sessions/{id}/work/...`. The current contract is in
+> [Work records (tasks and turns)](#work-records-tasks-and-turns); this section is the record of the ledger.
+
 Outside the session the ledger's **tasks** are readable, never writable. The one
 thing a reader may add is a user request, which is a row of its own and never a
 task field — see [User requests](#user-requests). Three hops, each
@@ -167,6 +182,9 @@ Any future version needs an explicit transactional migration; never DROP user
 tables or silently downgrade. Do not mutate the reserved tables using raw SQL.
 
 ## User requests
+
+> **Retired (schema version 3, AC-N10).** `sp_ledger_user_requests`, `ledger_requests_*` and the `/requests` routes are gone. What the app writes now is a **review answer**, accepted only on a task in `review` — see [The one write, and the receipt it records](#the-one-write-and-the-receipt-it-records) and PRD AC-N7. The current contract is in
+> [Work records (tasks and turns)](#work-records-tasks-and-turns); this section is the record of the ledger.
 
 A person outside the session can leave a request about one task: the words they
 typed, stored on the slot until the parent picks it up. It is the chat app's
@@ -278,6 +296,9 @@ The order a parent applies, each step its own tool call:
 
 ## Offered choices
 
+> **Retired (schema version 3, AC-N10).** `ledger_choices_*` and `basis_version` are gone. Choices are a turn's `choices`, written only by `task_review_open` (PRD AC-N8, AC-N13). The current contract is in
+> [Work records (tasks and turns)](#work-records-tasks-and-turns); this section is the record of the ledger.
+
 What the app offers a person to say about one task is written **by the session**,
 never by the app. `ledger_choices_put` replaces a task's set — up to 6 entries of
 {`choice_id`, `label`, `request_text`} — and `expected_version` must be the
@@ -308,6 +329,9 @@ can tell which of its own sentences came back.
 
 ## Task history
 
+> **Retired (schema version 3, AC-N10).** `sp_ledger_task_events` and `ledger_events_list` are gone. A task's history is its turns (`turn_list`). The current contract is in
+> [Work records (tasks and turns)](#work-records-tasks-and-turns); this section is the record of the ledger.
+
 `sp_ledger_task_events` is the task's own story, append-only, written **in the
 same transaction** as the change it describes: a history row cannot exist for a
 change that did not commit, and a replayed mutation adds none. Kinds:
@@ -333,10 +357,11 @@ empty history or a missing task.
 
 The work records are the shape the repository owner agreed on: **a task row and
 a turn row, nothing else**. New work is written in them. They live in the same
-manager work DB and are reached through the same `db` MCP, beside the ledger rather
-than instead of it.
+manager work DB and are reached through the same `db` MCP. They began beside the
+ledger and replaced it at schema version 3 (AC-N10); the next paragraph is why
+they began that way.
 
-Why both: the ledger document carries the parent's own bookkeeping — approval
+Why both, while the ledger stood: the ledger document carries the parent's own bookkeeping — approval
 scope, session cursors and seqs, preservation state, monitor rows — and that
 does not fit in a task and a turn. Reshaping `sp_ledger_tasks` to the agreed
 shape would drop records the parent still acts on, so the ledger tables stay

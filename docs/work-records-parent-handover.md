@@ -1,5 +1,10 @@
 # 작업 레코드 전환 인계 — 부모 세션·스킬이 무엇을 어떻게 바꿔야 하는가
 
+> 📌 **끝난 전환 (2026-12-13).** 이 문서는 원장에서 작업 레코드로 옮겨 가던 기간의 인계서다. 이관은 끝났고 원장·이관 도구·전환 상태는
+> 스키마 버전 3에서 모두 제거됐다(AC-N10). 아래의 「옛 도구 → 새 도구」 표와 전환 상태별 분기는 **지금 할 일이 아니라 그때의 기록**이다.
+> 지금의 계약은 [매니저 작업 체계 계약](manager-work-system-contract.md) 「Work records (tasks and turns)」와 PRD
+> [`manager-work-system.md`](prd/manager-work-system.md)에 있다. 앱이 남기는 말은 이제 「사람 요청」이 아니라 검토 중인 작업에만 받는 **검토 답변**이다(AC-N7).
+
 > 대상: codex-chat 슬롯의 부모 세션과, 그 부모가 쓰는 관리 스킬
 > (`task-session-lifecycle` 계열). 근거 계약은 [매니저 작업 체계 계약](manager-work-system-contract.md)
 > §「Work records (tasks and turns)」와 PRD `AC-N9`.
