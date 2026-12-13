@@ -95,6 +95,34 @@ func TestCodexArgvAndResume(t *testing.T) {
 	}
 }
 
+// AC-N11 11: the monitor lane never resumes — every turn starts a fresh
+// conversation, however many succeeded before it — while the parent lane of the
+// same pair keeps AC-E4's continuity.
+func TestCodexMonitorLaneStartsEveryTurnFresh(t *testing.T) {
+	for _, tc := range []struct {
+		lane       string
+		wantResume []bool
+	}{
+		{laneMonitor, []bool{false, false, false}},
+		{laneParent, []bool{false, true, true}},
+	} {
+		t.Run(tc.lane, func(t *testing.T) {
+			runner := newFakeClaudeRunner()
+			cli := newCodexTestCLI(t, codexSidecar{}, nil)
+			cli.lane = tc.lane
+			c, srv := newCodexTestServer(t, runner, platformDefaultModel, false, filepath.Join(t.TempDir(), "state"), cli)
+			for i, resume := range tc.wantResume {
+				writeViaHTTP(t, srv, "round", http.StatusOK)
+				run := receiveClaudeRun(t, runner.started)
+				if got := slicesContain(run.argv, "--resume"); got != resume {
+					t.Fatalf("%s run %d argv = %q, want --resume %v", tc.lane, i, run.argv, resume)
+				}
+				waitClaudeIdle(t, c)
+			}
+		})
+	}
+}
+
 // tomlCheck is a small TOML reader for what renderCodexConfig emits: comments,
 // [dotted.tables], and key = value lines whose values are strings, booleans,
 // integers, string arrays and inline tables of strings. It fails on anything
@@ -322,19 +350,19 @@ func TestRenderCodexConfig(t *testing.T) {
 	}
 	for key := range without {
 		if strings.HasPrefix(key, "mcp_servers.db.") {
-			t.Errorf("a pod without a session DB still registers %s", key)
+			t.Errorf("a pod without a manager work DB still registers %s", key)
 		}
 	}
 }
 
-// AC-N6: a codex-chat pod with a session DB registers the sidecar's endpoint
+// AC-N6: a codex-manager pod with a manager work DB registers the sidecar's endpoint
 // as the `db` server, run without asking like the others.
-func TestRenderCodexConfigRegistersSessionDB(t *testing.T) {
+func TestRenderCodexConfigRegistersManagerWorkDB(t *testing.T) {
 	doc := tomlCheck(t, string(renderCodexConfig(codexConfig{
-		agentBinary: "/agent", skillsDir: "/s", sessionDBURL: "http://127.0.0.1:8093/session-db/mcp",
+		agentBinary: "/agent", skillsDir: "/s", managerWorkDBURL: "http://127.0.0.1:8093/manager-work-db/mcp",
 	})))
 	want := map[string]string{
-		"mcp_servers.db.url":                         "http://127.0.0.1:8093/session-db/mcp",
+		"mcp_servers.db.url":                         "http://127.0.0.1:8093/manager-work-db/mcp",
 		"mcp_servers.db.default_tools_approval_mode": "approve",
 		"mcp_servers.db.tool_timeout_sec":            "45",
 	}
@@ -342,6 +370,106 @@ func TestRenderCodexConfigRegistersSessionDB(t *testing.T) {
 		if doc[key] != value {
 			t.Errorf("%s = %v, want %q", key, doc[key], value)
 		}
+	}
+}
+
+// A configured collector gets codex's logs and traces, each on its own
+// OTLP/HTTP path, prompts included, and metrics explicitly off; no collector
+// renders no [otel] at all, so codex keeps exporting nothing.
+func TestRenderCodexConfigOTel(t *testing.T) {
+	doc := tomlCheck(t, string(renderCodexConfig(codexConfig{
+		agentBinary: "/agent", skillsDir: "/s",
+		otelEndpoint: "https://otlp-gateway-prod-ap-northeast-0.grafana.net/otlp/", otelEnvironment: "codex-manager/monitor",
+	})))
+	want := map[string]any{
+		"otel.environment":                       "codex-manager/monitor",
+		"otel.log_user_prompt":                   true,
+		"otel.exporter.otlp-http.endpoint":       "https://otlp-gateway-prod-ap-northeast-0.grafana.net/otlp/v1/logs",
+		"otel.exporter.otlp-http.protocol":       "binary",
+		"otel.trace_exporter.otlp-http.endpoint": "https://otlp-gateway-prod-ap-northeast-0.grafana.net/otlp/v1/traces",
+		"otel.trace_exporter.otlp-http.protocol": "binary",
+		"otel.metrics_exporter":                  "none",
+	}
+	for key, value := range want {
+		if !reflect.DeepEqual(doc[key], value) {
+			t.Errorf("%s = %#v, want %#v", key, doc[key], value)
+		}
+	}
+	without := tomlCheck(t, string(renderCodexConfig(codexConfig{agentBinary: "/agent", skillsDir: "/s"})))
+	for key := range without {
+		if strings.HasPrefix(key, "otel.") {
+			t.Errorf("no collector still renders %s", key)
+		}
+	}
+}
+
+func TestCodexOTelFromEnv(t *testing.T) {
+	set := func(endpoint, user, token string) {
+		t.Setenv(codexOTelEndpointEnv, endpoint)
+		t.Setenv(codexOTelUsernameEnv, user)
+		t.Setenv(codexOTelTokenEnv, token)
+	}
+	set("", "", "")
+	if got, err := codexOTelFromEnv(); err != nil || got != (codexOTel{}) {
+		t.Errorf("unset = %+v, %v; want nothing", got, err)
+	}
+	set(" https://otlp-gateway-prod-ap-northeast-0.grafana.net/otlp/ ", "123456", "glc_secret")
+	got, err := codexOTelFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.endpoint != "https://otlp-gateway-prod-ap-northeast-0.grafana.net/otlp" ||
+		got.authorization != "Basic "+base64.StdEncoding.EncodeToString([]byte("123456:glc_secret")) {
+		t.Errorf("got %+v", got)
+	}
+	set("http://collector:4318", "", "")
+	if got, err := codexOTelFromEnv(); err != nil || got.authorization != "" {
+		t.Errorf("an unauthenticated collector = %+v, %v", got, err)
+	}
+	for _, c := range [][3]string{
+		{"collector:4318", "", ""},
+		{"ftp://collector", "", ""},
+		{"https://u:p@collector", "", ""},
+		{"https://collector?x=1", "", ""},
+		{"http://collector", "123", "tok"},
+	} {
+		set(c[0], c[1], c[2])
+		if _, err := codexOTelFromEnv(); err == nil {
+			t.Errorf("%q must be refused", c)
+		}
+	}
+	for _, c := range [][3]string{{"https://collector", "123", ""}, {"https://collector", "", "tok"}} {
+		set(c[0], c[1], c[2])
+		if got, err := codexOTelFromEnv(); !errors.Is(err, errOTelIncomplete) || got != (codexOTel{}) {
+			t.Errorf("%q = %+v, %v; want telemetry off, not a failed pod", c, got, err)
+		}
+	}
+}
+
+// Each lane is its own instance, and the token travels as a header, never in
+// the archived config.
+func TestCodexOTelRunEnv(t *testing.T) {
+	otel := codexOTel{endpoint: "https://g/otlp", authorization: "Basic MTIzOnRvaw=="}
+	env := otel.runEnv("31d0", workloadCodexManager, laneMonitor)
+	want := []string{
+		"OTEL_RESOURCE_ATTRIBUTES=service.namespace=session-platform,service.instance.id=31d0/monitor," +
+			"session.id=31d0,session.workload=codex-manager/monitor",
+		"OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative",
+		"OTEL_EXPORTER_OTLP_HEADERS=Authorization=Basic%20MTIzOnRvaw==",
+	}
+	if !reflect.DeepEqual(env, want) {
+		t.Errorf("runEnv = %q, want %q", env, want)
+	}
+	if env := (codexOTel{}).runEnv("31d0", workloadCodexManager, laneParent); env != nil {
+		t.Errorf("no telemetry = %q, want nothing", env)
+	}
+	if env := (codexOTel{endpoint: "http://c"}).runEnv("a,b=c", workloadCodexTask, ""); len(env) != 2 ||
+		!strings.Contains(env[0], "session.id=a_b_c,") {
+		t.Errorf("separators must not split the list: %q", env)
+	}
+	if env := (codexOTel{endpoint: "http://c"}).runEnv("", workloadCodexTask, ""); len(env) != 2 ||
+		!strings.Contains(env[0], "service.instance.id=unknown,") {
+		t.Errorf("unauthenticated task = %q", env)
 	}
 }
 
@@ -419,39 +547,89 @@ func TestNewCodexWorkloadFromEnv(t *testing.T) {
 	t.Setenv(codexRunnerBinaryEnv, "/opt/runner")
 	t.Setenv(authSlotDirEnv, "")
 	t.Setenv(codexReasoningEffortEnv, "")
-	t.Setenv(sessionDBMCPURLEnv, "")
-	// AC-N6: codex-chat keeps its login in a slot too.
-	if _, err := newCodexWorkloadFromEnv(workloadCodexChat, testLogger(), true); err == nil {
-		t.Fatal("codex-chat without an auth slot must be refused")
+	t.Setenv(managerWorkDBMCPURLEnv, "")
+	// AC-N6: codex-manager keeps its login in a slot too.
+	if _, err := newCodexWorkloadFromEnv(workloadCodexManager, testLogger(), true, managerLane{}); err == nil {
+		t.Fatal("codex-manager without an auth slot must be refused")
 	}
 	t.Setenv(authSlotDirEnv, t.TempDir())
-	if _, err := newCodexWorkloadFromEnv(workloadCodexChat, testLogger(), true); err != nil {
-		t.Fatalf("restore-mode codex-chat workload: %v", err)
+	if _, err := newCodexWorkloadFromEnv(workloadCodexManager, testLogger(), true, managerLane{}); err != nil {
+		t.Fatalf("restore-mode codex-manager workload: %v", err)
 	}
-	t.Setenv(sessionDBMCPURLEnv, "http://127.0.0.1:8093/session-db/mcp")
-	if w, err := newCodexWorkloadFromEnv(workloadCodexChat, testLogger(), true); err != nil {
-		t.Fatalf("codex-chat with a session DB: %v", err)
-	} else if cli, ok := w.cli.(codexCLI); !ok || cli.sessionDBURL != "http://127.0.0.1:8093/session-db/mcp" {
-		t.Fatalf("session DB URL not carried to the CLI: %+v", w.cli)
+	t.Setenv(managerWorkDBMCPURLEnv, "http://127.0.0.1:8093/manager-work-db/mcp")
+	if w, err := newCodexWorkloadFromEnv(workloadCodexManager, testLogger(), true, managerLane{}); err != nil {
+		t.Fatalf("codex-manager with a manager work DB: %v", err)
+	} else if cli, ok := w.cli.(codexCLI); !ok || cli.managerWorkDBURL != "http://127.0.0.1:8093/manager-work-db/mcp" {
+		t.Fatalf("manager work DB URL not carried to the CLI: %+v", w.cli)
 	}
-	t.Setenv(sessionDBMCPURLEnv, "http://db.example:8093/session-db/mcp")
-	if _, err := newCodexWorkloadFromEnv(workloadCodexChat, testLogger(), true); err == nil {
-		t.Fatal("a session DB MCP off loopback must be refused")
+	t.Setenv(managerWorkDBMCPURLEnv, "http://db.example:8093/manager-work-db/mcp")
+	if _, err := newCodexWorkloadFromEnv(workloadCodexManager, testLogger(), true, managerLane{}); err == nil {
+		t.Fatal("a manager work DB MCP off loopback must be refused")
 	}
-	t.Setenv(sessionDBMCPURLEnv, "")
-	t.Setenv(codexReasoningEffortEnv, "high")
-	if _, err := newCodexWorkloadFromEnv(workloadCodexChat, testLogger(), true); err == nil {
-		t.Fatal("codex-chat takes no reasoning effort (AC-E8)")
+	t.Setenv(managerWorkDBMCPURLEnv, "")
+	t.Setenv(codexReasoningEffortEnv, "max")
+	if _, err := newCodexWorkloadFromEnv(workloadCodexManager, testLogger(), true, managerLane{}); err == nil {
+		t.Fatal("max is not a codex effort")
+	}
+	// AC-J1: codex-manager's effort is the codex-config default.
+	t.Setenv(codexReasoningEffortEnv, "xhigh")
+	if w, err := newCodexWorkloadFromEnv(workloadCodexManager, testLogger(), true, managerLane{}); err != nil {
+		t.Fatalf("codex-manager with a default effort: %v", err)
+	} else {
+		got := w.argv("p", false, false)
+		want := []string{"/opt/runner", "--model", "gpt-6", "--effort", "xhigh", "--", "p"}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("argv = %q, want %q", got, want)
+		}
+		w.Close()
 	}
 	t.Setenv(codexReasoningEffortEnv, "")
 	t.Setenv(codexModelEnv, "bad model")
-	if _, err := newCodexWorkloadFromEnv(workloadCodexChat, testLogger(), true); err == nil {
+	if _, err := newCodexWorkloadFromEnv(workloadCodexManager, testLogger(), true, managerLane{}); err == nil {
 		t.Fatal("an invalid model must be refused at start")
 	}
 	t.Setenv(codexModelEnv, "")
 	t.Setenv("OPENAI_API_KEY", "sk")
-	if _, err := newCodexWorkloadFromEnv(workloadCodexChat, testLogger(), true); err == nil {
+	if _, err := newCodexWorkloadFromEnv(workloadCodexManager, testLogger(), true, managerLane{}); err == nil {
 		t.Fatal("a credential must be refused at start")
+	}
+}
+
+// AC-J1: a pod written by a control plane older than the 2026-11-17 rename
+// carries codex-manager's previous name in DATA_PLANE_WORKLOAD. It must start
+// the same manager workload — not codex-task — and report the current name.
+func TestNewCodexWorkloadFromEnvAcceptsPreviousName(t *testing.T) {
+	for _, name := range codexCredentialEnv {
+		t.Setenv(name, "")
+	}
+	t.Setenv(k3sMCPProxyURLEnv, "http://127.0.0.1:8093")
+	t.Setenv("CLAUDE_CODE_STATE_DIR", filepath.Join(t.TempDir(), "state"))
+	t.Setenv(codexModelEnv, "gpt-6")
+	t.Setenv(codexRunnerBinaryEnv, "/opt/runner")
+	t.Setenv(authSlotDirEnv, t.TempDir())
+	t.Setenv(codexReasoningEffortEnv, "")
+	t.Setenv(managerWorkDBMCPURLEnv, "")
+	w, err := newCodexWorkloadFromEnv(legacyWorkloadCodexChat, testLogger(), true, managerLane{})
+	if err != nil {
+		t.Fatalf("previous name refused: %v", err)
+	}
+	cli, ok := w.cli.(codexCLI)
+	if !ok || cli.task {
+		t.Fatalf("previous name did not select the manager workload: %+v", w.cli)
+	}
+	if got := cli.workloadName(); got != workloadCodexManager {
+		t.Errorf("workloadName() = %q, want %q", got, workloadCodexManager)
+	}
+	// The rules do not loosen under the old name either: the effort is the
+	// deployment's (AC-J1, from the codex-config ConfigMap), and a value
+	// outside AC-M4's list still refuses to start.
+	t.Setenv(codexReasoningEffortEnv, "xhigh")
+	if _, err := newCodexWorkloadFromEnv(legacyWorkloadCodexChat, testLogger(), true, managerLane{}); err != nil {
+		t.Fatalf("the previous name refused the deployment's effort: %v", err)
+	}
+	t.Setenv(codexReasoningEffortEnv, "max")
+	if _, err := newCodexWorkloadFromEnv(legacyWorkloadCodexChat, testLogger(), true, managerLane{}); err == nil {
+		t.Fatal("the previous name must not accept an effort outside the list")
 	}
 }
 
@@ -467,16 +645,16 @@ func TestNewCodexTaskWorkloadFromEnv(t *testing.T) {
 	t.Setenv(codexRunnerBinaryEnv, "/opt/runner")
 	t.Setenv(codexReasoningEffortEnv, "")
 	t.Setenv(authSlotDirEnv, "")
-	if _, err := newCodexWorkloadFromEnv(workloadCodexTask, testLogger(), true); err == nil {
+	if _, err := newCodexWorkloadFromEnv(workloadCodexTask, testLogger(), true, managerLane{}); err == nil {
 		t.Fatal("codex-task without an auth slot must be refused")
 	}
 	t.Setenv(authSlotDirEnv, t.TempDir())
 	t.Setenv(codexReasoningEffortEnv, "max")
-	if _, err := newCodexWorkloadFromEnv(workloadCodexTask, testLogger(), true); err == nil {
+	if _, err := newCodexWorkloadFromEnv(workloadCodexTask, testLogger(), true, managerLane{}); err == nil {
 		t.Fatal("max is not a codex-task effort")
 	}
 	t.Setenv(codexReasoningEffortEnv, "xhigh")
-	w, err := newCodexWorkloadFromEnv(workloadCodexTask, testLogger(), true)
+	w, err := newCodexWorkloadFromEnv(workloadCodexTask, testLogger(), true, managerLane{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -940,7 +1118,7 @@ func TestCodexHealthzNamesWorkload(t *testing.T) {
 	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
-	if body["workload"] != workloadCodexChat {
-		t.Fatalf("healthz = %v, want workload %s", body, workloadCodexChat)
+	if body["workload"] != workloadCodexManager {
+		t.Fatalf("healthz = %v, want workload %s", body, workloadCodexManager)
 	}
 }

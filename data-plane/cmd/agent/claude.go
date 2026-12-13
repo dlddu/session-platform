@@ -18,6 +18,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -71,8 +72,13 @@ const (
 	claudeTurnSentinel         = '\x1e'
 
 	claudeProcessGroupDrainTimeout      = 5 * time.Second
-	defaultClaudeRunTimeout             = 30 * time.Minute
 	defaultClaudeCheckpointDrainTimeout = 5 * time.Minute
+
+	// claudeRunTimeoutEnv is the optional wall-clock cap on one invocation
+	// (AC-E2). It has no default: a turn the pod did not cap runs until its
+	// own work, the user's interruption or shutdown ends it. A deployment
+	// that wants a cap sets this to a positive Go duration.
+	claudeRunTimeoutEnv = "CLAUDE_CODE_RUN_TIMEOUT"
 )
 
 var (
@@ -99,6 +105,7 @@ type commandRunner interface {
 type runnerOptions struct {
 	Dir    string
 	Env    []string
+	Stdin  io.Reader
 	Stdout io.Writer
 	Stderr io.Writer
 }
@@ -109,37 +116,51 @@ func (execCommandRunner) Run(ctx context.Context, argv []string, opts runnerOpti
 	if len(argv) == 0 || strings.TrimSpace(argv[0]) == "" {
 		return errors.New("runner needs an executable")
 	}
+	// Kept for the agent itself: a tool that outlives its invocation's reaper
+	// reparents here rather than leaking out of the pod's process tree, and
+	// reclaimClaudeSession below can then wait on it.
 	if err := prepareClaudeProcessIsolation(); err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	self, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("locate the agent binary for the claude reaper: %w", err)
+	}
+	// The CLI runs under this invocation's own reaper (claude_reaper_linux.go),
+	// never directly: a manager pod's two lanes run concurrently on this one
+	// runner, and only a per-invocation subreaper can tell one invocation's
+	// detached tools from the other's.
+	reaperArgv := claudeReaperArgv(self, argv)
+	cmd := exec.CommandContext(ctx, reaperArgv[0], reaperArgv[1:]...)
 	cmd.Dir = opts.Dir
 	cmd.Env = opts.Env
+	cmd.Stdin = opts.Stdin
 	cmd.Stdout = opts.Stdout
 	cmd.Stderr = opts.Stderr
-	// A tool may start a background process, so each one-shot invocation gets
-	// its own process group and the whole group is killed, not just the CLI.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// Its own session, whose id is the reaper's pid. That id is this
+	// invocation's alone, so the cleanup after Wait reaches this invocation's
+	// leftovers and no sibling lane's running CLI.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.WaitDelay = claudeProcessGroupDrainTimeout
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return os.ErrProcessDone
 		}
-		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		// SIGTERM to the reaper, not SIGKILL to the group: the reaper has to
+		// outlive the cancel long enough to kill and wait on this
+		// invocation's tools. WaitDelay above is the backstop if it does not,
+		// and reclaimClaudeSession below cleans up after that backstop.
+		err := syscall.Kill(cmd.Process.Pid, syscall.SIGTERM)
 		if errors.Is(err, syscall.ESRCH) {
 			return os.ErrProcessDone
 		}
 		return err
 	}
-	err := cmd.Run()
+	err = cmd.Run()
 	if cmd.Process != nil {
-		if cleanupErr := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); cleanupErr != nil &&
-			!errors.Is(cleanupErr, syscall.ESRCH) {
-			err = errors.Join(err, fmt.Errorf("clean claude process group: %w", cleanupErr))
+		if cleanupErr := reclaimClaudeSession(cmd.Process.Pid); cleanupErr != nil {
+			err = errors.Join(err, cleanupErr)
 		}
-	}
-	if cleanupErr := killAndReapClaudeDescendants(); cleanupErr != nil {
-		err = errors.Join(err, cleanupErr)
 	}
 	return err
 }
@@ -161,6 +182,14 @@ type claudeConfig struct {
 	// AuthSlot, when set, is the pool slot whose login this session's CLI
 	// uses (docs/prd/agent-auth-pool.md, AC-N4).
 	AuthSlot *authSlot
+	// RunEnv is added to every runner invocation's environment, after the
+	// pod's: what one workload (one lane) needs and its sibling must not
+	// share, such as codex's telemetry identity.
+	RunEnv []string
+	// ScrollbackFile, when set, is where the scrollback is mirrored on the
+	// pod's own disk so a container restart resumes it
+	// (scrollback_mirror.go). Empty keeps it in memory only.
+	ScrollbackFile string
 }
 
 // toolSurface is what the platform lets a session's agent reach beyond its own
@@ -204,6 +233,9 @@ type promptJob struct {
 	// (AC-E2). The policy's denials stay denials: they are never put to a
 	// person.
 	toolApprovals bool
+	// ticket is the receipt this prompt's write returned, so the turn it
+	// becomes can be reported back to whoever queued it (turn_ticket.go).
+	ticket uint64
 }
 
 // claudeWorkload owns one session's one-shot Claude invocations. A single
@@ -220,7 +252,27 @@ type claudeWorkload struct {
 	tools    toolSurface
 	cli      agentCLI
 	out      scrollback
-	authSlot *authSlot
+	// scrollbackFile is claudeConfig.ScrollbackFile.
+	scrollbackFile string
+	// tickets is the receipt book for prompts queued on this lane
+	// (turn_ticket.go). It is per-run, like the scrollback the answers live in.
+	workerReceipts workerReceiptIndex
+	tickets        *turnTicketBook
+	authSlot       *authSlot
+
+	// laneRole and peer are this workload's place in a manager pod's pair
+	// (manager_lane.go): which lane this is, and the other lane of the same
+	// pod. Both are empty or nil on every workload that runs one conversation,
+	// which is every type but a paired codex-manager.
+	//
+	// They exist for the one thing that is neither the pod's nor a lane's
+	// alone: the plugin skills. A refresh is one clone of the marketplace, but
+	// each lane installs it into its own HOME, so the lane that was asked has
+	// to be able to reach the lane that was not. They are wired after both
+	// lanes are built (pairManagerLanes) because neither exists when the other
+	// is constructed.
+	laneRole string
+	peer     *claudeWorkload
 
 	// approvals is what AC-F3's idle exception is decided from.
 	approvals approvalWaits
@@ -231,6 +283,9 @@ type claudeWorkload struct {
 	// owner's decision (AC-E2, claude_approvals.go) — not the approval gate's
 	// waits above.
 	toolApprovals toolApprovalDesk
+	// steer carries messages into the running turn on the runner's stdin
+	// (AC-J9, codex_steer.go). Open only while a turn runs.
+	steer steerDesk
 
 	mu                      sync.Mutex
 	cond                    *sync.Cond
@@ -244,7 +299,9 @@ type claudeWorkload struct {
 	lastAbortedCheckpointID string
 	restoring               bool
 	// refreshing holds the worker between turns while AC-J7's plugin refresh
-	// rewrites the session's skills.
+	// rewrites the session's skills. It also excludes a refresh this lane did
+	// not ask for — the pod's other lane installing a seed into this lane's
+	// HOME — so one lane's files are never being written by two syncs at once.
 	refreshing bool
 	// turnRefreshed is set once the running turn asked for its one refresh
 	// (AC-J7); turnRefreshNotice is the transcript line that refresh left,
@@ -259,6 +316,7 @@ type claudeWorkload struct {
 	runTimeout        time.Duration
 	runOutputLimit    int
 	scrollbackLimit   int
+	runEnv            []string
 
 	now        func() time.Time
 	ctx        context.Context
@@ -298,9 +356,12 @@ func newClaudeWorkload(cfg claudeConfig) (*claudeWorkload, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	// A zero or negative RunTimeout means no wall-clock cap, not "use a
+	// platform-picked one": the turn ends when its work, the user or
+	// shutdown ends it.
 	runTimeout := cfg.RunTimeout
-	if runTimeout <= 0 {
-		runTimeout = defaultClaudeRunTimeout
+	if runTimeout < 0 {
+		runTimeout = 0
 	}
 	runOutputLimit := cfg.RunOutputLimit
 	if runOutputLimit <= 0 {
@@ -336,7 +397,10 @@ func newClaudeWorkload(cfg claudeConfig) (*claudeWorkload, error) {
 		runTimeout:      runTimeout,
 		runOutputLimit:  runOutputLimit,
 		scrollbackLimit: scrollbackLimit,
+		scrollbackFile:  cfg.ScrollbackFile,
+		runEnv:          slices.Clone(cfg.RunEnv),
 		queue:           list.New(),
+		tickets:         newTurnTicketBook(),
 		now:             time.Now,
 		ctx:             ctx,
 		cancel:          cancel,
@@ -358,6 +422,7 @@ func newClaudeWorkload(cfg claudeConfig) (*claudeWorkload, error) {
 			return nil, err
 		}
 		c.hasRun = hasRun
+		c.resumeScrollback()
 		c.ready = true
 		c.accepting = true
 	}
@@ -389,28 +454,46 @@ func (c *claudeWorkload) Close() {
 	<-c.workerDone
 }
 
-func (c *claudeWorkload) enqueue(prompt string, toolApprovals bool) error {
+// enqueue takes one prompt and returns the receipt for the turn it will become
+// (turn_ticket.go). A refusal returns no receipt: there is no turn to ask about,
+// and a number handed out for a prompt that was never queued is exactly the
+// dangling receipt the ticket book must not have.
+func (c *claudeWorkload) enqueue(prompt string, toolApprovals bool) (string, error) {
+	receipt, err := c.enqueueWithReceipt(prompt, toolApprovals)
+	return receipt.Ticket, err
+}
+
+type queuedTurnReceipt struct {
+	Status      string `json:"status"`
+	Ticket      string `json:"ticket"`
+	AcceptedSeq int    `json:"accepted_seq"`
+}
+
+func (c *claudeWorkload) enqueueWithReceipt(prompt string, toolApprovals bool) (queuedTurnReceipt, error) {
 	if toolApprovals && !c.relaysToolApprovals() {
-		return errToolApprovalsUnsupported
+		return queuedTurnReceipt{}, errToolApprovalsUnsupported
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {
 	case c.stopping:
-		return errClaudeStopping
+		return queuedTurnReceipt{}, errClaudeStopping
 	case !c.ready:
-		return errClaudeAwaitingRestore
+		return queuedTurnReceipt{}, errClaudeAwaitingRestore
 	case !c.accepting:
-		return errClaudeAdmissionClosed
+		return queuedTurnReceipt{}, errClaudeAdmissionClosed
 	case c.out.claudeFullAt(c.scrollbackLimit, claudeOutputLimitMarker):
-		return errClaudeOutputFull
+		return queuedTurnReceipt{}, errClaudeOutputFull
 	case c.queue.Len() >= maxClaudeQueuedPrompts || c.queuedBytes+len(prompt) > maxClaudeQueuedBytes:
-		return errClaudeQueueFull
+		return queuedTurnReceipt{}, errClaudeQueueFull
 	}
-	c.queue.PushBack(promptJob{prompt: prompt, toolApprovals: toolApprovals})
+	// Taken under the same lock as the queue append, so two writes at once get
+	// two receipts and two entries however alike their prompts are.
+	ticket := c.tickets.issue(c.timestamp())
+	c.queue.PushBack(promptJob{prompt: prompt, toolApprovals: toolApprovals, ticket: ticket})
 	c.queuedBytes += len(prompt)
 	c.cond.Signal()
-	return nil
+	return queuedTurnReceipt{Status: "queued", Ticket: formatTurnTicket(ticket), AcceptedSeq: c.turns + c.queue.Len()}, nil
 }
 
 // appendPlatformNotice writes one platform-generated in-band marker into the
@@ -452,6 +535,71 @@ func (c *claudeWorkload) appendTurnBlock(block string) {
 
 func (c *claudeWorkload) timestamp() string {
 	return c.now().UTC().Format(time.RFC3339)
+}
+
+// resumeScrollback takes up the scrollback a previous container of this pod
+// left in its mirror (scrollback_mirror.go), as a restore takes up the one in
+// an archive: same bytes, so every cursor already issued still names them;
+// turn numbers carrying on from the last one, so a new turn does not reuse a
+// number the scrollback already has; and a turn the old container died in
+// closed as canceled, since nothing is running it any more. A mirror that
+// cannot be used is dropped and the scrollback starts empty, as it did before
+// there was a mirror.
+func (c *claudeWorkload) resumeScrollback() {
+	if c.scrollbackFile == "" {
+		return
+	}
+	kept, err := readScrollbackMirror(c.scrollbackFile, c.scrollbackLimit)
+	if err != nil {
+		c.logger.Warn("scrollback mirror unusable; starting with an empty scrollback", "path", c.scrollbackFile, "err", err)
+		kept = nil
+	}
+	if len(kept) > 0 {
+		c.out.restore(kept)
+		c.turns = bytes.Count(kept, []byte(claudeTurnMarkerLead+"input "))
+		c.logger.Info("scrollback kept across a container restart", "bytes", len(kept), "turns", c.turns)
+	}
+	c.mirrorScrollback(err == nil && len(kept) > 0)
+	if seq, open := openTurnSeq(kept); open {
+		c.logger.Warn("the previous container ended inside a turn; closing it as canceled", "seq", seq)
+		c.endTurn(seq, "canceled")
+	}
+}
+
+// mirrorScrollback starts keeping the scrollback in its mirror. resumed says
+// the mirror already holds it (resumeScrollback just read it from there).
+func (c *claudeWorkload) mirrorScrollback(resumed bool) {
+	if c.scrollbackFile == "" {
+		return
+	}
+	err := c.out.mirrorTo(c.scrollbackFile, resumed, func(err error) {
+		c.logger.Warn("scrollback mirror stopped; a container restart will start an empty scrollback", "path", c.scrollbackFile, "err", err)
+	})
+	if err != nil {
+		c.logger.Warn("scrollback mirror not kept; a container restart will start an empty scrollback", "path", c.scrollbackFile, "err", err)
+	}
+}
+
+// openTurnSeq reports the last turn of a restored scrollback when it has no end
+// marker: the pod that wrote the archive went away mid-turn without closing it
+// (docs/prd/claude-code-workload.md AC-E3).
+func openTurnSeq(scrollback []byte) (int, bool) {
+	lead := []byte(claudeTurnMarkerLead + "input seq=")
+	i := bytes.LastIndex(scrollback, lead)
+	if i < 0 {
+		return 0, false
+	}
+	digits := scrollback[i+len(lead):]
+	n := bytes.IndexAny(digits, " \n")
+	if n <= 0 {
+		return 0, false
+	}
+	seq, err := strconv.Atoi(string(digits[:n]))
+	if err != nil {
+		return 0, false
+	}
+	end := []byte(claudeTurnMarkerLead + "end seq=" + strconv.Itoa(seq) + " ")
+	return seq, !bytes.Contains(scrollback[i:], end)
 }
 
 func claudeTurnMarker(kind string, seq int, fields ...string) string {
@@ -502,6 +650,10 @@ func (c *claudeWorkload) runWorker() {
 		c.mu.Unlock()
 
 		prompt := c.openTurn(seq, job.prompt)
+		// Recorded after the input marker and the request are in the buffer, so
+		// this turn's answer starts where its own output starts and the request
+		// is not quoted back inside it (turn_ticket.go).
+		c.tickets.begin(job.ticket, seq, c.out.size(), c.timestamp())
 		output := newClaudeOutputSink(
 			&c.out,
 			c.redact,
@@ -511,16 +663,63 @@ func (c *claudeWorkload) runWorker() {
 		)
 		stdoutUTF8 := newUTF8NormalizingWriter(output)
 		stdout := c.cli.newProjector(stdoutUTF8)
+		if projector, ok := stdout.(*codexStreamProjector); ok {
+			projector.workerReceipts = &c.workerReceipts
+			// This turn's published events (AC-N16). The sink is bound to the
+			// receipt the turn was issued, so a turn's events can only ever
+			// land on that turn; marking the ticket is what makes an empty list
+			// mean "this turn showed nothing" rather than "nobody recorded it".
+			projector.public = c.tickets.eventSink(job.ticket)
+			projector.now = c.timestamp
+			c.tickets.markPublishing(job.ticket)
+		}
 		stderr := newUTF8NormalizingWriter(output)
-		runCtx, cancelRun := context.WithTimeout(c.ctx, c.runTimeout)
+		// A workload whose turns take mid-turn messages (AC-J9) gets a pipe
+		// on the runner's stdin for as long as the turn runs. The desk holds
+		// the write end; closing it at the turn's end is what tells the
+		// runner's reader that no more messages are coming.
+		var steerIn io.Reader
+		closeSteer := func() {}
+		if steerer, ok := c.cli.(steerable); ok && steerer.takesSteering() {
+			// The desk is opened for this turn's receipt, so a message that
+			// names a request can be refused once that request's turn is over
+			// rather than written into the next one (steer_target.go).
+			stdin, closePipe, err := c.steer.openPipe(job.ticket)
+			if err != nil {
+				c.logger.Error("open the steering pipe; this turn takes no mid-turn messages", "err", c.redactString(err.Error()))
+			} else {
+				steerIn = stdin
+				if projector, ok := stdout.(*codexStreamProjector); ok {
+					projector.withSteerDesk(&c.steer)
+				}
+				closeSteer = closePipe
+			}
+		}
+		// Only a pod that configured a cap gives the turn a deadline. Without
+		// one the turn's context carries cancellation alone — from the
+		// workload's own shutdown or from whoever interrupts it — so a healthy
+		// turn is never cut off on a clock it did not ask for.
+		var (
+			runCtx    context.Context
+			cancelRun context.CancelFunc
+		)
+		if c.runTimeout > 0 {
+			runCtx, cancelRun = context.WithTimeout(c.ctx, c.runTimeout)
+		} else {
+			runCtx, cancelRun = context.WithCancel(c.ctx)
+		}
 		stopSlotWatch := c.watchAuthSlot()
 		err := c.runner.Run(runCtx, c.argv(prompt, resume, job.toolApprovals), runnerOptions{
 			Dir:    c.workDir,
-			Env:    environmentWithHome(c.homeDir),
+			Env:    append(environmentWithHome(c.homeDir), c.runEnv...),
+			Stdin:  steerIn,
 			Stdout: stdout,
 			Stderr: stderr,
 		})
 		timedOut := errors.Is(runCtx.Err(), context.DeadlineExceeded)
+		// The runner has exited: nothing can be steered into this turn any
+		// more, and whoever still waits is told so.
+		closeSteer()
 		cancelRun()
 		stopSlotWatch()
 		c.pushAuthSlot()
@@ -531,7 +730,14 @@ func (c *claudeWorkload) runWorker() {
 		err = errors.Join(err, stdoutUTF8.Close())
 		err = errors.Join(err, stderr.Close())
 		err = errors.Join(err, output.Close())
-		c.endTurn(seq, claudeTurnStatus(err, timedOut))
+		turnStatus := claudeTurnStatus(err, timedOut)
+		// Either projector knows its turn's final answer; a turn whose output
+		// was cut has none the scrollback can stand behind.
+		var final turnFinalSource
+		if source, ok := stdout.(turnFinalSource); ok && !output.truncated && !output.sessionFull {
+			final = source
+		}
+		c.finishTicket(job.ticket, seq, turnStatus, final)
 		c.dropTurnQuestions(seq)
 		c.dropTurnToolApprovals(seq)
 		c.mu.Lock()
@@ -637,7 +843,7 @@ func (c *claudeWorkload) refreshPlugins() (pluginRefresh, error) {
 	c.refreshing = true
 	c.mu.Unlock()
 
-	result, err := refresher.refreshPlugins(c.homeDir)
+	result, peer, err := c.installPodSeed(refresher)
 
 	c.mu.Lock()
 	c.refreshing = false
@@ -647,8 +853,116 @@ func (c *claudeWorkload) refreshPlugins() (pluginRefresh, error) {
 		c.logger.Warn("plugin refresh failed", "err", c.redactString(err.Error()))
 		return pluginRefresh{}, err
 	}
-	c.appendPlatformNotice(pluginRefreshNotice(result))
+	c.appendPlatformNotice(pluginRefreshNotice(result, peer))
 	return result, nil
+}
+
+// installPodSeed is the whole of a refresh after the asking lane's gate has
+// let it through: one clone of the marketplace, installed into this lane's HOME
+// and into the HOME of the pod's other lane if it has one.
+//
+// Why one fetch and two installs rather than a refresh per lane: the lanes are
+// refreshed so they can be relied on to be reading the same rules, and two
+// clones are two revisions the moment the marketplace is pushed to between
+// them. One clone cannot disagree with itself.
+//
+// The caller holds this lane's refreshing flag; the peer's is taken inside
+// installPeerSeed. The peer is never required to be idle — a monitor lane's
+// round can run far longer than any refresh, and a refresh that waited for it
+// would be a refresh that never reached the lane most in need of it.
+func (c *claudeWorkload) installPodSeed(refresher pluginRefresher) (pluginRefresh, *laneRefresh, error) {
+	seed, err := refresher.fetchPluginSeed()
+	if err != nil {
+		return pluginRefresh{}, nil, err
+	}
+	result, err := refresher.installPluginSeed(c.homeDir, seed)
+	if err != nil {
+		return pluginRefresh{}, nil, err
+	}
+	peer := c.peer
+	if peer == nil {
+		return result, nil, nil
+	}
+	// The asking lane's own entry comes first, so the list reads in the order
+	// the installs happened.
+	mine := laneRefresh{
+		Role: c.laneRole, State: result.State, Revision: result.Revision,
+		Added: result.Added, Updated: result.Updated, Removed: result.Removed,
+	}
+	theirs := peer.installPeerSeed(seed)
+	result.Lanes = []laneRefresh{mine, theirs}
+	return result, &theirs, nil
+}
+
+// installPeerSeed installs a seed the pod's other lane fetched into this lane's
+// HOME, and reports what this lane's files became. It never returns an error:
+// a peer lane that could not take the seed is a fact about that lane rather
+// than a failure of the refresh the other lane asked for, and reporting it as
+// one would make a pair with a frozen monitor unable to refresh its parent at
+// all. The caller carries it in the result instead, which is the only place
+// either lane's real state can be read.
+func (c *claudeWorkload) installPeerSeed(seed pluginSeed) laneRefresh {
+	lane := laneRefresh{Role: c.laneRole, Added: []string{}, Updated: []string{}, Removed: []string{}}
+	refresher, ok := c.cli.(pluginRefresher)
+	if !ok {
+		lane.State, lane.Error = laneRefreshSkipped, errPluginRefreshUnsupported.Error()
+		return lane
+	}
+	c.mu.Lock()
+	var refusal error
+	switch {
+	case c.stopping:
+		refusal = errClaudeStopping
+	case !c.ready:
+		// A lane awaiting its restore has no HOME to install into yet; the
+		// restore seeds it from the marketplace itself (ensureHome).
+		refusal = errClaudeAwaitingRestore
+	case c.checkpointing:
+		refusal = errClaudeAdmissionClosed
+	case c.refreshing:
+		refusal = errPluginRefreshRunning
+	}
+	if refusal != nil {
+		c.mu.Unlock()
+		lane.State, lane.Error = laneRefreshSkipped, c.redactString(refusal.Error())
+		c.logger.Info("a lane did not take the pod's plugin refresh", "lane", c.laneRole, "reason", lane.Error)
+		return lane
+	}
+	c.refreshing = true
+	c.mu.Unlock()
+
+	result, err := refresher.installPluginSeed(c.homeDir, seed)
+
+	c.mu.Lock()
+	c.refreshing = false
+	c.cond.Broadcast()
+	c.mu.Unlock()
+	if err != nil {
+		lane.State, lane.Error = laneRefreshFailed, c.redactString(err.Error())
+		c.logger.Warn("a lane's plugin install failed", "lane", c.laneRole, "err", lane.Error)
+		return lane
+	}
+	lane.State, lane.Revision = result.State, result.Revision
+	lane.Added, lane.Updated, lane.Removed = result.Added, result.Updated, result.Removed
+	c.noteRefresh(pluginRefreshNotice(result, nil))
+	return lane
+}
+
+// noteRefresh puts a refresh's transcript line where this lane's reader will
+// see it. A lane between turns gets it straight away; a lane with a turn
+// running gets it after that turn's end marker, because a platform line written
+// into the middle of a turn's output reads as part of the model's own answer.
+// It is added to any line already waiting rather than replacing it: both are
+// things that happened to this lane's files.
+func (c *claudeWorkload) noteRefresh(notice string) {
+	c.mu.Lock()
+	if c.active {
+		c.turnRefreshNotice += notice
+		c.mu.Unlock()
+		return
+	}
+	c.mu.Unlock()
+	c.appendPlatformNotice(notice)
 }
 
 // refreshPluginsInTurn is AC-J7: the running turn's own `refresh_skills` call.
@@ -686,7 +1000,7 @@ func (c *claudeWorkload) refreshPluginsInTurn() (pluginRefresh, error) {
 	seq := c.turns
 	c.mu.Unlock()
 
-	result, err := refresher.refreshPlugins(c.homeDir)
+	result, peer, err := c.installPodSeed(refresher)
 
 	c.mu.Lock()
 	c.refreshing = false
@@ -694,7 +1008,7 @@ func (c *claudeWorkload) refreshPluginsInTurn() (pluginRefresh, error) {
 	// carry the line, and never saw the result, so the note stays pending.
 	sameTurn := c.active && c.turns == seq
 	if err == nil && sameTurn {
-		c.turnRefreshNotice = pluginRefreshNotice(result)
+		c.turnRefreshNotice += pluginRefreshNotice(result, peer)
 	}
 	c.cond.Broadcast()
 	c.mu.Unlock()
@@ -703,7 +1017,7 @@ func (c *claudeWorkload) refreshPluginsInTurn() (pluginRefresh, error) {
 		return pluginRefresh{}, err
 	}
 	if !sameTurn {
-		c.appendPlatformNotice(pluginRefreshNotice(result))
+		c.appendPlatformNotice(pluginRefreshNotice(result, peer))
 	}
 	return result, nil
 }
@@ -773,7 +1087,11 @@ func (c *claudeWorkload) argv(prompt string, resume bool, toolApprovals bool) []
 // model's AskUserQuestion to a person instead of denying it. approvalsURL is
 // the same agent, and only the write that chose it gets one: with it every
 // tool call the runner's policy allows waits for the session owner's decision.
-func claudeRunnerArgv(binary, model, effort, k3sMCPURL, questionsURL, approvalsURL, prompt string, resume bool) []string {
+//
+// githubAgent is the agent binary the runner registers as the GitHub
+// credentials MCP (AC-E9). That server reaches GitHub tokens only through the
+// K3s MCP sidecar, so it rides on k3sMCPURL and is left out without one.
+func claudeRunnerArgv(binary, model, effort, k3sMCPURL, githubAgent, questionsURL, approvalsURL, prompt string, resume bool) []string {
 	argv := []string{binary}
 	if model != "" && model != platformDefaultModel {
 		argv = append(argv, "--model", model)
@@ -783,6 +1101,9 @@ func claudeRunnerArgv(binary, model, effort, k3sMCPURL, questionsURL, approvalsU
 	}
 	if k3sMCPURL != "" {
 		argv = append(argv, "--k3s-mcp-url", k3sMCPURL)
+		if githubAgent != "" {
+			argv = append(argv, "--github-credentials-agent", githubAgent)
+		}
 	}
 	if questionsURL != "" {
 		argv = append(argv, "--questions-url", questionsURL)
@@ -1024,6 +1345,11 @@ func (c *claudeWorkload) restore(r io.Reader) error {
 	// put up must not land on this one (AC-E2, 「턴 중 도구 승인」).
 	c.toolApprovals.rotateEpoch()
 	c.out.restore(scrollbackBytes)
+	c.mirrorScrollback(false)
+	if seq, open := openTurnSeq(scrollbackBytes); open {
+		c.logger.Warn("the archive ends inside a turn; closing it as canceled", "seq", seq)
+		c.endTurn(seq, "canceled")
+	}
 	c.mu.Lock()
 	c.turns = bytes.Count(scrollbackBytes, []byte(claudeTurnMarkerLead+"input "))
 	c.hasRun = hasRun
@@ -1420,8 +1746,19 @@ func loadClaudeManagedSettings(homeDir string) (claudeManagedSettings, error) {
 	return settings, nil
 }
 
-func claudeRoutes(logger *slog.Logger, c *claudeWorkload) http.Handler {
+// claudeRoutes serves one agent workload. monitor is the second lane of a
+// manager pod, which this pod reports beside the first one so that a reader
+// outside the session can see both and the pod they are in (AC-N11,
+// manager_lane.go); it is nil for every workload that is the only one in its
+// pod, and for the monitor lane's own routes.
+func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkload) http.Handler {
 	mux := http.NewServeMux()
+
+	// Which conversations this pod runs. It is the pod's answer rather than a
+	// lane's, and it is passive: asking changes nothing and wakes nothing.
+	mux.HandleFunc("GET "+agentLanesPath, func(w http.ResponseWriter, _ *http.Request) {
+		serveManagerLanes(w, c, monitor)
+	})
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -1449,6 +1786,44 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload) http.Handler {
 	})
 	mux.HandleFunc("GET "+agentSchedulerPath, func(w http.ResponseWriter, r *http.Request) {
 		serveAgentScheduler(w, r, c)
+	})
+
+	// What came of one prompt this lane was given, by the receipt its write
+	// returned (AC-N11, turn_ticket.go). Loopback-only: the caller is the
+	// sidecar answering the other lane.
+	mux.HandleFunc("GET "+agentTurnPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentTurn(w, r, c)
+	})
+
+	// This run's recent prompts, for the sidecar assembling the monitor lane's
+	// standing (AC-N16, session_work_monitor_view.go). Loopback-only like the
+	// receipt route beside it.
+	mux.HandleFunc("GET "+agentTurnsPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentTurns(w, r, c)
+	})
+
+	// AC-N9/AC-N10: the agreed work records, relayed from the sidecar that
+	// mounts the slot's database. Read-only and passive — a read starts no turn,
+	// counts as no access and restores no snapshot.
+	mux.HandleFunc("GET "+agentWorkTasksPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentWorkTasks(w, r, c)
+	})
+	mux.HandleFunc("GET "+agentWorkTurnsPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentWorkTurns(w, r, c)
+	})
+
+	// AC-N16: where the monitor lane stands — what it is working on, what is
+	// still owed to it, and what became of each request. Read-only and passive
+	// like the two above, and it starts, cancels and re-sends nothing.
+	mux.HandleFunc("GET "+agentWorkMonitorPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentWorkMonitor(w, r, c)
+	})
+
+	// The one write: a person's review answer becomes the next turn of a task.
+	// It starts no turn of the session's own — the monitor picks it up from the
+	// wake or its next round.
+	mux.HandleFunc("POST "+agentReviewAnswersPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentReviewAnswers(w, r, c)
 	})
 
 	mux.HandleFunc("GET /attach", func(w http.ResponseWriter, r *http.Request) {
@@ -1487,7 +1862,8 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload) http.Handler {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if err := c.enqueue(string(prompt), toolApprovals); err != nil {
+		receipt, err := c.enqueueWithReceipt(string(prompt), toolApprovals)
+		if err != nil {
 			switch {
 			case errors.Is(err, errToolApprovalsUnsupported):
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -1502,8 +1878,63 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload) http.Handler {
 			}
 			return
 		}
+		// The receipt travels back with the acceptance, which is what lets the
+		// caller stop waiting and still be able to ask later (turn_ticket.go).
+		// Every client that predates receipts reads `status` and ignores this.
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"status":"queued"}`))
+		_ = json.NewEncoder(w).Encode(receipt)
+	})
+
+	// AC-J9: a message for the turn that is running, not for the queue
+	// behind it. The answer says applied only when codex took it into that
+	// turn; anything else is a rejection with its reason.
+	mux.HandleFunc("POST "+steerPath, func(w http.ResponseWriter, r *http.Request) {
+		steerer, ok := c.cli.(steerable)
+		if !ok || !steerer.takesSteering() {
+			http.Error(w, errSteerUnsupported.Error(), http.StatusBadRequest)
+			return
+		}
+		r.Body = http.MaxBytesReader(w, r.Body, maxSteerBodyBytes)
+		var body struct {
+			Text string `json:"text"`
+			// The request this message is for, when the caller has more than
+			// one in flight and must not reach the wrong one (steer_target.go).
+			Ticket string `json:"ticket"`
+			Seq    int    `json:"seq"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "read steered message: "+c.redactString(err.Error()), http.StatusBadRequest)
+			return
+		}
+		ticket, seq, err := steerTicketAndSeq(strings.TrimSpace(body.Ticket), body.Seq)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		outcome, target, err := c.steerTargeted(r.Context(), strings.TrimSpace(body.Text), ticket, seq)
+		switch {
+		case errors.Is(err, errSteerInvalid), errors.Is(err, errSteerTicketInvalid):
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		case errors.Is(err, errSteerNoTurn), errors.Is(err, errSteerTargetNotRunning), errors.Is(err, errSteerTargetMoved):
+			// A refusal, not a failure: it carries the target's own state so
+			// the caller learns what its receipt came to without asking again —
+			// and so that "not delivered" is never read as "ended".
+			writeSteerRefusal(w, c.redactString(err.Error()), target)
+			return
+		case err != nil:
+			http.Error(w, c.redactString(err.Error()), http.StatusServiceUnavailable)
+			return
+		}
+		answer := steerAnswer{steerOutcome: outcome}
+		if ticket != "" {
+			answer.Target = &target
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if !outcome.applied() {
+			w.WriteHeader(http.StatusConflict)
+		}
+		_ = json.NewEncoder(w).Encode(answer)
 	})
 
 	mux.HandleFunc("GET /read", func(w http.ResponseWriter, r *http.Request) {
@@ -1521,11 +1952,25 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload) http.Handler {
 			offset = n
 		}
 		payload, next := c.out.Since(offset)
+		page := map[string]any{"payload": string(payload), "nextOffset": next}
+		if raw := r.URL.Query().Get("ticket"); raw != "" {
+			turn, err := c.ticketOutcome(raw, false)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			// What that turn did, in the facts a reader outside the session may
+			// see (AC-N16). Only here: this is the read a person's screen makes
+			// about one named receipt, where the sidecar's own /turn hop
+			// resolves receipts in bulk for the monitor view and has no reader
+			// for these.
+			turn.Events, turn.EventsDropped, turn.EventsCollected = c.publicTurnEvents(raw)
+			page["turn"] = turn
+		} else if turns := c.tickets.turnsInPage(offset, next); len(turns) > 0 {
+			page["turns"] = turns
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"payload":    string(payload),
-			"nextOffset": next,
-		})
+		_ = json.NewEncoder(w).Encode(page)
 	})
 
 	mux.HandleFunc("GET /stream", func(w http.ResponseWriter, r *http.Request) {
@@ -1563,6 +2008,7 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload) http.Handler {
 
 	registerQuestionRoutes(mux, c)
 	registerToolApprovalRoutes(mux, c)
+	registerGitHubCredentialsRoute(mux, c)
 
 	mux.HandleFunc("POST /checkpoint", func(w http.ResponseWriter, r *http.Request) {
 		archive, err := os.CreateTemp("", "claude-checkpoint-*.tar")

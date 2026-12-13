@@ -7,6 +7,14 @@
 - AC-D4: 보존 대상 상태 = 홈 디렉터리 파일 + 누적 출력 (복원은 새 쉘) (PRD: 세션 워크로드 — 인터랙티브 쉘)
 - AC-D5: 유휴 판정 = 클라이언트 쉘 I/O 부재 (PRD: 세션 워크로드 — 인터랙티브 쉘)
 
+## 검증 대상 제약
+
+- C4: 워크로드는 플랫폼과 클러스터를 건드리지 못한다 ([제약 문서](../constraints.md))
+
+## 상시 검사
+
+- C4: CI 단위 테스트 `control-plane/test/client_orchestrator_test.go`(`TestClientOrchestrator_ShellPodMountsArchivableStateRoot`) — 셸 컨테이너가 non-root·권한 상승 불가·capability 전부 제거·seccomp `RuntimeDefault`
+
 ## 테스트 시나리오
 
 ### 시나리오 1: pod 안에 인터랙티브 쉘 1개 기동

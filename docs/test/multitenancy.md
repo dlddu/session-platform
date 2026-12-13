@@ -8,9 +8,17 @@
 - AC-K5: 테넌트 설정과 하위 호환 (PRD: 멀티테넌시)
 
 > 📌 **SUT 설정**: kind e2e 오버레이(`deploy/overlays/e2e/e2e-tenancy.yaml`)가 테넌트 셋을 둔다 — `e2e-alpha`(계정 `default/tenant-alpha`,
-> 타입 `shell`·`codex-chat`), `e2e-beta`(계정 `default/tenant-beta`, 타입 `shell`), `e2e-gamma`(계정 `default/tenant-gamma`, 타입 `"*"` — 제한 없음). 어느 테넌트도 주장하지 않는 계정
+> 타입 `shell`·`codex-chat` — 옛 이름을 그대로 두어 `codex-manager` 로 읽히는 AC-J1 호환을 함께 지난다), `e2e-beta`(계정 `default/tenant-beta`, 타입 `shell`), `e2e-gamma`(계정 `default/tenant-gamma`, 타입 `"*"` — 제한 없음). 어느 테넌트도 주장하지 않는 계정
 > `default/tenant-outsider`도 있다. 스위트는 실물 TokenRequest로 audience `session-platform` 토큰을 발급받는다 —
 > 대역이 없다. control plane의 TokenReview 권한도 같은 파일이 붙인다.
+
+## 검증 대상 제약
+
+- C7: 테넌트는 다른 테넌트의 세션에 닿지 못한다 ([제약 문서](../constraints.md))
+
+## 상시 검사
+
+- C7: CI 단위 테스트 `control-plane/internal/api/session_routes_tenancy_test.go` — 세션 id 경로가 전부 `sessionRoute` 래퍼로 등록됐는지 소스로 확인하고, 래퍼로 등록된 경로 전부(19개)에서 다른 테넌트 호출이 없는 세션과 같은 답(404, 같은 본문)임을 단언한다
 
 ## 테스트 시나리오
 
@@ -25,6 +33,7 @@
 - **실행 단계**: (a) alpha 토큰으로 B·O 각각에 조회·read·write·switch·snapshot·delete → (b) 운영자로 B·O 조회 → (c) 운영자로 목록, `?tenant=e2e-beta` 목록 조회
 - **기대 결과**: (a) 전부 `404`. (b) 둘 다 `200` — (a)의 시도가 아무것도 바꾸지 않았다. O의 `tenant`는 없다. (c) 전체 목록에 B가 있고, 필터 목록에는 B가 `tenant: e2e-beta`로 있다
 - **검증 AC**: AC-K2
+- **검증 제약**: C7
 
 ### 시나리오 3: 허용 타입만 만들고, 설정 응답도 허용 타입만 보인다
 - **사전 조건**: beta 토큰(`shell`만 허용), gamma 토큰(`"*"`)
@@ -34,8 +43,8 @@
 
 ### 시나리오 4: 운영자 화면 — 테넌트 필터·태그·테넌트로 생성
 - **사전 조건**: 테넌트가 설정된 SUT를 운영자(토큰 없음)로 연 브라우저
-- **실행 단계**: (a) 새 세션 화면을 연다 → (b) 테넌트 `e2e-alpha`를 고른다 → (c) `codex-chat`를 골라 세션을 만든다 → (d) 세션 목록에서 필터를 `e2e-alpha`로, 다시 `e2e-beta`로 바꾼다
-- **기대 결과**: (a) 테넌트 선택이 있고 기본은 무소속이다. (b) 타입 카드가 `shell`·`codex-chat` 둘로 좁혀진다. (c) 만든 세션 카드에 `e2e-alpha` 태그가 붙는다. (d) `e2e-alpha`에서는 그 세션이 보이고 `e2e-beta`에서는 보이지 않는다
+- **실행 단계**: (a) 새 세션 화면을 연다 → (b) 테넌트 `e2e-alpha`를 고른다 → (c) `codex-manager`를 골라 세션을 만든다 → (d) 세션 목록에서 필터를 `e2e-alpha`로, 다시 `e2e-beta`로 바꾼다
+- **기대 결과**: (a) 테넌트 선택이 있고 기본은 무소속이다. (b) 타입 카드가 `shell`·`codex-manager` 둘로 좁혀진다. (c) 만든 세션 카드에 `e2e-alpha` 태그가 붙는다. (d) `e2e-alpha`에서는 그 세션이 보이고 `e2e-beta`에서는 보이지 않는다
 - **검증 AC**: AC-K4
 
 ### 시나리오 5: 거절된 호출자는 운영자가 되지 않는다

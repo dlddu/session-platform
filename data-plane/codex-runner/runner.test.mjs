@@ -24,8 +24,11 @@ import {
   forbiddenAction,
   minimalEnv,
   parseArgs,
+  parseSteerLine,
   parseThreadFile,
   serverRequestResponse,
+  steerParams,
+  STEER_TYPE,
   threadFileContent,
   threadParams,
 } from "./lib.mjs";
@@ -62,6 +65,19 @@ test("minimalEnv passes only what codex needs", () => {
   );
   assert.deepEqual(env, { HOME: "/h", PATH: "/bin", LANG: "C.UTF-8", TZ: "UTC", CODEX_HOME: "/h/.codex" });
   assert.equal(minimalEnv({ HOME: "/h", SSL_CERT_FILE: "/ca.pem" }, "/c").SSL_CERT_FILE, "/ca.pem");
+  const otel = minimalEnv(
+    { HOME: "/h", OTEL_RESOURCE_ATTRIBUTES: "session.id=s", OTEL_EXPORTER_OTLP_HEADERS: "Authorization=Basic%20x", CODEX_OTEL_TOKEN: "t" },
+    "/c",
+  );
+  assert.equal(otel.OTEL_RESOURCE_ATTRIBUTES, "session.id=s");
+  assert.equal(otel.OTEL_EXPORTER_OTLP_HEADERS, "Authorization=Basic%20x");
+  assert.equal(
+    minimalEnv({ HOME: "/h", OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: "cumulative" }, "/c")
+      .OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE,
+    "cumulative",
+  );
+  assert.equal(otel.CODEX_OTEL_TOKEN, undefined);
+  assert.equal(minimalEnv({ SESSION_MONITOR_PROOF: "lane-only" }, "/c").SESSION_MONITOR_PROOF, "lane-only");
 });
 
 test("threadParams pins the read-only, never-ask surface", () => {
@@ -87,6 +103,9 @@ test("appServerArgs keeps web search off and opens the network only for codex-ta
 });
 
 test("execItem translates app-server items into the events codex exec printed", () => {
+  for (const phase of ["commentary", "final_answer"]) {
+    assert.deepEqual(execItem({ id: "a", type: "agentMessage", text: "hi", phase }), { id: "a", type: "agent_message", text: "hi", phase });
+  }
   assert.deepEqual(execItem({ id: "a", type: "agentMessage", text: "hi", phase: null }), { id: "a", type: "agent_message", text: "hi" });
   assert.equal(execItem({ id: "r", type: "reasoning", summary: [" "], content: [] }), null);
   assert.deepEqual(execItem({ id: "r", type: "reasoning", summary: ["x", "y"], content: [] }), { id: "r", type: "reasoning", text: "x\ny" });
@@ -94,6 +113,10 @@ test("execItem translates app-server items into the events codex exec printed", 
     execItem({ id: "m", type: "mcpToolCall", server: "k3s", tool: "ping", status: "failed", arguments: {}, result: null, error: { message: "no" } }),
     { id: "m", type: "mcp_tool_call", server: "k3s", tool: "ping", status: "failed", arguments: {}, result: null, error: { message: "no" } },
   );
+  const resource = { type: "resource", resource: { uri: "urn:session:worker", text: "{}" } };
+  const tool = { type: "mcpToolCall", status: "completed", server: "k3s", tool: "session_read" };
+  assert.deepEqual(execItem({ ...tool, result: { content: [resource], isError: true } }).result,
+    { content: [resource], structured_content: null, isError: true });
   assert.equal(execItem({ id: "c", type: "commandExecution", command: "ls", status: "inProgress" }).status, "in_progress");
   assert.equal(execItem({ id: "f", type: "fileChange", changes: [{ path: "a", kind: { type: "update" } }], status: "declined" }).status, "failed");
   assert.equal(execItem({ id: "w", type: "webSearch", query: "q" }).type, "web_search");
@@ -299,6 +322,10 @@ if (argv[0] === "login" && argv[1] === "--device-auth") {
 const scenario = JSON.parse(fs.readFileSync(path.join(home, "scenario.json"), "utf8"));
 const log = (m) => fs.appendFileSync(path.join(home, "requests.jsonl"), JSON.stringify(m) + "\\n");
 const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
+// send2 puts both messages in one write, so the runner reads them in one
+// chunk: a scenario's \`coalesce\` makes the race where a notification is
+// handled before the response it followed deterministic instead of rare.
+const send2 = (a, b) => process.stdout.write(JSON.stringify(a) + "\\n" + JSON.stringify(b) + "\\n");
 let turns = 0;
 let nextServerRequest = 1000;
 const play = async (steps) => {
@@ -313,12 +340,22 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   const m = JSON.parse(line);
   log(m);
   if (m.method === "initialize") send({ id: m.id, result: { userAgent: "fake" } });
+  else if (m.method === "turn/start" && scenario.turnStartFails) send({ id: m.id, error: { code: -32000, message: "turn refused" } });
   else if (m.method === "thread/start") send({ id: m.id, result: { thread: thread(scenario.threadId) } });
   else if (m.method === "thread/resume") send({ id: m.id, result: { thread: thread(m.params.threadId) } });
   else if (m.method === "turn/start") {
     const turn = scenario.turns[turns++] || { id: "extra", steps: [] };
-    send({ id: m.id, result: { turn: { id: turn.id, status: "inProgress", items: [] } } });
-    play(turn.steps);
+    const answer = { id: m.id, result: { turn: { id: turn.id, status: "inProgress", items: [] } } };
+    if (turn.coalesce && (turn.steps || []).length) {
+      send2(answer, turn.steps[0]);
+      play(turn.steps.slice(1));
+    } else {
+      send(answer);
+      play(turn.steps);
+    }
+  } else if (m.method === "turn/steer") {
+    if (scenario.steerFails) send({ id: m.id, error: { code: -32602, message: "expectedTurnId does not match the active turn" } });
+    else send({ id: m.id, result: { turnId: m.params.expectedTurnId } });
   } else if (m.method === "turn/interrupt") {
     send({ id: m.id, result: {} });
     play((scenario.interrupts || {})[m.params.threadId]);
@@ -330,7 +367,7 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   return bin;
 }
 
-function runRunner(home, args, scenario, extraEnv = {}) {
+function runRunner(home, args, scenario, extraEnv = {}, stdin = "") {
   const codexHome = path.join(home, ".codex");
   mkdirSync(codexHome, { recursive: true });
   writeFileSync(path.join(codexHome, "scenario.json"), JSON.stringify(scenario));
@@ -340,6 +377,7 @@ function runRunner(home, args, scenario, extraEnv = {}) {
     env: { HOME: home, PATH: process.env.PATH, CODEX_BIN: fakeCodex(home), OPENAI_API_KEY: "sk-leak", ...extraEnv },
     encoding: "utf8",
     timeout: 20000,
+    ...(stdin ? { input: stdin } : {}),
   });
   const lines = result.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l));
   const requestsFile = path.join(codexHome, "requests.jsonl");
@@ -492,6 +530,28 @@ test("runner reports a failed turn and a failed sign-in", () => {
   });
 });
 
+// A turn that fails without a turn/started of its own only ever names its turn
+// in the turn/start response. When its turn/completed lands in the same read as
+// that response, the notification is handled first and the translator cannot
+// match it — the runner used to wait forever (≈30% of runs before the fix).
+test("a turn/completed that overtakes the turn/start response still ends the turn", () => {
+  withHome((home) => {
+    signedIn(home);
+    const failed = runRunner(home, ["--", "x"], {
+      threadId: "t",
+      turns: [
+        {
+          id: "t1",
+          coalesce: true,
+          steps: [done("t", "t1", "failed", { error: { message: "quota", additionalDetails: null } })],
+        },
+      ],
+    });
+    assert.equal(failed.status, EXIT_TURN_FAILED);
+    assert.ok(failed.lines.some((l) => l.type === "turn.failed" && l.error.message === "quota"));
+  });
+});
+
 test("runner waits for sub-agents the turn left running and reports them without a turn of its own", () => {
   withHome((home) => {
     signedIn(home);
@@ -581,5 +641,96 @@ test("runner cancels MCP elicitations as non-interactive", () => {
     assert.equal(result.status, EXIT_OK, result.stderr);
     const answer = result.requests.find((r) => r.id === 1000);
     assert.deepEqual(answer.result, { action: "cancel", content: null, _meta: { codex_approval_cancellation_reason: "non_interactive" } });
+  });
+});
+
+const steerLine = (id, text) => JSON.stringify({ type: "steer", id, text }) + "\n";
+const steers = (lines) => lines.filter((l) => l.type === STEER_TYPE);
+
+// AC-J9: a message the platform writes while the turn runs goes into that
+// turn with turn/steer, and the reply says whether codex applied it.
+test("runner steers a message into the running turn", () => {
+  withHome((home) => {
+    signedIn(home);
+    const result = runRunner(
+      home,
+      ["--", "research this"],
+      {
+        threadId: "th-1",
+        turns: [{ id: "t1", steps: [started("th-1", "t1"), { delay: 150 }, item("th-1", "t1", message("1", "ok")), done("th-1", "t1")] }],
+      },
+      {},
+      steerLine("m-1", "actually, focus on the newer paper"),
+    );
+    assert.equal(result.status, EXIT_OK, result.stderr);
+    const steered = result.requests.find((r) => r.method === "turn/steer");
+    assert.ok(steered, "the runner must call turn/steer");
+    assert.equal(steered.params.threadId, "th-1");
+    // The SDK's own precondition: the id of the turn that must still be active.
+    assert.equal(steered.params.expectedTurnId, "t1");
+    assert.equal(steered.params.input[0].text, "actually, focus on the newer paper");
+    assert.equal(steered.params.clientUserMessageId, "m-1");
+    assert.deepEqual(steers(result.lines), [{ type: STEER_TYPE, id: "m-1", status: "applied", turn_id: "t1", reason: null }]);
+    // Steering is not a prompt: the turn still ran the one prompt it was given.
+    assert.equal(turnStarts(result.requests).length, 1);
+    assert.equal(turnStarts(result.requests)[0].params.input[0].text, "research this");
+  });
+});
+
+// codex refuses a steer whose expectedTurnId is no longer the active turn —
+// the race with the turn's end lands here, reported, not silently dropped.
+test("runner reports a steer codex refused", () => {
+  withHome((home) => {
+    signedIn(home);
+    const result = runRunner(
+      home,
+      ["--", "go"],
+      {
+        threadId: "th-1",
+        steerFails: true,
+        turns: [{ id: "t1", steps: [started("th-1", "t1"), { delay: 150 }, done("th-1", "t1")] }],
+      },
+      {},
+      steerLine("m-2", "too late"),
+    );
+    assert.equal(result.status, EXIT_OK, result.stderr);
+    const [reply] = steers(result.lines);
+    assert.equal(reply.status, "rejected");
+    assert.match(reply.reason, /expectedTurnId/);
+    assert.equal(reply.id, "m-2");
+  });
+});
+
+// A turn that never started has nothing to steer into: the line is answered
+// rejected rather than left waiting on a turn id that never comes.
+test("runner rejects steering when no turn is running", () => {
+  withHome((home) => {
+    signedIn(home);
+    const result = runRunner(
+      home,
+      ["--", "go"],
+      { threadId: "th-1", turnStartFails: true, turns: [] },
+      {},
+      steerLine("m-3", "hello?"),
+    );
+    assert.equal(result.status, EXIT_TURN_FAILED, result.stderr);
+    const [reply] = steers(result.lines);
+    assert.equal(reply.status, "rejected");
+    assert.equal(reply.reason, "no turn is running");
+    assert.ok(!result.requests.some((r) => r.method === "turn/steer"));
+  });
+});
+
+test("steer lines the runner cannot use are ignored", () => {
+  assert.equal(parseSteerLine("not json"), null);
+  assert.equal(parseSteerLine(JSON.stringify({ type: "other", id: "a", text: "b" })), null);
+  assert.equal(parseSteerLine(JSON.stringify({ type: "steer", id: "", text: "b" })), null);
+  assert.equal(parseSteerLine(JSON.stringify({ type: "steer", id: "a", text: "" })), null);
+  assert.deepEqual(parseSteerLine(JSON.stringify({ type: "steer", id: "a", text: "b" })), { id: "a", text: "b" });
+  assert.deepEqual(steerParams("th", "t1", "go", "m1"), {
+    threadId: "th",
+    expectedTurnId: "t1",
+    input: [{ type: "text", text: "go", text_elements: [] }],
+    clientUserMessageId: "m1",
   });
 });

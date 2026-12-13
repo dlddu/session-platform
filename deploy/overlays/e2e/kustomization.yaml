@@ -24,6 +24,10 @@ resources:
   # The same for minimax-code, the type the approval gate's e2e runs on. Its
   # provider proxy reaches the same in-cluster provider stand-in.
   - minimax-code.yaml
+  # codex's own ConfigMap, holding only the manager pair's opt-in so the SUT
+  # actually stands a paired manager pod (AC-N11). See the file's header for
+  # why nothing else is in it.
+  - codex-config.yaml
 
   # S3-compatible backend for the workload archives, so the round trip
   # runs against the real S3 code path with no cloud account.
@@ -201,7 +205,7 @@ patches:
         value: DATA_PLANE_CODEX_IMAGE
       - op: replace
         path: /spec/template/spec/containers/0/env/17/value
-        value: session-platform/data-plane:dev
+        value: session-platform/e2e-manager:dev
       # codex-task 도 같은 이미지다(AC-M1). env/22 가 DATA_PLANE_CODEX_TASK_IMAGE. 풀 크기는 base 의
       # 2 그대로 — 슬롯 PVC 는 kind 기본 StorageClass(local-path)로 묶인다(AC-N1).
       - op: test
@@ -235,7 +239,7 @@ patches:
       - op: replace
         path: /spec/template/spec/containers/0/env/28/value
         value: ""
-      # codex-chat 슬롯 풀(AC-N6)도 같은 이유로 클래스를 비우고, codex 시나리오가 세션을 차례로
+      # codex-manager 슬롯 풀(AC-N6)도 같은 이유로 클래스를 비우고, codex 시나리오가 세션을 차례로
       # 만들고 지우는 동안 반납이 늦어도 막히지 않게 2 슬롯을 둔다. env/31 가 CODEX_CHAT_AUTH_SLOTS,
       # env/32 이 CODEX_CHAT_AUTH_STORAGE_CLASS.
       - op: test
