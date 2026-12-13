@@ -4,18 +4,14 @@
 > 기록하고 움직이는 **매니저 작업 체계**. 사람의 검토 답변과 선택지, 작업 기록, 매니저 파드의 부모·모니터 두 레인, 취소, 검토 상태,
 > 모니터 깨우기, 분리된 모니터의 가시성, 부모 레인의 직접 진행, 결과 수거, 완료 판정을 정한다.
 
-## 읽는 법
-
-- **이 문서는 지금의 계약만 적는다.** 2026-12-13 에 본문 곳곳에 쌓인 보완·개정·퇴역 단락을 본문에 접어 넣었고, **계약은 바꾸지 않았다**.
-  정리 전의 원문 — 옛 조항, 보완 단락, 퇴역한 AC-N15 — 은 [이력](history/manager-work-system.md)에 그대로 있다. 결정의 날짜와 사유는
-  거기와 [문서 체계 상태 추적](../doc-tracker/index.md)에 있다.
-- **번호는 바꾸지 않는다.** 코드·테스트·주석·추적이 AC 번호(AC-N7~N19), 항목 번호, 테스트 시나리오 번호(6~14)로 가리킨다. 항목은 번호마다
-  같은 주제를 지금의 답으로 적고, 주제째 없어진 항목은 번호 자리에 퇴역 한 줄만 남긴다. 퇴역한 AC 의 번호는 다시 쓰지 않는다.
-- 이 AC 들은 2026-12-10 [`agent-auth-pool.md`](agent-auth-pool.md) 에서 옮겨 왔다. 이 문서 안에서 AC-N1~N6 은 그 문서의 AC 다.
-- 「원장(ledger)」은 스키마 버전 3에서 퇴역한 옛 저장 모양이다([매니저 작업 체계 계약](../manager-work-system-contract.md) 「The ledger, and the
-  move that is over」). 지금의 기록은 **작업 기록**(작업·턴과 그 옆의 기장)이다. 같은 `request_id` 의 쓰기 규칙(AC-N9 2번)은
-  [매니저 작업 DB 쓰기 멱등성](../codebase/manager-work-system/glossary.md#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency)(줄여서 쓰기 멱등성)이라 부른다.
-  이 문서에 남은 「영수증」은 접수 번호(ticket)와 작업자 영수증, 검토 답변의 접수를 가리킨다.
+> 📖 이 문서는 [PRD 읽는 법](README.md)을 따른다 — 본문은 지금의 계약만 적고, 번호는 바꾸지 않으며, 2026-12-13 정리 전의 원문
+> (옛 조항·보완 단락·퇴역한 AC-N15)은 [이력](history/manager-work-system.md)에 그대로 있다.
+>
+> - 이 AC 들은 2026-12-10 [`agent-auth-pool.md`](agent-auth-pool.md) 에서 옮겨 왔다. 이 문서 안에서 AC-N1~N6 은 그 문서의 AC 다.
+> - 「원장(ledger)」은 스키마 버전 3에서 퇴역한 옛 저장 모양이다([매니저 작업 체계 계약](../manager-work-system-contract.md) 「The ledger, and the
+>   move that is over」). 지금의 기록은 **작업 기록**(작업·턴과 그 옆의 기장)이다. 같은 `request_id` 의 쓰기 규칙(AC-N9 2번)은
+>   [매니저 작업 DB 쓰기 멱등성](../codebase/manager-work-system/glossary.md#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency)(줄여서 쓰기 멱등성)이라 부른다.
+>   이 문서에 남은 「영수증」은 접수 번호(ticket)와 작업자 영수증, 검토 답변의 접수를 가리킨다.
 
 ## 달성 가치
 - **V3 끊김 없는 세션 연속성(장기 세션)** — 사람이 맡긴 일과 그 진행이 대화가 아니라 슬롯의 기록에 남아, 동결·복원·파드 재시작·레인 재시작을 건너 이어진다 (AC-N7·N9·N11·N14·N18·N19)
