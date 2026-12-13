@@ -2,8 +2,6 @@
 
 // Package e2e_test drives the deployed control-plane SUT over HTTP as a black
 // box — it knows the wire contract and nothing of the internal domain types.
-// How to run it, what the SUT is, how files map to scenarios, and why this file
-// is not a matching unit are all in docs/test/e2e.md.
 package e2e_test
 
 import (

@@ -1,10 +1,6 @@
 //go:build e2e
 
 // 검증 시나리오: state-api.md#시나리오 5
-//
-// docs/prd/state-api.md AC-C2·AC-C3·AC-C4 의 wire validation 절, asserted on the
-// deployed SUT. 아래 (a)~(e)가 무엇을 단언하는지·이웃 파일과의 경계·범위 밖으로 둔 것은
-// docs/test/e2e.md 의 이 파일 매핑 행과 §「남은 미검증 분기」가 갖는다.
 package e2e_test
 
 import (
