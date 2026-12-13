@@ -403,6 +403,59 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+  /sessions/{id}/work/monitor:
+    get:
+      summary: Where the session's monitor lane stands (AC-N16)
+      operationId: readSessionWorkMonitor
+      description: >
+        One read that says whether the monitor lane of this session is
+        working, what is still owed to it, and what became of each request a
+        person sent. It is the only read about the lane that writes the work
+        records: the work reads answer about tasks, and none of them can say
+        whether anything was looking at one.
+
+        It takes no parameters. The answer is about the one monitor lane of
+        the session in the path, so nothing here can aim the read at another
+        person's session.
+
+        Four distinctions are kept apart on purpose, because in every case the
+        wrong reading is the reassuring one: not paired versus a monitor with
+        nothing waiting; idle versus not observed; waiting on the lane versus
+        lost when the lane restarted; what survives a restart versus what does
+        not. An absent field means "no answer", not "nothing happened".
+
+        Passive like the other session-id reads: it neither restores a
+        snapshot nor counts as an access, so asking never starts a pod. A
+        session that keeps work records but has no live pod answers 409 - the
+        records exist on the slot, they cannot be reached while no pod holds
+        it - and a workload that keeps no work records answers 501.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "200":
+          description: Where the monitor lane stands
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkMonitorView" }
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Not found, or another tenant's session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The session keeps work records but no pod holds it
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "501":
+          description: This workload type keeps no work records
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
   /sessions/{id}/steer:
     post:
       summary: Put a message into a codex session's running turn (AC-J9)
@@ -1767,6 +1820,11 @@ components:
       properties:
         lane:
           $ref: "#/components/schemas/Lane"
+        ticket:
+          type: string
+          description: >
+            Which turn of the lane this read is about. The answer carries
+            that turn's record in `turn` and `turns`.
         offset:
           type: integer
           format: int64
@@ -1801,6 +1859,88 @@ components:
             stream request. For Claude output it is always a UTF-8 code-point
             boundary. Clients must use this value rather than calculating a
             JavaScript string length.
+        turn:
+          $ref: "#/components/schemas/TicketTurn"
+        turns:
+          type: array
+          items: { $ref: "#/components/schemas/TicketTurn" }
+          description: >
+            The lane's turns this read carries, oldest first.
+    TicketTurn:
+      type: object
+      required: [ticket, epoch, seq, state]
+      properties:
+        ticket:
+          type: string
+          description: The receipt the lane issued for this turn.
+        epoch:
+          type: string
+          description: >
+            The run of the lane this turn belongs to. A turn from an earlier
+            run reads differently from one of the current run.
+        seq:
+          type: integer
+          description: The turn's place in the lane's conversation.
+        state:
+          type: string
+          description: The turn's state as the lane holds it.
+        status:
+          type: string
+          description: The turn's end status, absent until it has ended.
+        ended_at:
+          type: string
+          description: When the turn ended.
+        final_answer:
+          type: string
+          description: The turn's final answer, when it gave one.
+        events:
+          type: array
+          items: { $ref: "#/components/schemas/TurnPublicEvent" }
+          description: >
+            What that turn did, in the few facts a reader outside the session
+            may see (AC-N16): the assistant's own sentences and the display
+            names of the tools it called. It carries no reasoning, no tool
+            arguments or results and no failure text.
+        events_dropped:
+          type: integer
+          description: How many events the pod's list cut off.
+        events_collected:
+          type: boolean
+          description: >
+            Whether that turn was recorded at all. False is "never recorded" -
+            a receipt from a previous run of the lane, or a turn from before
+            the pod published any of this - which is a different answer from an
+            empty list, and a reader that collapsed the two would report an
+            unrecorded turn as a quiet one.
+    TurnPublicEvent:
+      type: object
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          enum: [message, tool]
+          description: >
+            `message`: a sentence the assistant wrote into its own
+            conversation. `tool`: a tool call.
+        text:
+          type: string
+          description: The assistant's sentence.
+        truncated:
+          type: boolean
+          description: >
+            The pod's list cut Text. The lane's own conversation has it whole.
+        tool:
+          type: string
+          description: >
+            `<server>.<tool>` - the name the lane's conversation already shows,
+            and so the permission that lets a reader see the name.
+        status:
+          type: string
+          enum: [started, failed]
+          description: For a tool event, whether the call started or failed.
+        at:
+          type: string
+          description: When the event happened.
     WriteResult:
       type: object
       properties:
@@ -1833,6 +1973,221 @@ components:
         removed:
           type: array
           items: { type: string }
+        lanes:
+          type: array
+          items: { $ref: "#/components/schemas/PluginLaneChanges" }
+          description: >
+            Each conversation of the session's pod the refresh installed into,
+            present only for a pod that runs more than one (AC-N11). The pod
+            clones the marketplace once and installs it into every lane, so
+            this is where a lane that did not take it becomes visible; the
+            fields above stay the asking lane's own. Empty means the pod has
+            one conversation and the fields above are the whole answer.
+    PluginLaneChanges:
+      type: object
+      required: [role, state, added, updated, removed]
+      properties:
+        role:
+          type: string
+          enum: [parent, monitor]
+          description: Which conversation of the pod this is.
+        state:
+          type: string
+          enum: [ready, skipped, failed]
+          description: >
+            `ready`: the lane took the install. `skipped`: the lane could not
+            be written to now and was not - it is being frozen, or it awaits a
+            restore that will seed it, and it catches up on the next boot or
+            restore. `failed`: the install was attempted and errored, so the
+            lane's files are whatever the failed sync left.
+        revision:
+          type: string
+          description: >
+            The marketplace commit this lane's skills now come from. A lane
+            that was skipped or failed has no revision, and saying it had the
+            seed's would be the error this reporting exists to catch.
+        added:
+          type: array
+          items: { type: string }
+        updated:
+          type: array
+          items: { type: string }
+        removed:
+          type: array
+          items: { type: string }
+        error:
+          type: string
+          description: Why this lane does not hold the seed, when it does not.
+    WorkMonitorView:
+      type: object
+      required: [paired]
+      properties:
+        paired:
+          type: boolean
+          description: >
+            Whether this session runs a monitor lane beside the person's chat.
+            False is not a degraded pair: it is a session running one
+            conversation, and everything else is then absent rather than empty,
+            because an empty queue would read as a monitor that is caught up.
+        lane: { $ref: "#/components/schemas/WorkMonitorLane" }
+        queue: { $ref: "#/components/schemas/WorkMonitorQueue" }
+        activity: { $ref: "#/components/schemas/WorkMonitorActivity" }
+    WorkMonitorLane:
+      type: object
+      required: [observed]
+      properties:
+        observed:
+          type: boolean
+          description: >
+            Whether the lane gave an answer. False means it did not, and
+            `unobserved` carries why - a reader that showed the zero value
+            instead would report an unreachable monitor as a resting one.
+        unobserved:
+          type: string
+          description: Why the lane did not answer.
+        epoch:
+          type: string
+          description: >
+            The run of the lane this answer is about. Two reads that name
+            different runs are the only way to learn from outside that the lane
+            restarted.
+        working:
+          type: boolean
+          description: >
+            A lane that would not start a new prompt immediately: running a
+            turn, holding one queued, or held by a checkpoint or a restore.
+        finished:
+          type: integer
+          format: int64
+          description: >
+            How many turns this run has completed. It resets with the run, like
+            `epoch`.
+    WorkMonitorQueue:
+      type: object
+      required: [durable, handovers, waiting, in_flight, lost, total, truncated]
+      properties:
+        durable:
+          type: boolean
+          description: >
+            Whether these rows survive a restart of the lane or the sidecar -
+            they are on the slot's volume.
+        handovers:
+          type: array
+          items: { $ref: "#/components/schemas/WorkMonitorHandover" }
+        waiting:
+          type: integer
+          description: Rows nothing has taken yet.
+        in_flight:
+          type: integer
+          description: Rows the lane is holding.
+        lost:
+          type: integer
+          description: Rows whose lane is gone.
+        total:
+          type: integer
+          description: How many rows the queue holds.
+        truncated:
+          type: boolean
+          description: Whether the list was cut short.
+    WorkMonitorHandover:
+      type: object
+      required: [turn_id, task_id, state, outcome, attempts]
+      properties:
+        turn_id:
+          type: integer
+          format: int64
+          description: The turn this request became.
+        task_id:
+          type: string
+          description: The task it belongs to.
+        source_id:
+          type: string
+          description: >
+            The caller's own request id, so a row lines up with the request a
+            person sent rather than only with the turn it became.
+        state:
+          type: string
+          description: >
+            The row as the database holds it, and what the handover sweep acts
+            on. It is not derived from `outcome`: a row the lane is holding and
+            a row whose lane is gone are both `delivered` here.
+        outcome:
+          type: string
+          description: >
+            What the lane says became of it - a different question from
+            `state`, and the reason both are carried. `waiting`: nothing has
+            taken it yet. `lost_with_lane_restart`: the prompt went with a
+            previous run of the lane; the row is still owed and the next sweep
+            carries it again. `unobserved`: the read could not ask the lane
+            about it, which is the absence of an observation rather than a
+            state of the handover. Otherwise the lane's own vocabulary for the
+            turn it holds.
+        seq:
+          type: integer
+          description: >
+            The turn the prompt became in the lane's conversation once it
+            started; 0 is "not started", which for a delivered row means it is
+            queued behind something.
+        attempts:
+          type: integer
+          format: int64
+          description: >
+            Distinguishes a first delivery from a re-delivery after a lost
+            acknowledgement.
+        recorded_at:
+          type: string
+          description: When the row was recorded.
+    WorkMonitorActivity:
+      type: object
+      required: [scope, observed, turns]
+      properties:
+        scope:
+          type: string
+          enum: [this_lane_run]
+          description: >
+            Always `this_lane_run` - the lane's current run and nothing before
+            it. It travels in the answer so a reader cannot take this list for
+            the monitor's history.
+        observed:
+          type: boolean
+          description: Whether the run gave an answer.
+        unobserved:
+          type: string
+          description: Why the run did not answer.
+        turns:
+          type: array
+          items: { $ref: "#/components/schemas/WorkMonitorTurn" }
+        kept:
+          type: integer
+          description: How many turns the list kept.
+        truncated:
+          type: boolean
+          description: Whether the list was cut short.
+    WorkMonitorTurn:
+      type: object
+      required: [ticket, state]
+      properties:
+        ticket:
+          type: string
+          description: The receipt the lane issued for this prompt.
+        state:
+          type: string
+          description: What became of the prompt.
+        seq:
+          type: integer
+          description: The turn's place in the lane's conversation.
+        status:
+          type: string
+          description: The turn's end status, absent until it has ended.
+        queued_at:
+          type: string
+          description: When the prompt was queued.
+        started_at:
+          type: string
+          description: When the prompt started running.
+        ended_at:
+          type: string
+          description: When the prompt ended.
     GitHubCredentialsResult:
       type: object
       required: [session, path, files]
