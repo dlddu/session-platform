@@ -1,7 +1,7 @@
 # 테스트 문서: 매니저 작업 체계
 
 ## 검증 대상 AC
-- AC-N7: 사용자 요청 — 앱이 원장에 남기고, 부모가 접수해 처리한다 (PRD: 매니저 작업 체계)
+- AC-N7: 검토 답변 — 앱이 작업의 다음 턴으로 남기고, 그 저장이 검토를 `planned` 로 접수한다(2026-12-13 제목 정리 — 옛 제목 「사용자 요청 — 앱이 원장에 남기고, 부모가 접수해 처리한다」) (PRD: 매니저 작업 체계)
 - AC-N8: 보낼 선택지는 모니터 레인이 검토를 열며 쓰고, 작업의 이력은 턴으로 남는다 (PRD: 매니저 작업 체계)
 - AC-N11: 매니저 파드의 두 레인 — 사람과 말하는 부모, 작업을 움직이는 모니터 (PRD: 매니저 작업 체계)
 - AC-N13: 사람이 판단하는 상태는 `review` 하나다 — 옛 `blocked` 는 입력의 별칭이고 출력의 판정이다(2026-12-12 별칭 퇴역) (PRD: 매니저 작업 체계)
@@ -30,10 +30,26 @@
 
 ## 테스트 시나리오
 
-### 시나리오 6: 사용자 요청은 원장에 남고, 부모가 접수해 처리하며, 죽은 뒤에는 재실행이 아니라 대조로 이어진다
-- **사전 조건**: 파드가 살아 있는 `codex-chat` 세션 하나와 그 원장의 작업 하나(`t1`), control plane 접근
-- **실행 단계**: (a) `POST /api/v1/sessions/{id}/ledger/tasks/t1/requests`로 `{id: "req-1", text: "이 작업 진행해 줘", author: "user-7"}`을 저장하고, 같은 본문을 한 번 더 보낸다 → (b) 없는 작업 id로, 그리고 남의 테넌트 세션 id로 같은 호출을 한다 → (c) 세션 안에서 `ledger_get t1`과 `ledger_requests_list`를 부른다 → (d) `ledger_requests_claim`을 두 번(서로 다른 `request_id`, 같은 `expected_version`) 부른다 → (e) 이긴 쪽이 `ledger_requests_dispatch`로 `intended`·`dispatched`를 적은 뒤 **ack 없이 claim을 만료시킨다** → (f) 다른 부모가 다시 claim하고, 적힌 것과 **다른** `operation_key`로 dispatch를 시도한 뒤 `observed=not_accepted`를 붙여 다시 시도한다 → (g) `ledger_requests_ack`로 결과와 `related_seq`를 적는다 → (h) 작업 `t1`을 `ledger_delete`한 뒤 `ledger_requests_list`를 부른다
-- **기대 결과**: (a) 첫 호출 201·`status: pending`, 두 번째 200·`replayed: true`이고 행은 하나다. (b) 둘 다 404이며 아무것도 저장되지 않는다. (c) `ledger_get`의 작업 레코드에 `requests.pending`이 1이고, 목록은 도착 순으로 그 요청을 보여 주며 조회만으로는 `status`가 변하지 않는다. (d) 한 쪽만 성공해 `claimed`와 `claim_token`을 받고 다른 쪽은 `conflict`다. (e) 상태는 `claimed`·`dispatch_state: dispatched`로 남는다. (f) 다시 claim한 응답은 `reconcile: true`와 앞선 `operation_key`를 주고 상태는 `reconciling`이며, 다른 operation key의 dispatch는 `conflict`로 거절되고 `observed=not_accepted`를 붙이면 받아들여진다. 만료된 쪽의 토큰으로는 ack도 dispatch도 되지 않는다. (g) `processed`(또는 `failed`)·`result`·`related_seq`가 적히고 그 뒤 claim은 거절된다. (h) 요청 행은 그대로 조회되고, 지워진 작업에 대한 **새** 요청은 409다
+### 시나리오 6: 검토 답변은 작업의 다음 턴으로 남고 그 저장이 검토를 `planned` 로 접수하며, 검토 중이 아닌 작업은 답을 받지 않는다
+> 📌 **개정 (2026-12-13)**: 옛 본문(원장 요청 테이블·`ledger_requests_claim`·`dispatch`·`ack`·claim 만료 뒤 재대조)은 스키마 버전 3에서
+> 원장과 함께 퇴역한 경로를 시험했다 — 그 라우트와 도구는 지금 없다. 시나리오 번호는 e2e 등재표가 가리키므로 그대로 두고,
+> AC-N7 의 지금의 계약(설명 1~7번)을 시험하도록 다시 썼다. 공개 API 의 409 본문은 메시지만 싣고, 괄호 안의 코드는 사이드카의 것이다.
+- **사전 조건**: 파드가 살아 있는 `codex-manager` 세션 하나와 control plane 접근. 그 슬롯의 작업 셋 — ⑴ `t1`: 모니터가 `task_review_open` 으로
+  질문과 선택지 둘을 실어 `review` 에 둔 작업(그 턴을 `q`, 첫 선택지를 `c1` 이라 한다), ⑵ `t2`: `planned` 작업, ⑶ `t3`: `completed` 작업.
+  레인 짝(`manager-monitor-lane: "1"`)이면 모니터 레인의 대화를 읽을 수 있다
+- **실행 단계**: (a) 세션 안에서 `t1` 을 `task_put` 으로 `planned`·`running` 에, `task_review_resume`·`task_review_complete` 로 각각 옮겨 본다 →
+  (b) `POST /api/v1/sessions/{id}/work/tasks/t1/review-answers` 로 `{id: "ans-1", text: <c1 의 request_text>, author: "user-7", choice_turn_id: <q>}` 를
+  보낸다 → (c) `t1` 과 그 턴 목록을 읽는다 → (d) 모니터가 `t1` 을 `running` 으로 가져간 뒤, (b) 와 같은 본문을 다시 보낸다 → (e) 같은 id 에
+  다른 `text` 를 실어 보낸다 → (f) `t2` 에 자유 입력으로, 그리고 `choice_turn_id: <q>` 를 실어 보낸다 → (g) `t3` 에 보낸다 → (h) 없는 작업 id,
+  남의 테넌트 세션 id, 매니저 작업 DB 가 없는 타입의 세션으로 같은 호출을 한다 → (i) 옛 경로 `POST …/ledger/tasks/t1/requests`·
+  `POST …/work/tasks/t1/requests` 로 보낸다
+- **기대 결과**: (a) 네 호출 모두 conflict 로 거절되고 `t1` 은 `review`·같은 version 에 남는다(7번 — `review` 를 떠나는 길은 답의 저장 하나).
+  (b) 201 이고 응답이 새 턴을 돌려준다. 레인 짝이면 `relay` 가 붙는다(`accepted` 또는 `pending`). (c) `t1` 은 `planned`·version +1 이고, 열린
+  턴이 하나 늘었으며 그 출처는 `review_answer`·`ans-1` 이다. 질문·선택지·`q` 턴·「무엇을·왜」·완료 기준은 그대로이고 `q` 는 닫히지 않았다.
+  레인 짝이면 모니터 레인의 대화에 `t1` 과 새 턴의 id 가 나타나고 사람의 문장은 들어 있지 않으며, 부모 레인에는 아무것도 가지 않는다.
+  (d) 200·`replayed: true` 이고 턴 수·상태(`running`)·version 이 그대로다. (e) 409 이고 아무것도 바뀌지 않는다. (f) 둘 다 409 —
+  자유 입력은 검토 중이 아님(`not_in_review`), 선택을 실은 것은 낡은 선택(`stale_choice`) — 이고 `t2` 에 턴이 늘지 않는다. (g) 409(`task_closed`)이고
+  턴이 늘지 않는다. (h) 404·404·501 이고 아무것도 저장되지 않는다. (i) 둘 다 404(또는 405)이고 아무것도 저장되지 않는다
 - **검증 AC**: AC-N7
 
 ### 시나리오 7: 선택지는 세션이 쓰고 작업이 바뀌면 사라지며, 이력은 일어난 순서대로 남는다
