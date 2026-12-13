@@ -25,7 +25,7 @@
 5. **완료 또는 검토**:
     - 사람의 판단이 필요 없으면 [task_book_put](#task_book_gettask_book_put)에 완료 판정을 쓰고 `task_put {status: "completed"}`(`complete`)를 부른다. 판정이 없으면 완료 쓰기는 `conflict`다.
     - 사람이 판단해야 하면 [task_review_open](#task_review_opentask_review_resumetask_review_complete)으로 `review`에 넣고, 질문과 선택지를 내놓는다(`ask`).
-6. **[검토 답변](../glossary.md#검토-답변-review-answer)** — 앱이 [POST /work/review-answers](#post-workreview-answers)로 사람의 답을 저장한다. `review`인 작업만 받는다. 한 트랜잭션에서 다음이 일어난다.
+6. **[검토 답변](../manager-work-system/glossary.md#검토-답변-review-answer)** — 앱이 [POST /work/review-answers](#post-workreview-answers)로 사람의 답을 저장한다. `review`인 작업만 받는다. 한 트랜잭션에서 다음이 일어난다.
     - 새 턴이 생긴다.
     - 작업이 `review`에서 `planned`로 접수된다(`receiveReviewAnswerOnReviewTask`).
     - 고른 선택지에 `action`이 있으면 결정이 기록된다.
@@ -62,7 +62,7 @@
   - 어떤 도구도 세션 생성·삭제, 푸시, 턴 시작을 하지 않는다. 턴을 여는 것은 `lane_ask`와 깨우기 경로뿐이고, 둘 다 같은 파드 안 레인의 큐에 프롬프트를 넣는다.
   - codex-task·Claude 작업자는 이 DB를 받지 않는다.
   - 쓰기의 기본 주인은 모니터 레인이다. 부모 레인은 직접 진행으로 한 작업만 넘겨받는다(AC-N11·N17).
-- **사용 용어**: [작업 기록](../glossary.md#작업-기록-work-records), [레인](../glossary.md#레인-lane), [직접 진행](../glossary.md#직접-진행-direct-hold), [모니터 회차](../glossary.md#모니터-회차-monitor-round)
+- **사용 용어**: [작업 기록](../manager-work-system/glossary.md#작업-기록-work-records), [레인](../manager-work-system/glossary.md#레인-lane), [직접 진행](../manager-work-system/glossary.md#직접-진행-direct-hold), [모니터 회차](../manager-work-system/glossary.md#모니터-회차-monitor-round)
 
 ## db MCP 공통 계약
 
@@ -71,7 +71,7 @@
 - **트랜잭션**: 도구 호출 하나가 SQLite 트랜잭션 하나다(`managerWorkDB.work`). 순서는 인자 검증(`validateWork`) → 스키마 게이트(`migrateWork`) → 쓰기 멱등성 조회(`replayWorkWrite`) → 직접 진행 검사(`checkDirectWrite`) → 본 작업 → 쓰기 응답 저장 → 커밋. 호출마다 30초 한도(`managerWorkDBCallTimeout`)
 - **인자**: 모르는 필드와 `null` 값은 실행 전에 거절한다(`callWork`, `checkWorkFields`). 턴 필드는 "이름을 댔는가"와 "`null`로 지웠는가"를 따로 기록해 patch가 언급하지 않은 필드를 건드리지 않는다(`readWorkTurnFields`)
 - **id 모양**: 작업 id·`request_id`·선택 id 모두 1~128자 `[A-Za-z0-9_-]`(`session_work_records.go` `workID`). 버전·턴 id·seq는 `9007199254740991`(`requestSafeInt`) 이하
-- **멱등**: [매니저 작업 DB 쓰기 멱등성](../glossary.md#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency). 쓰기 도구(`isWorkMutation`)는 `request_id`를 받는다. 같은 id·같은 인자면 처음 커밋된 응답을 그대로 돌려주고, 같은 id·다른 인자면 `conflict`다. 지문은 `sha256(도구 이름 + 인자 JSON)`(`replayWorkWrite`)이라 같은 id를 다른 도구에 쓰면 `conflict`다. 처음 응답은 `sp_work_write_replies`에 남는다. 실패한 호출은 id를 예약하지 않는다. 읽기 도구에는 이 규칙이 없다
+- **멱등**: [매니저 작업 DB 쓰기 멱등성](../manager-work-system/glossary.md#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency). 쓰기 도구(`isWorkMutation`)는 `request_id`를 받는다. 같은 id·같은 인자면 처음 커밋된 응답을 그대로 돌려주고, 같은 id·다른 인자면 `conflict`다. 지문은 `sha256(도구 이름 + 인자 JSON)`(`replayWorkWrite`)이라 같은 id를 다른 도구에 쓰면 `conflict`다. 처음 응답은 `sp_work_write_replies`에 남는다. 실패한 호출은 id를 예약하지 않는다. 읽기 도구에는 이 규칙이 없다
 - **세 갈래 compare-and-swap** (`session_work_guard.go`): 한 작업에 대한 쓰기는 무엇을 바꾸느냐에 따라 다른 카운터를 잡는다. 각 교환은 조건부 `UPDATE` 한 번이고, 영향받은 행 수로 승자를 가린다.
 
 | 쓰기 | 잡는 값 | 움직이는 값 |
@@ -84,7 +84,7 @@
 
 - **오류**: 도구 오류는 `isError: true`인 결과로 `{code, error}`를 싣는다. 코드는 `invalid_argument`, `not_found`, `conflict`, `schema_version`, `storage_error`다. `storage_error`는 커밋됐는지 모른다는 뜻이므로, 같은 인자로 재시도해 확인한다. 호출 형식이 틀렸거나, 레인이 부를 수 없는 도구이거나, 없어진 도구 이름이면 JSON-RPC 오류다
 - **한도** (`session_work.go` 상수): 제목 512바이트, 설명·완료 기준 8,192바이트, 턴 텍스트 65,536바이트, 선택지 6개(라벨 80·문장 1,000), 산출물 20개(각 1,024), 목록 한 쪽 1~100(기본 20), 기장 64KiB·세션 관계 64개, 검토 필드 4,096, 검토 이력 32개
-- **사용 용어**: [매니저 작업 DB 쓰기 멱등성](../glossary.md#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency), [스키마 게이트](../glossary.md#스키마-게이트-schema-gate)
+- **사용 용어**: [매니저 작업 DB 쓰기 멱등성](../manager-work-system/glossary.md#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency), [스키마 게이트](../manager-work-system/glossary.md#스키마-게이트-schema-gate)
 
 ## task_get·task_list
 
@@ -98,7 +98,7 @@
   - 상태 필터는 해석한 **뒤에** 자른다. 그래서 짧은 쪽에도 커서가 올 수 있으니, 빈 커서가 나올 때까지 읽는다. 쪽은 스냅샷이 아니므로 id로 중복을 걸러 낸다.
   - `latest_turn`은 검토 중이면 열린 검토가 가리키는 턴이다(`workDecisionTail`). 시간 순서상 마지막 턴과 다를 수 있다.
   - `turn_version`·`book_version`은 쓰기 전에 잡아야 하는 카운터라서 읽기 응답에 함께 실린다.
-- **사용 용어**: [작업 상태](../glossary.md#작업-상태-work-status)
+- **사용 용어**: [작업 상태](../manager-work-system/glossary.md#작업-상태-work-status)
 
 ## task_put·task_delete
 
@@ -117,7 +117,7 @@
   - 열린 검토 기록이 있는 작업은 `running`·`completed`로 옮길 수 없다. 검토 호출이 닫는다.
   - 표시된 상태를 그대로 다시 쓰면 디스크의 옛 바이트(이 이미지가 모르는 값)를 지키고, 답은 표시 상태로 한다.
   - `task_delete`는 턴과 완료 판정을 지우고 id를 은퇴시킨다. 기장·턴 옆 부기·쓰기 응답은 지우지 않는다([데이터](../data.md#작업과-턴)).
-- **사용 용어**: [작업 상태](../glossary.md#작업-상태-work-status), [검토](../glossary.md#검토-review)
+- **사용 용어**: [작업 상태](../manager-work-system/glossary.md#작업-상태-work-status), [검토](../manager-work-system/glossary.md#검토-review)
 
 ## 상태 이동
 
@@ -156,7 +156,7 @@
   - `turn_list {open: true}`는 요청이 있고 `ended_at`이 없는 턴, 곧 처리할 큐다. 읽는다고 소비되지 않는다. 턴은 결과가 수거되고 닫혀야 소비된다.
   - `response`는 작업 세션의 최종 답 원문이다. 부모의 요약은 `explanation`에 쓴다.
   - `response`·`session_seq`·끝 시각은 [turn_collect](#turn_collect)가 에이전트에게서 읽어 쓴다. 모델이 넘긴 값은 받지 않는다.
-- **사용 용어**: [claim 토큰](../glossary.md#claim-토큰-claim-token), [선택지](../glossary.md#선택지-choice)
+- **사용 용어**: [claim 토큰](../manager-work-system/glossary.md#claim-토큰-claim-token), [선택지](../manager-work-system/glossary.md#선택지-choice)
 
 ## turn_collect
 
@@ -171,7 +171,7 @@
   - 부모가 답한 요청: final 원문을 `explanation`에 쓰고 그 끝 시각으로 닫는다.
   - 같은 값이면 아무것도 바꾸지 않는다. 턴을 바꾸면 `turn_version`을 올린다.
   - 영수증을 적으면 발송 상태를 `dispatched`로 정하고, 그 뒤로 `observed=not_accepted` 재발송은 거절된다.
-- **사용 용어**: [수거](../glossary.md#수거-collection), [발송 기록](../glossary.md#발송-기록-dispatch)
+- **사용 용어**: [수거](../manager-work-system/glossary.md#수거-collection), [발송 기록](../manager-work-system/glossary.md#발송-기록-dispatch)
 
 ## turn_dispatch
 
@@ -184,7 +184,7 @@
   - `dispatched`를 `intended`로 되돌릴 수 없고, 같은 `operation_key`의 `operation_target`을 바꿀 수 없다.
   - 다른 키로 다시 보내려면 `observed: "not_accepted"`로 앞의 발송이 닿지 않았음을 밝혀야 한다. 회차가 예약한 키라면 `proof_id`와 기장의 `details.round_nonacceptance` 증거도 필요하다.
   - 이 기록이 바깥 시스템에서 "정확히 한 번"을 보장하지는 않는다. 키로 중복을 거르는 것은 받는 쪽의 몫이다. 플랫폼의 `POST /write`는 키를 받지 않으므로, 다시 보내면 턴이 하나 더 생긴다.
-- **사용 용어**: [발송 기록](../glossary.md#발송-기록-dispatch)
+- **사용 용어**: [발송 기록](../manager-work-system/glossary.md#발송-기록-dispatch)
 
 ## task_book_get·task_book_put
 
@@ -199,7 +199,7 @@
   - JSON으로 읽을 수 없는 기장은 그대로 두고, 그 위에 쓰는 것을 거절한다.
   - `completion_verdict {result_turn_id, completion_criteria, evidence}`는 모니터의 완료 판정이다. `details.criteria_met=true`와 `details.remaining=[]`를 함께 써야 받아들여지고, 완료로 들어가는 쓰기가 이것을 요구한다. 두 이름이 함께 와서 다르면 `invalid_argument`다.
   - 녹취·자격 증명·로그인 코드는 넣지 않는다(`docs/manager-work-system-contract.md`).
-- **사용 용어**: [부모 기장](../glossary.md#부모-기장-task-book), [완료 판정](../glossary.md#완료-판정-completion-verdict)
+- **사용 용어**: [부모 기장](../manager-work-system/glossary.md#부모-기장-task-book), [완료 판정](../manager-work-system/glossary.md#완료-판정-completion-verdict)
 
 ## task_review_open·task_review_resume·task_review_complete
 
@@ -223,7 +223,7 @@
     - 남은 일·미결 요청·열린 질문·미수거 배정이 없다.
   - 거절된 전이는 작업·턴·기장 변경을 모두 되돌리고 쓰기 응답도 남기지 않는다.
 - **지켜야 할 조건**: 검토를 **떠나는** 도구는 없다. 검토를 끝내는 것은 사람이 검토 답변 경로로 낸 제출이다. 이전 검토는 덮어쓰지 않고 `details.review_history`로 옮긴다.
-- **사용 용어**: [검토](../glossary.md#검토-review), [선택지](../glossary.md#선택지-choice)
+- **사용 용어**: [검토](../manager-work-system/glossary.md#검토-review), [선택지](../manager-work-system/glossary.md#선택지-choice)
 
 ## task_cancel_backfill
 
@@ -237,7 +237,7 @@
   - 근거는 기장의 `details.cancelled: true`(JSON 불리언)나 `details.cancellation`(객체)뿐이다. 산문이나 `[취소]` 제목 접두어는 근거가 아니다.
   - 쓴 작업의 제목에서 접두어를 떼고, 원래 제목은 `sp_work_task_title_original`에 남긴다. `task_get`은 그것을 `original_title`로 답한다.
   - 다시 돌려도 새로 쓰는 것이 없다.
-- **사용 용어**: [작업 상태](../glossary.md#작업-상태-work-status)
+- **사용 용어**: [작업 상태](../manager-work-system/glossary.md#작업-상태-work-status)
 
 ## task_direct_claim·task_direct_release·task_direct_get
 
@@ -257,7 +257,7 @@
   - `release`는 행을 지우지 않는다. 다음 claim은 세대를 올려 새 행을 덧붙인다.
   - 잡힌 작업을 `lane_ask`로 넘기면 보내기 전에 거절된다.
   - 이 DB 밖에서는 아무 권한도 주지 않는다.
-- **사용 용어**: [직접 진행](../glossary.md#직접-진행-direct-hold)
+- **사용 용어**: [직접 진행](../manager-work-system/glossary.md#직접-진행-direct-hold)
 
 ## task_direct_reply_context
 
@@ -280,7 +280,7 @@
   - 모니터 루프 행은 사람의 작업이 아니어서 작업 보기에 나오지 않는다.
   - 끝난 루프는 `completed`로 남기지 않고 지운다.
   - 회차는 `note`의 JSON(`dispatch_mode: "platform"`, `generation`, `run.id`)과 행의 `version`으로 자기 실행인지 확인한다.
-- **사용 용어**: [모니터 루프](../glossary.md#모니터-루프-monitor-row)
+- **사용 용어**: [모니터 루프](../manager-work-system/glossary.md#모니터-루프-monitor-row)
 
 ## 모니터 회차 도구
 
@@ -302,7 +302,7 @@
   - `intent`는 슬롯 난수·작업·턴·행동·대상으로 실행 키를 만들고, 처음 기록된 키에만 `may_attempt`를 준다. 실제 발송은 여전히 턴 claim과 `turn_dispatch`를 거친다.
   - `settle`은 같은 관측이면 다시 불러도 안전하고, 다른 관측이면 `conflict`다. 최초 정산 시각은 유지된다.
   - 회차 도구는 상태 전이를 하지 않는다. 전이는 위의 전이 도구와 검토 답변 경로의 몫이다.
-- **사용 용어**: [모니터 회차](../glossary.md#모니터-회차-monitor-round)
+- **사용 용어**: [모니터 회차](../manager-work-system/glossary.md#모니터-회차-monitor-round)
 
 ## lane_ask·lane_answer
 
@@ -320,7 +320,7 @@
   - 이 기억은 사이드카 메모리에만 있다(최대 256, `laneAskIdempotencyKept`). 사이드카가 재시작하면 같은 `request_id`가 새 턴을 연다.
   - 레인이 받지 않으면 영수증도 기억도 남기지 않는다.
   - 사라진 요청을 다시 보내지 않는다. 다시 물을지는 사람과 대화하는 부모가 정한다.
-- **사용 용어**: [인계](../glossary.md#인계-handover), [레인](../glossary.md#레인-lane), [턴](../glossary.md#턴-turn)
+- **사용 용어**: [인계](../manager-work-system/glossary.md#인계-handover), [레인](../manager-work-system/glossary.md#레인-lane), [턴](../glossary.md#턴-turn)
 
 ## reclaim_snapshot_workload_pod
 
@@ -377,7 +377,7 @@
   - 사이드카는 `{code, error}`로 거절한다(`workViewStatus`). `not_found`는 404, `conflict`·`schema_version`·`stale_choice`·`task_closed`는 409, 나머지는 400이다. SQLite 메시지는 밖으로 내보내지 않는다.
 - **노출하지 않는 것**: claim 토큰, operation key, 발송 상태, 부모 기장. 부모가 다른 시스템에 넘긴 것은 사람이 읽는 기록이 아니다.
 - **계약 문서**: `control-plane/api/openapi.yaml`에는 아래 네 경로가 아직 없다. 모양의 정본은 `control-plane/internal/session/work.go`·`work_monitor.go`의 타입이다.
-- **사용 용어**: [작업 기록](../glossary.md#작업-기록-work-records), [검토 답변](../glossary.md#검토-답변-review-answer)
+- **사용 용어**: [작업 기록](../manager-work-system/glossary.md#작업-기록-work-records), [검토 답변](../manager-work-system/glossary.md#검토-답변-review-answer)
 
 ### GET /work/tasks
 
@@ -452,7 +452,7 @@
   - 레인 경로가 받는 것은 그 대화에 속한 것뿐이다. 체크포인트·복원·인증 슬롯·작업 보기처럼 파드나 슬롯 단위인 것은 레인 주소가 없다.
   - 짝은 codex-manager에만 있다(`MANAGER_MONITOR_LANE=1`, codex ConfigMap 키 `manager-monitor-lane`). 다른 타입에서 켜면 시작 오류다. `0`·`1`·빈 값이 아닌 값은 오타로 보고 거절한다.
   - 레인이 없는 타입에는 `session.ErrLanesUnsupported`(501)를 돌려준다.
-- **사용 용어**: [레인](../glossary.md#레인-lane)
+- **사용 용어**: [레인](../manager-work-system/glossary.md#레인-lane)
 
 ## scheduler MCP
 
@@ -465,7 +465,7 @@
   - 실행이 갈 레인은 인자가 아니라 등록이 들어온 주소로 정해진다(AC-P4). 유휴 판정, 한 번에 하나, 거절 뒤 재시도가 레인마다 따로다.
   - 한도(`scheduler.go` 상수): 예약 20개, 프롬프트 16KiB, 반복 간격 1분~24시간, 한 번 실행 지연 최대 7일, 수명 7일. 5초마다 확인하고, 거절되면 30초 뒤 다시 한다.
   - 예약은 사이드카 메모리의 `schedules` 맵에만 있다. 사이드카가 재시작하거나 파드가 새로 뜨면(동결·복원·삭제) 사라진다. 레인만 재시작하면 남고, 그때 돌던 회차만 잃는다.
-- **사용 용어**: [스케줄](../glossary.md#스케줄-schedule), [레인](../glossary.md#레인-lane)
+- **사용 용어**: [스케줄](../manager-work-system/glossary.md#스케줄-schedule), [레인](../manager-work-system/glossary.md#레인-lane)
 
 ## GET /scheduler
 
@@ -474,4 +474,4 @@
 - **소비 도메인**: 세션 수명주기 (`adapter/agent/client.go` `ActiveSchedules` ← `service/manager.go` `Service.holdingForSchedules`)
 - **출력**: 살아 있는 예약 수
 - **지켜야 할 조건**: 예약이 남아 있는 codex 세션은 유휴 회수기가 얼리지 않는다(AC-P3). 읽지 못하면 보통 유휴 규칙을 적용한다.
-- **사용 용어**: [스케줄](../glossary.md#스케줄-schedule), [유휴 회수](../glossary.md#유휴-회수-idle-reaper)
+- **사용 용어**: [스케줄](../manager-work-system/glossary.md#스케줄-schedule), [유휴 회수](../glossary.md#유휴-회수-idle-reaper)
