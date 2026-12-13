@@ -38,7 +38,7 @@
     - 저장소: `managerWorkDB.monitorLane` 필드
     - 세션 밖 경로: 깨우기 전달은 `ask`, 재전달 판정은 `answer`, 모니터 보기는 `standing`·`recentTurns`
     - 회수: 레인이 있는지만 본다
-- **출력**: 접수 번호(런 + 순번), `/turn` 답, 레인의 큐 상태(`agentQueueState`, [스케줄러](scheduler.md#agentqueuestate))
+- **출력**: 접수 번호(런 + 순번), `/turn` 답, 레인의 큐 상태(`agentQueueState`, [워크로드 실행](../../interfaces/workload.md#agentloopbackclient))
 - **지켜야 할 조건**:
     - 쓰기 주소는 루프백만 받는다.
     - `request_id`별 첫 접수 번호를 메모리에 최대 256개(`laneAskIdempotencyKept`) 기억해 재전송을 재생한다. 사이드카가 재시작하면 잊는다.

@@ -96,16 +96,15 @@
 - **이해하려면**: [guardRoundDispatch](interfaces/monitor.md#guardrounddispatch), [roundEffects](interfaces/monitor.md#roundeffects), [`docs/monitor-task-round.md`](../../monitor-task-round.md)
 - **신호**: `session_work_round.go` 806줄, 테이블 6개(`sp_work_round*`)
 
-## 에이전트 클라이언트가 스케줄러 파일에 있다
+## 에이전트에 닿는 루프백 클라이언트가 둘이다
 
-- **위치**: `scheduler.go` `httpSchedulerAgent` · `manager_work_db_mcp.go` `managerWorkDB.parentAgent` · `main.go` 사이드카 시작부
+- **위치**: 워크로드 실행 `agent_loopback.go` `agentLoopbackClient` · `manager_work_db_mcp.go` `managerWorkDB.parentAgent` · `session_work_lane.go` `monitorLaneClient` · `main.go` 사이드카 시작부
 - **왜 복잡한가**:
-    - 사이드카가 같은 파드의 레인에 닿는 클라이언트는 스케줄러의 것이다. 결과 수거가 그것을 빌려 `GET /turn` 주소를 만든다(`laneBase`).
-    - `main.go`는 이 클라이언트를 스케줄러용과 `parentAgent`용으로 **따로** 만든다. `parentAgent`는 `monitor == false`이지만 `laneBase`는 그 플래그를 보지 않으므로, 모니터 레인 호출자에게도 `/monitor` 주소를 준다.
-    - 모니터 레인에 닿는 클라이언트가 하나 더 있다(`monitorLaneClient`, 레인·인계). 같은 에이전트에 닿는 길이 세 갈래이다.
-- **종류**: 우연적 — 스케줄러가 먼저 생겼고 다른 영역이 그 클라이언트를 재사용했다
-- **이해하려면**: [httpSchedulerAgent](interfaces/scheduler.md#httpscheduleragent), [monitorLaneClient](interfaces/lanes.md#monitorlaneclient)
-- **바꿀 때 주의**: 스케줄러를 고치다 `laneBase`나 `reaches`를 바꾸면 결과 수거의 증거 주소가 함께 바뀐다.
+    - 사이드카가 같은 파드의 레인에 닿는 길은 워크로드 실행의 `agentLoopbackClient`(스케줄러와 결과 수거)와 이 도메인의 `monitorLaneClient`(인계·모니터 보기) 둘이다. 둘 다 `/monitor` 접두어로 모니터 레인에 닿지만 주소를 따로 만든다.
+    - `main.go`는 `agentLoopbackClient`를 스케줄러용과 `parentAgent`용으로 **따로** 만든다. `parentAgent`는 `monitor == false`이지만 `laneBase`는 그 플래그를 보지 않으므로, 모니터 레인 호출자에게도 `/monitor` 주소를 준다.
+- **종류**: 우연적 — 스케줄러가 먼저 클라이언트를 만들었고(2026-12-13에 워크로드 실행으로 옮겼다), 인계는 자기 클라이언트를 따로 만들었다
+- **이해하려면**: [agentLoopbackClient](../interfaces/workload.md#agentloopbackclient), [monitorLaneClient](interfaces/lanes.md#monitorlaneclient)
+- **바꿀 때 주의**: `laneBase`나 `reaches`를 바꾸면 스케줄러의 회차 주소와 결과 수거의 증거 주소가 함께 바뀐다.
 
 ## 회수는 트랜잭션 안에서 네트워크를 부른다
 
