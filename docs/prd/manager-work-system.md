@@ -34,9 +34,11 @@
 > 기록은 `sp_work_reclaim_claims` 로 나눴다 — 스키마 버전이 10 이 됐다. 이 문서의 다른 자리에 남은 「영수증」은 접수 번호(ticket)와
 > 작업자 영수증, 검토 답변의 접수를 가리킨다.
 
+> 📌 **신설 (2026-12-13) — AC-N21(통합 모니터의 회차).** 통합 모니터의 회차 표면(도구 다섯 개 `monitor_round_prepare`·`monitor_round_next`·`monitor_round_intent`·`monitor_round_settle`·`monitor_round_inspect` · 회차 표 여섯 개 `sp_work_round_scope`·`sp_work_round`·`sp_work_round_item`·`sp_work_round_effect`·`sp_work_round_permit`·`sp_work_round_retry` · `turn_dispatch` 가드)이 2026-12-05 창(#306) 이후 **구현에만** 있고 PRD·테스트 문서·트래커에는 없었다. 자유 문서 [모니터 회차](../monitor-task-round.md)가 그 동작을 서술하고 코드베이스 확대판(2026-12-02 #318)이 코드 관점의 모양을 담고 있으므로, 이 AC는 **구현을 바꾸지 않고** 그 계약을 제품 문서(AC)·테스트 문서(시나리오)·트래커(집계)에 남긴다.
+
 ## 달성 가치
-- **V3 끊김 없는 세션 연속성(장기 세션)** — 사람이 맡긴 일과 그 진행이 대화가 아니라 슬롯의 기록에 남아, 동결·복원·파드 재시작·레인 재시작을 건너 이어진다 (AC-N7·N9·N11·N14·N18·N19)
-- **V1 세션 격리** — 기록을 쓰는 쪽과 그 권리가 정해져 있다. 사람의 요청은 권한을 넓히지 않고, 한 작업을 두 레인이 동시에 쓰지 않는다 (AC-N7·N11·N17)
+- **V3 끊김 없는 세션 연속성(장기 세션)** — 사람이 맡긴 일과 그 진행이 대화가 아니라 슬롯의 기록에 남아, 동결·복원·파드 재시작·레인 재시작을 건너 이어진다 (AC-N7·N9·N11·N14·N18·N19·N21)
+- **V1 세션 격리** — 기록을 쓰는 쪽과 그 권리가 정해져 있다. 사람의 요청은 권한을 넓히지 않고, 한 작업을 두 레인이 동시에 쓰지 않는다 (AC-N7·N11·N17·N21)
 
 > 📌 **가치 연결 규칙**: 다른 PRD와 같이 각 AC는 자신이 구체화하는 상위 AC의 가치를 상속한다.
 
@@ -400,6 +402,18 @@
   (`TestWorkReviewCompletionNeedsTheVerdict`), 버전 8 슬롯의 표 이름이 바뀌고 두 표가 함께 있으면 거절되는 것
   (`TestAVersionEightSlotRenamesItsCompletionChecks`). 실파드에서는 시나리오 9 의 결과 도우미가 판정을 남기고 완료한다.
   **운영 적용과 실세션 확인은 머지·배포 뒤 검증이다.**
+
+### AC-N21: 통합 모니터의 회차는 플랫폼이 짚고, 등장은 증거로 회수한다
+- **설명**: 기존 통합 예약의 프롬프트가 같은 모니터 레인을 깨우면, 그 회차가 **무엇을 보았는지**는 대화 안에만 남고 **무엇을 보냈는지**는 어디에도 남지 않는다 — 한 회차에 여러 작업과 요청이 한꺼번에 들어오고, 무엇이 끝났는지는 대화와 대화 밖 관측이 각각 따로 들고 있다. 통합 모니터의 회차는 **플랫폼이 한 번에 짚어 준비하고, 보낸 것은 예약으로 세우고, 등장은 증거로 회수하는** 모양으로 정한다. 스케줄러는 그대로다 — 창은 늘지 않고, 창 안의 **선택과 증명**만 플랫폼이 들게 된다.
+  1. **회차 도구 다섯 개는 모니터 레인에만 서고, 준비는 한 트랜잭션이다.** `monitor_round_prepare`·`monitor_round_next`·`monitor_round_intent`·`monitor_round_settle`·`monitor_round_inspect`(이하 회차 도구)는 **모니터 레인**(AC-N11)의 표면에만 오른다 — 다른 호출자는 `conflict "requires the monitor lane"` 이고, 레인 하나인 매니저의 목록에도 없다. `prepare` 는 `dry_run` 이면 대상 수만 돌려주고, 실제 준비는 **한 트랜잭션**에서 그 슬롯의 모든 작업과 미결 요청을 색인한다 — 마지막 페이지 밖의 작업·요청이 여러 개인 작업·턴이 없는 최초 등록도 포함된다. 같은 실행으로 다시 부르면 기존 집합을 돌려준다.
+  2. **묶음은 기본 2개·최대 6개이고, 묶음은 권한이 아니다.** `next` 는 작업당 한 건씩 묶고(첫 요청이 둘째 요청보다 먼저), 같은 순번에서는 검토 wake가 먼저다. `limit` 이 1~6 밖이면 거절한다. 돌려준 항목은 **보낼 권한이 아니다** — 「읽는 것」과 「보내는 것」은 분리된다.
+  3. **보내는 것은 예약된 키 하나뿐이다.** `intent` 는 최신 담당·원장의 task·turn·book 버전·미결 항목·과거 intent를 확인한 뒤 슬롯별 난수·작업·실제 턴(등록 근거는 0)·행동·대상에서 실행 키를 만든다. **새 키만 한 번** `may_attempt` 로 답하고, 실제 턴은 **기존 턴 claim과 `turn_dispatch` 를 통과해야** 한다 — 회차 도구가 새 권리를 만들지 않는다.
+  4. **회수는 같은 관측을 되풀이해도 안전하고, 다른 증거는 다음 관측으로 보존한다.** `settle` 는 색인된 항목 **하나**의 결과를 기록한다(상태·담당·증거·다음 행동). 같은 항목의 **같은 개별 관측**은 재시도할 수 있고, 다른 증거는 다음 관측으로 보존한다. **완료·취소를 관측한 결과만으로 새 상태 전이를 쓰지 않는다** — 상태 전이는 기존 서버 전이 API와 영수증 경로가 담당한다(AC-N15 퇴역 · AC-N19).
+  5. **발송 직전에 가드가 다시 확인하고, 증거는 한 번만 소비한다.** `turn_dispatch` 의 `intended` 트랜잭션은 **모니터 세대·version·작업·권한 기장 버전**을 다시 본다 — 예약이 낡았거나(세대·run·version 불일치) 다른 쪽이 먼저 선행했거나(direct 선택 선행) 이미 다른 턴에 묶였으면 거절한다. 미접수 재시도는 `observed = not_accepted`·`proof_id`·`expected_book_version` 를 명시하고 **같은 증거 검사를 통과**해야 같은 키로 인수된다 — 같은 증거는 한 번만 소비된다. 구 경로 복귀 표시는 모니터 note의 `dispatch_mode=legacy` 다.
+  6. **회차의 층은 가산적이고, 관측은 세션 밖에서 읽힌다.** `sp_work_round_scope`·`sp_work_round`·`sp_work_round_item`·`sp_work_round_effect`·`sp_work_round_permit`·`sp_work_round_retry` 여섯 표는 **추가**일 뿐 — 이 표를 모르는 이미지는 그 표를 모른 채 열어도 **이미 강제하던 회차 경계**를 그대로 지킨다. 이미지가 바뀌면 파드가 다시 떠 회차의 인계문·정기 문구는 **회차마다 새 대화**로 시작한다(AC-N11 11번) — 회차 표는 슬롯 DB에 남고 대화는 남지 않는다. 관측은 `GET /api/v1/sessions/{id}/work/tasks` 의 작업 레코드가 `monitor_observation`(상태·턴·영수증 턴·관측 시각·담당·증거·다음 행동)으로 싣고, `task_get`·`task_book_get` 은 예약된 행동(`action_intents`)을 함께 내보낸다.
+- **달성 가치**: V3(장기 세션), V1 — 회차마다 새 대화로 시작해도(AC-N11 11번) 슬롯의 기록이 남아 이어지고, 회차 도구가 권한을 새로 만들지 않아 두 레인의 경계가 흐려지지 않는다
+- **구체화 대상**: AC-N11(모니터 레인과 그 증명)·AC-N15(상태를 쓰는 쪽)·AC-N19(완료 판정)·AC-N9(작업 기록의 두 레코드) — 회차라는 한 축 위의 도구·증명·관측
+- **검증 방법**: 데이터 플레인 단위 테스트가 **격리된 임시 매니저 작업 DB**에서 확인한다 — 준비한 집합이 전체 발견(페이지 밖 작업·복수 요청·턴 없는 등록 포함)을 담고 같은 실행이 같은 집합을 돌려주는 것(`TestRoundDiscoveryParity`), 묶음이 작업당 한 건이고 기본 2·최대 6이며 공평한 순서를 지키는 것(`TestRoundPartialInventoryAndFairBatches`), 예약된 키가 한 번만 시도되고 실제 턴이 기존 claim과 dispatch를 통과해야 하며 직접 진행을 물려받으면 막히는 것(`TestRoundEffectRecoveryAndAuthority`·`TestRoundInheritsActualDirectHold`), 미접수 재시도가 같은 증거 검사를 통과해야 하고 같은 증거는 한 번만 소비되며 모호한 발송은 거절되는 것(`TestRoundRollbackRefusesAnAmbiguousSend`), 작업자 대기·정산과 같은 결과의 반복 정산에서 최초 관측 시각이 유지되는 것(`TestRoundWorkerWaitAndSettlement`) — 를 `data-plane/cmd/agent/session_work_round_test.go` 가 확인한다. 관측 경로의 필드는 `data-plane/cmd/agent/session_work_views.go` 의 `roundTaskView` 와 `control-plane/internal/session/work.go` 의 `WorkMonitorObservation` 이 만들고, `action_intents` 는 같은 회차 테스트가 확인한다. **실파드 e2e 는 없다** — 회차 도구는 파드 안의 MCP 도구라 브라우저가 대신할 수 없다(대체 검증은 위 단위 테스트 셋이다).
 
 ## 관련 문서
 - [`agent-auth-pool.md`](agent-auth-pool.md) — 슬롯·임대·반납·로그인(AC-N1~N5)과 슬롯의 매니저 작업 DB(AC-N6)
