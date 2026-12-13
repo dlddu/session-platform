@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -222,6 +223,74 @@ func TestStoredManagerWorkDatabaseV10StillServes(t *testing.T) {
 	if _, err := s.reclaimStoredWorker(context.Background(), target); err == nil {
 		t.Error("the recorded UID was claimed again under other coordinates")
 	}
+
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"]; v != int64(workSchemaVersionAnswerNotice) {
+		t.Errorf("schema version = %v, want %d", v, workSchemaVersionAnswerNotice)
+	}
+}
+
+// The same database at schema version 11, written by main 926433a on the day in
+// its name: a planned task, and a task whose review was answered through the
+// sidecar route with a monitor lane beside it — so the answer turn, its origin
+// and the review answer notice row under its version 11 name
+// (sp_work_review_answer_notice), delivered with the lane's receipt. Never
+// regenerate or delete it; a new version adds a new fixture beside it.
+func TestStoredManagerWorkDatabaseV11StillServes(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "formats", "manager-work-2026-12-13-v11.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, managerWorkDBFileName), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := newManagerWorkDB(dir, false, testLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+
+	list := mustWork(t, s, "task_list", map[string]any{})
+	tasks, _ := list["tasks"].([]any)
+	got := map[string][2]any{}
+	for _, item := range tasks {
+		task := item.(map[string]any)
+		got[task["id"].(string)] = [2]any{task["status"], task["version"]}
+	}
+	want := map[string][2]any{"task-planned": {"planned", float64(1)}, "task-review": {"planned", float64(4)}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("task_list = %v, want %v", got, want)
+	}
+
+	// The notice row is read under its name, as the sweep and the monitor view
+	// read it: delivered once, with the receipt the lane issued.
+	db, err := s.handle(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row workNoticeRow
+	var found bool
+	if err := s.workTx(context.Background(), db, func(tx *sql.Tx) error {
+		var readErr error
+		row, found, readErr = readNoticeRow(context.Background(), tx, 2)
+		return readErr
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !found || row.TaskID != "task-review" || row.SourceID != "app-answer-1" ||
+		row.State != workNoticeRowDelivered || row.Ticket != "run1-1" || row.Attempts != 1 {
+		t.Errorf("notice row = %+v (found %v)", row, found)
+	}
+
+	// The answer itself still replays: the same id and words return the turn it
+	// became rather than a second one.
+	stored, replayed, _, err := s.storeReviewAnswer(context.Background(), reviewAnswerBody{
+		ID: "app-answer-1", TaskID: "task-review", Text: "승인합니다", Author: "user-1",
+	}, workClock())
+	if err != nil || !replayed || stored.ID != 2 {
+		t.Errorf("replayed answer = turn %d, replayed %v, %v; want turn 2 replayed", stored.ID, replayed, err)
+	}
+	wantWorkCode(t, s, "task_delete", map[string]any{"id": "task-planned", "request_id": "req-planned", "expected_version": 1}, "conflict")
 
 	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"]; v != int64(workSchemaVersionAnswerNotice) {
 		t.Errorf("schema version = %v, want %d", v, workSchemaVersionAnswerNotice)
