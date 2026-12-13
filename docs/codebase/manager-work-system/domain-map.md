@@ -14,7 +14,7 @@ data plane 코드는 Go 패키지 하나(`data-plane/cmd/agent`, `package main`)
 | [결과 수거](interfaces/results.md) | 작업자 영수증·final과 부모의 답을 에이전트에서 읽어 플랫폼이 턴에 쓰기(`turn_collect`), 수거한 칸의 거절, 결과 턴 찾기, 버전 7 관측 행 옮기기 | `session_work_collect.go`, `session_work_terminal.go`, `session_work_remote_receipt.go`, `session_work_parent_reply.go` | [수거](glossary.md#수거-collection), [턴](glossary.md#작업-기록의-턴-work-turn) |
 | [부모 기장·직접 진행](interfaces/parent.md) | 작업 옆 부모 부기, 턴·작업의 출처, 직접 진행 지목·반납과 쓰기 경계 | `session_work_parent.go`, `session_work_direct.go` | [부모 기장](glossary.md#부모-기장-task-book), [직접 진행](glossary.md#직접-진행-direct-hold) |
 | [레인·인계](interfaces/lanes.md) | 레인 역할과 주소, 부모 → 모니터 인계(`lane_ask`·`lane_answer`), 사이드카가 보는 모니터 레인 | `manager_lane.go`, `session_work_lane.go` | [레인](glossary.md#레인-lane), [인계](glossary.md#인계-handover) |
-| [세션 밖 경로·깨우기](interfaces/outside.md) | 앱이 읽고 쓰는 HTTP 보기(작업·턴·요청·모니터), 에이전트 중계, 요청 저장, 모니터 깨우기, 표시 상태 판정의 읽기 쪽 | `session_work_http.go`, `session_work_views.go`, `session_work_relay_wake.go`, `session_work_monitor_view.go`, `session_work_agent.go` · control plane `internal/session/work.go`, `work_monitor.go`, `lane.go` | [검토 답변](glossary.md#검토-답변-review-answer), [깨우기](glossary.md#깨우기-request-wake) |
+| [세션 밖 경로·답변 통지](interfaces/outside.md) | 앱이 읽고 쓰는 HTTP 보기(작업·턴·요청·모니터), 에이전트 중계, 요청 저장, 답변 통지, 표시 상태 판정의 읽기 쪽 | `session_work_http.go`, `session_work_views.go`, `session_work_relay_wake.go`, `session_work_monitor_view.go`, `session_work_agent.go` · control plane `internal/session/work.go`, `work_monitor.go`, `lane.go` | [검토 답변](glossary.md#검토-답변-review-answer), [검토 답변 통지](glossary.md#검토-답변-통지-review-answer-notice) |
 | [모니터 루프·회차·회수](interfaces/monitor.md) | 모니터 루프 행, 회차 준비·다음·의도·정산·조회, 회차 실행 허가로 발송 막기, 잔류 작업자 파드 회수 | `session_work_monitor.go`, `session_work_round.go`, `monitor_reclaim.go` | [모니터 루프](glossary.md#모니터-루프-monitor-row), [모니터 회차](glossary.md#모니터-회차-monitor-round), [회차 실행 허가](glossary.md#회차-실행-허가-round-permit) |
 | [스케줄러](interfaces/scheduler.md) | 레인별 예약(메모리), 레인이 한가할 때 프롬프트 넣기, 예약 수를 유휴 회수기에 알리기 | `scheduler.go`, `scheduler_agent.go` | [스케줄](glossary.md#스케줄-schedule) |
 
@@ -48,7 +48,7 @@ graph LR
   results[결과 수거]
   parent[부모 기장·직접 진행]
   lanes[레인·인계]
-  outside[세션 밖 경로·깨우기]
+  outside[세션 밖 경로·답변 통지]
   monitor[모니터 루프·회차·회수]
   sched[스케줄러]
 

@@ -10,7 +10,7 @@
     - [결과 수거](interfaces/results.md)
     - [부모 기장·직접 진행](interfaces/parent.md)
     - [레인·인계](interfaces/lanes.md)
-    - [세션 밖 경로·깨우기](interfaces/outside.md)
+    - [세션 밖 경로·답변 통지](interfaces/outside.md)
     - [모니터 루프·회차·회수](interfaces/monitor.md)
     - [스케줄러](interfaces/scheduler.md)
 - [데이터와 하위 영역](data.md) — 테이블마다 정의·쓰기·지우기·읽기 영역

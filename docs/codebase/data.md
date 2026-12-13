@@ -68,7 +68,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 - **스키마 위치**: `session_work.go` `workSchemaLive`. 기본 테이블에 다음 DDL을 더한 것이다 — `workRoundDDL`(`session_work_round.go`), `workCompletionVerdictDDL`(`session_work_completion.go`), `workReviewDecisionDDL`(`session_work_open_decision.go`), `workDirectDDL`(`session_work_direct.go`)
 - **소유 도메인**: 매니저 작업 체계. 파일을 여는 것은 사이드카 프로세스뿐이고, 워크로드 컨테이너는 마운트하지 않는다
 - **읽는 도메인**: 워크로드 실행은 [db MCP](interfaces/work.md#db-mcp)로만, 세션 수명주기·진입점은 [작업 기록 조회·요청 API](interfaces/work.md#작업-기록-조회요청-api)로만 닿는다
-- **담는 것**: 채팅 슬롯의 [작업 기록](manager-work-system/glossary.md#작업-기록-work-records)(task·turn)과 그 옆의 부기 — 쓰기 응답(쓰기 멱등성), 파드 회수 기록, 턴 claim·발송 기록(수거한 작업자 접수 번호 포함), [부모 기장](manager-work-system/glossary.md#부모-기장-task-book), 완료 판정, [직접 진행](manager-work-system/glossary.md#직접-진행-direct-hold), [모니터 루프](manager-work-system/glossary.md#모니터-루프-monitor-row), [모니터 회차](manager-work-system/glossary.md#모니터-회차-monitor-round), [깨우기](manager-work-system/glossary.md#깨우기-request-wake) 의도
+- **담는 것**: 채팅 슬롯의 [작업 기록](manager-work-system/glossary.md#작업-기록-work-records)(task·turn)과 그 옆의 부기 — 쓰기 응답(쓰기 멱등성), 파드 회수 기록, 턴 claim·발송 기록(수거한 작업자 접수 번호 포함), [부모 기장](manager-work-system/glossary.md#부모-기장-task-book), 완료 판정, [직접 진행](manager-work-system/glossary.md#직접-진행-direct-hold), [모니터 루프](manager-work-system/glossary.md#모니터-루프-monitor-row), [모니터 회차](manager-work-system/glossary.md#모니터-회차-monitor-round), [답변 통지](manager-work-system/glossary.md#검토-답변-통지-review-answer-notice) 행
 - **지켜야 할 조건**:
   - DB는 세션이 아니라 **슬롯**의 것이다. 채팅 세션을 지우고 다시 만들어도 같은 슬롯에 앉으면 같은 DB를 이어 쓴다(AC-N6).
   - 밖으로 나가는 개체는 task와 turn 둘뿐이다(AC-N9).
@@ -123,7 +123,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
   - 검토 중인 작업에는 턴을 더할 수 없다(`sp_work_review_refuses_turn`). 열린 질문과 선택지는 사람이 제출하기 전까지 바꿀 수 없다(`sp_work_review_preserves_offer`).
 - **보존·삭제**: `task_delete`(`session_work_tasks.go` `deleteWorkTask`)가 지우는 것과 남기는 것은 다음과 같다.
   - 지우는 것: 작업 행, 턴, 완료 판정, 턴 카운터. id는 `sp_work_retired`로 영구 은퇴시킨다.
-  - 남기는 것: 기장, 턴 옆 부기(claim·발송·출처·결정·깨우기), 직접 진행 이력, 쓰기 응답. 남은 부기는 지워진 턴 id를 가리키지만, 턴 id는 다시 쓰이지 않으므로 충돌하지 않는다.
+  - 남기는 것: 기장, 턴 옆 부기(claim·발송·출처·결정·답변 통지), 직접 진행 이력, 쓰기 응답. 남은 부기는 지워진 턴 id를 가리키지만, 턴 id는 다시 쓰이지 않으므로 충돌하지 않는다.
 
 ### 전이 의도 (퇴역)
 
@@ -227,7 +227,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
   - 정산은 처음 값과 같을 때만 다시 쓸 수 있고, 최초 정산 시각을 유지한다.
 - **보존·삭제**: 루프 행은 끝나면 `monitor_delete`로 지운다. 회차 행은 지우는 코드가 없다
 
-### 깨우기 의도
+### 답변 통지 행
 
 - **테이블**: `sp_work_review_answer_wake (turn_id, task_id, source_id, state, attempts, ticket, recorded_at, claimed_at)` — 스키마 버전 7 전 이름은 `sp_work_request_wake`
 - **스키마 위치**: `session_work_relay_wake.go`
@@ -275,7 +275,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 | `sp_work_round_permit` | [모니터 회차](#모니터-루프와-회차) | operation_key | `operation_key TEXT`, `monitor TEXT!`, `generation INTEGER!`, `run TEXT!`, `monitor_version INTEGER!`, `task_version INTEGER!`, `book_version INTEGER!`, `linked_turn INTEGER` | — |
 | `sp_work_round_retry` | [모니터 회차](#모니터-루프와-회차) | operation_key, proof_id | `operation_key TEXT!`, `proof_id TEXT!`, `book_version INTEGER!` | — |
 | `sp_work_round_scope` | [모니터 회차](#모니터-루프와-회차) | id | `id INTEGER`, `scope TEXT!` | CHECK(id=1) |
-| `sp_work_review_answer_wake` | [깨우기 의도](#깨우기-의도) | turn_id | `turn_id INTEGER`, `task_id TEXT!`, `source_id TEXT!`, `state TEXT!`, `attempts INTEGER!`, `ticket TEXT!`, `recorded_at TEXT!`, `claimed_at TEXT!` | — |
+| `sp_work_review_answer_wake` | [답변 통지 행](#답변-통지-행) | turn_id | `turn_id INTEGER`, `task_id TEXT!`, `source_id TEXT!`, `state TEXT!`, `attempts INTEGER!`, `ticket TEXT!`, `recorded_at TEXT!`, `claimed_at TEXT!` | — |
 
 외래 키는 하나뿐이다(턴 → 작업). 나머지 부기 테이블은 `task_id`·`turn_id`를 값으로만 들고 있고, 함께 지우는 일은 코드(`deleteWorkTask`)가 맡는다.
 

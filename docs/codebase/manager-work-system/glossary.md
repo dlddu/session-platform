@@ -9,7 +9,7 @@
 | 층 | 누가 쓰는 말인가 | 답하는 질문 | 용어 |
 |---|---|---|---|
 | 1층 | 사람(앱 사용자)과 매니저가 함께 | 무슨 일이 어디까지 왔고, 내가 무엇을 할 수 있나 | [작업 기록](#작업-기록-work-records), [작업 기록의 턴](#작업-기록의-턴-work-turn), [작업 상태](#작업-상태-work-status), [검토](#검토-review), [검토 답변](#검토-답변-review-answer), [선택지](#선택지-choice) |
-| 2층 | 매니저 세션(부모·모니터 레인)과 플랫폼 | 누가 기록을 쓰고, 상태는 어떻게 움직이고, 결과는 어떻게 믿나 | [레인](#레인-lane), [인계](#인계-handover), [직접 진행](#직접-진행-direct-hold), [수거](#수거-collection), [완료 판정](#완료-판정-completion-verdict), [깨우기](#깨우기-request-wake), [모니터 회차](#모니터-회차-monitor-round), [매니저 작업 DB 쓰기 멱등성](#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency) |
+| 2층 | 매니저 세션(부모·모니터 레인)과 플랫폼 | 누가 기록을 쓰고, 상태는 어떻게 움직이고, 결과는 어떻게 믿나 | [레인](#레인-lane), [인계](#인계-handover), [직접 진행](#직접-진행-direct-hold), [수거](#수거-collection), [완료 판정](#완료-판정-completion-verdict), [검토 답변 통지](#검토-답변-통지-review-answer-notice), [모니터 회차](#모니터-회차-monitor-round), [매니저 작업 DB 쓰기 멱등성](#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency) |
 | 3층 | 코드와 DB | 재시작·동시 쓰기·재시도에도 그 규칙이 어떻게 지켜지나 | [매니저 작업 DB](#매니저-작업-db-manager-work-db), [스키마 게이트](#스키마-게이트-schema-gate), [claim 토큰](#claim-토큰-claim-token), [발송 기록](#발송-기록-dispatch), [작업자 영수증](#작업자-영수증-worker-receipt), [부모 기장](#부모-기장-task-book), [회차 실행 허가](#회차-실행-허가-round-permit), [모니터 루프](#모니터-루프-monitor-row), [스케줄](#스케줄-schedule) |
 
 [매니저 작업 체계](#매니저-작업-체계-manager-work-system)는 세 층 전체를 가리키는 이름이라 층에 넣지 않았다.
@@ -22,7 +22,7 @@
 |---|---|---|
 | [작업 상태](#작업-상태-work-status) | 쓰는 쪽이 version CAS 아래 쓴 값이다. 검토를 떠나는 길만 사람의 요청으로 정해져 있다 | [매니저 작업 DB](#매니저-작업-db-manager-work-db)의 version 비교, [스키마 게이트](#스키마-게이트-schema-gate)(옛 전이 펜스를 걷는 단계) |
 | [검토](#검토-review) | `task_review_open`으로 열고, 검토 답변이 `planned`로 받은 뒤 `resume`·`complete`로 닫는다 | [부모 기장](#부모-기장-task-book)의 `details.review` |
-| [검토 답변](#검토-답변-review-answer) | [깨우기](#깨우기-request-wake), 검토 접수(`review` → `planned`) | 깨우기 의도 행, [레인](#레인-lane)의 큐 |
+| [검토 답변](#검토-답변-review-answer) | [답변 통지](#검토-답변-통지-review-answer-notice), 검토 접수(`review` → `planned`) | 답변 통지 행, [레인](#레인-lane)의 큐 |
 | [선택지](#선택지-choice) | [수거](#수거-collection) — 결과를 끝내는 선택지는 수거된 결과가 있는 턴에만 낸다 | 결정 기록(`sp_work_review_answer_decision`) |
 | [작업 기록의 턴](#작업-기록의-턴-work-turn) | [인계](#인계-handover), [수거](#수거-collection), [완료 판정](#완료-판정-completion-verdict) | [claim 토큰](#claim-토큰-claim-token), [발송 기록](#발송-기록-dispatch), [회차 실행 허가](#회차-실행-허가-round-permit) |
 | [작업 기록](#작업-기록-work-records) | [레인](#레인-lane)(누가 쓰나), [직접 진행](#직접-진행-direct-hold)(쓰기 권리를 옮긴다), [매니저 작업 DB 쓰기 멱등성](#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency)(같은 쓰기는 한 번) | [매니저 작업 DB](#매니저-작업-db-manager-work-db)의 `sp_work_write_replies`, [부모 기장](#부모-기장-task-book) |
@@ -77,9 +77,9 @@
 
 ### 검토 답변 (Review answer)
 
-- **정의**: 작업이 [검토](#검토-review)에서 멈춰 있을 때 사람이 그 검토에 답하는 일과, 그 답이 처리되는 경로 전체. 답은 메시지로 보내지 않고 그 작업의 다음 턴(`request`만 찬 턴)으로 저장되며, 같은 트랜잭션에서 작업이 `planned`로 돌아가고, 커밋 뒤 모니터를 [깨운다](#깨우기-request-wake). 선택지로 고른 결정, 직접 쓴 결정, 결정이 아닌 답("근거를 더 보여 줘")을 모두 포함한다. 검토 중이 아닌 작업은 받지 않는다 — `planned`·`running`은 409 `not_in_review`, 끝난 작업은 409 `task_closed`(2026-12-12).
+- **정의**: 작업이 [검토](#검토-review)에서 멈춰 있을 때 사람이 그 검토에 답하는 일과, 그 답이 처리되는 경로 전체. 답은 메시지로 보내지 않고 그 작업의 다음 턴(`request`만 찬 턴)으로 저장되며, 같은 트랜잭션에서 작업이 `planned`로 돌아가고, 커밋 뒤 모니터 레인에 [답변 통지](#검토-답변-통지-review-answer-notice)를 보낸다. 선택지로 고른 결정, 직접 쓴 결정, 결정이 아닌 답("근거를 더 보여 줘")을 모두 포함한다. 검토 중이 아닌 작업은 받지 않는다 — `planned`·`running`은 409 `not_in_review`, 끝난 작업은 409 `task_closed`(2026-12-12).
 - **도메인**: 매니저 작업 체계
-- **하위 영역**: [세션 밖 경로·깨우기](interfaces/outside.md)
+- **하위 영역**: [세션 밖 경로·답변 통지](interfaces/outside.md)
 - **코드 이름**: `POST /api/v1/sessions/{id}/work/tasks/{taskID}/review-answers`, `session.ReviewAnswerInput`·`ReviewAnswerStored` (`control-plane/internal/session/work.go`), 사이드카 `storeReviewAnswerAsTurn` (`data-plane/cmd/agent/session_work_views.go`), 턴 출처 `review_answer`, 테이블 `sp_work_review_answer_decision`·`sp_work_review_answer_wake`, 거절 코드 `not_in_review`
 - **혼동 주의**: 2026-12-12 전 이름은 "사람 요청"(work request)이고, 그때는 `planned`·`running` 작업에 덧붙이는 말도 같은 경로로 받았다. 옛 이름이 남은 자리: 이미 저장된 턴 출처 `app_request`(검토 답변이 아닌 말도 섞여 있어 고쳐 쓰지 않는다), 스키마 버전 7 전의 테이블 이름. 턴의 `request` 칸은 처음 맡긴 일도 담는 넓은 칸이라 이름을 바꾸지 않았고, 선택지의 `request_text`도 그대로다. 저장은 턴을 시작하지 않는다 — 응답의 `relay`는 모니터에 알렸는지일 뿐 일이 처리됐다는 뜻이 아니다. [턴](#작업-기록의-턴-work-turn)의 `response`(응답)는 작업자가 돌려준 결과이고, 선택지의 [결정](#선택지-choice)은 검토 답변 가운데 `action`이 붙은 것만 남는 기록이다. 옛 원장의 `sp_ledger_user_requests`(claim·ack 수명주기)와는 모양이 다르다.
 
@@ -133,17 +133,17 @@
 - **코드 이름**: `workCompletionVerdict {result_turn_id, completion_criteria, evidence}`, `recordCompletionVerdict`·`requireCompletionVerdict`·`bookVerdict` (`data-plane/cmd/agent/session_work_completion.go`), 테이블 `sp_work_completion_verdict`(작업마다 마지막 판정 하나)
 - **혼동 주의**: [검토](#검토-review)에서 사람이 고른 「수락」·[결정](#선택지-choice)은 판정이 아니다 — 모니터가 읽고 판정의 근거로 삼을 뿐 플랫폼은 그 선택을 읽지 않는다. [수거](#수거-collection)는 결과를 적기만 하고, 기장의 `criteria_met`은 근거 없는 충족 플래그다. 작업 상태 `completed`는 이 판정을 거쳐 들어가는 상태 이름이고, `completion_criteria`(완료 기준)는 판정이 대 보는 잣대다. 기준은 복사해 두지 않으므로 결과를 받은 뒤 기준을 고치면 고친 기준으로 판정한다(AC-N18 8번). 옛 이름 「완료 확인」(`completion_check`, `sp_work_completion_check`)은 [퇴역 용어](retired-terms.md#완료-확인-completion-check)에 있고, 옛 필드 이름은 입력으로만 아직 받는다.
 
-### 깨우기 (Request wake)
+### 검토 답변 통지 (Review answer notice)
 
-- **정의**: 사람의 판단을 기다리던 작업에 요청이 저장되면, 같은 파드의 모니터 레인 큐에 "이 작업·이 턴을 보라"는 플랫폼 문장을 한 번 넣는 일. 사람의 말 자체는 넘기지 않는다.
+- **정의**: 사람의 판단을 기다리던(`review`) 작업에 [검토 답변](#검토-답변-review-answer)이 저장되면, 같은 파드의 모니터 레인 큐에 "이 작업의 이 턴을 읽어라"라는 고정 문장을 한 번 넣어, 다음 정기 회차를 기다리지 않고 바로 처리하게 하는 일. 답을 저장하는 트랜잭션에서 남기는 통지 행과, 커밋 뒤의 전달·재전달을 함께 가리킨다. 사람의 답 자체는 싣지 않는다 — 넘어가는 것은 "답이 왔다"는 사실과 두 id뿐이다. 줄여서 답변 통지라고 부른다.
 - **도메인**: 매니저 작업 체계
-- **하위 영역**: [세션 밖 경로·깨우기](interfaces/outside.md)
-- **코드 이름**: `noteReviewAnswerWake`, `relayReviewAnswerWake`, `deliverWakeIntent` (`data-plane/cmd/agent/session_work_relay_wake.go`), 테이블 `sp_work_review_answer_wake`, 응답 필드 `relay`
-- **혼동 주의**: 정기 [모니터 회차](#모니터-회차-monitor-round)를 대신하지 않는다. 회차가 백스톱으로 남는다. 레인 하나인 매니저에는 알릴 레인이 없어 기록도 응답 필드도 없다.
+- **하위 영역**: [세션 밖 경로·답변 통지](interfaces/outside.md)
+- **코드 이름**: `noteReviewAnswerWake`, `relayReviewAnswerWake`, `deliverWakeIntent` (`data-plane/cmd/agent/session_work_relay_wake.go`), 테이블 `sp_work_review_answer_wake`, 응답 필드 `relay`. 코드와 API는 옛 이름 [깨우기](retired-terms.md#깨우기-request-wake)(wake)와 전달(relay)을 그대로 쓴다.
+- **혼동 주의**: 정기 [모니터 회차](#모니터-회차-monitor-round)를 대신하지 않는다. 회차가 백스톱으로 남는다. [인계](#인계-handover)와 다르다 — 인계는 부모가 사람의 요청 원문을 모니터 큐에 넣는 일이고, 답변 통지는 플랫폼이 답을 싣지 않고 넣는다. 레포의 다른 「알림」(완료 알림, 승인 알림, PocketAide push)은 사람이 받는 것이고, 답변 통지는 모니터 레인이 받는다. 레인 하나인 매니저에는 알릴 레인이 없어 통지 행도 응답 필드도 없다.
 
 ### 모니터 회차 (Monitor round)
 
-- **정의**: 모니터 레인이 한 번 깨어나 스냅샷 시점의 모든 작업과 미결 요청을 훑고 처리하는 단위. 준비·다음·의도·정산·조회 도구로 진행한다.
+- **정의**: 모니터 레인이 한 번 돌며 스냅샷 시점의 모든 작업과 미결 요청을 훑고 처리하는 단위. 준비·다음·의도·정산·조회 도구로 진행한다.
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [모니터 루프·회차·회수](interfaces/monitor.md)
 - **코드 이름**: `monitor_round_prepare`·`monitor_round_next`·`monitor_round_intent`·`monitor_round_settle`·`monitor_round_inspect` (`data-plane/cmd/agent/session_work_round.go`), 테이블 `sp_work_round*` (`docs/monitor-task-round.md`)

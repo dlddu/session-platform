@@ -1,6 +1,6 @@
 # 모니터 루프·회차·회수 — 하위 영역 인터페이스
 
-모니터 레인이 자기 루프가 돌았는지 적는 행, 한 번 깨어나 작업 전체를 훑는 회차, 회차가 예약한 바깥 행동을 실제 발송 직전에 다시 허가하는 장치, 남아 있는 작업자 파드를 회수하는 도구가 여기 있다. 회차의 계약과 운영 전환 절차는 [`docs/monitor-task-round.md`](../../../monitor-task-round.md)에 있다.
+모니터 레인이 자기 루프가 돌았는지 적는 행, 한 번 돌며 작업 전체를 훑는 회차, 회차가 예약한 바깥 행동을 실제 발송 직전에 다시 허가하는 장치, 남아 있는 작업자 파드를 회수하는 도구가 여기 있다. 회차의 계약과 운영 전환 절차는 [`docs/monitor-task-round.md`](../../../monitor-task-round.md)에 있다.
 
 코드 위치: `data-plane/cmd/agent/` `session_work_monitor.go`, `session_work_round.go`, `monitor_reclaim.go`.
 
