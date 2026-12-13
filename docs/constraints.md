@@ -53,15 +53,20 @@
   없게 된다(V3). 단위 테스트는 「새로 쓰고 새로 읽는」 왕복만 보므로 이 경계를 잡지 못한다.
 - **소유자**: dlddu
 - **적용 범위**: 전체
-- **검증 방식**: 상시 검사 — 해당 경로 변경을 사람 눈에 올리는 `review/manual-approval`(MA4). 이 게이트는 호환
-  여부를 **판정하지 않는다**. 자동 검사는 일부뿐이다 — 인증 풀 세션 DB 의 옛 이미지 행 읽기
-  (`data-plane/cmd/agent/session_work_review_test.go`). 시나리오 없음.
-- **강제 지점**: 없음 — 형식을 쓰는 곳(`control-plane/internal/adapter/configmap/store.go`,
-  `data-plane/cmd/agent/state_archive.go`, `control-plane/internal/adapter/checkpointstore/`, 허용목록 SQLite,
-  세션 DB)마다 각자 옛 형식을 읽는지에 맡겨져 있다.
-- **리팩토링 제안**: 저장 형식마다 **옛 이미지가 쓴 픽스처**(ConfigMap JSON·아카이브 tar·매니페스트·SQLite)를
-  레포에 고정해 두고 새 코드가 그것을 읽는지 단언하는 테스트 하나로 묶는다. 형식을 바꾸는 PR 은 새 픽스처를
-  더하고 옛 픽스처를 지우지 않는다.
+- **검증 방식**: 상시 검사 — 형식마다 **옛 이미지가 쓴 픽스처**를 `testdata/formats/` 에 고정해 두고 새 코드가 그것을
+  읽는지 단언하는 CI 단위 테스트(`stored_format_test.go`, 2026-12-13 신설):
+  - 세션 ConfigMap JSON — `control-plane/internal/adapter/configmap/`(오늘 형식과 `MemoryMultiplier` 이전의 `doubleMemory` 레코드)
+  - S3 매니페스트 JSON — `control-plane/internal/session/`(같은 두 가지), 아카이브 키·writer 이름
+  - S3 키 구조와 ref 해석 — `control-plane/internal/adapter/checkpointstore/`
+  - 레포 접근 허용목록 SQLite 파일 — `control-plane/internal/repoaccess/`
+  - 상태 아카이브 tar — `data-plane/cmd/agent/`(shell, `shared` 이전 아카이브를 `shared` 마운트로 복원, 에이전트+`shared`)
+  - 인증 풀 세션 DB 는 옛 이미지 행 읽기 일부만(`data-plane/cmd/agent/session_work_review_test.go`).
+  변경을 사람 눈에 올리는 `review/manual-approval`(MA4)은 그대로 둔다.
+- **강제 지점**: 형식마다 읽는 쪽 한 곳 — `configmap.decode`, `session.DecodeManifest`, 체크포인트 저장소의 키 함수와
+  `parseRef`, `repoaccess.Open`·조회, `restoreStateArchive`. 픽스처 테스트가 이 읽기 경로를 옛 바이트로 부른다.
+  픽스처는 만든 날짜를 이름에 넣고, 만든 코드(생성기)는 레포에 두지 않는다 — 새 코드로 다시 만들면 검사가 무의미해진다.
+- **리팩토링 제안**: 인증 풀 세션 DB(SQLite)도 같은 방식의 파일 픽스처 하나로 묶는다 — 지금은 옛 행 읽기 일부만
+  단언한다. 형식을 바꾸는 PR 은 새 픽스처를 더하고 옛 픽스처를 지우지 않는다.
 
 ### C3: 플랫폼 자격 증명은 에이전트가 도는 컨테이너와 출력에 나타나지 않는다
 - **종류**: 규제·보안
@@ -190,3 +195,5 @@
 - 2026-12-12 C5·C7 리팩토링 머지(#388·#389) — 두 제약의 검증 방식·강제 지점을 갱신하고 리팩토링 제안을 지웠다.
 - 2026-12-13 C6 리팩토링 머지(#390) — 파드 구성의 타입별 차이가 `workloadPodProfiles` 한 표로 모였다. C6 의 구현 충돌이
   해소됐고, C4 (b) 의 강제 지점이 그 표의 `hardened` 필드가 됐다.
+- 2026-12-13 C2 검증 — 세션 ConfigMap·매니페스트·S3 키·허용목록 SQLite·상태 아카이브 tar 의 옛 형식 픽스처 테스트를 더했다.
+  인증 풀 세션 DB 의 파일 픽스처는 남은 제안이다.

@@ -7,6 +7,14 @@
 - AC-B4: 삭제된 세션 복원 (PRD: 세션 라이프사이클 & 워크로드별 스냅샷)
 - AC-B5: 파드 종료 시 자동 아카이브 (PRD: 세션 라이프사이클 & 워크로드별 스냅샷)
 
+## 검증 대상 제약
+
+- C2: 이미 쓰인 데이터는 새 이미지가 읽는다 ([제약 문서](../constraints.md))
+
+## 상시 검사
+
+- C2: CI 단위 테스트 `stored_format_test.go` — 옛 이미지가 쓴 픽스처(`testdata/formats/`)를 새 코드가 읽는지 단언한다. 세션 ConfigMap JSON(`control-plane/internal/adapter/configmap/`), S3 매니페스트·아카이브 키(`control-plane/internal/session/`, `control-plane/internal/adapter/checkpointstore/`), 레포 접근 허용목록 SQLite(`control-plane/internal/repoaccess/`), 상태 아카이브 tar(`data-plane/cmd/agent/`)
+
 ## 테스트 시나리오
 
 ### 시나리오 1: 60분 유휴 도달 시 스냅샷 (경계값 포함)
