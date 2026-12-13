@@ -52,7 +52,7 @@
 | `sp_work_task_book` | 저장소 | 기장, 전이(`writeReviewDetails`) | — | 모니터 | [부모 기장](../data.md#부모-기장) |
 | `sp_work_task_origin` | 저장소 | 없음 — 지금 코드에는 쓰는 곳이 없고, 원장 이관이 남긴 행만 있다 | — | 기장 | [부모 기장](../data.md#부모-기장) |
 | `sp_work_task_title_original` | 저장소 | 전이(취소 백필) | — | 전이 | [부모 기장](../data.md#부모-기장) |
-| `sp_work_task_legacy`·`sp_work_turn_legacy` | 없음 — 옛 이관이 만든 테이블. 버전 2 → 3 단계에서 지운다 | — | — | 기장(`workTableExists`로 있을 때만) | [스키마 버전](../data.md#스키마-버전) |
+| `sp_work_task_legacy`·`sp_work_turn_legacy` | 없음 — 옛 이관이 만든 테이블. 버전 2 → 3 단계에서 지우고, 버전 3 이상을 열 때도 남아 있으면 지운다(`dropWorkTransitionLeftovers`) | — | — | 읽는 곳 없음 | [스키마 버전](../data.md#스키마-버전) |
 
 - `sp_work_task_book`의 전이 쪽 쓰기는 `details`만 바꾼다. stage·owner·sessions는 기장 영역만 쓴다. 둘 다 `book_version`을 잡는다.
 

@@ -103,7 +103,7 @@ func workGuardConflict(lane string) error {
 	default:
 		return workFail("conflict",
 			"expected_book_version does not match: another parent has written this task's bookkeeping since you read it. "+
-				"Read it again with work_legacy_get and write against the book_version it carries")
+				"Read it again with "+taskBookGetTool+" and write against the book_version it carries")
 	}
 }
 

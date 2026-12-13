@@ -19,7 +19,7 @@
     - 기장 쓰기는 `book_version`만 올리고 작업 `version`은 그대로 둔다.
     - 기장을 통째로 바꿔도 열린 검토는 지켜진다([preserveOpenDecision](transitions.md#검토-기록-읽기)).
     - `completion_verdict`가 있으면 같은 트랜잭션에서 [완료 판정](transitions.md#완료-판정)을 기록한다.
-    - `readTaskBook`은 기장 테이블과, 이관이 남긴 사본(`sp_work_task_legacy`가 있는 슬롯만) 중 있는 곳에서 읽는다.
+    - `readTaskBook`은 기장 테이블(`sp_work_task_book`)만 읽는다. 작업을 지워도 기장은 남고, 그 기장은 읽히지만 더 쓰이지 않는다(`task_book_put`은 conflict).
 - **사용 용어**: [부모 기장](../glossary.md#부모-기장-task-book)
 
 ## 턴 출처
