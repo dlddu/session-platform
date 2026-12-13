@@ -2,14 +2,14 @@
 
 | 항목 | 내용 |
 |---|---|
-| 상태 | 초안 (v0.9) |
+| 상태 | 초안 (v0.10) |
 | 작성자 | Claude |
-| 최종 수정 | 2026-12-12 |
+| 최종 수정 | 2026-12-13 |
 | 기준 PRD | [prd/manager-work-system.md](../prd/manager-work-system.md) (AC-N7~N19) |
 
 ## 한눈에 보기
 
-매니저 작업 체계는 `codex-manager` 슬롯의 매니저 작업 DB(SQLite) 안에 사람이 맡긴 일을 **작업(task)과 턴(turn)** 으로 남기고, 그 상태를 version CAS 아래 움직이는 체계다. 흐름은 셋이 맞물린다. 부모 레인이 사람의 말을 모니터 레인에 넘기고, 모니터 레인이 작업을 등록·배정·수거·완료하며, 사람은 앱에서 검토 답변을 보내 검토 중인 작업을 다시 움직인다. 데이터는 합의한 두 테이블(`sp_work_tasks`·`sp_work_turns`)이 중심이고, 그 옆에 멱등 영수증·턴 부기(점유·발송 기록과 작업자 영수증)·부모 기장·[완료 판정](../codebase/glossary.md#완료-판정-completion-verdict)·직접 진행·깨우기 의도가 **같은 트랜잭션**으로 붙는다. 이 문서는 현재 코드(스키마 버전 9) 기준이고, 새로 만들 테이블은 없다. 버전 9는 모니터의 완료 판정을 그 이름으로 두고 완료의 조건으로 되살린 것이다(2026-12-12, AC-N19) — 표 이름이 `sp_work_completion_check`에서 `sp_work_completion_verdict`로 바뀌었다. 버전 8은 돌아온 결과를 플랫폼이 턴에 쓰게 한 것이다(2026-12-12, AC-N18) — 모델이 옮겨 적고 서버가 따로 남긴 관측 기록과 대조하던 「결과 관측」 묶음 일곱 테이블과 기준 복사 트리거가 없어졌다. 버전 7은 사람의 쓰기를 [검토 답변](../codebase/glossary.md#검토-답변-review-answer)이라 부르며 이름을 바꾼 것이다(2026-12-12) — 테이블 둘의 이름이 바뀌었고, `review`가 아닌 작업은 답을 받지 않는다. 2026-12-12에 AC-N15(상태 전이 사건)가 퇴역해 사건 표·전이 의도·전이 트리거가 없어졌다.
+매니저 작업 체계는 `codex-manager` 슬롯의 매니저 작업 DB(SQLite) 안에 사람이 맡긴 일을 **작업(task)과 턴(turn)** 으로 남기고, 그 상태를 version CAS 아래 움직이는 체계다. 흐름은 셋이 맞물린다. 부모 레인이 사람의 말을 모니터 레인에 넘기고, 모니터 레인이 작업을 등록·배정·수거·완료하며, 사람은 앱에서 검토 답변을 보내 검토 중인 작업을 다시 움직인다. 데이터는 합의한 두 테이블(`sp_work_tasks`·`sp_work_turns`)이 중심이고, 그 옆에 [쓰기 멱등성](../codebase/manager-work-system/glossary.md#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency)의 쓰기 응답·턴 부기(점유·발송 기록과 작업자 영수증)·부모 기장·[완료 판정](../codebase/glossary.md#완료-판정-completion-verdict)·직접 진행·깨우기 의도가 **같은 트랜잭션**으로 붙는다. 이 문서는 현재 코드(스키마 버전 10) 기준이고, 새로 만들 테이블은 없다. 버전 10은 「멱등 영수증」을 「매니저 작업 DB 쓰기 멱등성」으로 부르며 그 표를 `sp_work_write_replies`로 바꾸고, 같은 표에 섞여 있던 파드 회수 기록을 `sp_work_reclaim_claims`로 나눈 것이다(2026-12-13). 버전 9는 모니터의 완료 판정을 그 이름으로 두고 완료의 조건으로 되살린 것이다(2026-12-12, AC-N19) — 표 이름이 `sp_work_completion_check`에서 `sp_work_completion_verdict`로 바뀌었다. 버전 8은 돌아온 결과를 플랫폼이 턴에 쓰게 한 것이다(2026-12-12, AC-N18) — 모델이 옮겨 적고 서버가 따로 남긴 관측 기록과 대조하던 「결과 관측」 묶음 일곱 테이블과 기준 복사 트리거가 없어졌다. 버전 7은 사람의 쓰기를 [검토 답변](../codebase/glossary.md#검토-답변-review-answer)이라 부르며 이름을 바꾼 것이다(2026-12-12) — 테이블 둘의 이름이 바뀌었고, `review`가 아닌 작업은 답을 받지 않는다. 2026-12-12에 AC-N15(상태 전이 사건)가 퇴역해 사건 표·전이 의도·전이 트리거가 없어졌다.
 
 ---
 
@@ -134,7 +134,7 @@ sequenceDiagram
     rect rgb(238, 242, 248)
     Note over SC,DB: 한 트랜잭션
     SC->>DB: 작업 INSERT
-    SC->>DB: 영수증 INSERT (request_id, 지문, 응답)
+    SC->>DB: 쓰기 응답 INSERT (request_id, 지문, 응답)
     end
     SC-->>M: {task}
     M->>SC: turn_append {request}
@@ -209,7 +209,7 @@ sequenceDiagram
 17~18. 완료 판정은 모니터가 결과 턴·그 작업의 **지금** 완료 기준·근거를 기장에 쓰는 것이다. 쓸 때 이 작업의 수거되고 닫힌 결과 턴인지, 기준이 작업에 지금 적힌 그대로인지, 마지막 결과 뒤에 답하지 않은 사람의 요청이 없는지 검증된다. 어느 결과를 판정할지는 모니터가 고른다 — 사람이 고른 선택지로 좁히지 않는다. 작업마다 마지막 판정 하나가 남는다. 기장 쓰기는 작업 `version`을 움직이지 않는다.
 19~20. 완료 쓰기는 완료 판정을 요구한다(AC-N19). 판정이 없거나 이 쓰기 뒤 작업에 남을 기준과 다른 기준을 인용하면 conflict다. 이미 `completed`인 작업의 제목 고침처럼 들어가지 않는 쓰기는 묻지 않는다.
 
-**예외 처리**: version이 맞지 않으면 conflict이고 작업·턴·기장 변경과 영수증이 모두 되돌려진다. 상태 변경을 막는 트리거는 없다 — 버전 4·5 슬롯에 있던 전이 트리거는 버전 6으로 올릴 때 지운다. 수거의 거절은 이유를 문장으로 말한다 — 영수증이 아직 없음(작업자가 받지 않았거나 배정한 레인이 재시작함), 배정이 바뀜, 작업자가 끝나지 않아 닫을 끝 시각이 없음. 이미 적힌 것과 다른 영수증·seq·final·끝 시각은 덮어쓰지 않고 conflict다. 같은 값이면 아무것도 바꾸지 않고 `collected`로 답한다.
+**예외 처리**: version이 맞지 않으면 conflict이고 작업·턴·기장 변경과 쓰기 응답이 모두 되돌려진다. 상태 변경을 막는 트리거는 없다 — 버전 4·5 슬롯에 있던 전이 트리거는 버전 6으로 올릴 때 지운다. 수거의 거절은 이유를 문장으로 말한다 — 영수증이 아직 없음(작업자가 받지 않았거나 배정한 레인이 재시작함), 배정이 바뀜, 작업자가 끝나지 않아 닫을 끝 시각이 없음. 이미 적힌 것과 다른 영수증·seq·final·끝 시각은 덮어쓰지 않고 conflict다. 같은 값이면 아무것도 바꾸지 않고 `collected`로 답한다.
 
 ### 2.5 검토 열기와 닫기
 
@@ -447,7 +447,7 @@ sequenceDiagram
 
 ### 3.1 관계도
 
-새로 생기는 데이터는 없다. 아래는 현재 스키마(버전 9)에서 이 PRD의 흐름이 읽고 쓰는 테이블이다. 실선은 SQLite가 실제로 검사하는 외래 키(하나뿐)이고, 점선은 id를 값으로만 들고 코드가 정합성을 지키는 관계다.
+새로 생기는 데이터는 없다. 아래는 현재 스키마(버전 10)에서 이 PRD의 흐름이 읽고 쓰는 테이블이다. 실선은 SQLite가 실제로 검사하는 외래 키(하나뿐)이고, 점선은 id를 값으로만 들고 코드가 정합성을 지키는 관계다.
 
 **작업·턴과 부기**
 
@@ -551,7 +551,7 @@ erDiagram
 
 돌아온 결과는 별도 테이블에 두지 않는다 — 작업자의 final은 턴의 `response`, 부모의 직접 답은 `explanation`, 수락 seq는 `session_seq`, 영수증과 작업자 끝 시각은 발송 기록(`sp_work_turn_admin`)에 있다(AC-N18). 버전 7까지의 「결과 관측」 묶음(`sp_work_observed_turn`·`sp_work_result_check`·`sp_work_check_source`·`sp_work_result_offer`·`sp_work_decided_result`·`sp_work_decided_basis`·`sp_work_completed_result`와 트리거 `sp_work_capture_result_criteria`)은 버전 8에서 지웠다.
 
-어느 작업에도 매이지 않는 테이블은 셋이다 — `sp_work_meta`(스키마 버전), `sp_work_receipts`(멱등 영수증), `sp_work_retired`(은퇴한 작업 id).
+어느 작업에도 매이지 않는 테이블은 셋이다 — `sp_work_meta`(스키마 버전), `sp_work_write_replies`(쓰기 멱등성의 쓰기 응답), `sp_work_retired`(은퇴한 작업 id). 모니터의 파드 회수 기록 `sp_work_reclaim_claims`도 작업에 매이지 않지만 회수의 것이라 이 ERD 밖이다.
 
 ### 3.2 엔티티 상세
 
@@ -599,14 +599,14 @@ erDiagram
 
 버전 4·5 슬롯에만 있던 테이블. 상태 이동 하나마다 사건 이름과 증거 한 줄을 남기고, 트리거 둘이 이 행 없는 상태 변경을 ABORT했다. 2026-12-12에 AC-N15와 함께 퇴역했고, 버전 6으로 올릴 때 트리거와 함께(행째) 지운다(`session_work.go` `workTransitionFenceDrops`).
 
-#### sp_work_receipts · sp_work_retired — 멱등 영수증과 은퇴 id (기존)
+#### sp_work_write_replies · sp_work_retired — 쓰기 응답과 은퇴 id (기존, 버전 10에서 `sp_work_receipts`의 이름을 바꿈)
 
-쓰기 도구의 `request_id`별 첫 응답, 그리고 지운 작업 id.
+쓰기 도구의 `request_id`별 첫 응답([매니저 작업 DB 쓰기 멱등성](../codebase/manager-work-system/glossary.md#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency)), 그리고 지운 작업 id. 버전 10 전에는 같은 표에 `monitor-pod/<UID>` 키로 파드 회수 기록이 함께 있었고, 버전 10으로 올릴 때 `sp_work_reclaim_claims`로 옮긴다(`splitWorkReceipts`).
 읽고 쓰는 흐름: 2.3 (9단계), 모든 쓰기 도구 호출
 
 | 테이블 | 컬럼 | 타입 | 제약 | 설명 |
 |---|---|---|---|---|
-| sp_work_receipts | id | TEXT | PK | `request_id`. DB 전체에서 유일 |
+| sp_work_write_replies | id | TEXT | PK | `request_id`. DB 전체에서 유일 |
 | | fingerprint | TEXT | NOT NULL | `sha256(도구 이름 + 인자 JSON)` |
 | | response | TEXT | NOT NULL | 처음 커밋된 응답 |
 | sp_work_retired | id | TEXT | PK | 지운 작업 id. 같은 id로 다시 만들면 conflict |
@@ -740,7 +740,7 @@ erDiagram
 
 - **DB는 세션이 아니라 슬롯의 것이다.** 채팅 세션을 지우고 다시 만들어도 같은 슬롯에 앉으면 같은 DB를 이어 쓴다. DB는 세션 아카이브 밖에 있다.
 - **외래 키는 하나뿐이다** — 턴 → 작업. 나머지 부기는 id를 값으로만 들고, 함께 지우는 일은 `task_delete` 코드가 맡는다.
-- **삭제는 작업 행·턴·완료 판정·턴 카운터만 지운다.** 기장·턴 옆 부기(점유·발송·출처·결정·깨우기)·직접 진행 이력·영수증은 남는다. 남은 부기는 지워진 턴 id를 가리키지만, 턴 id는 다시 쓰이지 않으므로 충돌하지 않는다. 작업 id는 `sp_work_retired`로 영구 은퇴한다.
+- **삭제는 작업 행·턴·완료 판정·턴 카운터만 지운다.** 기장·턴 옆 부기(점유·발송·출처·결정·깨우기)·직접 진행 이력·쓰기 응답은 남는다. 남은 부기는 지워진 턴 id를 가리키지만, 턴 id는 다시 쓰이지 않으므로 충돌하지 않는다. 작업 id는 `sp_work_retired`로 영구 은퇴한다.
 - **CAS 카운터는 셋이다.** 작업 `version`(상태·`task_put`·검토 세 호출), `turn_version`(턴 쓰기), `book_version`(기장 쓰기). 턴과 기장 쓰기가 작업 version을 올리지 않아, 일상 부기가 앱에 보이는 선택지를 무효로 만들지 않는다.
 - **상태는 쓰는 쪽이 쓴 값이다.** 2026-12-12에 전이 펜스(`sp_work_transition_intent`, 트리거 `sp_work_tasks_insert_is_planned`·`sp_work_tasks_status_needs_an_event`)를 걷어냈다. 남은 제약은 version CAS와 검토 울타리(`review`를 떠나는 길은 요청 접수, 열린 검토 기록은 버려지지 않음), 그리고 완료로 들어가는 길의 완료 판정(AC-N19)이다. 표시된 상태를 그대로 다시 쓰는 갱신은 디스크의 옛 바이트를 지킨다.
 - **검토 중인 작업은 트리거로도 보호된다.** `sp_work_review_refuses_turn`은 검토 중 작업에 턴 추가를 막고, `sp_work_review_preserves_offer`는 사람이 제출하기 전 열린 질문·선택지 변경을 막는다.
@@ -748,9 +748,9 @@ erDiagram
 - **완료 기준은 복사하지 않는다.** 판정은 작업에 지금 적힌 기준을 인용한다. 버전 7까지 결과 관측 행이 생길 때 기준을 복사하던 트리거는 없어졌다.
 - **쥔 직접 진행은 슬롯에 많아야 하나다** — 부분 유니크 색인이 보장한다. 반납해도 행은 남는다.
 - **밖으로 나가는 개체는 작업과 턴 둘뿐이다.** claim 토큰·operation key·발송 상태·부모 기장은 어떤 읽기 경로에도 나가지 않는다. 기장에는 녹취·자격 증명·로그인 코드를 넣지 않는다.
-- **영수증과 은퇴 id에는 TTL이 없다.** 지우는 코드가 없고 슬롯의 저장 예산을 함께 쓴다.
+- **쓰기 응답과 은퇴 id에는 TTL이 없다.** 지우는 코드가 없고 슬롯의 저장 예산을 함께 쓴다.
 - **스키마 버전.** 새 슬롯은 9로 만든다. 2는 전환 기록 테이블을 지우고 3으로, 3·4·5는 전이 펜스를 지우고, 6은 검토 답변 이름으로 바꾸고, 7 이하는 결과 관측 묶음을 발송 기록·턴·완료 판정으로 옮기고 지운 뒤 9로 한 번 올린다. 8은 `sp_work_completion_check`를 행째 `sp_work_completion_verdict`로 바꿔 9가 된다(둘 다 있으면 거절). 옛 원장(`sp_ledger_*`)이 하나라도 남은 슬롯과 모르는 버전은 거절한다. `sp_work_direct`는 버전을 올리지 않고 `CREATE TABLE IF NOT EXISTS`로 덧붙였다.
-- **범위 밖.** 모니터 루프·회차 테이블(`sp_work_monitor`, `sp_work_round*`)은 [모니터 회차](../monitor-task-round.md)의 것이라 이 ERD에 넣지 않았다. 레인 인계 기억(`lane_ask`의 `request_id` → 접수 번호)과 레인의 최근 활동은 메모리에만 있어 DB 엔티티가 아니다.
+- **범위 밖.** 모니터 루프·회차 테이블(`sp_work_monitor`, `sp_work_round*`)은 [모니터 회차](../monitor-task-round.md)의 것이라 이 ERD에 넣지 않았다. 파드 회수 기록(`sp_work_reclaim_claims`)도 같은 이유로 넣지 않았다. 레인 인계 기억(`lane_ask`의 `request_id` → 접수 번호)과 레인의 최근 활동은 메모리에만 있어 DB 엔티티가 아니다.
 
 ---
 
@@ -762,7 +762,7 @@ erDiagram
 | Q2. 작업 이력을 사람이 읽는 길이 바뀌었다. AC-N8은 작업별 이력 줄(`task_created`·`request_stored` 등)을 약속했지만 지금은 턴 목록과 출처가 그 역할을 하고, 상태 이동 이력은 남지 않는다(전이 의도 테이블은 AC-N15와 함께 2026-12-12 퇴역). | AC-N8, AC-N15 | 반영함 | 닫힘 — 2026-12-12 상태 이동 이력을 남기지 않기로 함(AC-N15 퇴역) |
 | Q3. 세션 밖 작업 경로 넷(`/work/tasks`·`turns`·`requests`·`monitor`)이 `control-plane/api/openapi.yaml`에 없다. 지금 모양의 정본은 `control-plane/internal/session/work.go`·`work_monitor.go` 타입이다. | 2.2·2.6·2.9 | 아니오 | 열림 |
 | Q4. AC-N13 9번은 `task_review_open`이 `completed`를 포함한 **어떤 출발 상태도** 받는다고 하지만, AC-N15 3번과 현재 코드는 `running`(그리고 같은 미적용 사안의 `planned`, 제출된 `correct` 결정 위의 `completed`)으로 좁혔다. 두 AC 중 어느 쪽이 현재 계약인지 PRD에 적어야 한다. | AC-N13·N15, 2.5 | 예 | 닫힘 — 2026-12-10 AC-N13 9번에 보완(AC-N15 가 대체) |
-| Q5. 멱등 영수증·은퇴 id·남은 부기에 TTL과 정리 코드가 없어 슬롯 저장 예산을 계속 쓴다. 보존 기간과 정리 주체를 정해야 한다. | `sp_work_receipts`, `sp_work_retired`, 턴 부기 | 아니오 | 열림 |
+| Q5. 쓰기 응답·은퇴 id·남은 부기에 TTL과 정리 코드가 없어 슬롯 저장 예산을 계속 쓴다. 보존 기간과 정리 주체를 정해야 한다. | `sp_work_write_replies`, `sp_work_retired`, 턴 부기 | 아니오 | 열림 |
 | Q6. 테스트 문서 [`test/manager-work-system.md`](../test/manager-work-system.md)의 시나리오 6~8이 퇴역한 경로(`/ledger/tasks/.../requests`, `ledger_choices_put`, `work_migrate`)로 적혀 있다. 지금 경로로 다시 쓰거나 퇴역을 표시해야 하고, 시나리오 ↔ e2e 1:1 매핑(`scripts/e2e/check-scenario-mapping.sh`)도 함께 맞춰야 한다. | 테스트 시나리오 6~8 | 아니오 (테스트 문서 보완) | 열림 |
 
 ## 변경 이력
@@ -777,4 +777,5 @@ erDiagram
 | v0.7 | 2026-12-12 | 사용자 결정 반영 — `blocked` 별칭 퇴역. 입력은 거절, 저장된 옛 행은 `unknown` |
 | v0.8 | 2026-12-12 | 사용자 결정 반영(AC-N18) — 결과 관측을 걷고 수거로. 돌아온 결과는 `turn_collect`(모니터 레인 배정은 `lane_answer`)가 턴에 쓰고, 영수증·작업자 끝 시각은 발송 기록에, 완료 확인은 `sp_work_completion_check`에. 관측 묶음 일곱 테이블과 기준 복사 트리거 제거, 외래 키 하나, 스키마 버전 8 |
 | v0.9 | 2026-12-12 | 사용자 결정 반영(AC-N19) — 「완료 확인」을 「완료 판정」으로 부르고 완료의 조건으로 되살림. `task_put(completed)`·`task_review_complete` 가 판정을 요구하고, 검토 완료는 `accepted` 를 요구하지 않으며 사람의 선택을 읽지 않는다. 표 이름 `sp_work_completion_verdict`, 스키마 버전 9 |
+| v0.10 | 2026-12-13 | 용어 결정 반영 — 「멱등 영수증」을 「매니저 작업 DB 쓰기 멱등성」(줄여서 쓰기 멱등성)으로. 표 `sp_work_receipts` → `sp_work_write_replies`, 같은 표에 섞여 있던 파드 회수 기록은 `sp_work_reclaim_claims`로 분리, 스키마 버전 10 |
 | v0.3 | 2026-12-11 | 사용자 결정 반영 — 사람에게 묻는 것은 검토뿐(일반 턴 쓰기는 질문·선택지를 비우기만), 끝난 작업은 검토를 열지 않고 요청도 받지 않는다(`task_closed`), `correct` 사건·결정 제거, `cancel` 은 `planned`·`running` 에서만 |

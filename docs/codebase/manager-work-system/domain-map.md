@@ -8,7 +8,7 @@ data plane 코드는 Go 패키지 하나(`data-plane/cmd/agent`, `package main`)
 
 | 하위 영역 | 책임 | 코드 위치 (`data-plane/cmd/agent/`) | 핵심 용어 |
 |---|---|---|---|
-| [저장소·도구 표면](interfaces/store.md) | DB 열기, 스키마 게이트, 도구 목록과 호출 분배, 호출 하나 = 트랜잭션 하나, 멱등 영수증, CAS 카운터, 모든 영역이 쓰는 공용 타입·오류 | `manager_work_db_mcp.go`, `session_work.go`, `session_work_guard.go`, `session_work_records.go`, `session_work_tools.go` | [매니저 작업 DB](glossary.md#매니저-작업-db-manager-work-db), [스키마 게이트](glossary.md#스키마-게이트-schema-gate), [멱등 영수증](glossary.md#멱등-영수증-receipt) |
+| [저장소·도구 표면](interfaces/store.md) | DB 열기, 스키마 게이트, 도구 목록과 호출 분배, 호출 하나 = 트랜잭션 하나, 쓰기 멱등성, CAS 카운터, 모든 영역이 쓰는 공용 타입·오류 | `manager_work_db_mcp.go`, `session_work.go`, `session_work_guard.go`, `session_work_records.go`, `session_work_tools.go` | [매니저 작업 DB](glossary.md#매니저-작업-db-manager-work-db), [스키마 게이트](glossary.md#스키마-게이트-schema-gate), [매니저 작업 DB 쓰기 멱등성](glossary.md#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency) |
 | [작업·턴 기록](interfaces/records.md) | `sp_work_tasks`·`sp_work_turns`의 읽기·쓰기, 페이지, 턴 점유와 발송 기록, 선택지 모양 | `session_work_tasks.go`, `session_work_turns.go`, `session_work_choices.go` | [작업 기록](glossary.md#작업-기록-work-records), [턴](glossary.md#작업-기록의-턴-work-turn), [claim 토큰](glossary.md#claim-토큰-claim-token), [발송 기록](glossary.md#발송-기록-dispatch), [선택지](glossary.md#선택지-choice) |
 | [상태 전이·검토·종단](interfaces/transitions.md) | 상태 쓰기와 검토 울타리, 표시 상태 해석, 검토 세 호출, 완료 판정, 취소 백필, 이 영역의 트리거 | `session_work_request_decisions.go`, `session_work_review.go`, `session_work_open_decision.go`, `session_work_review_turn_validation.go`, `session_work_completion.go`, `session_work_cancel.go` | [작업 상태](glossary.md#작업-상태-work-status), [검토](glossary.md#검토-review), [완료 판정](glossary.md#완료-판정-completion-verdict) |
 | [결과 수거](interfaces/results.md) | 작업자 영수증·final과 부모의 답을 에이전트에서 읽어 플랫폼이 턴에 쓰기(`turn_collect`), 수거한 칸의 거절, 결과 턴 찾기, 버전 7 관측 행 옮기기 | `session_work_collect.go`, `session_work_terminal.go`, `session_work_remote_receipt.go`, `session_work_parent_reply.go` | [수거](glossary.md#수거-collection), [턴](glossary.md#작업-기록의-턴-work-turn) |
@@ -32,10 +32,10 @@ db MCP 호출 하나는 모든 하위 영역을 같은 순서로 지난다. 관�
 5. **인자 검사** — `callWork`(`session_work.go`)가 도구 정의의 스키마로 모르는 필드·`null`·빠진 필수 필드를 거절한다.
 6. **트랜잭션** — `managerWorkDB.work`가 트랜잭션을 열고 차례로 한다.
     1. 스키마 게이트(`migrateWork`)
-    2. 영수증 재생(`workReceipt`)
+    2. 쓰기 멱등성 — 같은 요청이면 처음 답 재생(`replayWorkWrite`)
     3. 직접 진행 경계(`checkDirectWrite`, 부모 기장·직접 진행)
     4. 도구별 실행 함수(아래 표의 "도구 분배")
-    5. 영수증 저장과 커밋
+    5. 쓰기 응답 저장(`storeWorkWriteReply`)과 커밋
 7. **오류 번역** — `workError`가 아닌 실패는 모두 `storage_error`("커밋됐는지 모른다")가 된다.
 
 ## 관계도

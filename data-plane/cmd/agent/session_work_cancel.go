@@ -249,9 +249,9 @@ type cancelCandidate struct {
 // It names no task and holds no version, because it is not a parent changing a
 // task it read: it finds its own candidates from what the bookkeeping already
 // says. Everything it does rides the caller's one transaction, so a run either
-// lands whole or lands not at all, and the receipt under request_id makes a
-// retried call answer with what the first one committed rather than scanning
-// again.
+// lands whole or lands not at all, and write idempotency under request_id
+// makes a retried call answer with what the first one committed rather than
+// scanning again.
 func backfillCancelledTasks(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (any, error) {
 	limit := a.Limit
 	if limit == 0 {

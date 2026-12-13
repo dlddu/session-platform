@@ -77,7 +77,7 @@ func TestOpenDecisionThroughMonitorLanes(t *testing.T) {
 			current := mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)
 			k := int64(current["id"].(float64))
 			versions := func() []any {
-				return []any{mustWork(t, s, "task_get", map[string]any{"id": id}), apiTurnsFor(t, h, id), workRow(t, s, "SELECT count(*) AS n FROM sp_work_receipts"), workRow(t, s, "SELECT count(*) AS n FROM sp_work_review_answer_decision")}
+				return []any{mustWork(t, s, "task_get", map[string]any{"id": id}), apiTurnsFor(t, h, id), workRow(t, s, "SELECT count(*) AS n FROM sp_work_write_replies"), workRow(t, s, "SELECT count(*) AS n FROM sp_work_review_answer_decision")}
 			}
 			before := versions()
 			args := map[string]any{"task_id": id, "turn_id": k, "request_id": "changed-meaning", "turn": map[string]any{"question": "A different question?", "choices": []map[string]string{{"label": "Proceed", "request_text": "Proceed with the different action"}}}}
@@ -210,7 +210,7 @@ func TestSQLiteReviewDecisionFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot := func() []any {
-		return []any{mustWork(t, s, "task_get", map[string]any{"id": id}), apiTurnsFor(t, workViewHandler(t, s), id), workRow(t, s, "SELECT count(*) AS n FROM sp_work_receipts")}
+		return []any{mustWork(t, s, "task_get", map[string]any{"id": id}), apiTurnsFor(t, workViewHandler(t, s), id), workRow(t, s, "SELECT count(*) AS n FROM sp_work_write_replies")}
 	}
 	before := snapshot()
 	for _, q := range []string{

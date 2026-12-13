@@ -42,7 +42,7 @@
 - **실패 시 동작**:
     - 호출 전체가 10초까지다.
     - 리다이렉트를 따르지 않는다.
-    - 지우기 전 거절(`errReclaimRefused`)이면 영수증 `pending` 행을 지운다.
+    - 지우기 전 거절(`errReclaimRefused`)이면 회수 기록의 `pending` 행을 지운다.
 - **버전·계약**: [모니터 파드 회수 내부 API](../interfaces/entry.md#모니터-파드-회수-내부-api)
 
 ## 레포 밖 계약 상대

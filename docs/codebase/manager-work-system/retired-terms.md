@@ -55,3 +55,12 @@
 - **코드 이름**: 없다. 옛 코드는 `session_work_terminal.go`의 `observeWorkIntake`·`observeDirectWorkAnswer`·`checkObservedPatch`·`requireObservedEnd`·`currentWorkObservation`·`bindSubmittedResult`·`rememberResultOffer`, `session_work_remote_receipt.go` `remoteEvidence`, `session_work_parent_reply.go` `parentEvidence`, 테이블 `sp_work_observed_turn`·`sp_work_result_check`·`sp_work_check_source`·`sp_work_result_offer`·`sp_work_decided_result`·`sp_work_decided_basis`·`sp_work_completed_result`와 트리거 `sp_work_capture_result_criteria`였다. 버전 7 이하 슬롯은 열릴 때 이것들을 발송 기록·턴·완료 확인 표로 옮기고 지운다(`session_work_collect.go` `collapseWorkObservation`, `session_work.go` `workObservationDrops`)
 - **혼동 주의**: 옛 문서·주석 판정 원장·커밋에 "관측 행", "관측된 final", "결과 관측 묶음"이 남아 있다. 모니터 분리 가시성(AC-N16)의 `observed`·`unobserved`는 레인에게 물었는지를 말하는 다른 낱말이다.
 - **지금은**: [수거](glossary.md#수거-collection)가 결과를 턴에 직접 쓰고, [완료 확인](glossary.md#완료-확인-completion-check)은 작업의 지금 기준과 대조한다. 경위는 [PRD AC-N18](../../prd/manager-work-system.md)에 있다.
+
+## 멱등 영수증 (Receipt)
+
+- **정의**: 매니저 작업 DB 쓰기 도구의 `request_id`별 첫 응답을 가리키던 이름. 같은 id·같은 인자면 그 응답을 돌려주고, 인자가 다르면 `conflict`였다. PRD는 같은 규칙을 "영수증 계약"(AC-N9)이라고 불렀다.
+- **도메인**: 매니저 작업 체계
+- **퇴역**: 2026-12-13, 용어 결정. "영수증"이 접수 번호·작업자 영수증 등 여러 뜻으로 쓰여 헷갈리고, 가리키는 것이 기록 한 행보다 규칙 전체라서 이름을 바꿨다. 스키마 버전 10에서 테이블 이름도 바꿨다.
+- **코드 이름**: 옛 테이블 `sp_work_receipts`, 옛 함수 `workReceipt`·`storeWorkReceipt`. 버전 2~9 슬롯은 처음 열 때 `sp_work_receipts`를 `sp_work_write_replies`로 바꾸고, 같은 표에 `monitor-pod/<UID>` 키로 있던 파드 회수 행은 `sp_work_reclaim_claims`로 옮긴다(`session_work.go` `splitWorkReceipts`)
+- **혼동 주의**: 옛 문서·커밋·테스트 이름에 "영수증"이 이 뜻으로 남아 있을 수 있다. 접수 번호(ticket)와 작업자 영수증은 이 이름이 아니었고 지금도 그 이름 그대로다.
+- **지금은**: [매니저 작업 DB 쓰기 멱등성](glossary.md#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency)(줄여서 쓰기 멱등성)이 그 자리를 맡는다.

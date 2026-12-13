@@ -23,8 +23,8 @@
         3. `managerWorkDB.work`의 `switch`
         4. 쓰기라면 `isWorkLedgerWrite`·`isWorkMutation`
         5. 직접 진행으로 옮길 쓰기라면 `directUnlockedWrites`
-    - 하나를 빠뜨리면 "unknown work tool"이나 레인 가드 거절로 드러나는 경우도 있지만, 영수증 재생이나 직접 진행 경계가 조용히 빠지는 경우도 있다(**추정**).
-    - 트랜잭션 밖에서 갈라지는 도구가 셋이다(`lane_*`, `reclaim_snapshot_workload_pod`, `task_direct_reply_context`). 이 셋은 영수증도 직접 진행 경계도 거치지 않는다.
+    - 하나를 빠뜨리면 "unknown work tool"이나 레인 가드 거절로 드러나는 경우도 있지만, 쓰기 멱등성이나 직접 진행 경계가 조용히 빠지는 경우도 있다(**추정**).
+    - 트랜잭션 밖에서 갈라지는 도구가 셋이다(`lane_*`, `reclaim_snapshot_workload_pod`, `task_direct_reply_context`). 이 셋은 쓰기 멱등성도 직접 진행 경계도 거치지 않는다.
 - **종류**: 본질적 — 한 DB, 한 트랜잭션이라는 설계 / 우연적 — `package main` 하나라 경계가 파일 이름뿐이다
 - **이해하려면**: [한 호출이 지나는 길](domain-map.md#한-호출이-지나는-길), [도구 분배](interfaces/store.md#도구-분배), [스키마 게이트와 DDL 조립](interfaces/store.md#스키마-게이트와-ddl-조립)
 - **바꿀 때 주의**: 새 테이블은 영역 파일에 DDL 상수로 두고 `workSchemaLive`에 이어 붙인다. 지금 버전의 DB에서도 `workSchemaLive`는 호출마다 다시 실행되므로, 버전을 올리지 않는 덧붙임은 `CREATE ... IF NOT EXISTS`여야 하고 기존 테이블의 모양을 바꿀 수 없다.
@@ -111,7 +111,7 @@
 
 - **위치**: `monitor_reclaim.go` `managerWorkDB.reclaimStoredWorker`·`submitMonitorReclaim`
 - **왜 복잡한가**:
-    - 회수의 두 번째 트랜잭션은 control plane 호출을 트랜잭션 **안에서** 한다. 결과를 같은 트랜잭션에서 영수증에 적기 위해서다(**추정**).
+    - 회수의 두 번째 트랜잭션은 control plane 호출을 트랜잭션 **안에서** 한다. 결과를 같은 트랜잭션에서 회수 기록(`sp_work_reclaim_claims`)에 적기 위해서다(**추정**).
     - DB 연결은 하나뿐이다(`SetMaxOpenConns(1)`). 그래서 그 호출이 걸리는 동안(최대 10초, `callMonitorReclaim`의 `context.WithTimeout`) 같은 사이드카의 다른 도구 호출과 작업 보기는 기다린다.
 - **종류**: 우연적
 - **이해하려면**: [callMonitorReclaim](interfaces/monitor.md#callmonitorreclaim)

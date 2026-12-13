@@ -454,7 +454,7 @@ func claimDirect(ctx context.Context, tx *sql.Tx, caller workCaller, a workArgs,
 	}
 	if existing != nil && existing.State == directStateHeld {
 		// Already held on this task. A re-claim under the same selection is the
-		// same selection, and the receipt replay above has already handled the
+		// same selection, and write idempotency above has already handled the
 		// same request_id; a *different* selection on a task that is still held
 		// is refused rather than quietly renamed, because the generation and the
 		// release record are what say which selection did what.

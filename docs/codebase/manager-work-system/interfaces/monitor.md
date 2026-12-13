@@ -71,7 +71,7 @@
     - 모니터 레인이 있어야 한다. 호출자가 모니터 레인이고 런 id가 있어야 하며, `MONITOR_RECLAIM_URL`이 설정돼 있어야 한다.
     - MCP 요청의 `Bearer` 값(64자)의 SHA-256이 증명 파일과 같아야 한다(`canReclaim`, 상수 시간 비교). raw SQL 디버그 스위치는 보지 않는다.
     - 트랜잭션 둘로 나뉜다(`reclaimStoredWorker`).
-        1. 그 작업자 세션의 결과가 작업 기록에 수거돼 있는지 확인한다(`verifyWorkerResults`). 확인되면 멱등 영수증 테이블에 키 `monitor-pod/<UID>`의 `pending` 행을 넣는다. 같은 UID가 다른 좌표로 이미 있으면 거절한다.
+        1. 그 작업자 세션의 결과가 작업 기록에 수거돼 있는지 확인한다(`verifyWorkerResults`). 확인되면 회수 기록 `sp_work_reclaim_claims`에 그 UID의 `pending` 행을 넣는다. 같은 UID가 다른 좌표로 이미 있으면 거절한다.
         2. 다시 확인하고 control plane을 부른다(`submitMonitorReclaim`). 거절(`errReclaimRefused`)이면 `pending` 행을 지우고, 성공이면 결과로 바꾼다.
     - 2단계의 control plane 호출은 트랜잭션 **안에서** 한다. 그동안 연결 하나뿐인 DB를 쥔다([복잡성](../complexity.md#회수는-트랜잭션-안에서-네트워크를-부른다)).
     - control plane 쪽 계약은 [모니터 파드 회수 내부 API](../../interfaces/entry.md#모니터-파드-회수-내부-api)에 있다.

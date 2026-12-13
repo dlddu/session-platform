@@ -66,8 +66,8 @@ func TestAVersionSevenSlotCarriesItsObservationsOver(t *testing.T) {
 
 	mustWork(t, s, "task_list", map[string]any{})
 
-	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionVerdict {
-		t.Fatalf("version = %d, want %d", v, workSchemaVersionVerdict)
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionWriteReplies {
+		t.Fatalf("version = %d, want %d", v, workSchemaVersionWriteReplies)
 	}
 	for _, table := range []string{"sp_work_completion_check", "sp_work_observed_turn", "sp_work_completed_result", "sp_work_decided_result",
 		"sp_work_decided_basis", "sp_work_result_offer", "sp_work_result_check", "sp_work_check_source"} {
@@ -152,7 +152,8 @@ func TestACompletionVerdictQuotesTheTasksCriteriaAsTheyAreNow(t *testing.T) {
 }
 
 // A slot version 8 served kept the verdict under the completion check's name.
-// Opening it renames the table with its rows and moves the slot to version 9;
+// Opening it renames the table with its rows and moves the slot to the current
+// version;
 // a slot holding both tables is refused with nothing changed.
 func TestAVersionEightSlotRenamesItsCompletionChecks(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
@@ -167,8 +168,8 @@ func TestAVersionEightSlotRenamesItsCompletionChecks(t *testing.T) {
 
 	mustWork(t, s, "task_list", map[string]any{})
 
-	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionVerdict {
-		t.Fatalf("version = %d, want %d", v, workSchemaVersionVerdict)
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionWriteReplies {
+		t.Fatalf("version = %d, want %d", v, workSchemaVersionWriteReplies)
 	}
 	if workTableIsThere(t, s, "sp_work_completion_check") {
 		t.Fatal("the old table survived the step")

@@ -68,10 +68,10 @@
 
 아래 도구 모두에 적용된다.
 
-- **트랜잭션**: 도구 호출 하나가 SQLite 트랜잭션 하나다(`managerWorkDB.work`). 순서는 인자 검증(`validateWork`) → 스키마 게이트(`migrateWork`) → 멱등 영수증 조회 → 직접 진행 검사(`checkDirectWrite`) → 본 작업 → 영수증 저장 → 커밋. 호출마다 30초 한도(`managerWorkDBCallTimeout`)
+- **트랜잭션**: 도구 호출 하나가 SQLite 트랜잭션 하나다(`managerWorkDB.work`). 순서는 인자 검증(`validateWork`) → 스키마 게이트(`migrateWork`) → 쓰기 멱등성 조회(`replayWorkWrite`) → 직접 진행 검사(`checkDirectWrite`) → 본 작업 → 쓰기 응답 저장 → 커밋. 호출마다 30초 한도(`managerWorkDBCallTimeout`)
 - **인자**: 모르는 필드와 `null` 값은 실행 전에 거절한다(`callWork`, `checkWorkFields`). 턴 필드는 "이름을 댔는가"와 "`null`로 지웠는가"를 따로 기록해 patch가 언급하지 않은 필드를 건드리지 않는다(`readWorkTurnFields`)
 - **id 모양**: 작업 id·`request_id`·선택 id 모두 1~128자 `[A-Za-z0-9_-]`(`session_work_records.go` `workID`). 버전·턴 id·seq는 `9007199254740991`(`requestSafeInt`) 이하
-- **멱등**: 쓰기 도구(`isWorkMutation`)는 `request_id`를 받는다. 같은 id·같은 인자면 처음 커밋된 응답을 그대로 돌려주고, 같은 id·다른 인자면 `conflict`다. 지문은 `sha256(도구 이름 + 인자 JSON)`(`workReceipt`). 실패한 호출은 id를 예약하지 않는다. 읽기 도구는 영수증이 없다
+- **멱등**: [매니저 작업 DB 쓰기 멱등성](../glossary.md#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency). 쓰기 도구(`isWorkMutation`)는 `request_id`를 받는다. 같은 id·같은 인자면 처음 커밋된 응답을 그대로 돌려주고, 같은 id·다른 인자면 `conflict`다. 지문은 `sha256(도구 이름 + 인자 JSON)`(`replayWorkWrite`)이라 같은 id를 다른 도구에 쓰면 `conflict`다. 처음 응답은 `sp_work_write_replies`에 남는다. 실패한 호출은 id를 예약하지 않는다. 읽기 도구에는 이 규칙이 없다
 - **세 갈래 compare-and-swap** (`session_work_guard.go`): 한 작업에 대한 쓰기는 무엇을 바꾸느냐에 따라 다른 카운터를 잡는다. 각 교환은 조건부 `UPDATE` 한 번이고, 영향받은 행 수로 승자를 가린다.
 
 | 쓰기 | 잡는 값 | 움직이는 값 |
@@ -84,7 +84,7 @@
 
 - **오류**: 도구 오류는 `isError: true`인 결과로 `{code, error}`를 싣는다. 코드는 `invalid_argument`, `not_found`, `conflict`, `schema_version`, `storage_error`다. `storage_error`는 커밋됐는지 모른다는 뜻이므로, 같은 인자로 재시도해 확인한다. 호출 형식이 틀렸거나, 레인이 부를 수 없는 도구이거나, 없어진 도구 이름이면 JSON-RPC 오류다
 - **한도** (`session_work.go` 상수): 제목 512바이트, 설명·완료 기준 8,192바이트, 턴 텍스트 65,536바이트, 선택지 6개(라벨 80·문장 1,000), 산출물 20개(각 1,024), 목록 한 쪽 1~100(기본 20), 기장 64KiB·세션 관계 64개, 검토 필드 4,096, 검토 이력 32개
-- **사용 용어**: [멱등 영수증](../glossary.md#멱등-영수증-receipt), [스키마 게이트](../glossary.md#스키마-게이트-schema-gate)
+- **사용 용어**: [매니저 작업 DB 쓰기 멱등성](../glossary.md#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency), [스키마 게이트](../glossary.md#스키마-게이트-schema-gate)
 
 ## task_get·task_list
 
@@ -116,7 +116,7 @@
   - 상태는 version CAS 아래 쓴 값 그대로다. 서버는 영역 안의 낱말(`workStatuses`)인지만 본다. 새 작업도 어느 상태로든 만들 수 있다.
   - 열린 검토 기록이 있는 작업은 `running`·`completed`로 옮길 수 없다. 검토 호출이 닫는다.
   - 표시된 상태를 그대로 다시 쓰면 디스크의 옛 바이트(이 이미지가 모르는 값)를 지키고, 답은 표시 상태로 한다.
-  - `task_delete`는 턴과 완료 판정을 지우고 id를 은퇴시킨다. 기장·턴 옆 부기·영수증은 지우지 않는다([데이터](../data.md#작업과-턴)).
+  - `task_delete`는 턴과 완료 판정을 지우고 id를 은퇴시킨다. 기장·턴 옆 부기·쓰기 응답은 지우지 않는다([데이터](../data.md#작업과-턴)).
 - **사용 용어**: [작업 상태](../glossary.md#작업-상태-work-status), [검토](../glossary.md#검토-review)
 
 ## 상태 이동
@@ -221,7 +221,7 @@
     - `accepted_turn_id`가 **최신** 요청 턴이고, 그 턴에 `accept` 결정이 기록돼 있다.
     - `accepted_request`가 그 요청 원문과, `completion_criteria`가 작업의 원래 기준과 글자 그대로 같다.
     - 남은 일·미결 요청·열린 질문·미수거 배정이 없다.
-  - 거절된 전이는 작업·턴·기장 변경을 모두 되돌리고 영수증도 남기지 않는다.
+  - 거절된 전이는 작업·턴·기장 변경을 모두 되돌리고 쓰기 응답도 남기지 않는다.
 - **지켜야 할 조건**: 검토를 **떠나는** 도구는 없다. 검토를 끝내는 것은 사람이 검토 답변 경로로 낸 제출이다. 이전 검토는 덮어쓰지 않고 `details.review_history`로 옮긴다.
 - **사용 용어**: [검토](../glossary.md#검토-review), [선택지](../glossary.md#선택지-choice)
 
@@ -334,7 +334,7 @@
 - **입력**: `{session_id, name, uid, node}` — 스냅샷된 작업자 세션의 잔류 파드 좌표
 - **지켜야 할 조건**:
   - 보내기 전에 이 슬롯의 기록으로 그 작업자의 결과가 모두 수거됐는지 확인한다(`verifyWorkerResults`). 관련 작업이 모두 `completed`·`review`이고, 작업자 턴마다 발송 기록·claim·관측 final·끝 시각이 맞아야 한다.
-  - 네트워크를 부르기 전에 영수증 `monitor-pod/<uid>`를 `pending`으로 먼저 커밋한다. 같은 UID를 다른 좌표로 부르면 거절된다.
+  - 네트워크를 부르기 전에 회수 기록(`sp_work_reclaim_claims`, 키는 UID)을 `pending`으로 먼저 커밋한다. 같은 UID를 다른 좌표로 부르면 거절된다.
   - control plane 쪽의 [모니터 파드 회수 내부 API](entry.md#모니터-파드-회수-내부-api)가 다시 확인한다 — 파드 토큰, 불변 grant ConfigMap, 슬롯 PVC 마운트, Lease 보유자.
   - 파드가 실제로 사라졌는지는 따로 확인해야 한다.
 

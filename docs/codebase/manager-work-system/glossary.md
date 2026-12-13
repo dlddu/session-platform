@@ -9,8 +9,8 @@
 | 층 | 누가 쓰는 말인가 | 답하는 질문 | 용어 |
 |---|---|---|---|
 | 1층 | 사람(앱 사용자)과 매니저가 함께 | 무슨 일이 어디까지 왔고, 내가 무엇을 할 수 있나 | [작업 기록](#작업-기록-work-records), [작업 기록의 턴](#작업-기록의-턴-work-turn), [작업 상태](#작업-상태-work-status), [검토](#검토-review), [검토 답변](#검토-답변-review-answer), [선택지](#선택지-choice) |
-| 2층 | 매니저 세션(부모·모니터 레인)과 플랫폼 | 누가 기록을 쓰고, 상태는 어떻게 움직이고, 결과는 어떻게 믿나 | [레인](#레인-lane), [인계](#인계-handover), [직접 진행](#직접-진행-direct-hold), [수거](#수거-collection), [완료 판정](#완료-판정-completion-verdict), [깨우기](#깨우기-request-wake), [모니터 회차](#모니터-회차-monitor-round) |
-| 3층 | 코드와 DB | 재시작·동시 쓰기·재시도에도 그 규칙이 어떻게 지켜지나 | [매니저 작업 DB](#매니저-작업-db-manager-work-db), [스키마 게이트](#스키마-게이트-schema-gate), [멱등 영수증](#멱등-영수증-receipt), [claim 토큰](#claim-토큰-claim-token), [발송 기록](#발송-기록-dispatch), [부모 기장](#부모-기장-task-book), [회차 실행 허가](#회차-실행-허가-round-permit), [모니터 루프](#모니터-루프-monitor-row), [스케줄](#스케줄-schedule) |
+| 2층 | 매니저 세션(부모·모니터 레인)과 플랫폼 | 누가 기록을 쓰고, 상태는 어떻게 움직이고, 결과는 어떻게 믿나 | [레인](#레인-lane), [인계](#인계-handover), [직접 진행](#직접-진행-direct-hold), [수거](#수거-collection), [완료 판정](#완료-판정-completion-verdict), [깨우기](#깨우기-request-wake), [모니터 회차](#모니터-회차-monitor-round), [매니저 작업 DB 쓰기 멱등성](#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency) |
+| 3층 | 코드와 DB | 재시작·동시 쓰기·재시도에도 그 규칙이 어떻게 지켜지나 | [매니저 작업 DB](#매니저-작업-db-manager-work-db), [스키마 게이트](#스키마-게이트-schema-gate), [claim 토큰](#claim-토큰-claim-token), [발송 기록](#발송-기록-dispatch), [부모 기장](#부모-기장-task-book), [회차 실행 허가](#회차-실행-허가-round-permit), [모니터 루프](#모니터-루프-monitor-row), [스케줄](#스케줄-schedule) |
 
 [매니저 작업 체계](#매니저-작업-체계-manager-work-system)는 세 층 전체를 가리키는 이름이라 층에 넣지 않았다.
 
@@ -25,7 +25,7 @@
 | [검토 답변](#검토-답변-review-answer) | [깨우기](#깨우기-request-wake), 검토 접수(`review` → `planned`) | 깨우기 의도 행, [레인](#레인-lane)의 큐 |
 | [선택지](#선택지-choice) | [수거](#수거-collection) — 결과를 끝내는 선택지는 수거된 결과가 있는 턴에만 낸다 | 결정 기록(`sp_work_review_answer_decision`) |
 | [작업 기록의 턴](#작업-기록의-턴-work-turn) | [인계](#인계-handover), [수거](#수거-collection), [완료 판정](#완료-판정-completion-verdict) | [claim 토큰](#claim-토큰-claim-token), [발송 기록](#발송-기록-dispatch), [회차 실행 허가](#회차-실행-허가-round-permit) |
-| [작업 기록](#작업-기록-work-records) | [레인](#레인-lane)(누가 쓰나), [직접 진행](#직접-진행-direct-hold)(쓰기 권리를 옮긴다) | [매니저 작업 DB](#매니저-작업-db-manager-work-db), [멱등 영수증](#멱등-영수증-receipt), [부모 기장](#부모-기장-task-book) |
+| [작업 기록](#작업-기록-work-records) | [레인](#레인-lane)(누가 쓰나), [직접 진행](#직접-진행-direct-hold)(쓰기 권리를 옮긴다), [매니저 작업 DB 쓰기 멱등성](#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency)(같은 쓰기는 한 번) | [매니저 작업 DB](#매니저-작업-db-manager-work-db)의 `sp_work_write_replies`, [부모 기장](#부모-기장-task-book) |
 | (모니터가 일을 돌본다는 사실) | [모니터 회차](#모니터-회차-monitor-round) | [모니터 루프](#모니터-루프-monitor-row), [스케줄](#스케줄-schedule), [회차 실행 허가](#회차-실행-허가-round-permit) |
 
 작업 기록 이전의 모양인 [원장](retired-terms.md#원장-ledger)과, 수거 이전에 결과를 따로 적어 두던 [결과 관측](retired-terms.md#결과-관측-observed-turn)은 [퇴역 용어](retired-terms.md)에 있다.
@@ -149,6 +149,14 @@
 - **코드 이름**: `monitor_round_prepare`·`monitor_round_next`·`monitor_round_intent`·`monitor_round_settle`·`monitor_round_inspect` (`data-plane/cmd/agent/session_work_round.go`), 테이블 `sp_work_round*` (`docs/monitor-task-round.md`)
 - **혼동 주의**: 한 회차는 `(모니터 행 id, generation, run_id)`로 식별하고, [모니터 루프](#모니터-루프-monitor-row) 행의 `note`가 `dispatch_mode: "platform"`과 같은 세대·실행을 가리켜야 열린다. 회차 행은 관측일 뿐 상태를 옮기지 않는다. 레인 짝의 모니터 레인은 회차마다 새 대화로 시작하므로(AC-N11 11번) 회차를 넘어 이어질 것은 대화가 아니라 기록에 적는다.
 
+### 매니저 작업 DB 쓰기 멱등성 (Manager work DB write idempotency)
+
+- **정의**: 부모·모니터 레인이 매니저 작업 DB에 쓰기를 요청할 때 지키는 규칙. 같은 요청 번호(`request_id`)·같은 내용이면 다시 실행하지 않고 처음 커밋된 답을 돌려주고, 같은 번호·다른 내용이면 `conflict`로 거절한다. 요청 번호는 도구별이 아니라 DB 전체에서 하나이고(지문에 도구 이름이 들어간다), 처음 답은 쓰기와 같은 트랜잭션에 남으며, 다시 온 요청은 직접 진행 경계(`checkDirectWrite`)·version 검사보다 먼저 처음 답을 받는다 — 역할로 거르는 레인 가드는 그보다 앞이다. 줄여서 "쓰기 멱등성"이라고 부른다.
+- **도메인**: 매니저 작업 체계
+- **하위 영역**: [저장소·도구 표면](interfaces/store.md)
+- **코드 이름**: 적용 도구 `isWorkMutation`(쓰기 도구 13개), `replayWorkWrite`, `storeWorkWriteReply`, 처음 답을 남기는 테이블 `sp_work_write_replies` — 한 행이 쓰기 응답 하나다 (`data-plane/cmd/agent/session_work.go`)
+- **혼동 주의**: 2026-12-13 전 이름은 "멱등 영수증"([퇴역 용어](retired-terms.md#멱등-영수증-receipt)), 테이블은 `sp_work_receipts`였다. 이 규칙은 매니저 작업 DB의 쓰기 도구에만 걸린다 — 레인 사이의 [인계](#인계-handover) 재전송(`lane_ask`, 모양은 같지만 사이드카 메모리의 접수 번호), 앱의 [검토 답변](#검토-답변-review-answer) `id`(출처 행 `sp_work_turn_origin`), `request_id` 없이 같은 값이면 그대로 두는 [수거](#수거-collection)(`turn_collect`), 회차 도구는 이 규칙이 아니다. `turn_dispatch`의 `operation_key`(바깥 시스템용 멱등 키)와도 다르다. "영수증"이라는 말은 접수 번호(ticket, `turn_ticket.go`)와 작업자 영수증(발송 기록의 `ticket`)에만 남는다. 모니터의 파드 회수 기록은 같은 날 `sp_work_reclaim_claims`로 갈라졌다.
+
 ## 3층: 규칙을 지키는 장치
 
 ### 매니저 작업 DB (Manager work DB)
@@ -166,14 +174,6 @@
 - **하위 영역**: [저장소·도구 표면](interfaces/store.md)
 - **코드 이름**: `migrateWork`, `managerWorkDB.workTx` (`data-plane/cmd/agent/session_work.go`), 테이블 `sp_work_meta`
 - **혼동 주의**: 이름에 `migrate`가 있지만 원장을 옮기는 일은 하지 않는다. 옛 원장 테이블이 남은 슬롯은 거절만 한다. 이동 상태 보고 도구(`work_state`)는 없어졌고, 호출이 받아들여지는 것 자체가 "서빙 가능"이라는 답이다.
-
-### 멱등 영수증 (Receipt)
-
-- **정의**: 작업 기록 쓰기 도구의 `request_id`별 첫 응답. 같은 id·같은 인자로 다시 부르면 이 응답을 그대로 돌려주고, 인자가 다르면 `conflict`다.
-- **도메인**: 매니저 작업 체계
-- **하위 영역**: [저장소·도구 표면](interfaces/store.md)
-- **코드 이름**: 테이블 `sp_work_receipts`, `workReceipt`, `storeWorkReceipt` (`data-plane/cmd/agent/session_work.go`)
-- **혼동 주의**: "영수증"이 셋이다 — ① 이것(DB에 남는 멱등 기록), ② 레인이 쓰기를 받을 때 발급하는 접수 번호(ticket, `turn_ticket.go` — [턴](../glossary.md#턴-turn)의 영수증, 메모리에만 있고 레인 실행 범위), ③ `turn_dispatch`의 `operation_key`(바깥 시스템용 멱등 키). 요청 경로의 `id`는 ①과 비슷하지만 [검토 답변](#검토-답변-review-answer)의 출처 행(`sp_work_turn_origin`)으로 지킨다.
 
 ### claim 토큰 (Claim token)
 

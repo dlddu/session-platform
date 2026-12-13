@@ -64,7 +64,7 @@ func workToolDefinitions(lane string) []map[string]any {
 		},
 		{
 			"name":        "task_delete",
-			"description": "Removes one task and its turns. expected_version must be the task's current version. The id is retired permanently, so a later create under the same id is a conflict rather than a revival. Receipts and the preserved legacy record of a migrated task stay.",
+			"description": "Removes one task and its turns. expected_version must be the task's current version. The id is retired permanently, so a later create under the same id is a conflict rather than a revival. Write replies and the preserved legacy record of a migrated task stay.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 				"id": str(), "request_id": str(), "expected_version": integer(1),
 			}, "required": []string{"id", "request_id", "expected_version"}, "additionalProperties": false},
