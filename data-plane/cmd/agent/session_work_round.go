@@ -478,7 +478,7 @@ func reserveRoundEffect(ctx context.Context, tx *sql.Tx, a workArgs, key []any) 
 			return nil, err
 		}
 		if requests != 0 {
-			return nil, workFail("conflict", "a user request arrived; use its turn")
+			return nil, workFail("conflict", "an open turn carrying a request is waiting on this task; use its turn_id")
 		}
 	}
 	if a.ProofID != "" {

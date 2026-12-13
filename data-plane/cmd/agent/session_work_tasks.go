@@ -440,13 +440,13 @@ func refuseToLeaveReviewWithoutTheAnswer(
 			return nil
 		}
 		return workFail("conflict", "this task is at "+workStatusReview+
-			", and the only thing that leaves it is the person it is waiting on submitting a request — "+
+			", and the only thing that leaves it is the person it is waiting on submitting a review answer — "+
 			"their pick or their own words, stored on the task, which receives it as "+
 			workStatusPlanned+" in the same transaction. Writing "+status+
 			" here would answer their question for them, and "+workStatusPlanned+
-			" without a stored request is an empty queue slot rather than an answer. "+
+			" without a stored review answer is an empty queue slot rather than an answer. "+
 			"An earlier application, a choice they drafted but did not send, an approval granted elsewhere, "+
-			"a result somebody accepted and a version read before any of it are none of them that request. "+
+			"a result somebody accepted and a version read before any of it are none of them that answer. "+
 			"Correcting this task while the question stays open is allowed: write it with "+
 			workStatusReview+" and change what else needs changing")
 	}
