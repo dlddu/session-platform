@@ -2,14 +2,14 @@
 
 | 항목 | 내용 |
 |---|---|
-| 상태 | 초안 (v0.10) |
+| 상태 | 초안 (v0.12) |
 | 작성자 | Claude |
 | 최종 수정 | 2026-12-13 |
 | 기준 PRD | [prd/manager-work-system.md](../prd/manager-work-system.md) (AC-N7~N19) |
 
 ## 한눈에 보기
 
-매니저 작업 체계는 `codex-manager` 슬롯의 매니저 작업 DB(SQLite) 안에 사람이 맡긴 일을 **작업(task)과 턴(turn)** 으로 남기고, 그 상태를 version CAS 아래 움직이는 체계다. 흐름은 셋이 맞물린다. 부모 레인이 사람의 말을 모니터 레인에 넘기고, 모니터 레인이 작업을 등록·배정·수거·완료하며, 사람은 앱에서 검토 답변을 보내 검토 중인 작업을 다시 움직인다. 데이터는 합의한 두 테이블(`sp_work_tasks`·`sp_work_turns`)이 중심이고, 그 옆에 [쓰기 멱등성](../codebase/manager-work-system/glossary.md#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency)의 쓰기 응답·턴 부기(점유·발송 기록과 작업자 영수증)·부모 기장·[완료 판정](../codebase/manager-work-system/glossary.md#완료-판정-completion-verdict)·직접 진행·답변 통지 행이 **같은 트랜잭션**으로 붙는다. 이 문서는 현재 코드(스키마 버전 10) 기준이고, 새로 만들 테이블은 없다. 버전 10은 「멱등 영수증」을 「매니저 작업 DB 쓰기 멱등성」으로 부르며 그 표를 `sp_work_write_replies`로 바꾸고, 같은 표에 섞여 있던 파드 회수 기록을 `sp_work_reclaim_claims`로 나눈 것이다(2026-12-13). 버전 9는 모니터의 완료 판정을 그 이름으로 두고 완료의 조건으로 되살린 것이다(2026-12-12, AC-N19) — 표 이름이 `sp_work_completion_check`에서 `sp_work_completion_verdict`로 바뀌었다. 버전 8은 돌아온 결과를 플랫폼이 턴에 쓰게 한 것이다(2026-12-12, AC-N18) — 모델이 옮겨 적고 서버가 따로 남긴 관측 기록과 대조하던 「결과 관측」 묶음 일곱 테이블과 기준 복사 트리거가 없어졌다. 버전 7은 사람의 쓰기를 [검토 답변](../codebase/manager-work-system/glossary.md#검토-답변-review-answer)이라 부르며 이름을 바꾼 것이다(2026-12-12) — 테이블 둘의 이름이 바뀌었고, `review`가 아닌 작업은 답을 받지 않는다. 2026-12-12에 AC-N15(상태 전이 사건)가 퇴역해 사건 표·전이 의도·전이 트리거가 없어졌다.
+매니저 작업 체계는 `codex-manager` 슬롯의 매니저 작업 DB(SQLite) 안에 사람이 맡긴 일을 **작업(task)과 턴(turn)** 으로 남기고, 그 상태를 version CAS 아래 움직이는 체계다. 흐름은 셋이 맞물린다. 부모 레인이 사람의 말을 모니터 레인에 넘기고, 모니터 레인이 작업을 등록·배정·수거·완료하며, 사람은 앱에서 검토 답변을 보내 검토 중인 작업을 다시 움직인다. 데이터는 합의한 두 테이블(`sp_work_tasks`·`sp_work_turns`)이 중심이고, 그 옆에 [쓰기 멱등성](../codebase/manager-work-system/glossary.md#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency)의 쓰기 응답·턴 부기(점유·발송 기록과 작업자 영수증)·부모 기장·[완료 판정](../codebase/manager-work-system/glossary.md#완료-판정-completion-verdict)·직접 진행이 **같은 트랜잭션**으로 붙는다. 이 문서는 현재 코드 기준이고, 새로 만들 테이블은 없다. 2026-12-13에 답변 통지 행(`sp_work_review_answer_notice`)을 걷었다 — 검토 답변 통지는 기록 없이 한 번 보내고, 놓친 것은 정기 회차가 찾는다. 스키마 버전은 그대로 11이다(아래 v0.11·v0.12). 버전 10은 「멱등 영수증」을 「매니저 작업 DB 쓰기 멱등성」으로 부르며 그 표를 `sp_work_write_replies`로 바꾸고, 같은 표에 섞여 있던 파드 회수 기록을 `sp_work_reclaim_claims`로 나눈 것이다(2026-12-13). 버전 9는 모니터의 완료 판정을 그 이름으로 두고 완료의 조건으로 되살린 것이다(2026-12-12, AC-N19) — 표 이름이 `sp_work_completion_check`에서 `sp_work_completion_verdict`로 바뀌었다. 버전 8은 돌아온 결과를 플랫폼이 턴에 쓰게 한 것이다(2026-12-12, AC-N18) — 모델이 옮겨 적고 서버가 따로 남긴 관측 기록과 대조하던 「결과 관측」 묶음 일곱 테이블과 기준 복사 트리거가 없어졌다. 버전 7은 사람의 쓰기를 [검토 답변](../codebase/manager-work-system/glossary.md#검토-답변-review-answer)이라 부르며 이름을 바꾼 것이다(2026-12-12) — 테이블 둘의 이름이 바뀌었고, `review`가 아닌 작업은 답을 받지 않는다. 2026-12-12에 AC-N15(상태 전이 사건)가 퇴역해 사건 표·전이 의도·전이 트리거가 없어졌다.
 
 ---
 
@@ -52,7 +52,7 @@
 
 ### 2.2 사람의 요청 제출과 접수
 
-> 다루는 범위: AC-N7 6번 · AC-N8 3번 · AC-N13 12번 · AC-N14 1~4·6번 · AC-N15 5번
+> 다루는 범위: AC-N7 6번 · AC-N8 3번 · AC-N13 12번 · AC-N14 1~3번과 2026-12-13 보완 · AC-N15 5번
 
 사람이 낸 요청은 그 작업의 **다음 턴**이 되고, 작업이 검토 중이었다면 같은 트랜잭션에서 `planned`로 접수된다. 모니터에게 알리는 일은 커밋한 **뒤에** 한다.
 
@@ -81,33 +81,29 @@ sequenceDiagram
             SC->>DB: 결정 INSERT (sp_work_review_answer_decision)
         end
         SC->>DB: turn_version+1
-        opt 레인 짝이 있고 판단을 기다리던 작업
-            SC->>DB: 답변 통지 행 INSERT (pending)
-        end
         SC->>DB: COMMIT
     end
     end
-    opt 답변 통지 행이 있음
-        SC->>AG: POST 127.0.0.1/monitor/write (task_id, turn_id, 시도 횟수)
+    opt 레인 짝이 있고 처음 저장
+        SC->>AG: POST 127.0.0.1/monitor/write (task_id, turn_id) — 한 번, 기록 없음
         AG->>M: 모니터 큐에 프롬프트
-        AG-->>SC: 접수 번호
+        AG-->>SC: 접수 번호 (보관하지 않음)
     end
-    SC-->>AG: 201 {turn, replayed: false, notice?}
+    SC-->>AG: 201 {turn, replayed: false}
     AG-->>CP: 201
-    CP-->>U: 201 — 저장됨 / 모니터가 받음 / 아직 전달 못 함
+    CP-->>U: 201 — 저장됨
 ```
 
 **단계 설명**
 
 1~3. 작업 id는 경로에만 있어 본문으로 다른 작업을 겨눌 수 없다. `author`는 인증 경계에서 호출자가 얻은 값이고 권한을 주지 않는다. 저장은 접근으로 세지 않고 스냅샷을 복원하지 않으며 턴을 시작하지 않는다.
-5. 알릴지와 받을지는 저장 **전의** 표시 상태로 정한다. `review`가 아니면 받지 않는다 — 끝난 작업은 `task_closed`, 선택을 실은 답은 `stale_choice`, 그 밖은 `not_in_review`(2026-12-12). 같은 id의 재시도는 이 판정보다 먼저 이미 있는 턴으로 답한다(옛 출처 `app_request`의 id도 찾는다). 옛 이미지가 남긴 `blocked` 행도 읽기 경로(`workStatusAsShown`)가 답하는 값을 따른다.
+5. 받을지는 저장 **전의** 표시 상태로 정한다. `review`가 아니면 받지 않는다 — 끝난 작업은 `task_closed`, 선택을 실은 답은 `stale_choice`, 그 밖은 `not_in_review`(2026-12-12). 같은 id의 재시도는 이 판정보다 먼저 이미 있는 턴으로 답한다(옛 출처 `app_request`의 id도 찾는다). 옛 이미지가 남긴 `blocked` 행도 읽기 경로(`workStatusAsShown`)가 답하는 값을 따른다.
 6. 선택지를 실은 답은 그 문장이 **지금** 검토가 내놓은 선택지와 정확히 맞을 때만 저장된다. 자유 입력은 이 검사를 받지 않는다.
 7~8. 접수는 읽은 표시 상태와 version을 WHERE에 넣은 UPDATE 한 문장이다. 그 사이 작업이 움직였으면 conflict로 되돌린다. `review`를 떠나는 길은 이것 하나다.
 9. 턴과 출처가 함께 쓰이고, 출처의 유니크 키 `(origin, source_id)`가 재시도를 두 번째 턴으로 만들지 않는다.
 10. 결정 행은 `action`이 선언된 선택지를 골랐을 때만 생긴다.
-12. 답변 통지 행은 턴과 같은 커밋에 있으므로 "아무도 모르는 답"이 남지 않는다.
-14~16. 루프백 홉은 트랜잭션 **밖**이다. 레인이 한가하면 바로 턴이 시작되고, 바쁘면 그 레인의 큐에서 기다린다. 전달문에는 사람의 말이 없고 두 id만 있다.
-17~19. 응답의 `notice`(2026-12-13 전 `relay`)는 `accepted`·`pending`(시도 횟수 포함) 중 하나이고, 알릴 일이 없었으면 아예 없다. 어느 것도 "처리됐다"는 뜻이 아니다.
+12~14. 루프백 홉은 커밋 **뒤**, 트랜잭션 **밖**에서 한 번 한다. 레인이 한가하면 바로 턴이 시작되고, 바쁘면 그 레인의 큐에서 기다린다. 전달문에는 사람의 말이 없고 두 id와 전달 이름(`notice-<turn_id>`)만 있다. 같은 id 재시도(replay)는 보내지 않는다. 홉이 실패해도 응답은 201이고 다시 보내지 않는다 — 답은 턴에 있고 정기 회차가 찾는다(2.6).
+15~17. 응답에 `notice`(옛 `relay`)가 없다(2026-12-13). 모니터가 받았는지는 2.6의 레인 상태로 본다.
 
 **예외 처리**: 같은 id·같은 문장의 재시도는 200·`replayed: true`로 처음 턴을 돌려주고 상태·version·턴 수를 다시 움직이지 않는다. 같은 id·다른 문장, 지운 작업, 끝난 작업(`completed`·`cancelled`, `task_closed` — 2026-12-11), 파드 없음은 409, 없는 작업은 404, 레인 없는 타입은 501이다. 저장 중 어느 단계가 실패해도 작업은 있던 자리에 그대로 남는다.
 
@@ -266,11 +262,11 @@ sequenceDiagram
 
 **예외 처리**: CI 대기처럼 아무에게도 묻는 것이 아닌 기다림은 `review`가 아니라 `running`에 머문다. 기다리는 동안 다시 돌릴지는 모니터가 관측한 실행을 보고 판단한다(기장의 `details.technical_wait`는 2026-12-12 퇴역). 열린 리뷰가 있는 작업에 bare `task_put`이 쓸 수 있는 상태는 허용목록(`planned`·`review`·`unknown`)뿐이다.
 
-### 2.6 답변 통지 재전달과 모니터 관측
+### 2.6 놓친 답변 통지와 모니터 관측
 
-> 다루는 범위: AC-N14 4~6번 · AC-N16
+> 다루는 범위: AC-N14 2026-12-13 보완 · AC-N16
 
-커밋과 홉 사이에서 끊긴 답변 통지는 **다음 요청의 sweep**이 다시 들고 간다. 사람은 GET 하나로 모니터가 지금 무엇을 하고 있는지 읽는다. 이 읽기는 아무것도 시작하지 않는다.
+답변 통지는 기록하지 않으므로 다시 보내는 경로가 없다. 홉이 실패했거나, 커밋과 홉 사이에 사이드카가 죽었거나, 레인이 큐에 있던 프롬프트와 함께 재시작했으면 **모니터의 정기 회차**가 그 열린 턴을 찾는다. 사람은 GET 하나로 모니터가 지금 무엇을 하고 있는지 읽는다. 이 읽기는 아무것도 시작하지 않는다.
 
 ```mermaid
 sequenceDiagram
@@ -281,37 +277,25 @@ sequenceDiagram
     participant DB as 매니저 작업 DB
     participant AG as 에이전트
     participant M as 모니터 레인
-    Note over SC: 요청 저장이 커밋된 뒤 sweep (최대 16행)
-    SC->>DB: 답변 통지 행 claim (조건부 UPDATE, 20초 리스)
-    SC->>DB: 그 턴을 좁게 다시 읽기
-    alt 턴이 이미 시작·종료됨 (정기 회차가 먼저 가져감)
-        SC->>DB: 답변 통지 행 DELETE (보내지 않음)
-    else 아직 아무도 가져가지 않음
-        SC->>AG: POST 127.0.0.1/monitor/write (task_id, turn_id, 시도 n)
-        AG->>M: 프롬프트
-        AG-->>SC: 접수 번호
-        SC->>DB: state=delivered, ticket 기록
-    end
-    Note over M,DB: 모니터가 그 턴을 가져가면 답변 통지 행 삭제
+    Note over M,DB: 정기 회차 (통지를 놓친 답도 여기서)
+    M->>SC: round_prepare
+    SC->>DB: 열린 턴 목록, 시작 안 한 검토 답변 턴(출처 review_answer)을 앞에
+    M->>SC: round_next → 그 턴을 좁게 읽고 가져감 (started_at)
     U->>CP: GET /api/v1/sessions/{id}/work/monitor
     CP->>AG: GET /work/monitor
     AG->>SC: GET /manager-work-db/work/monitor
-    SC->>DB: 답변 통지 행 읽기 (최대 50)
     SC->>AG: GET /monitor/queue
-    SC->>SC: 행마다 접수 번호의 런을 지금 런과 비교 (홉 최대 8)
-    SC-->>U: {paired, lane{observed}, queue[waiting|lost_with_lane_restart|unobserved], activity{scope: this_lane_run}}
+    SC->>AG: GET /monitor/turns
+    SC-->>U: {paired, lane{observed, working, epoch}, activity{scope: this_lane_run}}
 ```
 
 **단계 설명**
 
-1. claim은 조건부 UPDATE 한 번이라 두 경로가 같은 행을 함께 집지 못하고, 홉 중에 죽은 프로세스가 행을 영원히 쥐지도 않는다.
-2~3. 정기 회차와 이 경로가 같은 요청에 닿아도 업무가 한 번인 것은 **턴**이 막는다. 이미 시작된 턴이면 보내지 않고 행을 지운다.
-4~7. 전달문은 그 작업과 그 턴만 다시 읽으라고, 한 번만 가져가라고, 승인도 새 작업도 범위 확대도 아니라고 말한다.
-8~14. 모든 홉이 GET이다. 시작·취소·재전송을 하지 않고, 턴의 말이나 최종 답을 싣지 않는다.
-12. 레인이 일하고 있는지는 레인 자신의 답이다. 답하지 않으면 `observed: false`와 이유가 온다 — 닿지 않는 레인을 쉬는 레인으로 그리지 않는다.
-13. 앞 런이 발급한 접수 번호는 레인에게 묻지 않고 런 비교만으로 `lost_with_lane_restart`다. 행은 여전히 빚이고 다음 sweep이 다시 들고 간다.
+1~3. 정기 회차는 답변 통지와 무관하게 열린 턴을 기록에서 찾는다. 시작하지 않은 검토 답변 턴은 같은 자리의 다른 턴보다 앞에 온다 — 사람이 기다리는 일이다.
+4. 답변 통지와 정기 회차가 같은 답에 닿아도 업무가 한 번인 것은 **턴**이 막는다. 이미 시작된 턴이면 모니터는 아무것도 하지 않는다(전달문과 모니터 스킬의 규칙).
+5~10. 모든 홉이 GET이다. 시작·취소·재전송을 하지 않고, 턴의 말이나 최종 답을 싣지 않는다. 레인이 일하고 있는지는 레인 자신의 답이다. 답하지 않으면 `observed: false`와 이유가 온다 — 닿지 않는 레인을 쉬는 레인으로 그리지 않는다.
 
-**예외 처리**: 레인이 프롬프트를 받았는데 적지 못하고 죽으면 리스가 만료된 뒤 같은 전달 이름으로 다시 보내고 "두 번째 시도"라고 말한다. 레인 재시작은 레인이 `unknown_run`으로 답할 때만 다시 보낸다. 나이만으로는 절대 다시 보내지 않는다. 레인 하나인 매니저는 `paired: false`이고 큐 자체가 없다. 파드가 없는(스냅샷) 세션은 "쌍이 아님"이 아니라 409 "읽을 수 없음"이다.
+**예외 처리**: 레인 하나인 매니저는 `paired: false`이고 레인·활동이 없다. 파드가 없는(스냅샷) 세션은 "쌍이 아님"이 아니라 409 "읽을 수 없음"이다. 대기 중인 통지 목록(`queue`)은 없다(2026-12-13).
 
 ### 2.7 직접 진행 — 부모가 한 작업을 쓴다
 
@@ -463,7 +447,6 @@ erDiagram
     sp_work_turns ||..o| sp_work_turn_admin : "발송 기록"
     sp_work_turns ||..o| sp_work_turn_origin : "출처"
     sp_work_turns ||..o| sp_work_review_answer_decision : "고른 결정"
-    sp_work_turns ||..o| sp_work_review_answer_notice : "답변 통지 행"
     sp_work_tasks {
         TEXT id PK
         TEXT session_id "배정 세션, null이면 미배정"
@@ -521,11 +504,6 @@ erDiagram
         INTEGER turn_id PK
         INTEGER choice_turn_id
         TEXT action
-    }
-    sp_work_review_answer_notice {
-        INTEGER turn_id PK
-        TEXT task_id
-        TEXT state "pending·delivering·delivered"
     }
 ```
 
@@ -666,22 +644,6 @@ erDiagram
 | target | TEXT | | |
 | recorded_at | TEXT | NOT NULL | |
 
-#### sp_work_review_answer_notice — 답변 통지 행 (기존, 버전 7에서 `sp_work_request_wake`를 `sp_work_review_answer_wake`로, 버전 11에서 지금 이름으로 바꿈)
-
-판단을 기다리던 작업에 검토 답변이 왔다는 것을 모니터 레인에 알릴 일.
-읽고 쓰는 흐름: 2.2 (12단계 생성), 2.6 (1~7·11단계)
-
-| 컬럼 | 타입 | 제약 | 설명 |
-|---|---|---|---|
-| turn_id | INTEGER | PK | 요청 턴 |
-| task_id | TEXT | NOT NULL | |
-| source_id | TEXT | NOT NULL | 전달 이름 |
-| state | TEXT | NOT NULL | `pending` → `delivering`(20초 리스) → `delivered` |
-| attempts | INTEGER | NOT NULL | 몇 번째 시도인지. 전달문에 실린다 |
-| ticket | TEXT | NOT NULL | 받은 레인 런의 접수 번호 |
-| recorded_at | TEXT | NOT NULL | |
-| claimed_at | TEXT | NOT NULL | 리스 시작 |
-
 #### sp_work_task_book · sp_work_task_origin · sp_work_task_title_original — 부모 기장 (기존)
 
 합의한 작업에 없는 부모의 부기. 기장 쓰기는 작업 `version`을 움직이지 않는다.
@@ -740,7 +702,7 @@ erDiagram
 
 - **DB는 세션이 아니라 슬롯의 것이다.** 채팅 세션을 지우고 다시 만들어도 같은 슬롯에 앉으면 같은 DB를 이어 쓴다. DB는 세션 아카이브 밖에 있다.
 - **외래 키는 하나뿐이다** — 턴 → 작업. 나머지 부기는 id를 값으로만 들고, 함께 지우는 일은 `task_delete` 코드가 맡는다.
-- **삭제는 작업 행·턴·완료 판정·턴 카운터만 지운다.** 기장·턴 옆 부기(점유·발송·출처·결정·답변 통지)·직접 진행 이력·쓰기 응답은 남는다. 남은 부기는 지워진 턴 id를 가리키지만, 턴 id는 다시 쓰이지 않으므로 충돌하지 않는다. 작업 id는 `sp_work_retired`로 영구 은퇴한다.
+- **삭제는 작업 행·턴·완료 판정·턴 카운터만 지운다.** 기장·턴 옆 부기(점유·발송·출처·결정)·직접 진행 이력·쓰기 응답은 남는다. 남은 부기는 지워진 턴 id를 가리키지만, 턴 id는 다시 쓰이지 않으므로 충돌하지 않는다. 작업 id는 `sp_work_retired`로 영구 은퇴한다.
 - **CAS 카운터는 셋이다.** 작업 `version`(상태·`task_put`·검토 세 호출), `turn_version`(턴 쓰기), `book_version`(기장 쓰기). 턴과 기장 쓰기가 작업 version을 올리지 않아, 일상 부기가 앱에 보이는 선택지를 무효로 만들지 않는다.
 - **상태는 쓰는 쪽이 쓴 값이다.** 2026-12-12에 전이 펜스(`sp_work_transition_intent`, 트리거 `sp_work_tasks_insert_is_planned`·`sp_work_tasks_status_needs_an_event`)를 걷어냈다. 남은 제약은 version CAS와 검토 울타리(`review`를 떠나는 길은 요청 접수, 열린 검토 기록은 버려지지 않음), 그리고 완료로 들어가는 길의 완료 판정(AC-N19)이다. 표시된 상태를 그대로 다시 쓰는 갱신은 디스크의 옛 바이트를 지킨다.
 - **검토 중인 작업은 트리거로도 보호된다.** `sp_work_review_refuses_turn`은 검토 중 작업에 턴 추가를 막고, `sp_work_review_preserves_offer`는 사람이 제출하기 전 열린 질문·선택지 변경을 막는다.
@@ -777,6 +739,7 @@ erDiagram
 | v0.7 | 2026-12-12 | 사용자 결정 반영 — `blocked` 별칭 퇴역. 입력은 거절, 저장된 옛 행은 `unknown` |
 | v0.8 | 2026-12-12 | 사용자 결정 반영(AC-N18) — 결과 관측을 걷고 수거로. 돌아온 결과는 `turn_collect`(모니터 레인 배정은 `lane_answer`)가 턴에 쓰고, 영수증·작업자 끝 시각은 발송 기록에, 완료 확인은 `sp_work_completion_check`에. 관측 묶음 일곱 테이블과 기준 복사 트리거 제거, 외래 키 하나, 스키마 버전 8 |
 | v0.9 | 2026-12-12 | 사용자 결정 반영(AC-N19) — 「완료 확인」을 「완료 판정」으로 부르고 완료의 조건으로 되살림. `task_put(completed)`·`task_review_complete` 가 판정을 요구하고, 검토 완료는 `accepted` 를 요구하지 않으며 사람의 선택을 읽지 않는다. 표 이름 `sp_work_completion_verdict`, 스키마 버전 9 |
+| v0.12 | 2026-12-13 | 사용자 결정 반영 — 답변 통지 행 `sp_work_review_answer_notice` 제거. 통지는 커밋 뒤 한 번, 기록·재시도 없음. 응답의 `notice`·모니터 읽기의 `queue` 제거, 정기 회차가 시작 안 한 검토 답변 턴을 먼저. 스키마 버전 11 유지 |
 | v0.11 | 2026-12-13 | 용어 결정 반영 — 「깨우기」를 「검토 답변 통지」로. 표 `sp_work_review_answer_wake` → `sp_work_review_answer_notice`(스키마 버전 11), 검토 답변 저장 응답의 `relay` → `notice`, 모니터 보기의 `queue.handovers` → `queue.notices`, 전달 이름 `wake-<턴>` → `notice-<턴>` |
 | v0.10 | 2026-12-13 | 용어 결정 반영 — 「멱등 영수증」을 「매니저 작업 DB 쓰기 멱등성」(줄여서 쓰기 멱등성)으로. 표 `sp_work_receipts` → `sp_work_write_replies`, 같은 표에 섞여 있던 파드 회수 기록은 `sp_work_reclaim_claims`로 분리, 스키마 버전 10 |
 | v0.3 | 2026-12-11 | 사용자 결정 반영 — 사람에게 묻는 것은 검토뿐(일반 턴 쓰기는 질문·선택지를 비우기만), 끝난 작업은 검토를 열지 않고 요청도 받지 않는다(`task_closed`), `correct` 사건·결정 제거, `cancel` 은 `planned`·`running` 에서만 |

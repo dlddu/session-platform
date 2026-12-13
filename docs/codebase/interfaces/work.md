@@ -29,9 +29,8 @@
     - 새 턴이 생긴다.
     - 작업이 `review`에서 `planned`로 접수된다(`receiveReviewAnswerOnReviewTask`).
     - 고른 선택지에 `action`이 있으면 결정이 기록된다.
-    - 답변 통지 행이 기록된다.
 
-    커밋한 뒤 사이드카가 모니터 레인에 답변 통지를 보낸다.
+    커밋한 뒤 사이드카가 모니터 레인에 답변 통지를 한 번 보낸다(기록하지 않는다 — 놓치면 정기 회차가 찾는다).
 7. **재개와 완료** — 모니터가 제출된 턴을 처리하고 [task_review_resume](#task_review_opentask_review_resumetask_review_complete)으로 `running`에 되돌린다. 수락이 제출되면 `task_review_complete`(`accept_and_complete`)로 끝낸다.
 8. **백스톱** — 예약된 반복 프롬프트([scheduler MCP](#scheduler-mcp))가 모니터를 깨우면 [모니터 회차 도구](#모니터-회차-도구)로 모든 작업과 미결 요청을 훑는다.
 
@@ -298,7 +297,7 @@
 - **지켜야 할 조건**:
   - `prepare`는 한 트랜잭션에서 모든 작업과 미결 요청 턴을 색인한다. 턴이 없는 작업은 등록 항목(턴 0)이 된다. 같은 실행으로 다시 부르면 기존 집합을 돌려준다.
   - 모니터 행이 `running`이고 버전과 `note`가 이 실행을 가리켜야 한다. 아니면 `conflict`다.
-  - `next`는 작업마다 첫 요청을 둘째 요청보다 먼저 내준다. 순번이 같으면 미결 이월 → 답변 통지 → 나머지 순서다. 돌려받은 항목에는 발송 권한이 없다.
+  - `next`는 작업마다 첫 요청을 둘째 요청보다 먼저 내준다. 순번이 같으면 미결 이월 → 시작하지 않은 검토 답변 턴(출처 `review_answer`) → 나머지 순서다. 돌려받은 항목에는 발송 권한이 없다.
   - `intent`는 슬롯 난수·작업·턴·행동·대상으로 실행 키를 만들고, 처음 기록된 키에만 `may_attempt`를 준다. 실제 발송은 여전히 턴 claim과 `turn_dispatch`를 거친다.
   - `settle`은 같은 관측이면 다시 불러도 안전하고, 다른 관측이면 `conflict`다. 최초 정산 시각은 유지된다.
   - 회차 도구는 상태 전이를 하지 않는다. 전이는 위의 전이 도구와 검토 답변 경로의 몫이다.
@@ -417,24 +416,23 @@
 ### POST /work/review-answers
 
 - **control plane**: `POST /api/v1/sessions/{id}/work/tasks/{taskID}/review-answers` `{id, text, author, choice_turn_id?}`. 작업 id는 경로에만 있어서, 본문으로 다른 작업을 가리킬 수 없다. 옛 이름 `.../requests`(control plane)와 `/work/requests`(에이전트)는 2026-12-12에 지웠다 — 부르면 없는 경로로 답한다
-- **코드 위치**: 사이드카 `session_work_http.go` `managerWorkDB.storeReviewAnswer` → `session_work_views.go` `storeReviewAnswerAsTurn`, 답변 통지 `session_work_answer_notice.go` `recordReviewAnswerNotice`, `sendReviewAnswerNotice`
-- **출력**: 처음 저장이면 201, 같은 id·같은 문장의 재시도면 200이다. 본문은 `{turn, replayed, notice?}`. `notice {state: accepted|pending, attempts}`는 모니터 레인에 알릴 일이 있었을 때만 온다
+- **코드 위치**: 사이드카 `session_work_http.go` `managerWorkDB.storeReviewAnswer` → `session_work_views.go` `storeReviewAnswerAsTurn`, 답변 통지 `session_work_answer_notice.go` `managerWorkDB.sendAnswerNotice`
+- **출력**: 처음 저장이면 201, 같은 id·같은 문장의 재시도면 200이다. 본문은 `{turn, replayed}`다. 답변 통지 결과는 싣지 않는다(2026-12-13 `notice`·옛 `relay` 제거)
 - **실패**:
   - 400: id·author 모양이 틀렸거나, 문장이 1~8,192바이트 밖이다(control plane `session.ReviewAnswerTextMax`, 사이드카 자체 한도는 65,536)
   - 404: 없는 작업
   - 409: 같은 id에 다른 문장, 지운 작업, 끝난 작업(`completed`·`cancelled` — `task_closed` → `session.ErrConflict`, 턴을 남기지 않는다), 검토 중이 아닌 작업(`planned`·`running`·`unknown` — `not_in_review` → `session.ErrConflict`, 턴을 남기지 않는다), 낡은 선택(`stale_choice` → `session.ErrWorkChoiceStale` — 검토 중이 아닌 작업에 보낸 선택도 여기다), 저장 중 작업이 움직임, 파드 없음
   - 501: 레인이 없는 타입
 - **한 트랜잭션에서 일어나는 일**:
-  1. 레인 짝이 있으면, 작업이 사람의 판단을 기다리던 중이었는지 저장 **전에** 판정한다.
-  2. 같은 id의 재시도면(출처 `review_answer`, 옛 `app_request` 둘 다 찾는다) 이미 있는 턴으로 답하고 끝낸다.
-  3. 표시상 `review`가 아니면 거절한다(끝난 작업 `task_closed`, 선택이면 `stale_choice`, 그 밖은 `not_in_review`).
-  4. 고른 선택지라면 지금 검토가 내놓은 턴의 문장과 정확히 맞는지 본다.
-  5. 작업을 `planned`로 받는다(작업 버전 상승).
-  6. 답 문장으로 새 턴을 덧붙이고 출처(`review_answer`, 호출자 id, author)를 기록한다.
-  7. 선택지에 `action`이 있으면 결정(`sp_work_review_answer_decision`)을 기록한다.
-  8. 턴 카운터를 올리고, 해당하면 답변 통지 행을 남긴다.
+  1. 같은 id의 재시도면(출처 `review_answer`, 옛 `app_request` 둘 다 찾는다) 이미 있는 턴으로 답하고 끝낸다.
+  2. 표시상 `review`가 아니면 거절한다(끝난 작업 `task_closed`, 선택이면 `stale_choice`, 그 밖은 `not_in_review`).
+  3. 고른 선택지라면 지금 검토가 내놓은 턴의 문장과 정확히 맞는지 본다.
+  4. 작업을 `planned`로 받는다(작업 버전 상승).
+  5. 답 문장으로 새 턴을 덧붙이고 출처(`review_answer`, 호출자 id, author)를 기록한다.
+  6. 선택지에 `action`이 있으면 결정(`sp_work_review_answer_decision`)을 기록한다.
+  7. 턴 카운터를 올린다.
 
-  커밋한 **뒤에** 모니터 레인에 루프백으로 알린다.
+  커밋한 **뒤에**, 레인 짝이고 재시도가 아니면 모니터 레인에 루프백으로 한 번 알린다. 실패해도 응답은 201이고 다시 보내지 않는다.
 - **지켜야 할 조건**:
   - 자유 입력은 `choice_turn_id`를 빼고 보내며, 낡았다는 이유로 거절되지 않는다.
   - author는 호출자가 인증 경계에서 얻은 값이다. 부기일 뿐 아무 권한도 주지 않는다.
@@ -445,9 +443,8 @@
 - **control plane**: `GET /api/v1/sessions/{id}/work/monitor` — 매개변수 없음
 - **코드 위치**: 사이드카 `session_work_monitor_view.go` `managerWorkDB.workMonitorView`, control plane 형태 `control-plane/internal/session/work_monitor.go` `WorkMonitorView`
 - **출력**:
-  - `paired` — 레인 하나인 매니저는 `false`이고 큐가 없다.
+  - `paired` — 레인 하나인 매니저는 `false`이고 레인·활동이 없다.
   - `lane` — 모니터 레인 자신의 `/queue` 답. 답하지 않으면 `observed: false`와 그 이유가 온다.
-  - `queue` — 답변 통지 행(필드 `notices`, 2026-12-13 전 `handovers`). 최대 50개이고 넘으면 `truncated`가 붙는다. 행마다 `waiting`·`lost_with_lane_restart`·`unobserved` 중 하나이며, 레인 접수 번호 조회는 한 번에 8개까지다.
   - `activity` — 이번 레인 실행의 최근 턴(`scope: "this_lane_run"`). 레인이 재시작하면 비어서 시작한다.
 - **지켜야 할 조건**: 모든 홉이 GET이고, 시작·취소·재전송을 하지 않는다. 턴의 말이나 최종 답은 싣지 않는다 — 원본은 레인 대화와 작업 기록에 있다.
 

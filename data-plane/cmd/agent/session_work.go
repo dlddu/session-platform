@@ -8,8 +8,8 @@
 // token and the outside action it recorded — sits in records of its own beside
 // them, each named for what it is: sp_work_task_book
 // (session_work_parent.go), sp_work_monitor (session_work_monitor.go),
-// sp_work_review_answer_notice (session_work_answer_notice.go), sp_work_turn_claim and
-// sp_work_turn_admin. sp_work_task_title_original is there for the same
+// sp_work_turn_claim and sp_work_turn_admin. sp_work_task_title_original is
+// there for the same
 // reason: the title a task had before a one-off took a management prefix off
 // it is a record of that cleanup, not a second title column
 // (session_work_cancel.go).
@@ -131,16 +131,6 @@ CREATE TABLE IF NOT EXISTS sp_work_monitor (
 	note TEXT NOT NULL,
 	version INTEGER NOT NULL,
 	updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS sp_work_review_answer_notice (
-	turn_id INTEGER PRIMARY KEY,
-	task_id TEXT NOT NULL,
-	source_id TEXT NOT NULL,
-	state TEXT NOT NULL,
-	attempts INTEGER NOT NULL,
-	ticket TEXT NOT NULL,
-	recorded_at TEXT NOT NULL,
-	claimed_at TEXT NOT NULL
 );
 ` + workCompletionVerdictDDL + workReviewDecisionDDL + workDirectDDL
 
@@ -286,6 +276,10 @@ const (
 	// The bump is fail-closed again: an image that knows version 10 would
 	// recreate an empty sp_work_review_answer_wake and tell the monitor about
 	// nothing, so it is stopped at the schema gate on its first call instead.
+	//
+	// The same day the notice stopped being recorded at all, and the table went
+	// without another bump (workAnswerNoticeDrops). The version still marks the
+	// step from 10, which is all that is left of the rename.
 	workSchemaVersionAnswerNotice = 11
 )
 
@@ -312,7 +306,17 @@ var workObservationDrops = []string{
 // the names images before workSchemaVersionReviewAnswer gave them.
 var workReviewAnswerRenames = [][2]string{
 	{"sp_work_request_decision", "sp_work_review_answer_decision"},
-	{"sp_work_request_wake", "sp_work_review_answer_notice"},
+}
+
+// workAnswerNoticeDrops removes the durable record of review answer notices,
+// under every name it has had (2026-12-13). A notice is now one hop that is not
+// recorded (session_work_answer_notice.go), and its rows were a queue of hops a
+// standing round covers anyway, so nothing is carried over. No version bump: an
+// image that knows version 11 recreates the table empty and serves on.
+var workAnswerNoticeDrops = []string{
+	"DROP TABLE IF EXISTS sp_work_request_wake",
+	"DROP TABLE IF EXISTS sp_work_review_answer_wake",
+	"DROP TABLE IF EXISTS sp_work_review_answer_notice",
 }
 
 // workTransitionFenceDrops removes what AC-N15 added to a slot: the two
@@ -820,12 +824,12 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 	}
-	// The notice row took its name at version 11. Slots from 7 on hold it as
-	// sp_work_review_answer_wake; older ones still call it sp_work_request_wake,
-	// and renameReviewAnswerRecords moves that one straight onto the new name.
-	if version >= workSchemaVersionRetired && version < workSchemaVersionAnswerNotice {
-		if err := renameAnswerNotices(ctx, tx); err != nil {
-			return err
+	// The notice rows are gone under whichever name this slot gave them.
+	if version >= workSchemaVersionRetired && version <= workSchemaVersionAnswerNotice {
+		for _, statement := range workAnswerNoticeDrops {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return err
+			}
 		}
 	}
 	// Additive on purpose: a database created by an earlier version still gets
@@ -972,27 +976,6 @@ func splitWorkReceipts(ctx context.Context, tx *sql.Tx) error {
 		}
 	}
 	return nil
-}
-
-// renameAnswerNotices is the step to workSchemaVersionAnswerNotice: the notice
-// rows keep their contents and take their name. A slot with no old table has
-// nothing to rename. A slot holding both was written by something this schema
-// did not write, and that is a refusal rather than a merge.
-func renameAnswerNotices(ctx context.Context, tx *sql.Tx) error {
-	oldPresent, err := workTableExists(ctx, tx, "sp_work_review_answer_wake")
-	if err != nil || !oldPresent {
-		return err
-	}
-	newPresent, err := workTableExists(ctx, tx, "sp_work_review_answer_notice")
-	if err != nil {
-		return err
-	}
-	if newPresent {
-		return workFail("schema_version",
-			"both sp_work_review_answer_wake and sp_work_review_answer_notice exist; nothing was read or changed")
-	}
-	_, err = tx.ExecContext(ctx, "ALTER TABLE sp_work_review_answer_wake RENAME TO sp_work_review_answer_notice")
-	return err
 }
 
 // workTx runs one read or write against the work records in its own
