@@ -54,7 +54,7 @@ func workOpenTurnsOf(ctx context.Context, tx *sql.Tx, taskID string) (workOpenTu
 
 // storeReviewAnswerAsTurn is the write side of the read path: a person's answer
 // to a task's open review becomes the next turn of that task. No turn is
-// started, and the monitor finds the answer through the wake or its own round.
+// started, and the monitor finds the answer through the notice or its own round.
 //
 // A task is answered only while it is shown as `review`: that is the one state
 // in which somebody asked the person something. Any other live status is

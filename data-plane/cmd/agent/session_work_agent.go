@@ -58,7 +58,7 @@ func mountManagerWorkRoutes(mux *http.ServeMux, c, monitor *claudeWorkload) {
 
 	// The one write: a person's review answer becomes the next turn of a task.
 	// It starts no turn of the session's own — the monitor picks it up from the
-	// wake or its next round.
+	// notice or its next round.
 	mux.HandleFunc("POST "+agentReviewAnswersPath, func(w http.ResponseWriter, r *http.Request) {
 		serveAgentReviewAnswers(w, r, c)
 	})

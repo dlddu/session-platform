@@ -57,8 +57,8 @@ type WorkMonitorLane struct {
 // answer, since these rows are on the slot's volume and come back after a
 // restart of either the lane or the sidecar.
 type WorkMonitorQueue struct {
-	Durable   bool                  `json:"durable"`
-	Handovers []WorkMonitorHandover `json:"handovers"`
+	Durable bool                `json:"durable"`
+	Notices []WorkMonitorNotice `json:"notices"`
 	// The three counts a reader shows first. They are deliberately not
 	// derivable from one status: a row the lane is holding and a row whose lane
 	// is gone are both `delivered` in the database.
@@ -69,18 +69,18 @@ type WorkMonitorQueue struct {
 	Truncated bool `json:"truncated"`
 }
 
-// WorkMonitorHandover is one request still owed to the lane.
+// WorkMonitorNotice is one request still owed to the lane.
 //
 // It names the task and the turn and none of the person's words: the words are
 // the turn's, and a reader of this has the work views to read that turn with. A
 // second copy here could disagree with the record.
-type WorkMonitorHandover struct {
+type WorkMonitorNotice struct {
 	TurnID int64  `json:"turn_id"`
 	TaskID string `json:"task_id"`
 	// SourceID is the caller's own request id, so a row lines up with the
 	// request a person sent rather than only with the turn it became.
 	SourceID string `json:"source_id,omitempty"`
-	// State is the row as the database holds it, and is what the handover sweep
+	// State is the row as the database holds it, and is what the notice sweep
 	// acts on. Outcome is what the lane says became of it — a different
 	// question, and the reason both are carried.
 	State   string `json:"state"`
@@ -137,7 +137,7 @@ type WorkMonitorTurn struct {
 // nothing before it.
 const WorkMonitorActivityScope = "this_lane_run"
 
-// The outcomes one handover is reported in. The first group is the lane's own
+// The outcomes one notice is reported in. The first group is the lane's own
 // vocabulary for a prompt it holds (queued, running, done and the rest), which
 // is carried through as the lane said it rather than translated into a second
 // set of words that could drift.
@@ -151,7 +151,7 @@ const (
 	// lost is the queued prompt, not the request.
 	WorkMonitorOutcomeLost = "lost_with_lane_restart"
 	// WorkMonitorOutcomeUnobserved is a row the read could not ask the lane
-	// about. It is not a state of the handover — it is the absence of an
+	// about. It is not a state of the notice — it is the absence of an
 	// observation, and conflating the two is how a view starts lying.
 	WorkMonitorOutcomeUnobserved = "unobserved"
 )

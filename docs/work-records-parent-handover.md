@@ -166,7 +166,7 @@ task_list({session_id: "none"})          # 배정되지 않은 것만 ("none" �
 `{label, request_text}`)로 쓴다. id 는 없다 — 사람이 고른 문장은 **다음 턴의
 `request`** 로 들어오고, 낡은 턴의 선택지는 플랫폼이 거절한다.
 
-## 3-1. 사람이 답하면 전달이 온다 — 깨우기는 플랫폼이 한다 (AC-N14)
+## 3-1. 사람이 답하면 전달이 온다 — 답변 통지는 플랫폼이 한다 (AC-N14)
 
 사람의 판단을 기다리는 작업은 모니터가 **보기를 멈춘** 작업이다(모니터 스킬의
 `review`·`user_decision` 규칙: 해결 근거 없이 반복 조회하지 않는다). 그래서
@@ -179,11 +179,11 @@ task_list({session_id: "none"})          # 배정되지 않은 것만 ("none" �
 ```
 session-platform: a person has answered on a task that was waiting for their judgement.
 
-task_id=<작업 id> turn_id=<턴 id> delivery=wake-<턴 id> attempt=<n>
+task_id=<작업 id> turn_id=<턴 id> delivery=notice-<턴 id> attempt=<n>
 ```
 
 그 아래로 아래 항목을 산문으로 적은 세 문단이 따라온다. 축자 원본은
-`data-plane/cmd/agent/session_work_relay_wake.go` 의 `wakeDeliveryPrompt` 하나이고,
+`data-plane/cmd/agent/session_work_answer_notice.go` 의 `answerNoticePrompt` 하나이고,
 축자 사본은 소비 계약(플러그인 마켓플레이스의 모니터 스킬) 쪽에 **한 벌만** 둔다
 — 두 벌을 두면 서로 어긋날 수 있고, 그때 스킬이 못 알아보는 전달은 **사람이
 말한 것처럼** 읽힌다.
@@ -223,8 +223,8 @@ task_id=<작업 id> turn_id=<턴 id> delivery=wake-<턴 id> attempt=<n>
 아니라 **사람이 누를 때 화면에서 본 낱말**이 전달을 빚지게 하는 것이기
 때문이다.
 
-따라서 **「`planned` 이면 깨운다」가 아니다**:
-접수된 작업에 뒤이어 오는 요청은 깨우지 않는다(정기 회차가 찾는다). 같은 id 의 재전송은 — 영수증이 이미 그 작업을
+따라서 **「`planned` 이면 통지한다」가 아니다**:
+접수된 작업에 뒤이어 오는 요청은 통지하지 않는다(정기 회차가 찾는다). 같은 id 의 재전송은 — 영수증이 이미 그 작업을
 옮겨 놓았더라도 — 그 턴에 남은 **의도 행**으로 답한다. 상태가 아니라 행이
 기록이다.
 

@@ -10,11 +10,11 @@
 //
 // The write is a POST of a person's words, which the slot turns into the next
 // turn of a task. It restores no snapshot and sends nothing into the person's
-// chat. What it can do, and says in its answer, is hand the task and the turn
-// to the session's own monitor lane when the task was waiting for a person's
-// judgement — a hop inside that pod, which this client neither makes nor needs
+// chat. What it can do, and says in its answer, is send the session's own
+// monitor lane a notice naming the task and the turn when the task was waiting
+// for a person's judgement — a hop inside that pod, which this client neither makes nor needs
 // to know the shape of beyond relaying what came of it
-// (data-plane/cmd/agent/session_work_relay_wake.go).
+// (data-plane/cmd/agent/session_work_answer_notice.go).
 //
 // Beside them is one more read, about the lane rather than the records: where
 // the session's monitor stands (AC-N16). It is passive in exactly the same way,
@@ -71,9 +71,26 @@ func (c *HTTPClient) WorkTasks(
 // elsewhere — and a read that cannot be aimed is a read that cannot be aimed at
 // somebody else's session.
 func (c *HTTPClient) WorkMonitor(ctx context.Context, pod string) (session.WorkMonitorView, error) {
-	var view session.WorkMonitorView
-	if err := c.readWork(ctx, pod, "/work/monitor", nil, "the monitor lane view", &view); err != nil {
+	var raw json.RawMessage
+	if err := c.readWork(ctx, pod, "/work/monitor", nil, "the monitor lane view", &raw); err != nil {
 		return session.WorkMonitorView{}, err
+	}
+	var view session.WorkMonitorView
+	if err := json.Unmarshal(raw, &view); err != nil {
+		return session.WorkMonitorView{}, fmt.Errorf("read the monitor lane view of session pod %s: decode: %w", pod, err)
+	}
+	// A pod started before 2026-12-13 names the queue's rows "handovers". Its
+	// rows are the same notices, so they are read under the new name rather
+	// than reported as an empty queue until the pod restarts.
+	if view.Queue != nil && len(view.Queue.Notices) == 0 {
+		var legacy struct {
+			Queue struct {
+				Handovers []session.WorkMonitorNotice `json:"handovers"`
+			} `json:"queue"`
+		}
+		if json.Unmarshal(raw, &legacy) == nil && len(legacy.Queue.Handovers) > 0 {
+			view.Queue.Notices = legacy.Queue.Handovers
+		}
 	}
 	return view, nil
 }
@@ -138,6 +155,17 @@ func (c *HTTPClient) CreateReviewAnswer(
 	var stored session.ReviewAnswerStored
 	if err := json.Unmarshal(raw, &stored); err != nil {
 		return empty, fmt.Errorf("store a review answer in session pod %s: decode: %w", pod, err)
+	}
+	// A pod started before 2026-12-13 reports the notice as "relay". It is the
+	// same notice, so it is carried under the new name rather than dropped,
+	// which would tell the person no notice was due.
+	if stored.Notice == nil {
+		var legacy struct {
+			Relay *session.ReviewAnswerNotice `json:"relay"`
+		}
+		if json.Unmarshal(raw, &legacy) == nil {
+			stored.Notice = legacy.Relay
+		}
 	}
 	// The slot's status is the authority on which of the two happened; the
 	// body's own flag is what it agrees with. Trusting only the body would make

@@ -223,7 +223,7 @@ func TestStoredManagerWorkDatabaseV10StillServes(t *testing.T) {
 		t.Error("the recorded UID was claimed again under other coordinates")
 	}
 
-	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"]; v != int64(workSchemaVersionWriteReplies) {
-		t.Errorf("schema version = %v, want %d", v, workSchemaVersionWriteReplies)
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"]; v != int64(workSchemaVersionAnswerNotice) {
+		t.Errorf("schema version = %v, want %d", v, workSchemaVersionAnswerNotice)
 	}
 }

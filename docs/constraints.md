@@ -60,7 +60,7 @@
   - S3 키 구조와 ref 해석 — `control-plane/internal/adapter/checkpointstore/`
   - 레포 접근 허용목록 SQLite 파일 — `control-plane/internal/repoaccess/`
   - 상태 아카이브 tar — `data-plane/cmd/agent/`(shell, `shared` 이전 아카이브를 `shared` 마운트로 복원, 에이전트+`shared`)
-  - 인증 풀 슬롯의 매니저 작업 DB(SQLite, 스키마 버전 9) 파일 — `data-plane/cmd/agent/`(2026-12-13 추가). 스키마 버전 10(같은 날, 쓰기 멱등성 표 이름)은 이 파일을 열어 옛 `sp_work_receipts` 의 쓰기 응답이 `sp_work_write_replies` 로 넘어와 그대로 재생되는 것으로 단언한다. 그리고 main db86df3 이 쓴 버전 10 파일(`manager-work-2026-12-13-v10.db` — 계획·검토 작업, 쓰기 응답, 파드 회수 기록)을 옆에 고정해 그대로 서빙되는지 단언한다
+  - 인증 풀 슬롯의 매니저 작업 DB(SQLite, 스키마 버전 9) 파일 — `data-plane/cmd/agent/`(2026-12-13 추가). 스키마 버전 10(같은 날, 쓰기 멱등성 표 이름)은 이 파일을 열어 옛 `sp_work_receipts` 의 쓰기 응답이 `sp_work_write_replies` 로 넘어와 그대로 재생되는 것으로 단언한다. 그리고 main db86df3 이 쓴 버전 10 파일(`manager-work-2026-12-13-v10.db` — 계획·검토 작업, 쓰기 응답, 파드 회수 기록)을 옆에 고정해 그대로 서빙되는지 단언한다. 스키마 버전 11(같은 날, 답변 통지 표 이름)은 그 버전 10 파일을 열어 11로 올라가는 것으로 단언하고, 버전 10 슬롯의 답변 통지 행이 행째 새 표로 넘어오는 것은 단위 테스트가 본다
   변경을 사람 눈에 올리는 `review/manual-approval`(MA4)은 그대로 둔다.
 - **강제 지점**: 형식마다 읽는 쪽 한 곳 — `configmap.decode`, `session.DecodeManifest`, 체크포인트 저장소의 키 함수와
   `parseRef`, `repoaccess.Open`·조회, `restoreStateArchive`, 작업 DB 의 `migrateWork`(모르는 버전은 거절). 픽스처 테스트가 이 읽기 경로를 옛 바이트로 부른다.
