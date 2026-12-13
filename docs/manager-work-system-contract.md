@@ -130,41 +130,27 @@ ledger to a person (the app's task panel) leaves them out. A row with no
 
 ## Read-only HTTP view
 
-Outside the session the ledger's **tasks** are readable, never writable. The one
-thing a reader may add is a user request, which is a row of its own and never a
-task field — see [User requests](#user-requests). Three hops, each
-GET: the sidecar serves `/session-db/ledger/tasks`, the workload agent relays it
-at `/ledger/tasks` (the sidecar binds loopback, so the relay is what the pod
-network can reach), and the control plane exposes
-`GET /api/v1/sessions/{id}/ledger/tasks`. It takes `limit` and `after_id` only —
-the same keyset rules as `ledger_list`, so pass `next_cursor` unchanged and an
-empty cursor means done. There is **no SQL on this path**: the view cannot read
-anything in the database but the ledger's own task rows, and nothing it serves
-changes them. The model is not involved, so a read costs no turn and never
-waits on one.
+The ledger's own HTTP read view is **retired**. The sidecar no longer serves
+`/session-db/ledger/tasks`, the workload agent no longer relays `/ledger/tasks`,
+and the control plane exposes no `GET /api/v1/sessions/{id}/ledger/tasks`. What a
+reader outside the session reads now is the **work records** -- the agreed task
+and turn rows -- over their own path: sidecar `GET /manager-work-db/work/tasks`
+and `GET /manager-work-db/work/turns?task_id=` (loopback only, GET only) -> the
+agent's `/work/tasks` and `/work/turns` -> `GET /api/v1/sessions/{id}/work/tasks`
+and `GET /api/v1/sessions/{id}/work/tasks/{taskID}/turns`. See
+[Reading the work from outside the session](#reading-the-work-from-outside-the-session)
+for what a task row and a turn row carry and which answers a reader has to
+distinguish.
 
-Reading is **passive**, like `Questions` and `ToolApprovals`: it is not an
-access and it does not restore a snapshot, so opening a task panel never wakes
-a session or moves its idle clock. The consequences are the answers a reader
-has to distinguish:
+The ledger itself stays: it is where the parent's own bookkeeping and a
+migrated row's history keep living, and the four `ledger_*` tools the `db` MCP
+offers are unchanged. What was removed is only the HTTP door onto it.
 
-| Answer | Meaning |
-| --- | --- |
-| 200, empty `tasks` | the slot's ledger really has no tasks |
-| 409 | the session keeps a ledger but has no live pod to read it through — the rows are still on the slot's volume, so this is *not* "no tasks" |
-| 501 | the session's type keeps no manager work database at all |
-| 400 | a `limit` outside 1–100, or a malformed `after_id`; refused rather than clamped |
-
-The route is scoped like every other session-id route, so another tenant's
-session answers exactly like a missing one. Because the ledger belongs to the
-**slot**, reading through the pod that holds the slot now is what makes the page
-the current chat's ledger rather than a record an earlier session left.
-
-Schema v1 creates only reserved `sp_ledger_*` tables transactionally on first
-successful call. It does not change PRAGMA user_version or existing user tables.
-A namespace collision or future version is refused without destructive repair.
-Any future version needs an explicit transactional migration; never DROP user
-tables or silently downgrade. Do not mutate the reserved tables using raw SQL.
+Reads are still **passive**, like `Questions` and `ToolApprovals`: they are not
+an access and they do not restore a snapshot, so opening a task panel never
+wakes a session or moves its idle clock. The routes are scoped like every
+other session-id route, so another tenant's session answers exactly like a
+missing one.
 
 ## User requests
 
