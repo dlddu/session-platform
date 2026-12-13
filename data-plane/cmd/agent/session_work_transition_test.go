@@ -364,3 +364,30 @@ func TestCallingARemovedToolIsAnsweredWithoutANewTool(t *testing.T) {
 		}
 	}
 }
+
+// A slot already past the final step can still hold a transition table — an
+// older image could write a later version without having dropped them. Opening
+// it clears them, so no reader has to read around them, and leaves the records
+// and their bookkeeping as they were.
+func TestOpeningASlotPastTheMoveClearsTransitionLeftovers(t *testing.T) {
+	s, _ := newTestManagerWorkDB(t)
+	newWorkTask(t, s, "task-a", "seed-a", map[string]any{"title": "남은 이관 표 옆의 작업"})
+	workExec(t, s, "CREATE TABLE sp_work_task_legacy (task_id TEXT PRIMARY KEY, document TEXT NOT NULL)")
+	workExec(t, s, "INSERT INTO sp_work_task_legacy VALUES (?,?)", "task-a", `{"stage":"running"}`)
+	workExec(t, s, "CREATE TABLE sp_work_turn_legacy (turn_id INTEGER PRIMARY KEY, document TEXT NOT NULL)")
+	before := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64)
+
+	page := mustWork(t, s, "task_list", map[string]any{})
+
+	for _, table := range workTransitionTables {
+		if workTableIsThere(t, s, table) {
+			t.Fatalf("%s survived an open of a slot past the move", table)
+		}
+	}
+	if tasks, _ := page["tasks"].([]any); len(tasks) != 1 {
+		t.Fatalf("tasks = %+v, want the task untouched", page["tasks"])
+	}
+	if after := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); after != before {
+		t.Fatalf("schema version moved from %d to %d; clearing leftovers is not a version step", before, after)
+	}
+}

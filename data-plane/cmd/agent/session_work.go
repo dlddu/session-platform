@@ -153,7 +153,9 @@ CREATE TABLE IF NOT EXISTS sp_work_review_answer_notice (
 // They are dropped on the one-time step to workSchemaVersionFinal, which is
 // only taken on a database whose records already *are* the work records. A
 // database still holding the ledger never reaches that step, so this list never
-// drops a row that is the only copy of something.
+// drops a row that is the only copy of something. A database already past that
+// step is cleared of any of them on open as well (dropWorkTransitionLeftovers),
+// which is what lets the readers assume they are gone.
 var workTransitionTables = []string{
 	"sp_work_migration", "sp_work_retirement",
 	"sp_work_task_legacy", "sp_work_turn_legacy",
@@ -404,7 +406,7 @@ func isWorkStatus(s string) bool {
 // A nil SessionID is "not assigned to a session"; nil CreatedAt/UpdatedAt is
 // "not recorded", which is what a row migrated from a ledger that never kept
 // task timestamps honestly says. Nothing else is nullable, and no field is
-// added here — the parent's own bookkeeping lives in sp_work_task_legacy.
+// added here — the parent's own bookkeeping lives in sp_work_task_book.
 type workTask struct {
 	ID                 string  `json:"id"`
 	SessionID          *string `json:"session_id"`
@@ -801,6 +803,15 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	if err := tx.QueryRowContext(ctx, "SELECT version FROM sp_work_meta").Scan(&version); err != nil {
 		return workFail("schema_version", "work namespace collision or invalid schema; no tables changed")
 	}
+	// A database past the step that drops the transition's tables is cleared of
+	// any it still carries, so nothing in this image reads around them. Only a
+	// version this image serves is touched: a newer one is refused below before
+	// anything changes.
+	if version >= workSchemaVersionFinal && version <= workSchemaVersionAnswerNotice {
+		if err := dropWorkTransitionLeftovers(ctx, tx); err != nil {
+			return err
+		}
+	}
 	// Every older shape this image serves kept the write replies and the reclaim
 	// claims in one table. Splitting it comes first, before any path below runs
 	// workSchemaLive, and in the caller's transaction like the rest of the step.
@@ -1000,6 +1011,26 @@ func (s *managerWorkDB) workTx(ctx context.Context, db *sql.DB, body func(*sql.T
 		return err
 	}
 	return tx.Commit()
+}
+
+// dropWorkTransitionLeftovers drops whichever transition tables a database past
+// workSchemaVersionFinal still holds. Its records already are the work records,
+// so these are copies and logs, never the last copy of anyone's work. It asks
+// before dropping so an open with nothing to clear writes nothing.
+func dropWorkTransitionLeftovers(ctx context.Context, tx *sql.Tx) error {
+	for _, table := range workTransitionTables {
+		present, err := workTableExists(ctx, tx, table)
+		if err != nil {
+			return err
+		}
+		if !present {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, "DROP TABLE "+table); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // endWorkTransitionRecords is the one step that finishes the move for good: it

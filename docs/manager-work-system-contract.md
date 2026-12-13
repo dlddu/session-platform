@@ -1221,6 +1221,16 @@ is **not** one of those records: it is owned (`sp_work_task_origin`,
 `sp_work_turn_origin`) and it stays, which is what keeps `migrated` honest in
 the pages a reader outside the session gets.
 
+**Leftovers are cleared on open, and nothing reads them (2026-12-13).** A
+database already at version 3 or later that still holds one of those tables —
+an older image could write a later version without having dropped them — is
+cleared of them when it is opened, without moving its version. So no reader
+looks for them: `task_book_get` answers from the parent's own record alone
+(its `kind` and `legacy_status`, which only the verbatim copy could fill, are
+gone), and a turn's origin and a retried outside id are looked up in
+`sp_work_turn_origin` alone. A task's bookkeeping still outlives `task_delete`;
+it is read as it was and `task_book_put` refuses it with `conflict`.
+
 **A slot whose ledger was never adopted is refused, not served.** This image
 has no door to move it, so answering its reads would mean reporting "no work"
 about rows that are sitting right there. Instead every work call on such a
