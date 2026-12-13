@@ -119,7 +119,6 @@ var toolArgsHashPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 // owner-facing fields are tagged; the rest is the desk's own bookkeeping.
 type pendingToolApproval struct {
 	ID string `json:"id"`
-	// Turn is the invocation this call belongs to.
 	Turn int `json:"-"`
 	// Tool is the tool the model asked to use and Input the arguments it asked
 	// for — what the owner reads to decide.
@@ -249,7 +248,6 @@ func (d *toolApprovalDesk) expire(now time.Time) []pendingToolApproval {
 	return sortedByAsk(closed)
 }
 
-// status is what the runner's poll reads.
 func (d *toolApprovalDesk) status(id string, now time.Time) (pendingToolApproval, string, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -321,7 +319,6 @@ func (d *toolApprovalDesk) decide(id, decision, argsHash, epoch, reason, decided
 	return *call, nil
 }
 
-// cancel closes one waiting call, reporting whether it was waiting.
 func (d *toolApprovalDesk) cancel(id, reason string, now time.Time) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
