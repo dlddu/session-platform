@@ -34,9 +34,11 @@
 > 기록은 `sp_work_reclaim_claims` 로 나눴다 — 스키마 버전이 10 이 됐다. 이 문서의 다른 자리에 남은 「영수증」은 접수 번호(ticket)와
 > 작업자 영수증, 검토 답변의 접수를 가리킨다.
 
+> 📌 **신설 (2026-12-13) — AC-N20(모니터의 잔류 파드 회수).** 스냅샷된 작업자 세션의 **잔류 워크로드 파드**를 소유 슬롯의 모니터가 회수하는 동작이 2026-12-03 창(#298·#299) 이후 **구현에만** 있고 PRD·테스트 문서·트래커에는 없었다 — 그날 만든 「문서 없는 구현」이다. 구현과 API 계약 파일(`control-plane/api/openapi.yaml` 의 `POST /internal/monitor/sessions/{id}/reclaim-workload-pod`)·코드베이스 문서·`README` 는 이미 그 동작을 담고 있으므로 이 AC는 **구현을 바꾸지 않고** 그 계약을 제품 문서(AC)·테스트 문서(시나리오)·트래커(집계)에 남긴다. 대상은 **모니터 레인이 소유한 슬롯의 스냅샷된 작업자 파드** 하나이고, 허용은 운영자가 만든 불변 grant ConfigMap `monitor-reclaim-<pod UID>`·그 UID 핀(`MONITOR_RECLAIM_GRANT_UID`)·파드 바인드 SA 토큰(audience `MonitorReclaimAudience`)·`MONITOR_LANE_PROOF_FILE` 증명 다이제스트가 **함께** 맞을 때만 성립한다.
+
 ## 달성 가치
-- **V3 끊김 없는 세션 연속성(장기 세션)** — 사람이 맡긴 일과 그 진행이 대화가 아니라 슬롯의 기록에 남아, 동결·복원·파드 재시작·레인 재시작을 건너 이어진다 (AC-N7·N9·N11·N14·N18·N19)
-- **V1 세션 격리** — 기록을 쓰는 쪽과 그 권리가 정해져 있다. 사람의 요청은 권한을 넓히지 않고, 한 작업을 두 레인이 동시에 쓰지 않는다 (AC-N7·N11·N17)
+- **V3 끊김 없는 세션 연속성(장기 세션)** — 사람이 맡긴 일과 그 진행이 대화가 아니라 슬롯의 기록에 남아, 동결·복원·파드 재시작·레인 재시작을 건너 이어진다 (AC-N7·N9·N11·N14·N18·N19·N20)
+- **V1 세션 격리** — 기록을 쓰는 쪽과 그 권리가 정해져 있다. 사람의 요청은 권한을 넓히지 않고, 한 작업을 두 레인이 동시에 쓰지 않는다 (AC-N7·N11·N17·N20)
 
 > 📌 **가치 연결 규칙**: 다른 PRD와 같이 각 AC는 자신이 구체화하는 상위 AC의 가치를 상속한다.
 
@@ -400,6 +402,17 @@
   (`TestWorkReviewCompletionNeedsTheVerdict`), 버전 8 슬롯의 표 이름이 바뀌고 두 표가 함께 있으면 거절되는 것
   (`TestAVersionEightSlotRenamesItsCompletionChecks`). 실파드에서는 시나리오 9 의 결과 도우미가 판정을 남기고 완료한다.
   **운영 적용과 실세션 확인은 머지·배포 뒤 검증이다.**
+
+### AC-N20: 모니터는 스냅샷된 작업자의 잔류 파드를 회수한다 — 허가 없이는 손대지 않는다
+- **설명**: 스냅샷(동결)된 작업자 세션의 워크로드 파드가 남아 있으면 그 슬롯의 자리를 계속 차지한다. **모니터 레인**이 그 슬롯의 소유자이므로 **모니터만** 회수할 수 있고, 회수 도구는 매니저 작업 DB MCP 의 도구 표면에 **모니터 전용**으로 오른다 — `reclaim_snapshot_workload_pod`.
+  1. **도구는 모니터 레인에만 서고, 증명이 맞아야 부를 수 있다.** `tools/list` 에는 **모니터 레인**(AC-N11) 에만 오른다 — 레인 짝이 켜져 있고·그 레인에 incarnation 이 있고·`MONITOR_RECLAIM_URL` 이 설정돼 있어야 하고, 호출의 `Authorization: Bearer <증명>` 의 SHA-256 이 `MONITOR_LANE_PROOF_FILE` 의 내용(증명 파일에는 다이제스트만 남는다)과 **일치**해야 한다. raw SQL 디버그 스위치(`MANAGER_WORK_DB_RAW_SQL=debug`, AC-N6)는 이 판단에 **관여하지 않는다** — 그 스위치는 부모 레인의 것이고 부모는 슬롯의 관리자라, 디버그 사이드카도 자신의 모니터 회수 도구를 잃지 않는다.
+  2. **보내고 나서 확인한다.** 부르기 전에 그 슬롯의 기록으로 그 작업자의 결과가 **모두 수거됐는지** 확인한다 — 관련 작업이 `completed`·`review` 이고, 작업자 턴마다 발송 기록·claim·관측 final·끝 시각이 맞아야 한다. 확인되지 않은 잔여는 **보내지 않는다**.
+  3. **회수 기록을 먼저 남긴 뒤에야 네트워크를 부른다.** 그 파드 UID 가 키인 회수 기록(`sp_work_reclaim_claims`)을 `pending` 으로 먼저 커밋한다 — 같은 UID 를 다른 좌표로 다시 부를 수 없다(같은 UID 의 다른 좌표는 거절된다). control plane 이 거절하면 그 `pending` 행을 지운다.
+  4. **허가는 control plane 이 다시 확인한다.** 호출은 control plane 의 내부 라우트 `POST /api/v1/internal/monitor/sessions/{id}/reclaim-workload-pod`(API 계약 파일 `control-plane/api/openapi.yaml` 에 등재) 로 간다. 그쪽은 호출 파드가 **살아 있는 `codex-manager` 워크로드 파드**인지(파드 바인드 SA 토큰의 audience `MonitorReclaimAudience` · TokenReview · 세션 라벨 · `app.kubernetes.io/managed-by`), 그리고 **운영자가 만든 불변 grant ConfigMap** `monitor-reclaim-<pod UID>` 의 UID 가 `MONITOR_RECLAIM_GRANT_UID` 핀과 **같고** 그 ConfigMap 이 불변이며 `owner`·`session`·`uid`·`pod`·`node` 가 모두 맞는지, 그 슬롯의 **인증 슬롯 PVC** 가 호출 파드에 마운트돼 있는지, 그 슬롯의 **Lease 보유자** 가 소유자와 같은지, 테넌트가 명시돼 있는지를 **모두** 확인한다. 하나라도 어긋나면 **거절(403)** 이고, 좌표가 유효하지 않으면 400, 세션이 없거나 다른 테넌트면 404, 생애주기·스냅샷 상태가 못 받으면 409 다.
+  5. **회수가 성공했다는 것은 삭제 승인이 아니다.** 답은 `accepted`·`terminating`·`absent` 중 하나이고, **파드가 실제로 사라졌는지는 따로 확인**해야 한다 — 도구 설명도 그렇게 적는다. 회수는 스냅샷 상태를 지키고, 파드 삭제를 다시 허용하는 것은 별도다.
+- **달성 가치**: V3(장기 세션), V1 — 소유 슬롯의 자리를 돌려주어 매니저 세션이 계속 돌게 하고(AC-N11 의 두 레인 위에서), 회수는 소유자·슬롯·테넌트가 모두 맞을 때만 성립해 남의 세션 파드를 건드리지 않는다
+- **구체화 대상**: AC-N6(매니저 작업 DB MCP 의 도구 표면과 슬롯)·AC-N11(모니터 레인과 그 증명) — 도구 하나가 그 두 축 위에 얹힌 것
+- **검증 방법**: control plane 단위 테스트로 소유자·슬롯·grant·토큰·Lease 중 하나라도 어긋나면 거절되는 것(403)과 좌표가 유효하지 않으면 400 인 것을 확인한다(`control-plane/internal/api/monitor_reclaim_test.go` `TestMonitorReclaimOwnerAndSlot`). 데이터 플레인 단위 테스트로 증명 다이제스트가 맞을 때만 도구가 서고·컨테이너 UID 가 바뀌면 증명이 더 이상 맞지 않는 것·회수가 슬롯의 다른 기록을 건드리지 않는 것을 확인한다(`data-plane/cmd/agent/monitor_reclaim_test.go` `TestReclaimMonitorProof`·`TestMonitorVerifierAcrossContainerUIDs`·`TestMonitorReclaimPreservesReceipts`). 스냅샷 상태를 지키고 파드 삭제를 다시 열지 않는 것은 control plane 단위 테스트(`control-plane/internal/service/workload_pod_test.go` `TestReclaimWorkloadPodPreservesSnapshotAndFencesDelete`)가 맡는다. **실파드 e2e 는 없다** — 이 표면은 파드 안의 MCP 도구이고 그 도구는 증명 파일과 파드 바인드 토큰을 요구하므로 브라우저가 대신할 수 없다(대체 검증은 위 단위 테스트들이다).
 
 ## 관련 문서
 - [`agent-auth-pool.md`](agent-auth-pool.md) — 슬롯·임대·반납·로그인(AC-N1~N5)과 슬롯의 매니저 작업 DB(AC-N6)
