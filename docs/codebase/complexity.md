@@ -15,7 +15,7 @@
 
 - **위치**: `data-plane/cmd/agent/session_work*.go`(비테스트 26개 파일), `manager_work_db_mcp.go`, control plane `internal/session/work.go`, `internal/service/manager.go`의 `Work*`, `internal/adapter/agent/work.go`
 - **왜 복잡한가**:
-  - 밖으로 보이는 개체는 task·turn 둘인데, 그 뒤에 `sp_work_*` 테이블 30개 가까이와 트리거 세 개가 붙어 있다. claim 토큰, 발송 기록, 멱등 영수증, 부모 기장, 완료 판정, 직접 진행, 모니터 회차, 깨우기 의도가 모두 따로 있다([데이터](data.md#매니저-작업-db-sqlite)).
+  - 밖으로 보이는 개체는 task·turn 둘인데, 그 뒤에 `sp_work_*` 테이블 30개 가까이와 트리거 세 개가 붙어 있다. claim 토큰, 발송 기록, 쓰기 응답, 부모 기장, 완료 판정, 직접 진행, 모니터 회차, 깨우기 의도가 모두 따로 있다([데이터](data.md#매니저-작업-db-sqlite)).
   - 한 작업에 대한 쓰기가 세 갈래 CAS(작업 `version`·`turn_version`·`book_version`)로 나뉜다. 어느 쓰기가 어느 카운터를 잡는지 알아야 경합을 이해할 수 있다.
   - 같은 레코드를 쓰는 쪽이 넷이다 — 모니터 레인의 도구, 직접 진행 중인 부모 레인, 검토 답변 경로, 디버그 원시 SQL.
   - 계약이 PR마다 덧붙여졌다(AC-N9~N17, #274·#284·#291·#294·#303·#306). 그래서 한 판단이 여러 파일에 흩어져 있다. 예를 들어 검토를 닫는 판단은 `session_work_review.go`, `session_work_tasks.go`(`refuseToLeaveReviewWithoutTheAnswer`), `session_work_views.go`(요청 접수)를 함께 읽어야 한다. 2026-12-12에 AC-N15(사건 표·증거 검사·전이 트리거)를 걷어내 그 판단 하나는 줄었다.

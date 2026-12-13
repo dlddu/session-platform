@@ -28,7 +28,7 @@ DB를 열고, 호출 하나를 트랜잭션 하나로 감싸고, 도구 이름�
     - 회수: `callMonitorReclaim` 두 단계
 - **입력**: 열린 `*sql.DB`와 트랜잭션 안에서 할 일
 - **출력**: `body`의 오류 또는 커밋 오류
-- **지켜야 할 조건**: 스키마 게이트(`migrateWork`)를 `body`보다 **먼저** 같은 트랜잭션에서 돈다. 그래서 이 이미지가 서비스하지 않는 DB의 행에는 어느 경로로도 닿지 않는다. 영수증은 다루지 않는다 — 영수증이 필요한 쓰기는 `managerWorkDB.work`를 거친다.
+- **지켜야 할 조건**: 스키마 게이트(`migrateWork`)를 `body`보다 **먼저** 같은 트랜잭션에서 돈다. 그래서 이 이미지가 서비스하지 않는 DB의 행에는 어느 경로로도 닿지 않는다. 쓰기 멱등성은 다루지 않는다 — 그것이 필요한 쓰기는 `managerWorkDB.work`를 거친다.
 - **사용 용어**: [스키마 게이트](../glossary.md#스키마-게이트-schema-gate)
 
 ## 도구 분배
@@ -109,10 +109,10 @@ DB를 열고, 호출 하나를 트랜잭션 하나로 감싸고, 도구 이름�
     - 모르는 버전은 거절하고 버전을 내리지 않는다.
 - **사용 용어**: [스키마 게이트](../glossary.md#스키마-게이트-schema-gate), [원장](../retired-terms.md#원장-ledger)
 
-## 멱등 영수증
+## 쓰기 멱등성
 
-- **방식**: 함수 호출 (공유 데이터 `sp_work_receipts`)
-- **코드 위치**: `session_work.go` `workReceipt`, `storeWorkReceipt`, `isWorkMutation`
-- **소비 하위 영역**: 이 영역(`managerWorkDB.work`). 회수도 이 테이블을 직접 쓴다 — `callMonitorReclaim`이 트랜잭션 밖 호출 전에 `response='pending'` 행을 넣고, 끝나면 결과로 바꾸거나 지운다(`monitor_reclaim.go`, [데이터](../data.md#상태-사건과-카운터)).
-- **지켜야 할 조건**: 같은 `request_id`에 같은 지문(도구 이름 + 인자)이면 처음 커밋된 응답을 돌려주고 커밋한다. 지문이 다르면 `conflict`이다. 영수증은 결과와 같은 트랜잭션에서 저장된다.
-- **사용 용어**: [멱등 영수증](../glossary.md#멱등-영수증-receipt)
+- **방식**: 함수 호출 (공유 데이터 `sp_work_write_replies`)
+- **코드 위치**: `session_work.go` `replayWorkWrite`, `storeWorkWriteReply`, `isWorkMutation`
+- **소비 하위 영역**: 이 영역(`managerWorkDB.work`)만. 회수는 2026-12-13(버전 10)부터 자기 표 `sp_work_reclaim_claims`를 쓴다(`monitor_reclaim.go`, [데이터](../data.md#상태-사건과-카운터)).
+- **지켜야 할 조건**: 같은 `request_id`에 같은 지문(도구 이름 + 인자)이면 처음 커밋된 응답을 돌려주고 커밋한다. 지문이 다르면 `conflict`이다. 쓰기 응답은 결과와 같은 트랜잭션에서 저장된다.
+- **사용 용어**: [매니저 작업 DB 쓰기 멱등성](../glossary.md#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency)

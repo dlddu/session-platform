@@ -65,6 +65,11 @@
 - **정의**: codex-manager 슬롯 PVC의 `db/` 아래 있는 SQLite 파일 `manager-work.db`. [작업 기록](#작업-기록-work-records)과 그 옆의 부기를 담는다.
 - **도메인**: 매니저 작업 체계 — 전체 항목은 [매니저 작업 체계 용어집](manager-work-system/glossary.md#매니저-작업-db-manager-work-db)
 
+## 매니저 작업 DB 쓰기 멱등성 (Manager work DB write idempotency)
+
+- **정의**: 부모·모니터 레인이 매니저 작업 DB에 쓰기를 요청할 때 같은 `request_id`·같은 내용이면 처음 커밋된 답을 돌려주고, 같은 번호·다른 내용이면 `conflict`로 거절하는 규칙. 줄여서 쓰기 멱등성. 2026-12-13 전 이름은 멱등 영수증.
+- **도메인**: 매니저 작업 체계 — 전체 항목은 [매니저 작업 체계 용어집](manager-work-system/glossary.md#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency)
+
 ## 매니저 작업 체계 (Manager work system)
 
 - **정의**: codex-manager 세션에서 사람이 맡긴 일을 [매니저 작업 DB](#매니저-작업-db-manager-work-db)에 작업(task)·턴(turn)으로 기록하고, 부모·모니터 두 [레인](#레인-lane)이 그 기록을 나눠 쓰며 진행시키는 체계 전체. 레인 인계, [모니터 회차](#모니터-회차-monitor-round), 잔류 파드 회수, [스케줄](#스케줄-schedule)까지 포함한다.
@@ -81,11 +86,6 @@
 - **정의**: 세션 워크로드 파드의 메모리 등급. 생성 때 고른다.
 - **도메인**: 세션 수명주기
 - **코드 이름**: `session.MemoryMultipliers = {1, 2, 4, 8}` (`control-plane/internal/session/memory.go`), 높은 등급의 노드 배치 `SESSION_HIGH_MEMORY_NODE_SELECTOR` (`adapter/k8s/memory_tier.go`)
-
-## 멱등 영수증 (Receipt)
-
-- **정의**: 작업 기록 쓰기 도구의 `request_id`별 첫 응답. 같은 id·같은 인자로 다시 부르면 이 응답을 그대로 돌려주고, 인자가 다르면 `conflict`다.
-- **도메인**: 매니저 작업 체계 — 전체 항목은 [매니저 작업 체계 용어집](manager-work-system/glossary.md#멱등-영수증-receipt)
 
 ## 모니터 루프 (Monitor row)
 
@@ -262,7 +262,7 @@
 - **정의**: 에이전트 워크로드가 프롬프트 하나를 처리한 한 번의 실행. 쓰기는 영수증을 돌려주고, 나중에 그 영수증으로 결과를 묻는다.
 - **도메인**: 워크로드 실행
 - **코드 이름**: `turn_ticket.go`, `GET /turn`, `GET /turns`, `session.TurnAcceptance`
-- **혼동 주의**: 작업 기록의 turn 행(`sp_work_turns`)은 작업을 나른 턴을 기록한 것이다. 같은 단어지만 하나는 실행, 하나는 기록이다. 턴 영수증(ticket)은 그것을 발급한 레인 실행 안에서만 뜻이 있다 — 앞 실행의 번호는 `unknown_run`이다. DB의 [멱등 영수증](#멱등-영수증-receipt)과 다르다.
+- **혼동 주의**: 작업 기록의 turn 행(`sp_work_turns`)은 작업을 나른 턴을 기록한 것이다. 같은 단어지만 하나는 실행, 하나는 기록이다. 턴 영수증(ticket)은 그것을 발급한 레인 실행 안에서만 뜻이 있다 — 앞 실행의 번호는 `unknown_run`이다. DB의 [매니저 작업 DB 쓰기 멱등성](#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency)과 다르다.
 
 ## 테넌트 (Tenant)
 

@@ -14,7 +14,7 @@
 |---|---|---|---|---|---|
 | `sp_work_tasks` | 저장소 | 기록, 전이, 밖 | 기록 | 모니터, 기장, 결과, 전이 | [작업과 턴](../data.md#작업과-턴) |
 | `sp_work_turns` | 저장소 | 기록, 전이 | 기록 | 모니터, 밖, 기장, 결과, 전이 | [작업과 턴](../data.md#작업과-턴) |
-| `sp_work_retired` | 저장소 | 기록 | — | 밖 | [멱등 영수증과 은퇴 id](../data.md#멱등-영수증과-은퇴-id) |
+| `sp_work_retired` | 저장소 | 기록 | — | 밖 | [쓰기 응답과 은퇴 id](../data.md#쓰기-응답과-은퇴-id) |
 
 - `sp_work_tasks`를 쓰는 영역이 셋이다.
     - 기록: `putWorkTask`, `touchWorkTask`, `deleteWorkTask`
@@ -28,11 +28,12 @@
 | 테이블 | 정의 | 쓰기 | 지우기 | 읽기 | 상세 |
 |---|---|---|---|---|---|
 | `sp_work_task_guard` | 저장소 | 저장소, 밖 | 저장소 | 모니터 | [작업과 턴](../data.md#작업과-턴) |
-| `sp_work_receipts` | 저장소 | 저장소, 모니터(회수) | 모니터(회수) | 저장소, 모니터 | [멱등 영수증과 은퇴 id](../data.md#멱등-영수증과-은퇴-id) |
+| `sp_work_write_replies` | 저장소 | 저장소 | — | 저장소 | [쓰기 응답과 은퇴 id](../data.md#쓰기-응답과-은퇴-id) |
+| `sp_work_reclaim_claims` | 모니터(회수) | 모니터(회수) | 모니터(회수) | 모니터(회수) | [파드 회수 기록](../data.md#파드-회수-기록) |
 | `sp_work_meta` | 저장소 | 저장소 | — | 저장소 | [스키마 버전](../data.md#스키마-버전) |
 
 - `sp_work_task_guard`의 밖 쪽 쓰기는 요청 저장이 `turn_version`을 직접 하나 올리는 것이다(`storeReviewAnswerAsTurn`). `swapWorkGuard`를 거치지 않는다. 호출자가 들고 있는 값이 없는 쓰기라 비교할 것이 없다.
-- `sp_work_receipts`는 키 공간이 둘이다. 도구의 `request_id`(저장소)와 `monitor-pod/<UID>`(회수)이다. 같은 테이블이고 키가 겹치지 않는 것은 `workID` 모양(`/` 없음)에 기댄다(**추정**).
+- 쓰기 응답과 파드 회수 기록은 버전 10 전에 `sp_work_receipts` 한 표에 있었다. 키 공간이 `request_id`와 `monitor-pod/<UID>`로 갈렸고, 겹치지 않는 것은 `workID` 모양(`/` 없음)에 기댔다. 버전 10이 두 표로 나눴다(`splitWorkReceipts`).
 
 ### 턴 부기와 출처
 

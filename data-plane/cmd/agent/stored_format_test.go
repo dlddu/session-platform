@@ -155,4 +155,16 @@ func TestStoredManagerWorkDatabaseStillServes(t *testing.T) {
 			t.Errorf("turn %s = %#v, want %#v", field, turn[field], value)
 		}
 	}
+
+	// This file kept its write replies in sp_work_receipts (version 9). Opened
+	// now, they are sp_work_write_replies and still answer: req-1 created
+	// task-planned, so the same id with other arguments is a conflict rather
+	// than a second write (manager work DB write idempotency).
+	if n := workRow(t, s, "SELECT count(*) AS n FROM sp_work_write_replies")["n"]; n != int64(16) {
+		t.Errorf("write replies = %v, want the 16 the file holds", n)
+	}
+	wantWorkCode(t, s, "task_delete", map[string]any{"id": "task-planned", "request_id": "req-1", "expected_version": 1}, "conflict")
+	if n := workRow(t, s, "SELECT count(*) AS n FROM sp_work_tasks WHERE id='task-planned'")["n"]; n != int64(1) {
+		t.Errorf("the replayed id deleted task-planned")
+	}
 }

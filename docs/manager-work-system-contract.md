@@ -38,7 +38,7 @@ SQLite uses DELETE journaling (NFS/EFS cannot use WAL shared memory), a 5s busy
 timeout and one pooled connection. Each ledger call has a 30s deadline and a
 transaction; same-sidecar concurrent writers serialize, and expected_version
 selects one winner. External SQLite writers are unsupported. Transactions
-close/roll back on error and task mutations and idempotency receipts commit
+close/roll back on error and task mutations and their write replies commit
 together. Raw SQL — on a debug sidecar — rolls back any still-open transaction
 at call end, including after a statement failure. Use BEGIN/COMMIT within one raw_exec call;
 transactions cannot span MCP calls. Autocommit statements before a later
@@ -90,8 +90,8 @@ fields. Versions/cursors use safe JSON integers. A mutation's request_id is
 unique across this DB: identical tool+arguments returns the original committed
 response even after subsequent updates/deletion; changed arguments conflict.
 Get again to learn current state after a replay. Failed mutations do not reserve
-request IDs. Delete removes only the ledger task; idempotency responses and
-retired IDs remain. This is not secure erasure. Receipts currently have no TTL;
+request IDs. Delete removes only the ledger task; write replies and
+retired IDs remain. This is not secure erasure. Write replies currently have no TTL;
 keep records compact and monitor the slot's storage budget.
 
 list orders by ID, defaults to 20, caps at 100 and approximately 512KiB of task
@@ -550,7 +550,7 @@ cannot orphan an open review. The review calls use the following evidence.
 
 Reopening the same active target, scope and route returns `already_open`.
 A competing question conflicts. A refused transition rolls back its task,
-turn and bookkeeping changes and creates no receipt.
+turn and bookkeeping changes and creates no write reply.
 
 **The ordinary pre-approved path needs no review** — a task that never needed
 anybody's judgement goes planned → running → completed through `task_put`, with the
@@ -558,7 +558,7 @@ same completion verdict before `completed`,
 with no extra go-ahead. Taking the turn and recording its dispatch still require
 ownership (the turn's claim token and dispatch record). And registration
 synthesizes nothing beside the task: one `task_put` writes the task row and its
-receipt, and every other record in the namespace stays empty, so there is no
+write reply, and every other record in the namespace stays empty, so there is no
 flag anywhere that could read as "this task may not start".
 
 Three things stay separate: pressing an offered choice fills a draft (it is a
@@ -816,9 +816,18 @@ the turns that still need it — a request arrived and the turn has no `ended_at
 A turn is consumed when its result is collected and it is closed
 (`turn_collect`), not by reading it.
 
-Every mutation takes `request_id`, with the ledger's contract: the same id with
-the same arguments returns what was committed then, and the same id with
-different arguments is a conflict rather than a second action.
+Every mutation takes `request_id`, under **manager work DB write idempotency**
+(write idempotency for short): the same id with the same arguments returns what
+was committed then, and the same id with different arguments is a conflict
+rather than a second action. The id is unique across the database, not per
+tool — the fingerprint covers the tool's name, so the same id on another write
+tool is a conflict. A retry is answered before the direct-hold check and the
+version check (the role-based lane guard still comes first). The first answer is kept as one row of `sp_work_write_replies`, in the
+same transaction as the write. Before schema version 10 this was called the
+"idempotency receipt" and the table was `sp_work_receipts`. It applies to the
+write tools of the manager work DB only: `lane_ask`'s resend (a ticket kept in
+sidecar memory), a review answer's `id` (its turn origin) and `turn_collect`
+(no `request_id`; the same values change nothing) keep their own rules.
 
 **Exclusion is a compare-and-swap, in three separate lanes.** Comparing a
 version without moving it is not a lock, and an earlier revision of this
@@ -1241,6 +1250,16 @@ with nothing changed. A slot at 7 or older lands on 9 directly, writing the
 kept verdicts into the renamed table. An image that knows only version 8 would
 complete tasks with no verdict, so it is stopped at the schema gate.
 
+**Version 10 names write idempotency's table (2026-12-13).** A slot at 2 to 9
+splits `sp_work_receipts` on open, in the caller's transaction, before any other
+step: the monitor's pod reclaim claims, kept there under `monitor-pod/<UID>`,
+move to `sp_work_reclaim_claims` keyed by the bare UID, and what stays is
+renamed `sp_work_write_replies`, rows and all. A slot holding the old table
+beside either new one is refused with nothing changed. A slot at 8 or older
+lands on 10 directly. An image that knows only version 9 would recreate an
+empty `sp_work_receipts` and replay nothing, so it is stopped at the schema
+gate.
+
 ## External operation reconciliation
 
 Before create/write/delete, record operation key/kind/intent and approved scope.
@@ -1269,7 +1288,7 @@ non-loopback refused, proxy passthrough intact) and its control-plane route
 (pages and cursor, ownership scoping, 501/409 distinguished from an empty
 ledger, and a read leaving a snapshot untouched), preservation of user
 tables/user_version, schema refusal,
-transaction rollback on receipt failure, single-winner CAS, replay and ID reuse,
+transaction rollback on write-reply failure, single-winner CAS, replay and ID reuse,
 validation, filtering/keyset pages, raw transaction cleanup and close/reopen.
 Pod-spec tests cover the slot-level mount. These do not claim a deployed NFS restart/snapshot/restore test.
 

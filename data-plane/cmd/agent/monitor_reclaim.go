@@ -23,6 +23,12 @@ const monitorReclaimTool = "reclaim_snapshot_workload_pod"
 
 var errReclaimRefused = errors.New("control plane refused before deletion")
 
+// workReclaimClaimDDL keeps one claim per reclaimed pod UID. Until version 10
+// these rows sat beside the write replies under the key monitor-pod/<UID>;
+// they are a pod's outcome, not a tool's answer, so they have their own table.
+const workReclaimClaimDDL = `CREATE TABLE IF NOT EXISTS sp_work_reclaim_claims (uid TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, outcome TEXT NOT NULL);
+`
+
 type monitorProofKey struct{}
 type monitorPodTarget struct {
 	Session string `json:"session_id"`
@@ -103,15 +109,15 @@ func (s *managerWorkDB) reclaimStoredWorker(ctx context.Context, target monitorP
 	if err != nil {
 		return "", err
 	}
-	key := "monitor-pod/" + target.UID
+	key := target.UID
 	fingerprint := receiptDigest(os.Getenv(sessionIDEnv), target)
 	// Commit the claim before the network call. Any crash or lost response leaves
-	// one durable pending receipt; an ordinary round never reissues that call.
+	// one durable pending claim; an ordinary round never reissues that call.
 	claimed := false
 	var outcome string
 	err = s.workTx(ctx, db, func(tx *sql.Tx) error {
 		var previous string
-		err := tx.QueryRowContext(ctx, "SELECT fingerprint,response FROM sp_work_receipts WHERE id=?", key).Scan(&previous, &outcome)
+		err := tx.QueryRowContext(ctx, "SELECT fingerprint,outcome FROM sp_work_reclaim_claims WHERE uid=?", key).Scan(&previous, &outcome)
 		if err == nil {
 			if previous != fingerprint {
 				return errors.New("UID already claimed for different coordinates")
@@ -124,7 +130,7 @@ func (s *managerWorkDB) reclaimStoredWorker(ctx context.Context, target monitorP
 		if err := verifyWorkerResults(ctx, tx, target.Session); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO sp_work_receipts(id,fingerprint,response) VALUES(?,?,'pending')", key, fingerprint)
+		_, err = tx.ExecContext(ctx, "INSERT INTO sp_work_reclaim_claims(uid,fingerprint,outcome) VALUES(?,?,'pending')", key, fingerprint)
 		claimed = err == nil
 		return err
 	})
@@ -143,10 +149,10 @@ func (s *managerWorkDB) reclaimStoredWorker(ctx context.Context, target monitorP
 			refusal = err
 		}
 		if refusal != nil {
-			_, err := tx.ExecContext(ctx, "DELETE FROM sp_work_receipts WHERE id=? AND fingerprint=? AND response='pending'", key, fingerprint)
+			_, err := tx.ExecContext(ctx, "DELETE FROM sp_work_reclaim_claims WHERE uid=? AND fingerprint=? AND outcome='pending'", key, fingerprint)
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE sp_work_receipts SET response=? WHERE id=? AND fingerprint=? AND response='pending'", outcome, key, fingerprint)
+		_, err := tx.ExecContext(ctx, "UPDATE sp_work_reclaim_claims SET outcome=? WHERE uid=? AND fingerprint=? AND outcome='pending'", outcome, key, fingerprint)
 		return err
 	})
 	return outcome, errors.Join(err, refusal)

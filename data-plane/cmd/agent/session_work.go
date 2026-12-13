@@ -40,8 +40,8 @@ import (
 	"time"
 )
 
-// workSchemaLive is what a slot keeps: the agreed records, the receipts and
-// retired ids, the internal management counters and claim tokens, the parent's
+// workSchemaLive is what a slot keeps: the agreed records, the write replies,
+// reclaim claims and retired ids, the internal management counters and claim tokens, the parent's
 // own bookkeeping, and where a record came from. The tables a transition used to
 // need are not here and must never be re-added — a CREATE TABLE IF NOT EXISTS
 // over a database that is past the move would resurrect them as empty ones,
@@ -74,8 +74,8 @@ CREATE TABLE IF NOT EXISTS sp_work_turns (
 	ended_at TEXT
 );
 CREATE INDEX IF NOT EXISTS sp_work_turns_task ON sp_work_turns (task_id, id);
-CREATE TABLE IF NOT EXISTS sp_work_receipts (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, response TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS sp_work_retired (id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS sp_work_write_replies (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, response TEXT NOT NULL);
+` + workReclaimClaimDDL + `CREATE TABLE IF NOT EXISTS sp_work_retired (id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS sp_work_turn_admin (
 	turn_id INTEGER PRIMARY KEY,
 	operation_key TEXT NOT NULL,
@@ -260,7 +260,24 @@ const (
 	// for the old table and complete tasks with no verdict, so it is stopped at
 	// the schema gate on its first call instead.
 	workSchemaVersionVerdict = 9
+	// workSchemaVersionWriteReplies is the version this image writes and reads:
+	// manager work DB write idempotency keeps its first answers under that name
+	// (sp_work_write_replies), and the monitor's pod reclaim claims, which shared
+	// the old table under a monitor-pod/ key, move to sp_work_reclaim_claims
+	// (2026-12-13). The step up from any of 2 to 9 is splitWorkReceipts, ahead
+	// of workSchemaLive so that statement does not create empty tables beside
+	// the old one.
+	//
+	// The bump is fail-closed again: an image that knows version 9 would recreate
+	// an empty sp_work_receipts and replay nothing, so it is stopped at the
+	// schema gate on its first call instead.
+	workSchemaVersionWriteReplies = 10
 )
+
+// workReclaimKeyPrefix is how a reclaim claim was keyed while it shared the
+// old table with the write replies. A request_id never has a slash (workID),
+// so the two key spaces never met.
+const workReclaimKeyPrefix = "monitor-pod/"
 
 // workObservationDrops removes what the observed-turn arrangement kept beside
 // the turns once collapseWorkObservation has carried over what is still a
@@ -707,8 +724,9 @@ func isWorkTool(name string) bool {
 	return false
 }
 
-// workMutations are the tools whose answer is replayed from a receipt. A tool
-// that is not here reads and is therefore safe to repeat.
+// workMutations are the tools under manager work DB write idempotency: their
+// answer is replayed from a write reply. A tool that is not here reads and is
+// therefore safe to repeat.
 func isWorkMutation(name string) bool {
 	switch name {
 	case "task_put", "task_delete", "turn_append", "turn_patch", "turn_dispatch",
@@ -763,12 +781,20 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionVerdict)
+		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionWriteReplies)
 		return err
 	}
 	var version int
 	if err := tx.QueryRowContext(ctx, "SELECT version FROM sp_work_meta").Scan(&version); err != nil {
 		return workFail("schema_version", "work namespace collision or invalid schema; no tables changed")
+	}
+	// Every older shape this image serves kept the write replies and the reclaim
+	// claims in one table. Splitting it comes first, before any path below runs
+	// workSchemaLive, and in the caller's transaction like the rest of the step.
+	if version >= workSchemaVersionRetired && version < workSchemaVersionWriteReplies {
+		if err := splitWorkReceipts(ctx, tx); err != nil {
+			return err
+		}
 	}
 	// Additive on purpose: a database created by an earlier version still gets
 	// the tables a later additive change introduces, and CREATE TABLE IF NOT
@@ -776,8 +802,14 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	// are never in this statement, so the step below cannot be undone by the
 	// next open recreating them as empty ones.
 	switch version {
-	case workSchemaVersionVerdict:
+	case workSchemaVersionWriteReplies:
 		_, err := tx.ExecContext(ctx, workSchemaLive)
+		return err
+	case workSchemaVersionVerdict:
+		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionWriteReplies)
 		return err
 	case workSchemaVersionCollected:
 		return upgradeToVerdict(ctx, tx)
@@ -877,6 +909,39 @@ func renameReviewAnswerRecords(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
+// splitWorkReceipts is the step to workSchemaVersionWriteReplies: the reclaim
+// claims leave sp_work_receipts for sp_work_reclaim_claims, and what stays is
+// renamed sp_work_write_replies. A slot with no old table has nothing to split.
+// A slot holding the old table beside either new one was written by something
+// this schema did not write, and that is a refusal rather than a merge.
+func splitWorkReceipts(ctx context.Context, tx *sql.Tx) error {
+	oldPresent, err := workTableExists(ctx, tx, "sp_work_receipts")
+	if err != nil || !oldPresent {
+		return err
+	}
+	for _, table := range []string{"sp_work_write_replies", "sp_work_reclaim_claims"} {
+		present, err := workTableExists(ctx, tx, table)
+		if err != nil {
+			return err
+		}
+		if present {
+			return workFail("schema_version", "both sp_work_receipts and "+table+" exist; nothing was read or changed")
+		}
+	}
+	prefix := strconv.Itoa(len(workReclaimKeyPrefix))
+	for _, statement := range []string{
+		workReclaimClaimDDL,
+		"INSERT INTO sp_work_reclaim_claims (uid, fingerprint, outcome) SELECT substr(id, " + prefix + "+1), fingerprint, response FROM sp_work_receipts WHERE substr(id, 1, " + prefix + ") = '" + workReclaimKeyPrefix + "'",
+		"DELETE FROM sp_work_receipts WHERE substr(id, 1, " + prefix + ") = '" + workReclaimKeyPrefix + "'",
+		"ALTER TABLE sp_work_receipts RENAME TO sp_work_write_replies",
+	} {
+		if _, err := tx.ExecContext(ctx, statement); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // workTx runs one read or write against the work records in its own
 // transaction, with the schema gate ahead of it — so a caller can never reach
 // the records of a database this image refuses to serve.
@@ -923,18 +988,17 @@ func endWorkTransitionRecords(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// workReceipt replays a mutation's first committed answer. The contract is the
-// ledger's: the same request_id with the same arguments returns what was
-// committed then, and the same id with different arguments is a conflict rather
-// than a second action.
-func workReceipt(ctx context.Context, tx *sql.Tx, name string, a workArgs) (json.RawMessage, string, error) {
+// replayWorkWrite is manager work DB write idempotency: the same request_id
+// with the same arguments returns what was committed then, and the same id with
+// different arguments is a conflict rather than a second action.
+func replayWorkWrite(ctx context.Context, tx *sql.Tx, name string, a workArgs) (json.RawMessage, string, error) {
 	payload, err := json.Marshal(a)
 	if err != nil {
 		return nil, "", err
 	}
 	fingerprint := fmt.Sprintf("%x", sha256.Sum256(append([]byte(name), payload...)))
 	var stored, response string
-	err = tx.QueryRowContext(ctx, "SELECT fingerprint,response FROM sp_work_receipts WHERE id=?", a.RequestID).
+	err = tx.QueryRowContext(ctx, "SELECT fingerprint,response FROM sp_work_write_replies WHERE id=?", a.RequestID).
 		Scan(&stored, &response)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fingerprint, nil
@@ -948,17 +1012,17 @@ func workReceipt(ctx context.Context, tx *sql.Tx, name string, a workArgs) (json
 	return json.RawMessage(response), fingerprint, nil
 }
 
-func storeWorkReceipt(ctx context.Context, tx *sql.Tx, requestID, fingerprint string, result any) error {
+func storeWorkWriteReply(ctx context.Context, tx *sql.Tx, requestID, fingerprint string, result any) error {
 	encoded, err := json.Marshal(result)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO sp_work_receipts VALUES (?,?,?)", requestID, fingerprint, string(encoded))
+	_, err = tx.ExecContext(ctx, "INSERT INTO sp_work_write_replies VALUES (?,?,?)", requestID, fingerprint, string(encoded))
 	return err
 }
 
-// work runs one tool in its own transaction, so a record and the receipt that
-// makes it replayable commit together or not at all.
+// work runs one tool in its own transaction, so a record and the write reply
+// that makes it replayable commit together or not at all.
 //
 // caller is which lane of this manager is calling and which incarnation of it.
 // Both come from the lane's own MCP registration, which the platform renders and
@@ -987,9 +1051,9 @@ func (s *managerWorkDB) work(ctx context.Context, caller workCaller, name string
 	// that gets this far is on a database no move can touch.
 	fingerprint := ""
 	if isWorkMutation(name) {
-		replay, print, receiptErr := workReceipt(ctx, tx, name, a)
-		if receiptErr != nil {
-			return nil, receiptErr
+		replay, print, replayErr := replayWorkWrite(ctx, tx, name, a)
+		if replayErr != nil {
+			return nil, replayErr
 		}
 		if replay != nil {
 			return replay, tx.Commit()
@@ -1048,7 +1112,7 @@ func (s *managerWorkDB) work(ctx context.Context, caller workCaller, name string
 		return nil, err
 	}
 	if fingerprint != "" {
-		if err = storeWorkReceipt(ctx, tx, a.RequestID, fingerprint, result); err != nil {
+		if err = storeWorkWriteReply(ctx, tx, a.RequestID, fingerprint, result); err != nil {
 			return nil, err
 		}
 	}
