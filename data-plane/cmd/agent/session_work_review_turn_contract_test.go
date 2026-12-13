@@ -323,7 +323,7 @@ func TestReviewTurnDirectReplyWriterRole(t *testing.T) {
 	}
 	cli := newCodexTestCLI(t, codexSidecar{}, nil)
 	agent, server := newCodexTestServer(t, runner, platformDefaultModel, false, t.TempDir(), cli)
-	s.parentAgent, _ = newHTTPSchedulerAgent(server.URL, false)
+	s.parentAgent, _ = newAgentLoopbackClient(server.URL, false)
 	queued, err := agent.enqueueWithReceipt("Explain the comparison.", false)
 	if err != nil {
 		t.Fatal(err)

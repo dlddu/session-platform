@@ -24,10 +24,10 @@
     - 레인·인계: `POST /monitor/write`, `GET /monitor/turn`·`/monitor/queue`·`/monitor/turns`
     - 세션 밖 경로: 깨우기와 모니터 보기
     - 스케줄러: `GET /queue`, `POST /write`, `GET /turn`
-- **연결 코드**: `scheduler.go` `httpSchedulerAgent`, `session_work_lane.go` `monitorLaneClient`
+- **연결 코드**: 워크로드 실행 `agent_loopback.go` `agentLoopbackClient`([인터페이스](../interfaces/workload.md#agentloopbackclient)), `session_work_lane.go` `monitorLaneClient`
 - **설정**: `SESSION_SCHEDULER_AGENT_URL`, `MANAGER_MONITOR_WRITE_URL`(루프백만 받는다)
 - **실패 시 동작**:
-    - 레인 호출은 10초(`laneCallTimeout`), 스케줄러 호출은 10초(`schedulerAgentCall`)까지다.
+    - 레인 호출은 10초(`laneCallTimeout`), 스케줄러 호출은 10초(`schedulerAgentCall`, 클라이언트 자체 상한 `agentLoopbackCall`도 10초)까지다.
     - 증거 수거의 실패는 오류를 내지 않고 증거 없이 넘어간다. 뒤의 쓰기가 증거 없음으로 거절한다.
     - 깨우기 실패는 행을 남겨 다음 sweep이 다시 들고 간다.
     - 레인이 답하지 않으면 모니터 보기는 `observed: false`이다.

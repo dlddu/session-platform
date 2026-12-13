@@ -359,6 +359,18 @@
   - 옛 `tools/list`를 쥔 부모가 첫 호출에서 바뀐 것을 알게 하려는 것이다.
   - 이 이름들은 다른 용도로 다시 쓰지 않는다.
 
+## mountManagerWorkRoutes
+
+- **방식**: 함수 호출 (워크로드 실행 → 매니저 작업 체계)
+- **코드 위치**: `data-plane/cmd/agent/session_work_agent.go` `mountManagerWorkRoutes(mux, c, monitor)`, 부르는 곳은 `claude.go` `claudeRoutes` 한 곳
+- **소비 도메인**: 워크로드 실행 — 에이전트 HTTP 서버가 자기 mux를 넘긴다
+- **다는 경로**: `GET /lanes`([레인 경로와 GET /lanes](#레인-경로와-get-lanes)), `GET /scheduler`([GET /scheduler](#get-scheduler)), `GET /work/tasks`·`/work/turns`·`/work/monitor`, `POST /work/review-answers`([작업 기록 조회·요청 API](#작업-기록-조회요청-api))
+- **지켜야 할 조건**:
+  - 워크로드는 이 함수 하나만 부르고 이 도메인의 경로 처리 함수 이름을 모른다. 이 도메인이 경로를 더하거나 걷으면 이 함수만 바뀐다.
+  - `monitor`는 매니저 파드의 둘째 레인이고, 다른 모든 워크로드와 모니터 레인 자기 경로에서는 nil이다(`claudeRoutes`와 같다).
+  - 에이전트 자신의 경로(`/queue`·`/turn`·`/turns`·`/write` 등)는 워크로드 실행이 단다. `/queue`는 [agentLoopbackClient](workload.md#agentloopbackclient)의 에이전트 쪽이다.
+- **사용 용어**: [레인](../manager-work-system/glossary.md#레인-lane), [작업 기록](../manager-work-system/glossary.md#작업-기록-work-records)
+
 ## 작업 기록 조회·요청 API
 
 세션 밖에서 작업 기록에 닿는 유일한 길이다. 세 홉이 같은 모양을 나른다.
@@ -366,7 +378,7 @@
 | 홉 | 코드 위치 |
 |---|---|
 | control plane `/api/v1/sessions/{id}/work/...` | `control-plane/internal/api/work.go` → `service/manager.go` `WorkTasks`·`WorkTurns`·`CreateReviewAnswer`·`WorkMonitor` → `adapter/agent/work.go` |
-| 에이전트 `/work/tasks`·`/work/turns`·`/work/review-answers`·`/work/monitor` | `data-plane/cmd/agent/session_work_agent.go` `relayWorkView`, `serveAgentReviewAnswers` (mux는 `claude.go`) |
+| 에이전트 `/work/tasks`·`/work/turns`·`/work/review-answers`·`/work/monitor` | `data-plane/cmd/agent/session_work_agent.go` `relayWorkView`, `serveAgentReviewAnswers` (장착은 [mountManagerWorkRoutes](#mountmanagerworkroutes)) |
 | 사이드카 `/manager-work-db/work/tasks`·`turns`·`requests`·`monitor` (루프백 전용) | `session_work_http.go`, `session_work_monitor_view.go` |
 
 - **소비 도메인**: 세션 수명주기(`adapter/agent/work.go`)와 그 위의 진입점·테넌시. 실제로 부르는 쪽은 레포 밖 채팅 앱의 작업 패널이다(이 레포의 `web/`은 이 경로를 부르지 않는다)
@@ -442,7 +454,7 @@
 ## 레인 경로와 GET /lanes
 
 - **방식**: HTTP (control plane → 워크로드 에이전트)
-- **코드 위치**: `data-plane/cmd/agent/manager_lane.go` `withManagerMonitorLane`, `serveManagerLanes`(`/lanes`), `managerLanePaths` · control plane `adapter/agent/lane.go` `HTTPClient.Lanes`, `lanePathPrefix`, 형태 `control-plane/internal/session/lane.go`
+- **코드 위치**: `data-plane/cmd/agent/manager_lane.go` `withManagerMonitorLane`, `serveManagerLanes`(`/lanes`, 장착은 [mountManagerWorkRoutes](#mountmanagerworkroutes)), `managerLanePaths` · control plane `adapter/agent/lane.go` `HTTPClient.Lanes`, `lanePathPrefix`, 형태 `control-plane/internal/session/lane.go`
 - **소비 도메인**: 세션 수명주기 — `GET /api/v1/sessions/{id}/lanes`, 그리고 `lane` 매개변수가 붙은 read·write·stream·steer
 - **입력·출력**:
   - `/lanes`는 이 파드가 실제로 띄운 레인 목록(`laneInventory`)을 돌려준다.
@@ -470,7 +482,7 @@
 ## GET /scheduler
 
 - **방식**: HTTP
-- **코드 위치**: 에이전트 `scheduler_agent.go` `serveAgentScheduler`(`agentSchedulerPath`)가 사이드카 `scheduler.go` `serveState`(`/scheduler/state`)로 넘긴다
+- **코드 위치**: 에이전트 `scheduler_agent.go` `serveAgentScheduler`(`agentSchedulerPath`, 장착은 [mountManagerWorkRoutes](#mountmanagerworkroutes))가 사이드카 `scheduler.go` `serveState`(`/scheduler/state`)로 넘긴다
 - **소비 도메인**: 세션 수명주기 (`adapter/agent/client.go` `ActiveSchedules` ← `service/manager.go` `Service.holdingForSchedules`)
 - **출력**: 살아 있는 예약 수
 - **지켜야 할 조건**: 예약이 남아 있는 codex 세션은 유휴 회수기가 얼리지 않는다(AC-P3). 읽지 못하면 보통 유휴 규칙을 적용한다.
