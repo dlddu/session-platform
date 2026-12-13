@@ -10,7 +10,7 @@
 |---|---|---|---|
 | 1층 | 사람(앱 사용자)과 매니저가 함께 | 무슨 일이 어디까지 왔고, 내가 무엇을 할 수 있나 | [작업 기록](#작업-기록-work-records), [작업 기록의 턴](#작업-기록의-턴-work-turn), [작업 상태](#작업-상태-work-status), [검토](#검토-review), [검토 답변](#검토-답변-review-answer), [선택지](#선택지-choice) |
 | 2층 | 매니저 세션(부모·모니터 레인)과 플랫폼 | 누가 기록을 쓰고, 상태는 어떻게 움직이고, 결과는 어떻게 믿나 | [레인](#레인-lane), [인계](#인계-handover), [직접 진행](#직접-진행-direct-hold), [수거](#수거-collection), [완료 판정](#완료-판정-completion-verdict), [깨우기](#깨우기-request-wake), [모니터 회차](#모니터-회차-monitor-round), [매니저 작업 DB 쓰기 멱등성](#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency) |
-| 3층 | 코드와 DB | 재시작·동시 쓰기·재시도에도 그 규칙이 어떻게 지켜지나 | [매니저 작업 DB](#매니저-작업-db-manager-work-db), [스키마 게이트](#스키마-게이트-schema-gate), [claim 토큰](#claim-토큰-claim-token), [발송 기록](#발송-기록-dispatch), [부모 기장](#부모-기장-task-book), [회차 실행 허가](#회차-실행-허가-round-permit), [모니터 루프](#모니터-루프-monitor-row), [스케줄](#스케줄-schedule) |
+| 3층 | 코드와 DB | 재시작·동시 쓰기·재시도에도 그 규칙이 어떻게 지켜지나 | [매니저 작업 DB](#매니저-작업-db-manager-work-db), [스키마 게이트](#스키마-게이트-schema-gate), [claim 토큰](#claim-토큰-claim-token), [발송 기록](#발송-기록-dispatch), [작업자 영수증](#작업자-영수증-worker-receipt), [부모 기장](#부모-기장-task-book), [회차 실행 허가](#회차-실행-허가-round-permit), [모니터 루프](#모니터-루프-monitor-row), [스케줄](#스케줄-schedule) |
 
 [매니저 작업 체계](#매니저-작업-체계-manager-work-system)는 세 층 전체를 가리키는 이름이라 층에 넣지 않았다.
 
@@ -103,11 +103,11 @@
 
 ### 인계 (Handover)
 
-- **정의**: 부모 레인이 사람의 요청을 그대로 모니터 레인 큐에 넣고, 기다리지 않고 영수증을 받는 일. 나중에 그 영수증으로 결과를 묻는다.
+- **정의**: 부모 레인이 사람의 요청을 그대로 모니터 레인 큐에 넣고, 기다리지 않고 [접수 번호](../glossary.md#접수-번호-turn-ticket)를 받는 일. 나중에 그 번호로 결과를 묻는다.
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [레인·인계](interfaces/lanes.md)
 - **코드 이름**: 도구 `lane_ask`·`lane_answer` (`data-plane/cmd/agent/session_work_lane.go`), `monitorLaneClient`, `MANAGER_MONITOR_WRITE_URL`
-- **혼동 주의**: 레인이 재시작하면 큐에 있던 요청은 사라지고 영수증은 `unknown_run`으로 답한다. 다시 보내는 것은 부모가 정한다. [직접 진행](#직접-진행-direct-hold) 중인 작업은 넘길 수 없다.
+- **혼동 주의**: 레인이 재시작하면 큐에 있던 요청은 사라지고 접수 번호는 `unknown_run`으로 답한다. 다시 보내는 것은 부모가 정한다. [직접 진행](#직접-진행-direct-hold) 중인 작업은 넘길 수 없다.
 
 ### 직접 진행 (Direct hold)
 
@@ -122,7 +122,7 @@
 - **정의**: 턴에 돌아온 결과를 플랫폼이 직접 턴에 쓰는 일. 작업자에게 배정된 턴이면 작업자의 접수 번호·수락 seq·최종 답(final) 원문을, 부모가 직접 답한 요청이면 그 답 원문을 쓴다. 값은 사이드카가 에이전트에게서 읽은 것이고, 모델은 옮겨 적지 않는다. 턴을 닫는 것(`close`)은 따로 고르며, 닫을 때는 작업자 자신의 끝 시각을 쓴다(AC-N18, 2026-12-12).
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [결과 수거](interfaces/results.md)
-- **코드 이름**: 도구 `turn_collect` (`data-plane/cmd/agent/session_work_collect.go` `collectWorkTurn`·`recordWorkerResult`·`recordParentReply`·`closeStoredResult`), 읽기 `readCollectEvidence`·`readWorkerReceipt`·`readParentReply`, 모니터 레인 배정은 `lane_answer`가 같은 `recordWorkerResult`로 수거한다(`session_work_lane.go`). 영수증과 작업자 끝 시각은 `sp_work_turn_admin.ticket`·`worker_ended_at`
+- **코드 이름**: 도구 `turn_collect` (`data-plane/cmd/agent/session_work_collect.go` `collectWorkTurn`·`recordWorkerResult`·`recordParentReply`·`closeStoredResult`), 읽기 `readCollectEvidence`·`readWorkerReceipt`·`readParentReply`, 모니터 레인 배정은 `lane_answer`가 같은 `recordWorkerResult`로 수거한다(`session_work_lane.go`). 읽는 것은 [작업자 영수증](#작업자-영수증-worker-receipt)이고, 남기는 접수 번호와 작업자 끝 시각은 `sp_work_turn_admin.ticket`·`worker_ended_at`
 - **혼동 주의**: 수거는 결과를 **적는** 일이고, 그 결과가 기준을 만족하는지는 [완료 판정](#완료-판정-completion-verdict)이 따로 판정한다. 수거한 칸(`response`, 배정 턴의 `session_seq`·`ended_at`, 요청을 닫는 `ended_at`)은 `turn_patch`가 쓰지 못한다. 옛 이름 [결과 관측](retired-terms.md#결과-관측-observed-turn)은 결과를 턴 옆 별도 행에 적어 두고 모델이 옮겨 적은 값과 대조하던 방식이다.
 
 ### 완료 판정 (Completion verdict)
@@ -155,7 +155,7 @@
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [저장소·도구 표면](interfaces/store.md)
 - **코드 이름**: 적용 도구 `isWorkMutation`(쓰기 도구 13개), `replayWorkWrite`, `storeWorkWriteReply`, 처음 답을 남기는 테이블 `sp_work_write_replies` — 한 행이 쓰기 응답 하나다 (`data-plane/cmd/agent/session_work.go`)
-- **혼동 주의**: 2026-12-13 전 이름은 "멱등 영수증"([퇴역 용어](retired-terms.md#멱등-영수증-receipt)), 테이블은 `sp_work_receipts`였다. 이 규칙은 매니저 작업 DB의 쓰기 도구에만 걸린다 — 레인 사이의 [인계](#인계-handover) 재전송(`lane_ask`, 모양은 같지만 사이드카 메모리의 접수 번호), 앱의 [검토 답변](#검토-답변-review-answer) `id`(출처 행 `sp_work_turn_origin`), `request_id` 없이 같은 값이면 그대로 두는 [수거](#수거-collection)(`turn_collect`), 회차 도구는 이 규칙이 아니다. `turn_dispatch`의 `operation_key`(바깥 시스템용 멱등 키)와도 다르다. "영수증"이라는 말은 접수 번호(ticket, `turn_ticket.go`)와 작업자 영수증(발송 기록의 `ticket`)에만 남는다. 모니터의 파드 회수 기록은 같은 날 `sp_work_reclaim_claims`로 갈라졌다.
+- **혼동 주의**: 2026-12-13 전 이름은 "멱등 영수증"([퇴역 용어](retired-terms.md#멱등-영수증-receipt)), 테이블은 `sp_work_receipts`였다. 이 규칙은 매니저 작업 DB의 쓰기 도구에만 걸린다 — 레인 사이의 [인계](#인계-handover) 재전송(`lane_ask`, 모양은 같지만 사이드카 메모리의 접수 번호), 앱의 [검토 답변](#검토-답변-review-answer) `id`(출처 행 `sp_work_turn_origin`), `request_id` 없이 같은 값이면 그대로 두는 [수거](#수거-collection)(`turn_collect`), 회차 도구는 이 규칙이 아니다. `turn_dispatch`의 `operation_key`(바깥 시스템용 멱등 키)와도 다르다. 문서에서 "영수증"이라는 말은 [작업자 영수증](#작업자-영수증-worker-receipt)에만 남는다. 레포 용어집의 [접수 번호](../glossary.md#접수-번호-turn-ticket)(ticket, `turn_ticket.go`)는 코드 식별자에 receipt가 남아 있지만 PRD와 문서의 이름은 접수 번호다. 모니터의 파드 회수 기록은 같은 날 `sp_work_reclaim_claims`로 갈라졌다.
 
 ## 3층: 규칙을 지키는 장치
 
@@ -189,7 +189,15 @@
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [작업·턴 기록](interfaces/records.md)
 - **코드 이름**: 도구 `turn_dispatch` (`data-plane/cmd/agent/session_work_turns.go` `dispatchWorkTurn`), 테이블 `sp_work_turn_admin`(버전 8부터 [수거](#수거-collection)가 적는 `ticket`·`worker_ended_at`도 담는다)
-- **혼동 주의**: 플랫폼이 바깥 행동을 한 번만 일어나게 해 주지는 않는다. 키로 중복을 거르는 것은 받는 시스템의 몫이다. 턴 필드가 아니어서 작업 보기에 나오지 않는다. 수거된 영수증이 있으면 그 발송은 나간 것이므로 `observed=not_accepted`로 다른 키를 세울 수 없다.
+- **혼동 주의**: 플랫폼이 바깥 행동을 한 번만 일어나게 해 주지는 않는다. 키로 중복을 거르는 것은 받는 시스템의 몫이다. 턴 필드가 아니어서 작업 보기에 나오지 않는다. 수거된 접수 번호가 있으면 그 발송은 나간 것이므로 `observed=not_accepted`로 다른 키를 세울 수 없다.
+
+### 작업자 영수증 (Worker receipt)
+
+- **정의**: 매니저 러너가 작업자 세션에 쓴(`session_write`) 응답에서 받은 작업자의 [접수 번호](../glossary.md#접수-번호-turn-ticket)와 수락 seq를, 그 쓰기를 실은 배정(작업·턴·claim 토큰·발송 키·대상·지시)으로 색인해 둔 것. 러너가 작업자의 턴을 `session_read`로 읽으면 그 턴의 답(final·끝 시각)이 붙는다. [수거](#수거-collection)가 이것을 읽어 턴과 [발송 기록](#발송-기록-dispatch)에 쓴다.
+- **도메인**: 매니저 작업 체계
+- **하위 영역**: [결과 수거](interfaces/results.md)
+- **코드 이름**: `remoteReceipt`, `workerReceiptIndex` (`data-plane/cmd/agent/session_work_remote_receipt.go`), 색인을 채우는 `codexStreamProjector.workerToolEvent`, 읽기 `GET /turn?assignment=<키>` → `managerWorkDB.readWorkerReceipt` (`session_work_collect.go`)
+- **혼동 주의**: 접수 번호 자체가 아니라 그 번호를 배정에 묶은 기록이다. 수거한 뒤 DB에 남는 것은 접수 번호(`sp_work_turn_admin.ticket`)와 작업자 끝 시각뿐이고, 이 색인은 러너 메모리에만 있어 러너가 재시작하면 사라진다. 이름의 "영수증"은 퇴역한 [멱등 영수증](retired-terms.md#멱등-영수증-receipt)과 관계없다.
 
 ### 부모 기장 (Task book)
 

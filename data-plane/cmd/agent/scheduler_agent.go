@@ -11,7 +11,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -22,10 +21,6 @@ const (
 
 	schedulerStateCall = 3 * time.Second
 )
-
-// agentEpoch changes when the agent process restarts, which empties its
-// in-memory queue; a run the sidecar was waiting on is then over.
-var agentEpoch = strconv.FormatInt(time.Now().UnixNano(), 36)
 
 // schedulerReporter is the agentCLI that has a scheduler beside it.
 type schedulerReporter interface {

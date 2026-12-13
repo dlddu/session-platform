@@ -25,7 +25,7 @@
 //     scrollback is append-only within a run, so those bounds keep meaning the
 //     same bytes however many turns follow.
 //   - **A restart.** The receipt carries the run that issued it (agentEpoch,
-//     scheduler_agent.go). A lane that restarted has a new epoch and an empty
+//     below). A lane that restarted has a new epoch and an empty
 //     table, and the counter starts again from 1 — so yesterday's receipt would
 //     otherwise name today's first turn. Checking the epoch first turns that
 //     into `unknown_run`, which is a different answer from `absent` because the
@@ -45,6 +45,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -84,6 +85,12 @@ const (
 	// turnTicketExpired is a receipt this run issued and has since dropped.
 	turnTicketExpired = "expired"
 )
+
+// agentEpoch is this agent process's run. It changes when the process
+// restarts, which empties every lane's queue and receipt book, so it is the
+// first half of every receipt. The scheduler sidecar reads it from GET /queue
+// for the same fact: a run it was waiting on is over.
+var agentEpoch = strconv.FormatInt(time.Now().UnixNano(), 36)
 
 // turnTicket is one queued prompt as the lane tracks it.
 type turnTicket struct {

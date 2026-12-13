@@ -56,7 +56,7 @@
 - **위치**: `data-plane/cmd/agent/session_work_http.go` `managerWorkDB.storeReviewAnswer` · `session_work_views.go` `storeReviewAnswerAsTurn`, `receiveReviewAnswerOnReviewTask`, `checkReviewAnswerChoiceTurn` · `session_work_relay_wake.go` `reviewAnswerAwaitedPersonsJudgement`, `noteReviewAnswerWake`, `relayReviewAnswerWake`, `deliverWakeIntent`
 - **왜 복잡한가**:
   - 답 한 번에 한 트랜잭션이 여러 일을 한다. 재시도인지 보고(새 출처 `review_answer`와 옛 `app_request` 둘 다), `review`가 아니면 거절하고, 턴을 덧붙이고, 출처와 결정을 기록하고, `review → planned`(작업 버전 상승)로 받고, 턴 카운터를 올리고, 깨우기 의도를 쓴다. 순서가 중요하다 — "사람을 기다리던 중이었나"는 저장이 상태를 바꾸기 **전에** 물어야 한다.
-  - 깨우기는 커밋 뒤에 네트워크로 간다. 커밋과 전송 사이, 전송과 확인 사이, 사이드카 재시작, 레인 재시작이라는 네 틈을 DB 행 상태(`pending`·`delivering` 임대·`delivered`), 시도 횟수, 레인 영수증의 실행 id(`unknown_run`)로 메운다.
+  - 깨우기는 커밋 뒤에 네트워크로 간다. 커밋과 전송 사이, 전송과 확인 사이, 사이드카 재시작, 레인 재시작이라는 네 틈을 DB 행 상태(`pending`·`delivering` 임대·`delivered`), 시도 횟수, 레인 접수 번호의 실행 id(`unknown_run`)로 메운다.
   - "한 번만 처리"는 깨우기가 아니라 턴의 `started_at`이 보장한다. 전달 직전에 그 턴을 다시 읽어, 이미 잡혔으면 행을 지운다. 정기 회차가 같은 턴을 먼저 집어도 두 번 일하지 않는다.
 - **종류**: 본질적 — 사람의 입력과 다른 프로세스의 큐 사이의 내구성
 - **이해하려면**: [검토 답변](manager-work-system/glossary.md#검토-답변-review-answer), [깨우기](manager-work-system/glossary.md#깨우기-request-wake), [POST /work/review-answers](interfaces/work.md#post-workreview-answers), [깨우기 의도](data.md#깨우기-의도)
@@ -78,13 +78,13 @@
 
 - **위치**: `data-plane/cmd/agent/session_work_collect.go` `readCollectEvidence`, `collectWorkTurn`, `recordWorkerResult`, `recordParentReply`, `refuseUncollectedFields` · `session_work_remote_receipt.go` `workerReceiptIndex` · `session_work_parent_reply.go` `managerWorkDB.directReplyContext` · `monitor_reclaim.go` `verifyTaskWorkerTurns`
 - **왜 복잡한가**:
-  - 작업자 결과는 사슬로 이어져야 한다 — 지시, claim 토큰, 발송 키·대상, 작업자의 접수 영수증과 seq, 같은 seq의 성공한 `final_answer`, 끝 시각.
+  - 작업자 결과는 사슬로 이어져야 한다 — 지시, claim 토큰, 발송 키·대상, 작업자의 접수 번호와 seq, 같은 seq의 성공한 `final_answer`, 끝 시각.
   - 이 값은 모델이 넘긴 인자에서 오지 않는다. `turn_collect`가 들어오면 사이드카가 같은 파드 에이전트의 `/turn`에 물어 가져와 턴에 직접 쓴다. 에이전트는 매니저 러너의 도구 이벤트(`session_write`·`session_read` 결과)를 `codex_stream.go`에서 분류해 메모리 색인에 남겨 둔다. 색인은 재시작하면 사라지므로 작업자 끝 시각은 발송 기록에 따로 남긴다.
   - 부모가 작업자 없이 직접 답한 경우는 `task_direct_reply_context` → 부모 발화의 final → `turn.explanation`이라는 다른 사슬이다. 모니터 레인에 넘긴 배정은 `lane_answer`가 같은 쓰기로 수거한다.
   - 같은 사슬을 잔류 파드 회수 전 확인(`verifyTaskWorkerTurns`)이 SQL 한 문장으로 다시 검사한다.
 - **종류**: 본질적 — "작업자가 실제로 그렇게 답했다"를 모델의 말이 아니라 플랫폼이 읽은 값으로 세운다. 2026-12-12(AC-N18) 전에는 모델이 같은 값을 옮겨 적고 서버가 따로 남긴 관측 행과 대조하는 우연적 복잡성이 더 있었다
 - **이해하려면**: [수거](manager-work-system/glossary.md#수거-collection), [완료 판정](manager-work-system/glossary.md#완료-판정-completion-verdict), [발송 기록](manager-work-system/glossary.md#발송-기록-dispatch), [수거와 완료 판정](data.md#수거와-완료-판정), [turn_collect](interfaces/work.md#turn_collect), [턴](glossary.md#턴-turn)
-- **바꿀 때 주의**: 관리자 MCP 공급자(세션 MCP의 `session_write`·`session_read`)가 기본 응답에서 `ticket`·`accepted_seq`·`turn`을 빼면 영수증을 읽지 못해 수거가 거절된다. 이 의존은 컴파일로 드러나지 않는다(`docs/manager-work-system-contract.md` §Provider handoff). 수거한 칸을 쓰는 새 경로를 더하면 「쓰는 쪽은 플랫폼 하나」가 깨진다.
+- **바꿀 때 주의**: 관리자 MCP 공급자(세션 MCP의 `session_write`·`session_read`)가 기본 응답에서 `ticket`·`accepted_seq`·`turn`을 빼면 작업자 영수증을 읽지 못해 수거가 거절된다. 이 의존은 컴파일로 드러나지 않는다(`docs/manager-work-system-contract.md` §Provider handoff). 수거한 칸을 쓰는 새 경로를 더하면 「쓰는 쪽은 플랫폼 하나」가 깨진다.
 
 ## 매니저 파드의 두 레인
 
