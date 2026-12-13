@@ -42,7 +42,6 @@ func reviewAnswerPod(t *testing.T, paths ...string) (*agent.HTTPClient, *[]strin
 	return agent.NewHTTPClient(cs, "sessions", agent.WithPort(port)), &hits
 }
 
-// A pod on the current image takes the answer under its own name.
 func TestCreateReviewAnswerUsesTheNewRoute(t *testing.T) {
 	c, hits := reviewAnswerPod(t, "/work/review-answers")
 	stored, err := c.CreateReviewAnswer(context.Background(), "sess-ra",

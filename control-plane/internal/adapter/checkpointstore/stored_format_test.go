@@ -19,7 +19,6 @@ func TestStoredObjectKeysAreStable(t *testing.T) {
 	if got, want := s.key(session.ArchiveKey(id)), "checkpoints/sessions/"+id+"/checkpoint.tar"; got != want {
 		t.Errorf("archive key = %q, want %q", got, want)
 	}
-	// A ref as a session record written on 2026-12-13 carries it.
 	bucket, key, err := parseRef("s3://session-archives/checkpoints/sessions/" + id + "/checkpoint.tar")
 	if err != nil {
 		t.Fatal(err)
