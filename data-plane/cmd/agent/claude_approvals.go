@@ -118,8 +118,8 @@ var toolArgsHashPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 // pendingToolApproval is one tool call waiting on the session owner. The
 // owner-facing fields are tagged; the rest is the desk's own bookkeeping.
 type pendingToolApproval struct {
-	ID string `json:"id"`
-	Turn int `json:"-"`
+	ID   string `json:"id"`
+	Turn int    `json:"-"`
 	// Tool is the tool the model asked to use and Input the arguments it asked
 	// for — what the owner reads to decide.
 	Tool  string          `json:"tool"`
