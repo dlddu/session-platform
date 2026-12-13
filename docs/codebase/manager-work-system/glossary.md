@@ -138,7 +138,7 @@
 - **정의**: 사람의 판단을 기다리던(`review`) 작업에 [검토 답변](#검토-답변-review-answer)이 저장되면, 같은 파드의 모니터 레인 큐에 "이 작업의 이 턴을 읽어라"라는 고정 문장을 한 번 넣어, 다음 정기 회차를 기다리지 않고 바로 처리하게 하는 일. 답을 저장하는 트랜잭션에서 남기는 통지 행과, 커밋 뒤의 전달·재전달을 함께 가리킨다. 사람의 답 자체는 싣지 않는다 — 넘어가는 것은 "답이 왔다"는 사실과 두 id뿐이다. 줄여서 답변 통지라고 부른다.
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [세션 밖 경로·답변 통지](interfaces/outside.md)
-- **코드 이름**: `noteReviewAnswerWake`, `relayReviewAnswerWake`, `deliverWakeIntent` (`data-plane/cmd/agent/session_work_relay_wake.go`), 테이블 `sp_work_review_answer_wake`, 응답 필드 `relay`. 코드와 API는 옛 이름 [깨우기](retired-terms.md#깨우기-request-wake)(wake)와 전달(relay)을 그대로 쓴다.
+- **코드 이름**: `recordReviewAnswerNotice`, `sendReviewAnswerNotice`, `deliverNoticeRow`, `answerNoticePrompt`(전달 이름 `notice-<턴 id>`) (`data-plane/cmd/agent/session_work_answer_notice.go`), 테이블 `sp_work_review_answer_notice`(스키마 버전 11), 검토 답변 저장 응답의 필드 `notice`, 모니터 보기의 `queue.notices`, control plane `session.ReviewAnswerNotice`·`WorkMonitorNotice`. 옛 이름(wake·relay·handovers)은 [퇴역 용어](retired-terms.md#깨우기-request-wake)에 있다.
 - **혼동 주의**: 정기 [모니터 회차](#모니터-회차-monitor-round)를 대신하지 않는다. 회차가 백스톱으로 남는다. [인계](#인계-handover)와 다르다 — 인계는 부모가 사람의 요청 원문을 모니터 큐에 넣는 일이고, 답변 통지는 플랫폼이 답을 싣지 않고 넣는다. 레포의 다른 「알림」(완료 알림, 승인 알림, PocketAide push)은 사람이 받는 것이고, 답변 통지는 모니터 레인이 받는다. 레인 하나인 매니저에는 알릴 레인이 없어 통지 행도 응답 필드도 없다.
 
 ### 모니터 회차 (Monitor round)

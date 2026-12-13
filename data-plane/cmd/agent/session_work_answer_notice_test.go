@@ -58,11 +58,11 @@ func (l *stubLane) set(mutate func(*stubLane)) {
 	mutate(l)
 }
 
-// newWakeTestSlot is one slot's database behind the real sidecar routes, with a
+// newNoticeTestSlot is one slot's database behind the real sidecar routes, with a
 // stub monitor lane wired to the real hop. The returned server is the sidecar:
 // every request in these tests goes through it rather than calling the store
 // path directly, because the route is what the control plane actually talks to.
-func newWakeTestSlot(t *testing.T) (*managerWorkDB, *httptest.Server, *stubLane) {
+func newNoticeTestSlot(t *testing.T) (*managerWorkDB, *httptest.Server, *stubLane) {
 	t.Helper()
 	db, err := newManagerWorkDB(t.TempDir(), false, testLogger())
 	if err != nil {
@@ -143,7 +143,7 @@ func newWakeTestSlot(t *testing.T) (*managerWorkDB, *httptest.Server, *stubLane)
 	return db, sidecar, lane
 }
 
-// wakeTestTask puts one task in one status **by walking the real path to it**
+// noticeTestTask puts one task in one status **by walking the real path to it**
 // as the monitor lane would, because a task is created at `planned` and every
 // move after that needs its event's evidence (AC-N15,
 // session_work_transitions.go).
@@ -152,7 +152,7 @@ func newWakeTestSlot(t *testing.T) (*managerWorkDB, *httptest.Server, *stubLane)
 // this slot is the paired-lane manager, the records are the monitor's to write,
 // and a fixture that reached around that would be setting up a state the lane
 // it tests could not have produced.
-func wakeTestTask(t *testing.T, db *managerWorkDB, id, status string) {
+func noticeTestTask(t *testing.T, db *managerWorkDB, id, status string) {
 	t.Helper()
 	monitor := laneCaller(laneMonitor, "monitor-run-1")
 	fields := func(want string) map[string]any {
@@ -260,13 +260,13 @@ func wakeTestTask(t *testing.T, db *managerWorkDB, id, status string) {
 		return
 
 	}
-	t.Fatalf("wakeTestTask cannot reach %q through any event the table allows", status)
+	t.Fatalf("noticeTestTask cannot reach %q through any event the table allows", status)
 }
 
-// wakeCursors reads the cursors a lane writer has to hold. Fixtures read them
+// noticeCursors reads the cursors a lane writer has to hold. Fixtures read them
 // rather than naming numbers: the task got where it is by walking real events,
 // so its version and turn counter are whatever that walk produced.
-func wakeCursors(t *testing.T, db *managerWorkDB, id string) (int64, int64, int64) {
+func noticeCursors(t *testing.T, db *managerWorkDB, id string) (int64, int64, int64) {
 	t.Helper()
 	got, refusal := laneTool(t, db, laneCaller(laneMonitor, "monitor-run-1"), "task_get",
 		map[string]any{"id": id})
@@ -299,16 +299,16 @@ func storeReviewAnswerOverHTTP(
 	return resp.StatusCode, answer
 }
 
-func wakeRelayOf(t *testing.T, answer map[string]any) map[string]any {
+func noticeOf(t *testing.T, answer map[string]any) map[string]any {
 	t.Helper()
-	relay, ok := answer["relay"].(map[string]any)
+	notice, ok := answer["notice"].(map[string]any)
 	if !ok {
-		t.Fatalf("the answer carried no handover: %v", answer)
+		t.Fatalf("the answer carried no notice: %v", answer)
 	}
-	return relay
+	return notice
 }
 
-func wakeStoredTurnID(t *testing.T, answer map[string]any) int64 {
+func noticeStoredTurnID(t *testing.T, answer map[string]any) int64 {
 	t.Helper()
 	turn, ok := answer["turn"].(map[string]any)
 	if !ok {
@@ -321,20 +321,20 @@ func wakeStoredTurnID(t *testing.T, answer map[string]any) int64 {
 	return int64(id)
 }
 
-// wakeIntentRow reads one handover row straight out of the slot, which is how
+// noticeRowOf reads one handover row straight out of the slot, which is how
 // these tests assert on durability rather than on what a call happened to
 // return.
-func wakeIntentRow(t *testing.T, db *managerWorkDB, turnID int64) (workWakeIntent, bool) {
+func noticeRowOf(t *testing.T, db *managerWorkDB, turnID int64) (workNoticeRow, bool) {
 	t.Helper()
 	handle, err := db.handle(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	var intent workWakeIntent
+	var intent workNoticeRow
 	found := false
 	if err := db.workTx(context.Background(), handle, func(tx *sql.Tx) error {
 		var readErr error
-		intent, found, readErr = readWakeIntent(context.Background(), tx, turnID)
+		intent, found, readErr = readNoticeRow(context.Background(), tx, turnID)
 		return readErr
 	}); err != nil {
 		t.Fatal(err)
@@ -342,10 +342,10 @@ func wakeIntentRow(t *testing.T, db *managerWorkDB, turnID int64) (workWakeInten
 	return intent, found
 }
 
-// wakeForceRow rewrites one handover row, standing in for the states a crash
+// noticeForceRow rewrites one handover row, standing in for the states a crash
 // leaves behind. It writes the row directly on purpose: the point of each of
 // these tests is what happens to a row the normal path did not finish writing.
-func wakeForceRow(t *testing.T, db *managerWorkDB, turnID int64, state, ticket, claimedAt string) {
+func noticeForceRow(t *testing.T, db *managerWorkDB, turnID int64, state, ticket, claimedAt string) {
 	t.Helper()
 	handle, err := db.handle(context.Background())
 	if err != nil {
@@ -353,7 +353,7 @@ func wakeForceRow(t *testing.T, db *managerWorkDB, turnID int64, state, ticket, 
 	}
 	if err := db.workTx(context.Background(), handle, func(tx *sql.Tx) error {
 		_, execErr := tx.ExecContext(context.Background(),
-			"UPDATE sp_work_review_answer_wake SET state=?,ticket=?,claimed_at=? WHERE turn_id=?",
+			"UPDATE sp_work_review_answer_notice SET state=?,ticket=?,claimed_at=? WHERE turn_id=?",
 			state, ticket, claimedAt, turnID)
 		return execErr
 	}); err != nil {
@@ -361,11 +361,11 @@ func wakeForceRow(t *testing.T, db *managerWorkDB, turnID int64, state, ticket, 
 	}
 }
 
-// wakeTakeTurn is the monitor taking one turn, the way its standing round does:
+// noticeTakeTurn is the monitor taking one turn, the way its standing round does:
 // read the counters the task carries, then write started_at against them. It
 // asserts the write landed, because a silently refused one would make a test
 // about "the monitor already has this" prove nothing.
-func wakeTakeTurn(t *testing.T, db *managerWorkDB, taskID string, turnID int64, requestID string) {
+func noticeTakeTurn(t *testing.T, db *managerWorkDB, taskID string, turnID int64, requestID string) {
 	t.Helper()
 	monitor := laneCaller(laneMonitor, "monitor-run-1")
 	task, refusal := laneTool(t, db, monitor, "task_get", map[string]any{"id": taskID})
@@ -410,7 +410,7 @@ func TestARequestOnATaskWaitingForAPersonReachesTheMonitorLaneAtOnce(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	wakeTestTask(t, db, "permission", "review")
+	noticeTestTask(t, db, "permission", "review")
 
 	const theWords = "읽기 권한을 더해 주세요 — contents:read 한 레포만."
 	woken := make(chan string, 4)
@@ -457,9 +457,9 @@ func TestARequestOnATaskWaitingForAPersonReachesTheMonitorLaneAtOnce(t *testing.
 	if status != http.StatusCreated {
 		t.Fatalf("storing the request = %d: %v", status, answer)
 	}
-	turnID := wakeStoredTurnID(t, answer)
-	if relay := wakeRelayOf(t, answer); relay["state"] != workRelayAccepted {
-		t.Fatalf("the handover = %v, want %s", relay, workRelayAccepted)
+	turnID := noticeStoredTurnID(t, answer)
+	if notice := noticeOf(t, answer); notice["state"] != workNoticeAccepted {
+		t.Fatalf("the handover = %v, want %s", notice, workNoticeAccepted)
 	}
 
 	var prompt string
@@ -471,7 +471,7 @@ func TestARequestOnATaskWaitingForAPersonReachesTheMonitorLaneAtOnce(t *testing.
 	for _, want := range []string{
 		"task_id=permission",
 		fmt.Sprintf("turn_id=%d", turnID),
-		"delivery=" + wakeDeliveryID(turnID),
+		"delivery=" + answerNoticeID(turnID),
 		"attempt=1",
 	} {
 		if !strings.Contains(prompt, want) {
@@ -493,19 +493,19 @@ func TestARequestOnATaskWaitingForAPersonReachesTheMonitorLaneAtOnce(t *testing.
 	}
 }
 
-// TestNothingIsHandedOverForARequestNobodyWasWaitingOn: a task that is simply
+// TestNoNoticeIsSentForARequestNobodyWasWaitingOn: a task that is simply
 // planned or running asked nobody anything, so words sent to it are refused
 // rather than stored (not_in_review), and with nothing stored there is nothing
 // to hand over. Waking the monitor for one would be the nagging the monitor's
 // own policy exists to avoid.
-func TestNothingIsHandedOverForARequestNobodyWasWaitingOn(t *testing.T) {
-	db, sidecar, lane := newWakeTestSlot(t)
+func TestNoNoticeIsSentForARequestNobodyWasWaitingOn(t *testing.T) {
+	db, sidecar, lane := newNoticeTestSlot(t)
 	seedStoredStatus(t, db, "task-unknown", "unknown")
 	// A finished task is not here: it is refused as task_closed (AC-N7), which
 	// TestTerminalCompletedResultIsNotReopened covers.
 	for _, status := range []string{"planned", "running", "unknown"} {
 		if status != "unknown" {
-			wakeTestTask(t, db, "task-"+status, status)
+			noticeTestTask(t, db, "task-"+status, status)
 		}
 		code, answer := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 			"id": "req-" + status, "task_id": "task-" + status, "text": "한 마디 더", "author": "user-1",
@@ -513,7 +513,7 @@ func TestNothingIsHandedOverForARequestNobodyWasWaitingOn(t *testing.T) {
 		if code != http.StatusConflict || answer["code"] != "not_in_review" {
 			t.Fatalf("%s: storing = %d: %v, want 409 not_in_review", status, code, answer)
 		}
-		if n := workRow(t, db, "SELECT count(*) AS n FROM sp_work_review_answer_wake")["n"].(int64); n != 0 {
+		if n := workRow(t, db, "SELECT count(*) AS n FROM sp_work_review_answer_notice")["n"].(int64); n != 0 {
 			t.Errorf("%s: a handover row was recorded for a task nobody was waiting on", status)
 		}
 	}
@@ -522,24 +522,24 @@ func TestNothingIsHandedOverForARequestNobodyWasWaitingOn(t *testing.T) {
 	}
 }
 
-// TestNothingIsHandedOverByASingleLaneManager: a manager with one lane has
+// TestNoNoticeIsSentByASingleLaneManager: a manager with one lane has
 // nobody to tell. The request is not handed to the parent instead — that lane is
 // the person's conversation, and putting the platform's words into it would be
 // speaking to somebody who had not asked.
-func TestNothingIsHandedOverByASingleLaneManager(t *testing.T) {
-	db, sidecar, lane := newWakeTestSlot(t)
+func TestNoNoticeIsSentByASingleLaneManager(t *testing.T) {
+	db, sidecar, lane := newNoticeTestSlot(t)
 	db.monitorLane = nil
-	wakeTestTask(t, db, "permission", "review")
+	noticeTestTask(t, db, "permission", "review")
 	code, answer := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": "req-1", "task_id": "permission", "text": "네, 그렇게 해 주세요", "author": "user-1",
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("storing = %d: %v", code, answer)
 	}
-	if _, carried := answer["relay"]; carried {
+	if _, carried := answer["notice"]; carried {
 		t.Errorf("an unpaired manager claimed a handover: %v", answer)
 	}
-	if _, found := wakeIntentRow(t, db, wakeStoredTurnID(t, answer)); found {
+	if _, found := noticeRowOf(t, db, noticeStoredTurnID(t, answer)); found {
 		t.Error("an unpaired manager recorded a handover it could never make")
 	}
 	if took := lane.took(); len(took) != 0 {
@@ -547,17 +547,17 @@ func TestNothingIsHandedOverByASingleLaneManager(t *testing.T) {
 	}
 }
 
-// TestAStoreThatFailedHandsNothingOver covers the three refusals that must cost
+// TestAStoreThatFailedSendsNoNotice covers the three refusals that must cost
 // zero prompts: a task this slot does not have, a request that is not a
 // person's words, and a pick from a turn the task has moved past. In each the
 // ledger is left exactly as it was.
-func TestAStoreThatFailedHandsNothingOver(t *testing.T) {
-	db, sidecar, lane := newWakeTestSlot(t)
-	wakeTestTask(t, db, "permission", "running")
+func TestAStoreThatFailedSendsNoNotice(t *testing.T) {
+	db, sidecar, lane := newNoticeTestSlot(t)
+	noticeTestTask(t, db, "permission", "running")
 
 	// An earlier turn, so a pick naming it is one the task has moved past: the
 	// only turn whose choices are current is the one the open review offered.
-	version, turnVersion, _ := wakeCursors(t, db, "permission")
+	version, turnVersion, _ := noticeCursors(t, db, "permission")
 	first, refusal := laneTool(t, db, laneCaller(laneMonitor, "m1"), "turn_append", map[string]any{
 		"task_id": "permission", "request_id": "ask-1",
 		"expected_version": version, "expected_turn_version": turnVersion,
@@ -567,7 +567,7 @@ func TestAStoreThatFailedHandsNothingOver(t *testing.T) {
 		t.Fatal(refusal)
 	}
 	choiceTurn, _ := first["turn"].(map[string]any)["id"].(float64)
-	version, turnVersion, _ = wakeCursors(t, db, "permission")
+	version, turnVersion, _ = noticeCursors(t, db, "permission")
 	second, r := laneTool(t, db, laneCaller(laneMonitor, "m1"), "turn_append", map[string]any{
 		"task_id": "permission", "request_id": "next-exchange", "expected_version": version, "expected_turn_version": turnVersion,
 		"turn": map[string]any{"instruction": "Check repository access"},
@@ -575,7 +575,7 @@ func TestAStoreThatFailedHandsNothingOver(t *testing.T) {
 	if r != "" || second["turn"] == nil {
 		t.Fatalf("new exchange: %v %s", second, r)
 	}
-	version, turnVersion, bookVersion := wakeCursors(t, db, "permission")
+	version, turnVersion, bookVersion := noticeCursors(t, db, "permission")
 	opened, r := laneTool(t, db, laneCaller(laneMonitor, "m1"), taskReviewOpenTool, map[string]any{
 		"task_id": "permission", "request_id": "ask-2", "expected_version": version, "expected_turn_version": turnVersion, "expected_book_version": bookVersion,
 		"turn_id": second["turn"].(map[string]any)["id"], "review": repoApproval(),
@@ -604,7 +604,7 @@ func TestAStoreThatFailedHandsNothingOver(t *testing.T) {
 		if code != c.want {
 			t.Errorf("%s = %d, want %d: %v", c.name, code, c.want, answer)
 		}
-		if _, carried := answer["relay"]; carried {
+		if _, carried := answer["notice"]; carried {
 			t.Errorf("%s claimed a handover: %v", c.name, answer)
 		}
 	}
@@ -613,12 +613,12 @@ func TestAStoreThatFailedHandsNothingOver(t *testing.T) {
 	}
 }
 
-// TestAResentRequestIsHandedOverOnceRatherThanTwice: the app retrying an answer
+// TestAResentRequestSendsOneNoticeRatherThanTwo: the app retrying an answer
 // it never saw must not start a second turn on the monitor. The store already
 // replays; the handover row is keyed by the turn, so it replays with it.
-func TestAResentRequestIsHandedOverOnceRatherThanTwice(t *testing.T) {
-	db, sidecar, lane := newWakeTestSlot(t)
-	wakeTestTask(t, db, "permission", "review")
+func TestAResentRequestSendsOneNoticeRatherThanTwo(t *testing.T) {
+	db, sidecar, lane := newNoticeTestSlot(t)
+	noticeTestTask(t, db, "permission", "review")
 	body := map[string]any{
 		"id": "app-req-1", "task_id": "permission", "text": "네, 읽기만 주세요", "author": "user-1",
 	}
@@ -626,7 +626,7 @@ func TestAResentRequestIsHandedOverOnceRatherThanTwice(t *testing.T) {
 	if code != http.StatusCreated {
 		t.Fatalf("the first store = %d: %v", code, first)
 	}
-	turnID := wakeStoredTurnID(t, first)
+	turnID := noticeStoredTurnID(t, first)
 
 	code, again := storeReviewAnswerOverHTTP(t, sidecar, body)
 	if code != http.StatusOK {
@@ -635,29 +635,29 @@ func TestAResentRequestIsHandedOverOnceRatherThanTwice(t *testing.T) {
 	if replayed, _ := again["replayed"].(bool); !replayed {
 		t.Errorf("the resend was not reported as a replay: %v", again)
 	}
-	if wakeStoredTurnID(t, again) != turnID {
+	if noticeStoredTurnID(t, again) != turnID {
 		t.Errorf("the resend became a second turn: %v", again)
 	}
-	if relay := wakeRelayOf(t, again); relay["state"] != workRelayAccepted {
-		t.Errorf("the resend's handover = %v", relay)
+	if notice := noticeOf(t, again); notice["state"] != workNoticeAccepted {
+		t.Errorf("the resend's handover = %v", notice)
 	}
 	if took := lane.took(); len(took) != 1 {
 		t.Fatalf("the monitor lane was given %d prompts, want 1: %v", len(took), took)
 	}
-	intent, found := wakeIntentRow(t, db, turnID)
-	if !found || intent.State != workWakeDelivered || intent.Attempts != 1 {
+	intent, found := noticeRowOf(t, db, turnID)
+	if !found || intent.State != workNoticeRowDelivered || intent.Attempts != 1 {
 		t.Fatalf("the handover row after a resend = %+v (found %v)", intent, found)
 	}
 }
 
-// TestAHandoverTheLaneWouldNotTakeIsRecordedRatherThanLost: the lane can be
+// TestANoticeTheLaneWouldNotTakeIsRecordedRatherThanLost: the lane can be
 // full, stopping, or not yet restored. The request is stored either way, the
 // answer says the handover is pending rather than accepted, and the intent is on
 // disk — so the next request carries it, and the monitor's own standing round
 // finds the turn regardless.
-func TestAHandoverTheLaneWouldNotTakeIsRecordedRatherThanLost(t *testing.T) {
-	db, sidecar, lane := newWakeTestSlot(t)
-	wakeTestTask(t, db, "permission", "review")
+func TestANoticeTheLaneWouldNotTakeIsRecordedRatherThanLost(t *testing.T) {
+	db, sidecar, lane := newNoticeTestSlot(t)
+	noticeTestTask(t, db, "permission", "review")
 	lane.set(func(l *stubLane) { l.refusal = http.StatusServiceUnavailable })
 
 	code, answer := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
@@ -666,18 +666,18 @@ func TestAHandoverTheLaneWouldNotTakeIsRecordedRatherThanLost(t *testing.T) {
 	if code != http.StatusCreated {
 		t.Fatalf("storing = %d: %v", code, answer)
 	}
-	turnID := wakeStoredTurnID(t, answer)
-	if relay := wakeRelayOf(t, answer); relay["state"] != workRelayPending {
-		t.Fatalf("a refused handover = %v, want %s", relay, workRelayPending)
+	turnID := noticeStoredTurnID(t, answer)
+	if notice := noticeOf(t, answer); notice["state"] != workNoticePending {
+		t.Fatalf("a refused handover = %v, want %s", notice, workNoticePending)
 	}
-	intent, found := wakeIntentRow(t, db, turnID)
-	if !found || intent.State != workWakePending || intent.Attempts != 1 {
+	intent, found := noticeRowOf(t, db, turnID)
+	if !found || intent.State != workNoticeRowPending || intent.Attempts != 1 {
 		t.Fatalf("the row after a refusal = %+v (found %v)", intent, found)
 	}
 
 	// The lane comes back, and the next request carries the waiting one too.
 	lane.set(func(l *stubLane) { l.refusal = 0 })
-	wakeTestTask(t, db, "second", "review")
+	noticeTestTask(t, db, "second", "review")
 	code, next := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": "app-req-2", "task_id": "second", "text": "이것도요", "author": "user-1",
 	})
@@ -687,8 +687,8 @@ func TestAHandoverTheLaneWouldNotTakeIsRecordedRatherThanLost(t *testing.T) {
 	if took := lane.took(); len(took) != 2 {
 		t.Fatalf("the lane was given %d prompts, want both: %v", len(took), took)
 	}
-	recovered, _ := wakeIntentRow(t, db, turnID)
-	if recovered.State != workWakeDelivered {
+	recovered, _ := noticeRowOf(t, db, turnID)
+	if recovered.State != workNoticeRowDelivered {
 		t.Fatalf("the waiting handover was not carried: %+v", recovered)
 	}
 	if recovered.Attempts != 2 {
@@ -697,27 +697,27 @@ func TestAHandoverTheLaneWouldNotTakeIsRecordedRatherThanLost(t *testing.T) {
 	}
 }
 
-// TestAHandoverWhoseAcknowledgementWasLostIsCarriedAgain is the seam between the
+// TestANoticeWhoseAcknowledgementWasLostIsCarriedAgain is the seam between the
 // hop and writing down that it happened: the lane has the prompt and the sidecar
 // died before recording it. The claim is leased, so the row comes back, and the
 // re-delivery says which attempt it is — the monitor's own contract is to check
 // before acting on an attempt above one.
-func TestAHandoverWhoseAcknowledgementWasLostIsCarriedAgain(t *testing.T) {
-	db, sidecar, lane := newWakeTestSlot(t)
-	wakeTestTask(t, db, "permission", "review")
+func TestANoticeWhoseAcknowledgementWasLostIsCarriedAgain(t *testing.T) {
+	db, sidecar, lane := newNoticeTestSlot(t)
+	noticeTestTask(t, db, "permission", "review")
 	code, answer := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": "app-req-1", "task_id": "permission", "text": "네", "author": "user-1",
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("storing = %d: %v", code, answer)
 	}
-	turnID := wakeStoredTurnID(t, answer)
+	turnID := noticeStoredTurnID(t, answer)
 	// What a crash between the hop and the acknowledgement leaves: a claim
 	// nobody holds any more, older than the lease.
-	wakeForceRow(t, db, turnID, workWakeDelivering, "",
-		workNow(time.Now().Add(-2*workWakeClaimLease)))
+	noticeForceRow(t, db, turnID, workNoticeRowDelivering, "",
+		workNow(time.Now().Add(-2*workNoticeClaimLease)))
 
-	wakeTestTask(t, db, "second", "review")
+	noticeTestTask(t, db, "second", "review")
 	if code, next := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": "app-req-2", "task_id": "second", "text": "또 하나", "author": "user-1",
 	}); code != http.StatusCreated {
@@ -730,7 +730,7 @@ func TestAHandoverWhoseAcknowledgementWasLostIsCarriedAgain(t *testing.T) {
 	}
 	redelivered := ""
 	for _, prompt := range took {
-		if strings.Contains(prompt, "delivery="+wakeDeliveryID(turnID)) &&
+		if strings.Contains(prompt, "delivery="+answerNoticeID(turnID)) &&
 			strings.Contains(prompt, "attempt=2") {
 			redelivered = prompt
 		}
@@ -743,26 +743,26 @@ func TestAHandoverWhoseAcknowledgementWasLostIsCarriedAgain(t *testing.T) {
 	}
 }
 
-// TestADeliveredHandoverIsNotRepeatedWhileTheLaneStillHasIt: age alone must
+// TestADeliveredNoticeIsNotRepeatedWhileTheLaneStillHasIt: age alone must
 // never re-deliver. Every later request would otherwise queue another turn about
 // an answer the monitor is already acting on.
-func TestADeliveredHandoverIsNotRepeatedWhileTheLaneStillHasIt(t *testing.T) {
-	db, sidecar, lane := newWakeTestSlot(t)
-	wakeTestTask(t, db, "permission", "review")
+func TestADeliveredNoticeIsNotRepeatedWhileTheLaneStillHasIt(t *testing.T) {
+	db, sidecar, lane := newNoticeTestSlot(t)
+	noticeTestTask(t, db, "permission", "review")
 	code, answer := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": "app-req-1", "task_id": "permission", "text": "네", "author": "user-1",
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("storing = %d: %v", code, answer)
 	}
-	turnID := wakeStoredTurnID(t, answer)
+	turnID := noticeStoredTurnID(t, answer)
 	// Delivered long ago, and the lane still has the receipt.
-	intent, _ := wakeIntentRow(t, db, turnID)
-	wakeForceRow(t, db, turnID, workWakeDelivered, intent.Ticket,
-		workNow(time.Now().Add(-10*workWakeClaimLease)))
+	intent, _ := noticeRowOf(t, db, turnID)
+	noticeForceRow(t, db, turnID, workNoticeRowDelivered, intent.Ticket,
+		workNow(time.Now().Add(-10*workNoticeClaimLease)))
 	lane.set(func(l *stubLane) { l.ticketState = turnTicketRunning })
 
-	wakeTestTask(t, db, "second", "review")
+	noticeTestTask(t, db, "second", "review")
 	if code, next := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": "app-req-2", "task_id": "second", "text": "또 하나", "author": "user-1",
 	}); code != http.StatusCreated {
@@ -780,23 +780,23 @@ func TestADeliveredHandoverIsNotRepeatedWhileTheLaneStillHasIt(t *testing.T) {
 	}
 }
 
-// TestAHandoverIsCarriedAgainWhenTheLaneThatTookItIsGone: the monitor lane's
+// TestANoticeIsCarriedAgainWhenTheLaneThatTookItIsGone: the monitor lane's
 // conversation does not survive a restart, so a prompt queued on the run that is
 // gone went with it. The lane's own answer for a receipt from a previous run of
 // itself — unknown_run — is the evidence this acts on, and it is the only one.
-func TestAHandoverIsCarriedAgainWhenTheLaneThatTookItIsGone(t *testing.T) {
-	db, sidecar, lane := newWakeTestSlot(t)
-	wakeTestTask(t, db, "permission", "review")
+func TestANoticeIsCarriedAgainWhenTheLaneThatTookItIsGone(t *testing.T) {
+	db, sidecar, lane := newNoticeTestSlot(t)
+	noticeTestTask(t, db, "permission", "review")
 	code, answer := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": "app-req-1", "task_id": "permission", "text": "네", "author": "user-1",
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("storing = %d: %v", code, answer)
 	}
-	turnID := wakeStoredTurnID(t, answer)
+	turnID := noticeStoredTurnID(t, answer)
 	lane.set(func(l *stubLane) { l.ticketState = turnTicketUnknownRun })
 
-	wakeTestTask(t, db, "second", "review")
+	noticeTestTask(t, db, "second", "review")
 	if code, next := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": "app-req-2", "task_id": "second", "text": "또 하나", "author": "user-1",
 	}); code != http.StatusCreated {
@@ -804,27 +804,27 @@ func TestAHandoverIsCarriedAgainWhenTheLaneThatTookItIsGone(t *testing.T) {
 	}
 	carried := 0
 	for _, prompt := range lane.took() {
-		if strings.Contains(prompt, "delivery="+wakeDeliveryID(turnID)) {
+		if strings.Contains(prompt, "delivery="+answerNoticeID(turnID)) {
 			carried++
 		}
 	}
 	if carried != 2 {
 		t.Fatalf("the handover was carried %d times, want 2 — the lane that took it is gone", carried)
 	}
-	intent, found := wakeIntentRow(t, db, turnID)
+	intent, found := noticeRowOf(t, db, turnID)
 	if !found || intent.Attempts != 2 {
 		t.Fatalf("the row after the lane restarted = %+v (found %v)", intent, found)
 	}
 }
 
-// TestAHandoverLeavesOnceTheMonitorHasTheTurn: the monitor's own standing round
+// TestANoticeLeavesOnceTheMonitorHasTheTurn: the monitor's own standing round
 // rediscovers the open turn from the ledger regardless of this path, so both can
 // arrive at the same request. What stops the work happening twice is the turn:
 // one the monitor has started is never handed over, and its row is dropped
 // rather than kept as a record nothing will read again.
-func TestAHandoverLeavesOnceTheMonitorHasTheTurn(t *testing.T) {
-	db, sidecar, lane := newWakeTestSlot(t)
-	wakeTestTask(t, db, "permission", "review")
+func TestANoticeLeavesOnceTheMonitorHasTheTurn(t *testing.T) {
+	db, sidecar, lane := newNoticeTestSlot(t)
+	noticeTestTask(t, db, "permission", "review")
 	lane.set(func(l *stubLane) { l.refusal = http.StatusServiceUnavailable })
 	code, answer := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": "app-req-1", "task_id": "permission", "text": "네", "author": "user-1",
@@ -832,24 +832,24 @@ func TestAHandoverLeavesOnceTheMonitorHasTheTurn(t *testing.T) {
 	if code != http.StatusCreated {
 		t.Fatalf("storing = %d: %v", code, answer)
 	}
-	turnID := wakeStoredTurnID(t, answer)
+	turnID := noticeStoredTurnID(t, answer)
 	lane.set(func(l *stubLane) { l.refusal = 0 })
 
 	// The standing round got there first and took the turn.
-	wakeTakeTurn(t, db, "permission", turnID, "round-take-1")
+	noticeTakeTurn(t, db, "permission", turnID, "round-take-1")
 
-	wakeTestTask(t, db, "second", "review")
+	noticeTestTask(t, db, "second", "review")
 	if code, next := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": "app-req-2", "task_id": "second", "text": "또 하나", "author": "user-1",
 	}); code != http.StatusCreated {
 		t.Fatalf("the second store = %d: %v", code, next)
 	}
 	for _, prompt := range lane.took() {
-		if strings.Contains(prompt, "delivery="+wakeDeliveryID(turnID)) {
+		if strings.Contains(prompt, "delivery="+answerNoticeID(turnID)) {
 			t.Errorf("a turn the monitor already holds was handed over:\n%s", prompt)
 		}
 	}
-	if intent, found := wakeIntentRow(t, db, turnID); found {
+	if intent, found := noticeRowOf(t, db, turnID); found {
 		t.Errorf("the row for a taken turn was kept: %+v", intent)
 	}
 }
@@ -858,8 +858,8 @@ func TestAHandoverLeavesOnceTheMonitorHasTheTurn(t *testing.T) {
 // arrive after the work has been picked up. It must answer about the turn that
 // exists and hand nothing over — the monitor is already on it.
 func TestAReplayAfterTheMonitorTookTheTurnStartsNothing(t *testing.T) {
-	db, sidecar, lane := newWakeTestSlot(t)
-	wakeTestTask(t, db, "permission", "review")
+	db, sidecar, lane := newNoticeTestSlot(t)
+	noticeTestTask(t, db, "permission", "review")
 	body := map[string]any{
 		"id": "app-req-1", "task_id": "permission", "text": "네", "author": "user-1",
 	}
@@ -867,18 +867,18 @@ func TestAReplayAfterTheMonitorTookTheTurnStartsNothing(t *testing.T) {
 	if code != http.StatusCreated {
 		t.Fatalf("storing = %d: %v", code, first)
 	}
-	turnID := wakeStoredTurnID(t, first)
-	wakeTakeTurn(t, db, "permission", turnID, "take-1")
+	turnID := noticeStoredTurnID(t, first)
+	noticeTakeTurn(t, db, "permission", turnID, "take-1")
 	before := len(lane.took())
 
 	code, again := storeReviewAnswerOverHTTP(t, sidecar, body)
 	if code != http.StatusOK {
 		t.Fatalf("the resend = %d: %v", code, again)
 	}
-	if wakeStoredTurnID(t, again) != turnID {
+	if noticeStoredTurnID(t, again) != turnID {
 		t.Errorf("the resend answered about a different turn: %v", again)
 	}
-	if _, carried := again["relay"]; carried {
+	if _, carried := again["notice"]; carried {
 		t.Errorf("the resend claimed a handover for a turn the monitor holds: %v", again)
 	}
 	if after := len(lane.took()); after != before {
@@ -886,12 +886,12 @@ func TestAReplayAfterTheMonitorTookTheTurnStartsNothing(t *testing.T) {
 	}
 }
 
-// TestTheHandoverCanOnlyReachThisPodsOwnMonitorLane is the target check: these
+// TestTheNoticeCanOnlyReachThisPodsOwnMonitorLane is the target check: these
 // tools exist to reach the conversation next to this sidecar, so an address
 // pointing anywhere else is refused at start rather than used. A sidecar that
 // could be pointed at another pod would be one that starts turns in somebody
 // else's session.
-func TestTheHandoverCanOnlyReachThisPodsOwnMonitorLane(t *testing.T) {
+func TestTheNoticeCanOnlyReachThisPodsOwnMonitorLane(t *testing.T) {
 	for _, c := range []struct{ name, raw string }{
 		{"another pod by name", "http://sess-other.session-platform.svc:8093" + managerLanePathPrefix + "/write"},
 		{"another host on loopback's port", "http://10.42.0.7:8093" + managerLanePathPrefix + "/write"},
@@ -909,10 +909,10 @@ func TestTheHandoverCanOnlyReachThisPodsOwnMonitorLane(t *testing.T) {
 	}
 }
 
-// TestOnlyTheStatusesThatWaitOnAPersonAreHandedOver pins the predicate over the
+// TestOnlyTheStatusesThatWaitOnAPersonSendANotice pins the predicate over the
 // whole status domain, so a status added later cannot start waking the monitor
 // by accident.
-func TestOnlyTheStatusesThatWaitOnAPersonAreHandedOver(t *testing.T) {
+func TestOnlyTheStatusesThatWaitOnAPersonSendANotice(t *testing.T) {
 	waiting := map[string]bool{"review": true}
 	for _, status := range workStatuses {
 		if got := taskAwaitsPersonsJudgement(status); got != waiting[status] {
@@ -921,7 +921,7 @@ func TestOnlyTheStatusesThatWaitOnAPersonAreHandedOver(t *testing.T) {
 	}
 }
 
-// TestConcurrentRequestsOnOneTaskAreNeverLostAndNeverHandedOverTwice is the
+// TestConcurrentRequestsOnOneTaskAreNeverLostAndNeverNoticedTwice is the
 // overlap a person actually creates: two taps that land together, or an app
 // retrying while the first store is still in flight.
 //
@@ -931,12 +931,12 @@ func TestOnlyTheStatusesThatWaitOnAPersonAreHandedOver(t *testing.T) {
 // refused rather than stored.
 //
 // The claim is what rules out the duplicate half. It is a conditional update
-// (`claimWakeIntent`), so of two passes reaching for the same row only one
+// (`claimNoticeRow`), so of two passes reaching for the same row only one
 // changes it; the loser sees no row to carry rather than sending a second prompt
 // about one answer.
-func TestConcurrentRequestsOnOneTaskAreNeverLostAndNeverHandedOverTwice(t *testing.T) {
-	db, sidecar, lane := newWakeTestSlot(t)
-	wakeTestTask(t, db, "permission", "review")
+func TestConcurrentRequestsOnOneTaskAreNeverLostAndNeverNoticedTwice(t *testing.T) {
+	db, sidecar, lane := newNoticeTestSlot(t)
+	noticeTestTask(t, db, "permission", "review")
 	turnsBefore := taskTurnCount(t, db, "permission")
 
 	const senders = 4
@@ -985,7 +985,7 @@ func TestConcurrentRequestsOnOneTaskAreNeverLostAndNeverHandedOverTwice(t *testi
 	for i, got := range results {
 		switch got.code {
 		case http.StatusCreated:
-			turns[wakeStoredTurnID(t, got.body)] = true
+			turns[noticeStoredTurnID(t, got.body)] = true
 		case http.StatusConflict:
 			if got.body["code"] != "not_in_review" && got.body["code"] != "conflict" {
 				t.Fatalf("concurrent store %d refused as %v, want not_in_review or conflict", i, got.body)
@@ -1009,17 +1009,17 @@ func TestConcurrentRequestsOnOneTaskAreNeverLostAndNeverHandedOverTwice(t *testi
 	for turnID := range turns {
 		seen := 0
 		for _, prompt := range took {
-			if strings.Contains(prompt, "delivery="+wakeDeliveryID(turnID)) {
+			if strings.Contains(prompt, "delivery="+answerNoticeID(turnID)) {
 				seen++
 			}
 		}
 		if seen > 1 {
 			t.Errorf("turn %d was handed over %d times, want at most 1:\n%v", turnID, seen, took)
 		}
-		row, found := wakeIntentRow(t, db, turnID)
+		row, found := noticeRowOf(t, db, turnID)
 		if seen == 1 {
 			handed++
-			if !found || row.State != workWakeDelivered {
+			if !found || row.State != workNoticeRowDelivered {
 				t.Errorf("turn %d was carried but its handover did not settle: %+v (found %v)",
 					turnID, row, found)
 			}
@@ -1039,7 +1039,7 @@ func TestConcurrentRequestsOnOneTaskAreNeverLostAndNeverHandedOverTwice(t *testi
 	}
 }
 
-// wakeAfterReceiptTaskRow leaves one task's status row exactly as a stored
+// noticeAfterReceiptTaskRow leaves one task's status row exactly as a stored
 // receipt leaves it: moved off review, in place, with nothing else touched.
 //
 // This is the *input state* of the unit under test below, not a reconstruction
@@ -1049,25 +1049,25 @@ func TestConcurrentRequestsOnOneTaskAreNeverLostAndNeverHandedOverTwice(t *testi
 // combination lost every request. The real sequencing — the receipt moving the
 // task inside the same transaction, before the handover is noted — belongs to
 // the other change and is verified by integrating the two trees, not here.
-// TestTheHandoverIsDecidedOnTheStatusTheRequestWasSentFrom pins the one thing
+// TestTheNoticeIsDecidedOnTheStatusTheRequestWasSentFrom pins the one thing
 // that made the real combination lose every request: the decision is an
-// argument, settled before the store, and noteReviewAnswerWake must not re-derive it
+// argument, settled before the store, and recordReviewAnswerNotice must not re-derive it
 // from a task row the store was allowed to move.
 //
 // Storing a request on a task shown as `review` receives it as `planned` in the
 // same transaction. So by the time the handover is noted, the status reads
 // `planned` — and a function that asked again would drop exactly the request
 // that proved somebody had been waiting.
-func TestTheHandoverIsDecidedOnTheStatusTheRequestWasSentFrom(t *testing.T) {
-	db, sidecar, lane := newWakeTestSlot(t)
-	wakeTestTask(t, db, "permission", "review")
+func TestTheNoticeIsDecidedOnTheStatusTheRequestWasSentFrom(t *testing.T) {
+	db, sidecar, lane := newNoticeTestSlot(t)
+	noticeTestTask(t, db, "permission", "review")
 	code, answer := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": "app-req-1", "task_id": "permission", "text": "네", "author": "user-1",
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("storing = %d: %v", code, answer)
 	}
-	turnID := wakeStoredTurnID(t, answer)
+	turnID := noticeStoredTurnID(t, answer)
 	if took := lane.took(); len(took) != 1 {
 		t.Fatalf("the first store gave the lane %d prompts, want 1: %v", len(took), took)
 	}
@@ -1098,7 +1098,7 @@ func TestTheHandoverIsDecidedOnTheStatusTheRequestWasSentFrom(t *testing.T) {
 		}
 		_ = turn
 		var noteErr error
-		noted, noteErr = noteReviewAnswerWake(context.Background(), tx,
+		noted, noteErr = recordReviewAnswerNotice(context.Background(), tx,
 			"app-req-2", "permission", true, second, true, workClock())
 		return noteErr
 	}); err != nil {
@@ -1119,7 +1119,7 @@ func TestTheHandoverIsDecidedOnTheStatusTheRequestWasSentFrom(t *testing.T) {
 			return insertErr
 		}
 		var noteErr error
-		ordinary, noteErr = noteReviewAnswerWake(context.Background(), tx,
+		ordinary, noteErr = recordReviewAnswerNotice(context.Background(), tx,
 			"app-req-3", "permission", false, third, true, workClock())
 		return noteErr
 	}); err != nil {
@@ -1138,7 +1138,7 @@ func TestTheHandoverIsDecidedOnTheStatusTheRequestWasSentFrom(t *testing.T) {
 			return loadErr
 		}
 		var noteErr error
-		replayed, noteErr = noteReviewAnswerWake(context.Background(), tx,
+		replayed, noteErr = recordReviewAnswerNotice(context.Background(), tx,
 			"app-req-1", "permission", false, turn, true, workClock())
 		return noteErr
 	}); err != nil {
@@ -1156,7 +1156,7 @@ func TestTheHandoverIsDecidedOnTheStatusTheRequestWasSentFrom(t *testing.T) {
 // restating that fold — and a tree with no fold answers from the stored word,
 // which is then also what is shown.
 func TestTheAwaitedJudgementIsReadFromTheReadPathNotTheStoredByte(t *testing.T) {
-	db, _, _ := newWakeTestSlot(t)
+	db, _, _ := newNoticeTestSlot(t)
 	waiting := map[string]bool{"review": true}
 	handle, err := db.handle(context.Background())
 	if err != nil {
@@ -1165,7 +1165,7 @@ func TestTheAwaitedJudgementIsReadFromTheReadPathNotTheStoredByte(t *testing.T) 
 	seedStoredStatus(t, db, "t-unknown", "unknown")
 	for _, status := range workStatuses {
 		if status != "unknown" {
-			wakeTestTask(t, db, "t-"+status, status)
+			noticeTestTask(t, db, "t-"+status, status)
 		}
 		var got bool
 		if err := db.workTx(context.Background(), handle, func(tx *sql.Tx) error {
@@ -1197,3 +1197,37 @@ func TestTheAwaitedJudgementIsReadFromTheReadPathNotTheStoredByte(t *testing.T) 
 const reviewAnswerReceiptStatusForTest = "planned"
 
 func strPtrForTest(s string) *string { return &s }
+
+// A slot version 10 served kept the notice rows as sp_work_review_answer_wake.
+// Opening it renames the table with its rows and moves the slot to version 11;
+// a slot holding both names is refused with nothing changed.
+func TestAVersionTenSlotRenamesItsWakeRowsToNotices(t *testing.T) {
+	s, _ := newTestManagerWorkDB(t)
+	newWorkTask(t, s, "task-a", "seed-a", nil)
+	workExec(t, s, "ALTER TABLE sp_work_review_answer_notice RENAME TO sp_work_review_answer_wake")
+	workExec(t, s, `INSERT INTO sp_work_review_answer_wake (turn_id,task_id,source_id,state,attempts,ticket,recorded_at,claimed_at)
+		VALUES (7,'task-a','answer-1','delivered',1,'run1-3','2026-12-13T00:00:00Z','2026-12-13T00:00:01Z')`)
+	workExec(t, s, "UPDATE sp_work_meta SET version=?", workSchemaVersionWriteReplies)
+
+	mustWork(t, s, "task_list", map[string]any{})
+
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionAnswerNotice {
+		t.Fatalf("version = %d, want %d", v, workSchemaVersionAnswerNotice)
+	}
+	if workTableIsThere(t, s, "sp_work_review_answer_wake") {
+		t.Fatal("the old table survived the step")
+	}
+	row, found := noticeRowOf(t, s, 7)
+	if !found || row.TaskID != "task-a" || row.State != workNoticeRowDelivered || row.Ticket != "run1-3" || row.Attempts != 1 {
+		t.Fatalf("the carried row = %+v (found %v)", row, found)
+	}
+
+	workExec(t, s, `CREATE TABLE sp_work_review_answer_wake (turn_id INTEGER PRIMARY KEY, task_id TEXT NOT NULL,
+		source_id TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, ticket TEXT NOT NULL,
+		recorded_at TEXT NOT NULL, claimed_at TEXT NOT NULL)`)
+	workExec(t, s, "UPDATE sp_work_meta SET version=?", workSchemaVersionWriteReplies)
+	wantWorkCode(t, s, "task_list", map[string]any{}, "schema_version")
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionWriteReplies {
+		t.Fatalf("a refused step moved the version to %d", v)
+	}
+}

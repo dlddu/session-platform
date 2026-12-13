@@ -6,7 +6,7 @@ import "testing"
 // claims in one table, sp_work_receipts. Opening it splits that table: the
 // reclaim claims move to sp_work_reclaim_claims under their bare UID, the
 // replies stay under sp_work_write_replies and still replay, and the slot moves
-// to version 10. A slot holding the old table beside a new one is refused with
+// to the current version. A slot holding the old table beside a new one is refused with
 // nothing changed.
 func TestAVersionNineSlotSplitsItsReceipts(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
@@ -19,8 +19,8 @@ func TestAVersionNineSlotSplitsItsReceipts(t *testing.T) {
 
 	mustWork(t, s, "task_list", map[string]any{})
 
-	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionWriteReplies {
-		t.Fatalf("version = %d, want %d", v, workSchemaVersionWriteReplies)
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionAnswerNotice {
+		t.Fatalf("version = %d, want %d", v, workSchemaVersionAnswerNotice)
 	}
 	if workTableIsThere(t, s, "sp_work_receipts") {
 		t.Fatal("the old table survived the step")

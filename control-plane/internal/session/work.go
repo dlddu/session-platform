@@ -214,16 +214,16 @@ type ReviewAnswerInput struct {
 type ReviewAnswerStored struct {
 	Turn     WorkTurn `json:"turn"`
 	Replayed bool     `json:"replayed"`
-	// Relay is the handover to the manager's monitor lane, present only when
-	// there was one to make: an answer is handed to that lane at once, because
-	// it is the lane that stopped looking at the task to wait for it. Absent is
-	// "no handover was due" — a replay the monitor has already picked up, or a
+	// Notice is the review answer notice to the manager's monitor lane, present
+	// only when there was one to send: the lane is told at once, because it is
+	// the lane that stopped looking at the task to wait for this answer. Absent
+	// is "no notice was due" — a replay the monitor has already picked up, or a
 	// session running a single lane — and a reader must not show it as a failed
 	// one.
-	Relay *ReviewAnswerRelay `json:"relay,omitempty"`
+	Notice *ReviewAnswerNotice `json:"notice,omitempty"`
 }
 
-// ReviewAnswerRelay is what became of that handover. It carries no receipt: a
+// ReviewAnswerNotice is what became of that notice. It carries no receipt: a
 // receipt names a run of a lane inside the session's pod, and the reader of this
 // answer is outside the session.
 //
@@ -232,23 +232,23 @@ type ReviewAnswerStored struct {
 // given it (Accepted), and the work is done (which only the turn ending says). A
 // caller that collapses them tells a person their answer has been dealt with
 // when it has only been filed.
-type ReviewAnswerRelay struct {
+type ReviewAnswerNotice struct {
 	// State is "accepted" when the lane took it — immediately if that lane was
 	// idle, queued behind its current turn if it was busy — or "pending" when
-	// the intent is recorded and the lane could not be reached. Pending is not
+	// the notice is recorded and the lane could not be reached. Pending is not
 	// lost: the record is durable and the monitor's own standing round reads
 	// the same turn.
 	State string `json:"state"`
-	// Attempts is how many hops this handover has taken, so a caller can tell a
+	// Attempts is how many hops this notice has taken, so a caller can tell a
 	// first delivery from a re-delivery after a lost acknowledgement.
 	Attempts int64 `json:"attempts"`
 }
 
-// The two states a handover is reported in. Keep in sync with
-// data-plane/cmd/agent (workRelayAccepted, workRelayPending).
+// The two states a notice is reported in. Keep in sync with
+// data-plane/cmd/agent (workNoticeAccepted, workNoticePending).
 const (
-	WorkRelayAccepted = "accepted"
-	WorkRelayPending  = "pending"
+	WorkNoticeAccepted = "accepted"
+	WorkNoticePending  = "pending"
 )
 
 // WorkStatuses is the task status domain: the ledger's own, with the two

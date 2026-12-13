@@ -22,7 +22,7 @@
 - **종류**: 본질적 — 사람의 요청과 여러 에이전트 턴 사이에서 "한 번만", "증거 위에서만"을 지킨다 / 우연적 — 계약 변경이 쌓이며 테이블·파일·주석이 늘었다
 - **이해하려면**: [작업 기록](manager-work-system/glossary.md#작업-기록-work-records), [db MCP 공통 계약](interfaces/work.md#db-mcp-공통-계약), [상태 이동](interfaces/work.md#상태-이동), [매니저 작업 DB](data.md#매니저-작업-db-sqlite), `docs/manager-work-system-contract.md`, `docs/monitor-task-round.md`
 - **바꿀 때 주의**:
-  - 부모 세션이 쓰는 스킬(`plugin-marketplace`의 `task-session-lifecycle`·`task-monitoring-lifecycle` 계열)이 도구 이름·인자·거절 문장에 기댄다. 답변 통지 프롬프트는 그쪽 `review-answer-wake.md`가 인용한다(`wakeDeliveryPrompt` 주석). 바꾸면 그쪽도 바꿔야 한다.
+  - 부모 세션이 쓰는 스킬(`plugin-marketplace`의 `task-session-lifecycle`·`task-monitoring-lifecycle` 계열)이 도구 이름·인자·거절 문장에 기댄다. 답변 통지 프롬프트는 그쪽 `review-answer-notice.md`가 인용한다(`answerNoticePrompt` 주석). 바꾸면 그쪽도 바꿔야 한다.
   - 원장 이동 시절의 흔적이 코드에 남아 있다. 호출처가 없는 함수 `recordWorkMigrationStep`·`adoptMonitorRow`·`monitorAdoptionRefusals`·`legacyLedgerTaskWrite`·`legacyLedgerOwnedWrite`가 있고, `workArgs`의 `Paths`·`AllEligible`은 없어진 백업 도구의 인자다. 없는 파일(`session_work_retire.go`, `session_work_adopt.go`, `session_work_state.go`, `session_work_backups.go`)을 가리키는 주석도 있다. 주석만 믿고 이 흔적이 살아 있다고 보면 안 된다.
 - **신호**: 비테스트 11,622줄(도메인 전체 14,245줄), 최근 400개 커밋에서 변경 130회(파일 합계). 가장 긴 파일은 `session_work_review.go` 1,261줄, `session_work.go` 1,050줄
 
@@ -53,7 +53,7 @@
 
 ## 검토 답변 저장과 답변 통지
 
-- **위치**: `data-plane/cmd/agent/session_work_http.go` `managerWorkDB.storeReviewAnswer` · `session_work_views.go` `storeReviewAnswerAsTurn`, `receiveReviewAnswerOnReviewTask`, `checkReviewAnswerChoiceTurn` · `session_work_relay_wake.go` `reviewAnswerAwaitedPersonsJudgement`, `noteReviewAnswerWake`, `relayReviewAnswerWake`, `deliverWakeIntent`
+- **위치**: `data-plane/cmd/agent/session_work_http.go` `managerWorkDB.storeReviewAnswer` · `session_work_views.go` `storeReviewAnswerAsTurn`, `receiveReviewAnswerOnReviewTask`, `checkReviewAnswerChoiceTurn` · `session_work_answer_notice.go` `reviewAnswerAwaitedPersonsJudgement`, `recordReviewAnswerNotice`, `sendReviewAnswerNotice`, `deliverNoticeRow`
 - **왜 복잡한가**:
   - 답 한 번에 한 트랜잭션이 여러 일을 한다. 재시도인지 보고(새 출처 `review_answer`와 옛 `app_request` 둘 다), `review`가 아니면 거절하고, 턴을 덧붙이고, 출처와 결정을 기록하고, `review → planned`(작업 버전 상승)로 받고, 턴 카운터를 올리고, 답변 통지 행을 쓴다. 순서가 중요하다 — "사람을 기다리던 중이었나"는 저장이 상태를 바꾸기 **전에** 물어야 한다.
   - 답변 통지는 커밋 뒤에 네트워크로 간다. 커밋과 전송 사이, 전송과 확인 사이, 사이드카 재시작, 레인 재시작이라는 네 틈을 DB 행 상태(`pending`·`delivering` 임대·`delivered`), 시도 횟수, 레인 접수 번호의 실행 id(`unknown_run`)로 메운다.

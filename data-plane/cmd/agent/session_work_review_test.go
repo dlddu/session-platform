@@ -1197,7 +1197,7 @@ func TestWorkLegacyBlockedSurvivesReopeningTheSlot(t *testing.T) {
 	})
 	before := mustWork(t, first, "task_list", map[string]any{"limit": 100})
 	versionBefore := workRow(t, first, "SELECT version AS v FROM sp_work_meta")["v"]
-	if versionBefore != int64(workSchemaVersionWriteReplies) {
+	if versionBefore != int64(workSchemaVersionAnswerNotice) {
 		t.Fatalf("after v3 migration: schema %v", versionBefore)
 	}
 	first.Close()

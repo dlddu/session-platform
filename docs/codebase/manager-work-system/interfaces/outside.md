@@ -4,7 +4,7 @@
 
 코드 위치:
 
-- data plane `data-plane/cmd/agent/`: `session_work_http.go`, `session_work_views.go`, `session_work_relay_wake.go`, `session_work_monitor_view.go`, `session_work_agent.go`
+- data plane `data-plane/cmd/agent/`: `session_work_http.go`, `session_work_views.go`, `session_work_answer_notice.go`, `session_work_monitor_view.go`, `session_work_agent.go`
 - control plane: `control-plane/internal/session/work.go`, `work_monitor.go`, `lane.go` (답의 Go 타입)
 
 ## 사이드카 작업 보기
@@ -37,13 +37,13 @@
     - 작업·턴 기록: `insertWorkTurn`, `touchWorkTask`
     - 저장소: `turn_version`을 직접 올린다(`UPDATE sp_work_task_guard`)
     - 부모 기장: `recordTurnOrigin(review_answer, id, author)`, 재시도 찾기 `turnOfOriginSource`(옛 `app_request`도)
-    - 이 영역: 통지할 일이면 `noteReviewAnswerWake`
-- **출력**: 저장된 턴, `replayed`, 답변 통지 결과(`relay`)
+    - 이 영역: 통지할 일이면 `recordReviewAnswerNotice`
+- **출력**: 저장된 턴, `replayed`, 답변 통지 결과(`notice`)
 - **실패**: 끝난 작업(`completed`·`cancelled`) `task_closed`(409), 검토 중이 아닌 작업 `not_in_review`(409), 지금 검토가 내놓지 않은 선택 `stale_choice`(409 — 검토 중이 아닌 작업에 보낸 선택도). 모두 턴을 남기지 않는다(`workViewStatus`). 컨트롤 플레인은 앞의 둘을 `session.ErrConflict`, 마지막을 `ErrWorkChoiceStale`로 옮긴다.
 - **지켜야 할 조건**:
     - 같은 id의 재시도 찾기를 먼저 하고(출처 `review_answer`, 없으면 옛 `app_request`), 그다음 작업을 읽어 끝난 작업이면 `task_closed`(2026-12-11), `review`가 아니면 `not_in_review`(2026-12-12)로 거절한다. 이미 저장된 답의 재시도는 작업이 그 뒤에 움직였어도 같은 턴을 돌려준다.
     - 결정 행(`sp_work_review_answer_decision`)은 이 경로만 쓴다. `action`이 선언된 선택지를 골랐을 때만 생긴다.
-    - 답변 통지의 전달은 커밋 **뒤에** 한다(`relayReviewAnswerWake`).
+    - 답변 통지의 전달은 커밋 **뒤에** 한다(`sendReviewAnswerNotice`).
 - **사용 용어**: [검토 답변](../glossary.md#검토-답변-review-answer), [선택지](../glossary.md#선택지-choice)
 
 ## workStatusAsShown
@@ -59,7 +59,7 @@
 ## 답변 통지
 
 - **방식**: 함수 호출 + 루프백 HTTP (모니터 레인)
-- **코드 위치**: `session_work_relay_wake.go` `workWakeIntent`, `reviewAnswerRelay`, `noteReviewAnswerWake`, `managerWorkDB.relayReviewAnswerWake`, `deliverWakeIntent`, `openWakeIntents`, `claimWakeIntent`, `claimWakeIntentForRedelivery`, `markWakeDelivered`, `releaseWakeIntent`, `dropWakeIntent`, `readWakeIntent`, `wakeIntentLaneIsGone`, `wakeDeliveryPrompt`, `wakeDeliveryID`, 상수 `workWakeSweepMax`(16), `workWakeClaimLease`(`2 × laneCallTimeout` = 20초)
+- **코드 위치**: `session_work_answer_notice.go` `workNoticeRow`, `reviewAnswerNotice`, `recordReviewAnswerNotice`, `managerWorkDB.sendReviewAnswerNotice`, `deliverNoticeRow`, `openNoticeRows`, `claimNoticeRow`, `claimNoticeRowForRedelivery`, `markNoticeDelivered`, `releaseNoticeRow`, `dropNoticeRow`, `readNoticeRow`, `noticeLaneIsGone`, `answerNoticePrompt`, `answerNoticeID`, 상수 `workNoticeSweepMax`(16), `workNoticeClaimLease`(`2 × laneCallTimeout` = 20초)
 - **부르는 다른 하위 영역**: 레인·인계 `monitorLaneClient.ask`(전달)·`answer`(재전달 판정), 저장소 `workTx`
 - **지켜야 할 조건**:
     - 답변 통지 행은 요청 턴과 같은 커밋에 있다.
@@ -70,13 +70,13 @@
         4. 아니면 홉을 보내고 `delivered`와 접수 번호를 적는다
     - 한 번의 sweep은 16행까지 본다.
     - 레인이 `unknown_run`으로 답할 때만 다시 보낸다. 나이만으로는 다시 보내지 않는다.
-    - 전달문(`wakeDeliveryPrompt`)은 플러그인 마켓 스킬이 인용한다. 바꾸면 그쪽도 바꿔야 한다([검토 답변 저장과 답변 통지](../../complexity.md#검토-답변-저장과-답변-통지)).
+    - 전달문(`answerNoticePrompt`)은 플러그인 마켓 스킬이 인용한다. 스킬은 옛 파드가 보내는 `delivery=wake-<턴 id>`도 함께 알아본다. 바꾸면 그쪽도 바꿔야 한다([검토 답변 저장과 답변 통지](../../complexity.md#검토-답변-저장과-답변-통지)).
 - **사용 용어**: [검토 답변 통지](../glossary.md#검토-답변-통지-review-answer-notice)
 
 ## 모니터 보기
 
 - **방식**: 함수 호출 + 루프백 HTTP
-- **코드 위치**: `session_work_monitor_view.go` `monitorLaneView`, `monitorLaneStanding`, `monitorQueueView`, `monitorHandoverView`, `monitorActivityView`, `monitorHandovers`, `ticketBelongsToRun`, 상수 `monitorQueueReported`(50)
+- **코드 위치**: `session_work_monitor_view.go` `monitorLaneView`, `monitorLaneStanding`, `monitorQueueView`, `monitorNoticeView`, `monitorActivityView`, `monitorNoticeRows`, `ticketBelongsToRun`, 상수 `monitorQueueReported`(50)
 - **부르는 다른 하위 영역**: 레인·인계 `monitorLaneClient.standing`·`recentTurns`, 워크로드 실행의 `turn_ticket.go` 상태 상수
 - **지켜야 할 조건**:
     - 레인에 닿지 못하면 `observed: false`와 이유를 싣는다.
@@ -86,6 +86,6 @@
 ## control plane 타입
 
 - **방식**: Go 타입 (control plane 패키지 `session`)
-- **코드 위치**: `control-plane/internal/session/work.go` `WorkTask`, `WorkTurn`, `WorkChoice`, `WorkTaskPage`, `WorkTurnPage`, `ReviewAnswerInput`, `ReviewAnswerStored`, `ReviewAnswerRelay`, `WorkMonitorObservation`, `IsWorkStatus` · `work_monitor.go` `WorkMonitorView` 외 · `lane.go` `Lane`, `LaneView`, `LaneInventory`
+- **코드 위치**: `control-plane/internal/session/work.go` `WorkTask`, `WorkTurn`, `WorkChoice`, `WorkTaskPage`, `WorkTurnPage`, `ReviewAnswerInput`, `ReviewAnswerStored`, `ReviewAnswerNotice`, `WorkMonitorObservation`, `IsWorkStatus` · `work_monitor.go` `WorkMonitorView` 외 · `lane.go` `Lane`, `LaneView`, `LaneInventory`
 - **소비**: 세션 수명주기(`internal/service/manager.go` `WorkTasks`·`WorkTurns`·`WorkMonitor`·`CreateReviewAnswer`, `internal/adapter/agent/work.go`), 진입점(`internal/api/work.go`, `lane.go`)
 - **지켜야 할 조건**: data plane의 `workTaskView`·`workTurnView`·`monitorLaneView`와 JSON 모양이 같아야 한다. 두 쪽을 묶는 공유 코드는 없다(**추정**: 레포의 e2e 테스트가 모양을 대조한다 — 확인 필요).

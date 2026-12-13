@@ -92,7 +92,7 @@ sequenceDiagram
         AG->>M: 모니터 큐에 프롬프트
         AG-->>SC: 접수 번호
     end
-    SC-->>AG: 201 {turn, replayed: false, relay?}
+    SC-->>AG: 201 {turn, replayed: false, notice?}
     AG-->>CP: 201
     CP-->>U: 201 — 저장됨 / 모니터가 받음 / 아직 전달 못 함
 ```
@@ -107,7 +107,7 @@ sequenceDiagram
 10. 결정 행은 `action`이 선언된 선택지를 골랐을 때만 생긴다.
 12. 답변 통지 행은 턴과 같은 커밋에 있으므로 "아무도 모르는 답"이 남지 않는다.
 14~16. 루프백 홉은 트랜잭션 **밖**이다. 레인이 한가하면 바로 턴이 시작되고, 바쁘면 그 레인의 큐에서 기다린다. 전달문에는 사람의 말이 없고 두 id만 있다.
-17~19. 응답의 `relay`는 `accepted`·`pending`(시도 횟수 포함) 중 하나이고, 알릴 일이 없었으면 아예 없다. 어느 것도 "처리됐다"는 뜻이 아니다.
+17~19. 응답의 `notice`(2026-12-13 전 `relay`)는 `accepted`·`pending`(시도 횟수 포함) 중 하나이고, 알릴 일이 없었으면 아예 없다. 어느 것도 "처리됐다"는 뜻이 아니다.
 
 **예외 처리**: 같은 id·같은 문장의 재시도는 200·`replayed: true`로 처음 턴을 돌려주고 상태·version·턴 수를 다시 움직이지 않는다. 같은 id·다른 문장, 지운 작업, 끝난 작업(`completed`·`cancelled`, `task_closed` — 2026-12-11), 파드 없음은 409, 없는 작업은 404, 레인 없는 타입은 501이다. 저장 중 어느 단계가 실패해도 작업은 있던 자리에 그대로 남는다.
 
@@ -447,7 +447,7 @@ sequenceDiagram
 
 ### 3.1 관계도
 
-새로 생기는 데이터는 없다. 아래는 현재 스키마(버전 10)에서 이 PRD의 흐름이 읽고 쓰는 테이블이다. 실선은 SQLite가 실제로 검사하는 외래 키(하나뿐)이고, 점선은 id를 값으로만 들고 코드가 정합성을 지키는 관계다.
+새로 생기는 데이터는 없다. 아래는 현재 스키마(버전 11)에서 이 PRD의 흐름이 읽고 쓰는 테이블이다. 실선은 SQLite가 실제로 검사하는 외래 키(하나뿐)이고, 점선은 id를 값으로만 들고 코드가 정합성을 지키는 관계다.
 
 **작업·턴과 부기**
 
@@ -463,7 +463,7 @@ erDiagram
     sp_work_turns ||..o| sp_work_turn_admin : "발송 기록"
     sp_work_turns ||..o| sp_work_turn_origin : "출처"
     sp_work_turns ||..o| sp_work_review_answer_decision : "고른 결정"
-    sp_work_turns ||..o| sp_work_review_answer_wake : "답변 통지 행"
+    sp_work_turns ||..o| sp_work_review_answer_notice : "답변 통지 행"
     sp_work_tasks {
         TEXT id PK
         TEXT session_id "배정 세션, null이면 미배정"
@@ -522,7 +522,7 @@ erDiagram
         INTEGER choice_turn_id
         TEXT action
     }
-    sp_work_review_answer_wake {
+    sp_work_review_answer_notice {
         INTEGER turn_id PK
         TEXT task_id
         TEXT state "pending·delivering·delivered"
@@ -666,7 +666,7 @@ erDiagram
 | target | TEXT | | |
 | recorded_at | TEXT | NOT NULL | |
 
-#### sp_work_review_answer_wake — 답변 통지 행 (기존, 버전 7에서 `sp_work_request_wake`의 이름을 바꿈)
+#### sp_work_review_answer_notice — 답변 통지 행 (기존, 버전 7에서 `sp_work_request_wake`를 `sp_work_review_answer_wake`로, 버전 11에서 지금 이름으로 바꿈)
 
 판단을 기다리던 작업에 검토 답변이 왔다는 것을 모니터 레인에 알릴 일.
 읽고 쓰는 흐름: 2.2 (12단계 생성), 2.6 (1~7·11단계)
@@ -777,5 +777,6 @@ erDiagram
 | v0.7 | 2026-12-12 | 사용자 결정 반영 — `blocked` 별칭 퇴역. 입력은 거절, 저장된 옛 행은 `unknown` |
 | v0.8 | 2026-12-12 | 사용자 결정 반영(AC-N18) — 결과 관측을 걷고 수거로. 돌아온 결과는 `turn_collect`(모니터 레인 배정은 `lane_answer`)가 턴에 쓰고, 영수증·작업자 끝 시각은 발송 기록에, 완료 확인은 `sp_work_completion_check`에. 관측 묶음 일곱 테이블과 기준 복사 트리거 제거, 외래 키 하나, 스키마 버전 8 |
 | v0.9 | 2026-12-12 | 사용자 결정 반영(AC-N19) — 「완료 확인」을 「완료 판정」으로 부르고 완료의 조건으로 되살림. `task_put(completed)`·`task_review_complete` 가 판정을 요구하고, 검토 완료는 `accepted` 를 요구하지 않으며 사람의 선택을 읽지 않는다. 표 이름 `sp_work_completion_verdict`, 스키마 버전 9 |
+| v0.11 | 2026-12-13 | 용어 결정 반영 — 「깨우기」를 「검토 답변 통지」로. 표 `sp_work_review_answer_wake` → `sp_work_review_answer_notice`(스키마 버전 11), 검토 답변 저장 응답의 `relay` → `notice`, 모니터 보기의 `queue.handovers` → `queue.notices`, 전달 이름 `wake-<턴>` → `notice-<턴>` |
 | v0.10 | 2026-12-13 | 용어 결정 반영 — 「멱등 영수증」을 「매니저 작업 DB 쓰기 멱등성」(줄여서 쓰기 멱등성)으로. 표 `sp_work_receipts` → `sp_work_write_replies`, 같은 표에 섞여 있던 파드 회수 기록은 `sp_work_reclaim_claims`로 분리, 스키마 버전 10 |
 | v0.3 | 2026-12-11 | 사용자 결정 반영 — 사람에게 묻는 것은 검토뿐(일반 턴 쓰기는 질문·선택지를 비우기만), 끝난 작업은 검토를 열지 않고 요청도 받지 않는다(`task_closed`), `correct` 사건·결정 제거, `cancel` 은 `planned`·`running` 에서만 |

@@ -533,7 +533,7 @@ func addWorkReceiptColumn(ctx context.Context, tx *sql.Tx) error {
 
 // upgradeToCollected is the step past the observed shape, in the caller's
 // transaction: a crash leaves the observed shape or the collected one, never
-// half of each. It lands on workSchemaVersionWriteReplies rather than stopping
+// half of each. It lands on workSchemaVersionAnswerNotice rather than stopping
 // at workSchemaVersionCollected, because the verdicts it carries over go
 // straight into the table under its current name.
 func upgradeToCollected(ctx context.Context, tx *sql.Tx) error {
@@ -546,7 +546,7 @@ func upgradeToCollected(ctx context.Context, tx *sql.Tx) error {
 	if err := collapseWorkObservation(ctx, tx); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionWriteReplies)
+	_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionAnswerNotice)
 	return err
 }
 
@@ -575,7 +575,7 @@ func upgradeToVerdict(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionWriteReplies)
+	_, err = tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionAnswerNotice)
 	return err
 }
 

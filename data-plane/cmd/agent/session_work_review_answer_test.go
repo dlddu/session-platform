@@ -17,15 +17,15 @@ func TestAVersionSixSlotStepsToTheReviewAnswerNames(t *testing.T) {
 	workExec(t, s, "DROP TRIGGER sp_work_review_refuses_turn")
 	workExec(t, s, "DROP TRIGGER sp_work_review_preserves_offer")
 	workExec(t, s, "ALTER TABLE sp_work_review_answer_decision RENAME TO sp_work_request_decision")
-	workExec(t, s, "ALTER TABLE sp_work_review_answer_wake RENAME TO sp_work_request_wake")
+	workExec(t, s, "ALTER TABLE sp_work_review_answer_notice RENAME TO sp_work_request_wake")
 	workExec(t, s, `INSERT INTO sp_work_request_decision (turn_id,choice_turn_id,choice_index,action,target,recorded_at)
 		VALUES (9,8,0,'accept','dlddu/x#1','2026-12-01T00:00:00Z')`)
 	workExec(t, s, "UPDATE sp_work_meta SET version=?", workSchemaVersionUnfenced)
 
 	mustWork(t, s, "task_list", map[string]any{})
 
-	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionWriteReplies {
-		t.Fatalf("version = %d, want %d", v, workSchemaVersionWriteReplies)
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionAnswerNotice {
+		t.Fatalf("version = %d, want %d", v, workSchemaVersionAnswerNotice)
 	}
 	for _, pair := range workReviewAnswerRenames {
 		if n := workRow(t, s, "SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name=?", pair[0])["n"].(int64); n != 0 {

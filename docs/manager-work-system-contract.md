@@ -1285,6 +1285,19 @@ lands on 10 directly. An image that knows only version 9 would recreate an
 empty `sp_work_receipts` and replay nothing, so it is stopped at the schema
 gate.
 
+**Version 11 names the review answer notice (2026-12-13).** A slot at 2 to 10
+renames `sp_work_review_answer_wake` to `sp_work_review_answer_notice`, rows and
+all, on open in the caller's transaction; a slot holding both is refused with
+nothing changed, and a slot at 6 or older moves `sp_work_request_wake` straight
+onto the new name. The same day the answer to storing a review answer reports
+the notice as `notice` (was `relay`), the monitor view lists its rows under
+`queue.notices` (was `queue.handovers`), and the prompt names the delivery
+`notice-<turn id>` (was `wake-<turn id>`). The control plane reads the old
+fields from a pod that has not restarted onto this image, and the monitor skill
+recognises both delivery names. An image that knows only version 10 would
+recreate an empty `sp_work_review_answer_wake` and tell the monitor nothing, so
+it is stopped at the schema gate.
+
 ## External operation reconciliation
 
 Before create/write/delete, record operation key/kind/intent and approved scope.

@@ -417,8 +417,8 @@
 ### POST /work/review-answers
 
 - **control plane**: `POST /api/v1/sessions/{id}/work/tasks/{taskID}/review-answers` `{id, text, author, choice_turn_id?}`. 작업 id는 경로에만 있어서, 본문으로 다른 작업을 가리킬 수 없다. 옛 이름 `.../requests`(control plane)와 `/work/requests`(에이전트)는 2026-12-12에 지웠다 — 부르면 없는 경로로 답한다
-- **코드 위치**: 사이드카 `session_work_http.go` `managerWorkDB.storeReviewAnswer` → `session_work_views.go` `storeReviewAnswerAsTurn`, 답변 통지 `session_work_relay_wake.go` `noteReviewAnswerWake`, `relayReviewAnswerWake`
-- **출력**: 처음 저장이면 201, 같은 id·같은 문장의 재시도면 200이다. 본문은 `{turn, replayed, relay?}`. `relay {state: accepted|pending, attempts}`는 모니터 레인에 알릴 일이 있었을 때만 온다
+- **코드 위치**: 사이드카 `session_work_http.go` `managerWorkDB.storeReviewAnswer` → `session_work_views.go` `storeReviewAnswerAsTurn`, 답변 통지 `session_work_answer_notice.go` `recordReviewAnswerNotice`, `sendReviewAnswerNotice`
+- **출력**: 처음 저장이면 201, 같은 id·같은 문장의 재시도면 200이다. 본문은 `{turn, replayed, notice?}`. `notice {state: accepted|pending, attempts}`는 모니터 레인에 알릴 일이 있었을 때만 온다
 - **실패**:
   - 400: id·author 모양이 틀렸거나, 문장이 1~8,192바이트 밖이다(control plane `session.ReviewAnswerTextMax`, 사이드카 자체 한도는 65,536)
   - 404: 없는 작업
@@ -447,7 +447,7 @@
 - **출력**:
   - `paired` — 레인 하나인 매니저는 `false`이고 큐가 없다.
   - `lane` — 모니터 레인 자신의 `/queue` 답. 답하지 않으면 `observed: false`와 그 이유가 온다.
-  - `queue` — 답변 통지 행. 최대 50개이고 넘으면 `truncated`가 붙는다. 행마다 `waiting`·`lost_with_lane_restart`·`unobserved` 중 하나이며, 레인 접수 번호 조회는 한 번에 8개까지다.
+  - `queue` — 답변 통지 행(필드 `notices`, 2026-12-13 전 `handovers`). 최대 50개이고 넘으면 `truncated`가 붙는다. 행마다 `waiting`·`lost_with_lane_restart`·`unobserved` 중 하나이며, 레인 접수 번호 조회는 한 번에 8개까지다.
   - `activity` — 이번 레인 실행의 최근 턴(`scope: "this_lane_run"`). 레인이 재시작하면 비어서 시작한다.
 - **지켜야 할 조건**: 모든 홉이 GET이고, 시작·취소·재전송을 하지 않는다. 턴의 말이나 최종 답은 싣지 않는다 — 원본은 레인 대화와 작업 기록에 있다.
 

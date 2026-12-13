@@ -57,7 +57,7 @@ func TestWorkMonitor_CarriesTheDistinctionsAReaderCannotRecover(t *testing.T) {
 		},
 		Queue: &session.WorkMonitorQueue{
 			Durable: true,
-			Handovers: []session.WorkMonitorHandover{
+			Notices: []session.WorkMonitorNotice{
 				{
 					TurnID: 41, TaskID: "task-moved", SourceID: "app-req-1",
 					State: "delivered", Outcome: session.WorkMonitorOutcomeLost, Attempts: 2,
@@ -94,7 +94,7 @@ func TestWorkMonitor_CarriesTheDistinctionsAReaderCannotRecover(t *testing.T) {
 		t.Fatalf("the lane's own answer did not survive the hop: %+v", view.Lane)
 	}
 	if view.Queue == nil || !view.Queue.Durable || view.Queue.Total != 3 ||
-		len(view.Queue.Handovers) != 3 {
+		len(view.Queue.Notices) != 3 {
 		t.Fatalf("the queue did not survive the hop: %+v", view.Queue)
 	}
 	if !view.Queue.Truncated {
@@ -107,7 +107,7 @@ func TestWorkMonitor_CarriesTheDistinctionsAReaderCannotRecover(t *testing.T) {
 	// The three outcomes a reader must be able to tell apart arrive as three
 	// different words, not as one "not done".
 	outcomes := map[string]string{}
-	for _, row := range view.Queue.Handovers {
+	for _, row := range view.Queue.Notices {
 		outcomes[row.SourceID] = row.Outcome
 	}
 	for request, want := range map[string]string{
@@ -154,7 +154,7 @@ func TestWorkMonitor_AnUnreachableLaneIsNotARestingOne(t *testing.T) {
 		Lane: &session.WorkMonitorLane{
 			Observed: false, Unobserved: "the monitor lane answered 503: not answering about itself",
 		},
-		Queue: &session.WorkMonitorQueue{Durable: true, Handovers: []session.WorkMonitorHandover{}},
+		Queue: &session.WorkMonitorQueue{Durable: true, Notices: []session.WorkMonitorNotice{}},
 		Activity: &session.WorkMonitorActivity{
 			Scope: session.WorkMonitorActivityScope, Observed: false,
 			Unobserved: "the monitor lane answered 503: not answering about itself",

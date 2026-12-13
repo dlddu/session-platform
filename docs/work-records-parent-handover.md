@@ -179,11 +179,11 @@ task_list({session_id: "none"})          # 배정되지 않은 것만 ("none" �
 ```
 session-platform: a person has answered on a task that was waiting for their judgement.
 
-task_id=<작업 id> turn_id=<턴 id> delivery=wake-<턴 id> attempt=<n>
+task_id=<작업 id> turn_id=<턴 id> delivery=notice-<턴 id> attempt=<n>
 ```
 
 그 아래로 아래 항목을 산문으로 적은 세 문단이 따라온다. 축자 원본은
-`data-plane/cmd/agent/session_work_relay_wake.go` 의 `wakeDeliveryPrompt` 하나이고,
+`data-plane/cmd/agent/session_work_answer_notice.go` 의 `answerNoticePrompt` 하나이고,
 축자 사본은 소비 계약(플러그인 마켓플레이스의 모니터 스킬) 쪽에 **한 벌만** 둔다
 — 두 벌을 두면 서로 어긋날 수 있고, 그때 스킬이 못 알아보는 전달은 **사람이
 말한 것처럼** 읽힌다.

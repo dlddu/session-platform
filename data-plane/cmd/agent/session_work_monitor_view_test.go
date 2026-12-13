@@ -24,7 +24,7 @@ type monitorViewPage struct {
 	} `json:"lane"`
 	Queue *struct {
 		Durable   bool `json:"durable"`
-		Handovers []struct {
+		Notices []struct {
 			TurnID     int64  `json:"turn_id"`
 			TaskID     string `json:"task_id"`
 			SourceID   string `json:"source_id"`
@@ -33,7 +33,7 @@ type monitorViewPage struct {
 			Seq        int    `json:"seq"`
 			Attempts   int64  `json:"attempts"`
 			RecordedAt string `json:"recorded_at"`
-		} `json:"handovers"`
+		} `json:"notices"`
 		Waiting   int  `json:"waiting"`
 		InFlight  int  `json:"in_flight"`
 		Lost      int  `json:"lost"`
@@ -79,14 +79,14 @@ func monitorOneHandover(
 	t *testing.T, db *managerWorkDB, sidecar *httptest.Server, taskID, requestID string,
 ) int64 {
 	t.Helper()
-	wakeTestTask(t, db, taskID, "review")
+	noticeTestTask(t, db, taskID, "review")
 	status, answer := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": requestID, "task_id": taskID, "text": "한 번만 확인해 주세요", "author": "user-1",
 	})
 	if status != http.StatusCreated {
 		t.Fatalf("storing the request on %s = %d: %v", taskID, status, answer)
 	}
-	return wakeStoredTurnID(t, answer)
+	return noticeStoredTurnID(t, answer)
 }
 
 // monitorOneQueueRow writes one handover row directly.
@@ -98,7 +98,7 @@ func monitorOneHandover(
 func monitorOneQueueRow(t *testing.T, db *managerWorkDB, turnID int64, state, ticket string) {
 	t.Helper()
 	workExec(t, db,
-		`INSERT INTO sp_work_review_answer_wake
+		`INSERT INTO sp_work_review_answer_notice
 		   (turn_id,task_id,source_id,state,attempts,ticket,recorded_at,claimed_at)
 		 VALUES (?,?,?,?,?,?,?,?)`,
 		turnID, "permission", fmt.Sprintf("app-req-%d", turnID), state, 1, ticket,
@@ -119,11 +119,11 @@ func monitorOnlyHandover(t *testing.T, view monitorViewPage) struct {
 	if view.Queue == nil {
 		t.Fatal("the answer carried no queue")
 	}
-	if len(view.Queue.Handovers) != 1 {
-		t.Fatalf("the queue carried %d handovers, want exactly 1: %+v",
-			len(view.Queue.Handovers), view.Queue.Handovers)
+	if len(view.Queue.Notices) != 1 {
+		t.Fatalf("the queue carried %d notices, want exactly 1: %+v",
+			len(view.Queue.Notices), view.Queue.Notices)
 	}
-	return view.Queue.Handovers[0]
+	return view.Queue.Notices[0]
 }
 
 // A manager running one conversation has no monitor to be behind. It says so,
@@ -152,7 +152,7 @@ func TestAManagerWithOneLaneIsNotAMonitorThatIsCaughtUp(t *testing.T) {
 // it was not observed, and the one row the slot holds is reported as an absent
 // observation rather than as waiting or as lost.
 func TestALaneThatWillNotAnswerIsUnobservedRatherThanIdle(t *testing.T) {
-	db, sidecar, lane := newWakeTestSlot(t)
+	db, sidecar, lane := newNoticeTestSlot(t)
 	turnID := monitorOneHandover(t, db, sidecar, "permission", "app-req-1")
 	lane.set(func(l *stubLane) { l.queueRefusal = http.StatusServiceUnavailable })
 
@@ -186,9 +186,9 @@ func TestALaneThatWillNotAnswerIsUnobservedRatherThanIdle(t *testing.T) {
 	}
 	// The row itself is still the slot's, and still owed. The lane being
 	// unreachable changed what is known about it, not what is recorded.
-	if row.TurnID != turnID || row.State != workWakeDelivered {
+	if row.TurnID != turnID || row.State != workNoticeRowDelivered {
 		t.Errorf("the recorded row = turn %d %q, want turn %d %q",
-			row.TurnID, row.State, turnID, workWakeDelivered)
+			row.TurnID, row.State, turnID, workNoticeRowDelivered)
 	}
 	if !view.Queue.Durable {
 		t.Error("the queue did not say it survives a restart")
@@ -200,7 +200,7 @@ func TestALaneThatWillNotAnswerIsUnobservedRatherThanIdle(t *testing.T) {
 // the run the lane just named, without asking the lane, which is why the lane
 // here insists it is running that very receipt.
 func TestAPromptThatWentWithAPreviousRunIsLostRatherThanInFlight(t *testing.T) {
-	db, sidecar, lane := newWakeTestSlot(t)
+	db, sidecar, lane := newNoticeTestSlot(t)
 	monitorOneHandover(t, db, sidecar, "permission", "app-req-1")
 	lane.set(func(l *stubLane) {
 		l.epoch = "run2"
@@ -224,15 +224,15 @@ func TestAPromptThatWentWithAPreviousRunIsLostRatherThanInFlight(t *testing.T) {
 // Nothing has taken it, so the lane has not got it. The database alone answers
 // that, and the row is waiting rather than in flight.
 func TestARowNobodyHasTakenIsWaitingRatherThanInFlight(t *testing.T) {
-	db, sidecar, lane := newWakeTestSlot(t)
+	db, sidecar, lane := newNoticeTestSlot(t)
 	lane.set(func(l *stubLane) { l.refusal = http.StatusServiceUnavailable })
 	monitorOneHandover(t, db, sidecar, "permission", "app-req-1")
 	lane.set(func(l *stubLane) { l.refusal = 0 })
 
 	view := monitorViewOf(t, sidecar)
 	row := monitorOnlyHandover(t, view)
-	if row.State != workWakePending {
-		t.Fatalf("the recorded row = %q, want %q", row.State, workWakePending)
+	if row.State != workNoticeRowPending {
+		t.Fatalf("the recorded row = %q, want %q", row.State, workNoticeRowPending)
 	}
 	if row.Outcome != monitorOutcomeWaiting {
 		t.Errorf("a row nothing has taken = %q, want %q", row.Outcome, monitorOutcomeWaiting)
@@ -250,7 +250,7 @@ func TestARowNobodyHasTakenIsWaitingRatherThanInFlight(t *testing.T) {
 // it became, so a reader of this and a reader of the lane's scrollback are
 // talking about the same turn.
 func TestAPromptTheLaneIsRunningCarriesTheTurnItBecame(t *testing.T) {
-	db, sidecar, lane := newWakeTestSlot(t)
+	db, sidecar, lane := newNoticeTestSlot(t)
 	lane.set(func(l *stubLane) {
 		l.ticketState = turnTicketRunning
 		l.ticketSeq = 7
@@ -283,7 +283,7 @@ func TestAPromptTheLaneIsRunningCarriesTheTurnItBecame(t *testing.T) {
 // saying which it is. A reader that mixed them would report a restart as work
 // that vanished.
 func TestWhatTheLaneRemembersTravelsApartFromWhatTheSlotHolds(t *testing.T) {
-	db, sidecar, lane := newWakeTestSlot(t)
+	db, sidecar, lane := newNoticeTestSlot(t)
 	monitorOneHandover(t, db, sidecar, "permission", "app-req-1")
 	lane.set(func(l *stubLane) {
 		l.turns = []map[string]any{
@@ -324,7 +324,7 @@ func TestWhatTheLaneRemembersTravelsApartFromWhatTheSlotHolds(t *testing.T) {
 // with it: a lane that will not list what it did still says whether it is
 // working, and the rows it took are still resolved.
 func TestALaneThatWillNotListWhatItDidStillSaysWhetherItIsWorking(t *testing.T) {
-	db, sidecar, lane := newWakeTestSlot(t)
+	db, sidecar, lane := newNoticeTestSlot(t)
 	monitorOneHandover(t, db, sidecar, "permission", "app-req-1")
 	lane.set(func(l *stubLane) { l.turnsRefusal = http.StatusInternalServerError })
 
@@ -349,10 +349,10 @@ func TestALaneThatWillNotListWhatItDidStillSaysWhetherItIsWorking(t *testing.T) 
 // A queue shown as a window says so. A bounded page that reads as the whole is
 // the one way a bound becomes a wrong answer.
 func TestAQueueShownAsAWindowSaysSo(t *testing.T) {
-	db, sidecar, _ := newWakeTestSlot(t)
-	wakeTestTask(t, db, "permission", "review")
+	db, sidecar, _ := newNoticeTestSlot(t)
+	noticeTestTask(t, db, "permission", "review")
 	for turnID := 1; turnID <= monitorQueueReported+3; turnID++ {
-		monitorOneQueueRow(t, db, int64(turnID), workWakePending, "")
+		monitorOneQueueRow(t, db, int64(turnID), workNoticeRowPending, "")
 	}
 
 	view := monitorViewOf(t, sidecar)
@@ -371,24 +371,24 @@ func TestAQueueShownAsAWindowSaysSo(t *testing.T) {
 			view.Queue.Waiting, monitorQueueReported)
 	}
 	// Oldest turn first, which is the order they are owed in.
-	if view.Queue.Handovers[0].TurnID != 1 {
-		t.Errorf("the first row carried = turn %d, want the oldest", view.Queue.Handovers[0].TurnID)
+	if view.Queue.Notices[0].TurnID != 1 {
+		t.Errorf("the first row carried = turn %d, want the oldest", view.Queue.Notices[0].TurnID)
 	}
 }
 
 // Rows past the per-read hop bound keep the state the database holds and say
 // the lane was not asked about them, rather than being guessed either way.
 func TestTheLaneIsNotAskedAboutMoreRowsThanOneReadAllows(t *testing.T) {
-	db, sidecar, _ := newWakeTestSlot(t)
-	wakeTestTask(t, db, "permission", "review")
+	db, sidecar, _ := newNoticeTestSlot(t)
+	noticeTestTask(t, db, "permission", "review")
 	const extra = 2
 	for turnID := 1; turnID <= monitorTicketResolveMax+extra; turnID++ {
-		monitorOneQueueRow(t, db, int64(turnID), workWakeDelivered, fmt.Sprintf("run1-%d", turnID))
+		monitorOneQueueRow(t, db, int64(turnID), workNoticeRowDelivered, fmt.Sprintf("run1-%d", turnID))
 	}
 
 	view := monitorViewOf(t, sidecar)
 	asked, unobserved := 0, 0
-	for _, row := range view.Queue.Handovers {
+	for _, row := range view.Queue.Notices {
 		switch row.Outcome {
 		case turnTicketQueued:
 			asked++
@@ -457,8 +457,8 @@ func TestThisRunsRecentPromptsAreNewestFirstAndNameTheirRun(t *testing.T) {
 // person's screen reading a lane, and a screen that could queue a prompt would
 // be a second way to do a thing that must happen once.
 func TestTheMonitorViewStartsNothingAndIsOnlyForThisPod(t *testing.T) {
-	db, sidecar, lane := newWakeTestSlot(t)
-	wakeTestTask(t, db, "permission", "review")
+	db, sidecar, lane := newNoticeTestSlot(t)
+	noticeTestTask(t, db, "permission", "review")
 	before := len(lane.took())
 
 	monitorViewOf(t, sidecar)

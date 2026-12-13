@@ -12,7 +12,7 @@ control plane은 `control-plane/internal/adapter/agent/client.go` `HTTPClient`�
   - 세션 수명주기 (`control-plane/internal/adapter/agent/client.go` `HTTPClient.Write`, `WriteQueued`, `Read`, `ReadPage`, `Stream`; `service/manager.go` `Service.Read`, `Write`, `WriteTurn`, `Stream`)
   - 매니저 작업 체계 — 모두 같은 파드의 루프백이다.
     - `scheduler.go`: `POST /write`로 예약 실행을 넣고, `GET /queue`로 레인이 쉬는지 본다.
-    - `session_work_lane.go`·`session_work_relay_wake.go`: 사이드카가 `MANAGER_MONITOR_WRITE_URL`(`/monitor/write`)로 인계·답변 통지 프롬프트를 넣고, `GET /monitor/turn`으로 접수 번호를 푼다.
+    - `session_work_lane.go`·`session_work_answer_notice.go`: 사이드카가 `MANAGER_MONITOR_WRITE_URL`(`/monitor/write`)로 인계·답변 통지 프롬프트를 넣고, `GET /monitor/turn`으로 접수 번호를 푼다.
     - `session_work_monitor_view.go`: `GET /monitor/queue`·`/monitor/turns`를 읽는다.
     - `session_work_remote_receipt.go`·`session_work_parent_reply.go`: `GET /turn`에서 결과 수거 증거를 가져온다.
 - **입력**: `POST /write` 본문 — 프롬프트 한 건(최대 1 MiB, `http.MaxBytesReader`). 쿼리로 도구 승인 방식을 고를 수 있다(`claudeToolApprovalsChosen`). `GET /read`·`GET /stream`은 바이트 오프셋을 받는다.

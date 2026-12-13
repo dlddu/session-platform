@@ -2,7 +2,7 @@
 // (AC-N16).
 //
 // The pair already does the work: a person's answer is handed to the monitor
-// lane the moment it lands (session_work_relay_wake.go), the lane runs it in its
+// lane the moment it lands (session_work_answer_notice.go), the lane runs it in its
 // own conversation, and what lasts is written to the work records. What nobody
 // outside the pod could see was the middle of that — whether the lane is working
 // right now, what is still owed to it, and what became of one request. The work
@@ -20,7 +20,7 @@
 //     own answer, and if it does not give one this says so (`observed: false`
 //     with the reason). A zero value here would paint an unreachable lane as a
 //     resting one — the exact failure an operator opens this to catch.
-//   - **Waiting, versus lost with a restart.** A handover the lane took is
+//   - **Waiting, versus lost with a restart.** A notice the lane took is
 //     recorded with the receipt it issued, and a receipt names the run that
 //     issued it. When the lane's run has changed, that prompt went with the
 //     conversation: it is reported as lost rather than in flight, which is the
@@ -52,7 +52,7 @@ const (
 	// control-plane/internal/adapter/agent (WorkMonitor).
 	managerWorkDBWorkMonitorPath = "/manager-work-db/work/monitor"
 
-	// monitorQueueReported bounds the handover rows one answer carries. A
+	// monitorQueueReported bounds the notice rows one answer carries. A
 	// person's requests arrive a human round trip apart and a row leaves as soon
 	// as its turn is taken, so a queue near this bound means the lane has been
 	// unreachable for a long time — which is precisely what the operator needs
@@ -67,7 +67,7 @@ const (
 	// holds and say the lane was not asked about them.
 	monitorTicketResolveMax = 8
 
-	// The outcome of one handover as this view reports it. The first three are
+	// The outcome of one notice as this view reports it. The first three are
 	// the lane's own progress on the prompt, and they are the lane's words
 	// (turn_ticket.go) rather than a second vocabulary that could drift.
 	monitorOutcomeWaiting = "waiting"
@@ -77,7 +77,7 @@ const (
 	monitorOutcomeLost = "lost_with_lane_restart"
 	// monitorOutcomeUnobserved is a row this read could not ask the lane about
 	// — the lane did not answer, or the bound above was reached. It is not a
-	// state of the handover; it is the absence of an observation, and conflating
+	// state of the notice; it is the absence of an observation, and conflating
 	// the two is how a view starts lying.
 	monitorOutcomeUnobserved = "unobserved"
 )
@@ -107,12 +107,12 @@ type monitorLaneStanding struct {
 	Finished uint64 `json:"finished,omitempty"`
 }
 
-// monitorHandoverView is one request still owed to the monitor lane.
+// monitorNoticeView is one request still owed to the monitor lane.
 //
 // It names the task and the turn and nothing of the person's words: the words
 // are the turn's, and this view's reader can read that turn through the work
 // views it already has. A second copy here could disagree with the record.
-type monitorHandoverView struct {
+type monitorNoticeView struct {
 	TurnID int64  `json:"turn_id"`
 	TaskID string `json:"task_id"`
 	// SourceID is the app's own request id, so a reader can line this row up
@@ -128,7 +128,7 @@ type monitorHandoverView struct {
 	// it started. 0 means it has not started, which for a delivered row means it
 	// is still queued behind something.
 	Seq int `json:"seq,omitempty"`
-	// Attempts is how many hops this handover has taken, so a first delivery is
+	// Attempts is how many hops this notice has taken, so a first delivery is
 	// distinguishable from a re-delivery after a lost acknowledgement.
 	Attempts   int64  `json:"attempts"`
 	RecordedAt string `json:"recorded_at,omitempty"`
@@ -138,8 +138,8 @@ type monitorHandoverView struct {
 // this answer: these rows are on the slot's database, so they are here again
 // after a restart of either the sidecar or the lane.
 type monitorQueueView struct {
-	Durable   bool                  `json:"durable"`
-	Handovers []monitorHandoverView `json:"handovers"`
+	Durable bool                `json:"durable"`
+	Notices []monitorNoticeView `json:"notices"`
 	// Waiting, InFlight and Lost are the three counts an operator reads first,
 	// and they are deliberately not derivable from a single status: a row the
 	// lane holds and a row whose lane is gone are both `delivered` in the
@@ -202,25 +202,25 @@ func (s *managerWorkDB) serveWorkMonitor(w http.ResponseWriter, r *http.Request)
 // The database is read in a transaction of its own, which is closed before any
 // hop is made. Holding the slot's single connection across a loopback call would
 // stop every other reader of this database for its duration — the same reason
-// the handover sweep does its hops outside its transactions.
+// the notice sweep does its hops outside its transactions.
 func (s *managerWorkDB) workMonitorView(ctx context.Context) (monitorLaneView, error) {
-	if !s.wakesMonitorLane() {
+	if !s.hasMonitorLane() {
 		return monitorLaneView{Paired: false}, nil
 	}
 	db, err := s.handle(ctx)
 	if err != nil {
 		return monitorLaneView{}, err
 	}
-	var rows []workWakeIntent
+	var rows []workNoticeRow
 	if err := s.workTx(ctx, db, func(tx *sql.Tx) error {
 		var readErr error
-		rows, readErr = monitorHandovers(ctx, tx, monitorQueueReported+1)
+		rows, readErr = monitorNoticeRows(ctx, tx, monitorQueueReported+1)
 		return readErr
 	}); err != nil {
 		return monitorLaneView{}, err
 	}
 	view := monitorLaneView{Paired: true}
-	queue := monitorQueueView{Durable: true, Handovers: []monitorHandoverView{}}
+	queue := monitorQueueView{Durable: true, Notices: []monitorNoticeView{}}
 	if len(rows) > monitorQueueReported {
 		queue.Truncated = true
 		rows = rows[:monitorQueueReported]
@@ -244,12 +244,12 @@ func (s *managerWorkDB) workMonitorView(ctx context.Context) (monitorLaneView, e
 
 	resolved := 0
 	for _, row := range rows {
-		entry := monitorHandoverView{
+		entry := monitorNoticeView{
 			TurnID: row.TurnID, TaskID: row.TaskID, SourceID: row.SourceID,
 			State: row.State, Attempts: row.Attempts, RecordedAt: row.RecordedAt,
 		}
 		switch {
-		case row.State != workWakeDelivered || row.Ticket == "":
+		case row.State != workNoticeRowDelivered || row.Ticket == "":
 			// Nothing has taken it, or a hop is in flight that has not come back
 			// with a receipt. Either way the lane has not got it, which is one
 			// answer and the database alone is enough to give it.
@@ -271,7 +271,7 @@ func (s *managerWorkDB) workMonitorView(ctx context.Context) (monitorLaneView, e
 			answer, askErr := s.monitorLane.answer(ctx, row.Ticket)
 			if askErr != nil {
 				entry.Outcome = monitorOutcomeUnobserved
-				s.logger.Info("a monitor handover's receipt could not be resolved",
+				s.logger.Info("a review answer notice's receipt could not be resolved",
 					"turn", row.TurnID, "err", askErr)
 				break
 			}
@@ -302,9 +302,9 @@ func (s *managerWorkDB) workMonitorView(ctx context.Context) (monitorLaneView, e
 				queue.InFlight++
 			}
 		}
-		queue.Handovers = append(queue.Handovers, entry)
+		queue.Notices = append(queue.Notices, entry)
 	}
-	queue.Total = len(queue.Handovers)
+	queue.Total = len(queue.Notices)
 	view.Queue = &queue
 
 	activity := monitorActivityView{Scope: monitorActivityScope, Turns: []laneTurnSummary{}}
@@ -341,24 +341,24 @@ func ticketBelongsToRun(ticket, epoch string) bool {
 	return ok && issuedBy == epoch
 }
 
-// monitorHandovers is every handover row this slot holds, oldest turn first —
+// monitorNoticeRows is every notice row this slot holds, oldest turn first —
 // which is the order they are owed in.
 //
-// Unlike openWakeIntents it excludes nothing and filters on no claim lease: a
+// Unlike openNoticeRows it excludes nothing and filters on no claim lease: a
 // row whose claim is live is exactly the one an operator asking "what is being
 // delivered right now" wants to see, and a view that hid it would make a
 // momentary in-flight hop look like an empty queue.
-func monitorHandovers(ctx context.Context, tx *sql.Tx, limit int) ([]workWakeIntent, error) {
+func monitorNoticeRows(ctx context.Context, tx *sql.Tx, limit int) ([]workNoticeRow, error) {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT turn_id,task_id,source_id,state,attempts,ticket,recorded_at,claimed_at
-		   FROM sp_work_review_answer_wake ORDER BY turn_id LIMIT ?`, limit)
+		   FROM sp_work_review_answer_notice ORDER BY turn_id LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := []workWakeIntent{}
+	out := []workNoticeRow{}
 	for rows.Next() {
-		var intent workWakeIntent
+		var intent workNoticeRow
 		if err := rows.Scan(&intent.TurnID, &intent.TaskID, &intent.SourceID, &intent.State,
 			&intent.Attempts, &intent.Ticket, &intent.RecordedAt, &intent.ClaimedAt); err != nil {
 			return nil, err
