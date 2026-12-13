@@ -364,3 +364,46 @@ func TestCallingARemovedToolIsAnsweredWithoutANewTool(t *testing.T) {
 		}
 	}
 }
+
+// The retired fence is gone, so the writer that is not the server is not
+// fenced either. An AC-N15 image left this slot at version 5 with the fence
+// standing — an intent table and two triggers that aborted a status change
+// with no recorded event — and the open takes it down. After that a raw status
+// write, the one that trigger used to abort, goes through: the contract that
+// is left fences only the way out of `review`.
+func TestARawStatusWriteIsNotFenced(t *testing.T) {
+	s, _ := newTestManagerWorkDB(t)
+	newWorkTask(t, s, "task-a", "seed-a", map[string]any{"title": "작업"})
+	for _, statement := range []string{
+		`CREATE TABLE sp_work_transition_intent (task_id TEXT NOT NULL, from_status TEXT,
+		  to_status TEXT NOT NULL, to_version INTEGER NOT NULL, event TEXT NOT NULL,
+		  evidence TEXT, recorded_at TEXT NOT NULL, PRIMARY KEY (task_id, to_version))`,
+		`CREATE TRIGGER sp_work_tasks_insert_is_planned BEFORE INSERT ON sp_work_tasks
+		 WHEN NEW.status <> 'planned' OR NOT EXISTS (SELECT 1 FROM sp_work_transition_intent
+		   WHERE task_id = NEW.id AND to_version = NEW.version)
+		 BEGIN SELECT RAISE(ABORT, 'sp_work_tasks: a task is created at planned by an event, not by an insert'); END`,
+		`CREATE TRIGGER sp_work_tasks_status_needs_an_event BEFORE UPDATE OF status ON sp_work_tasks
+		 WHEN NEW.status IS NOT OLD.status AND NOT EXISTS (SELECT 1 FROM sp_work_transition_intent
+		   WHERE task_id = NEW.id AND to_version = NEW.version)
+		 BEGIN SELECT RAISE(ABORT, 'sp_work_tasks: a status moves on a recorded event, not on a bare update'); END`,
+		`INSERT INTO sp_work_transition_intent VALUES ('task-a', NULL, 'planned', 1, 'create', NULL, '2026-12-01T00:00:00Z')`,
+	} {
+		workExec(t, s, statement)
+	}
+	workExec(t, s, "UPDATE sp_work_meta SET version=?", workSchemaVersionEnforced)
+
+	// The open takes the fence down: the intent table and both triggers are
+	// gone, and the slot is on the version this image writes.
+	mustWork(t, s, "task_list", map[string]any{})
+	if n := workRow(t, s, "SELECT count(*) AS n FROM sqlite_master WHERE type='trigger' AND name=?", "sp_work_tasks_status_needs_an_event")["n"].(int64); n != 0 {
+		t.Fatalf("the update trigger survived the open: %d", n)
+	}
+
+	// The writer that is not the server writes the status itself. There is no
+	// trigger left to abort it and no event to record, so it goes through.
+	workExec(t, s, "UPDATE sp_work_tasks SET status=? WHERE id=?", workStatusRunning, "task-a")
+
+	if got := workRow(t, s, "SELECT status AS s FROM sp_work_tasks WHERE id=?", "task-a")["s"].(string); got != workStatusRunning {
+		t.Fatalf("status after the raw write = %q, want %q", got, workStatusRunning)
+	}
+}
