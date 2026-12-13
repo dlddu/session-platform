@@ -47,3 +47,16 @@
 | `data-plane/cmd/agent/manager_lane_test.go` | 45 | 0 | 45 |
 | `control-plane/internal/adapter/configmap/writes_only_here_test.go` | 5 | 0 | 5 |
 | 합계 | 400 | 10 | 390 |
+
+## 추가 판정 — 워크로드 파드 회수 축 10줄 (원장 형식 SSOT 보정)
+
+아래 세 행은 원장 판정 칸이 이미 `완료` 였지만 유지 사유가 `passes/` 에 없어 원장 형식 SSOT
+(「`완료`는 유지분의 사유가 `passes/` 에 적혀 있으면」)에 미달했다. 이번 패스에서 유지 사유를 적어
+`완료` 표기를 정당화한다. 이 세 행은 정의 「판정 슬라이스」의 대상(판정 칸이 `완료` 가 아닌 행)이
+아니므로 슬라이스 예산(400줄) 밖의 기록 보정이다.
+
+| 범위 | 유지 줄 | 필요 사유 |
+|---|---|---|
+| `control-plane/internal/adapter/k8s/workload_pod.go` — 파드 삭제 시 종속 자원 보존 | 2 | 삭제 전에 공유 PVC 를 포함한 종속 자원을 보존하는 이유와, 소유권 증거의 변경을 GET 과 DELETE 사이에 ResourceVersion 으로 묶는 이유를 모르면 삭제가 다른 소유자의 파드까지 지울 수 있다. |
+| `control-plane/internal/service/workload_pod.go` — 점유 임대 | 3 | 파드 회수가 복구와 같은 점유 임대를 잡고 진행 중인 아카이브나 저장된 세션을 건드리지 않는다는 규칙, 그리고 읽기와 쓰기를 임대보다 짧게 묶어야 하는 이유를 모르면 회수가 살아 있는 세션을 끊는다. |
+| `data-plane/cmd/agent/monitor_reclaim_test.go` — 원시 SQL 스위치·워커 종료·회수 기록 | 5 | 부모 쌍을 여는 원시 SQL 스위치가 모니터의 복구 도구를 빼앗지 않아야 하는 이유와, 워커가 끝나지 않은 상태와 답이 도착한 뒤에도 워커의 종료 기록이 회신 옆에 남는 이유를 모르면 회수 계약의 회귀를 잡을 수 없다. |
