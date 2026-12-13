@@ -165,6 +165,39 @@ func TestClientOrchestrator_MemoryMultiplierSetsEqualRequestAndLimit(t *testing.
 	}
 }
 
+// The pod a restore or a recover starts reserves its tier exactly as a fresh
+// one does: RestoreInto and Start share buildPod, so the tier a recover asks
+// for is the tier the restore-target pod submits. Pinned for every tier
+// because the restore path is the only way an existing session reaches a new
+// tier at all — a live session is refused one.
+func TestClientOrchestrator_RestoreIntoSetsTheTierMemory(t *testing.T) {
+	const ref = "s3://checkpoints/sess-rmem/0123456789abcdef0123456789abcdef/checkpoint.tar"
+	for _, tier := range session.MemoryMultipliers {
+		want, ok := tierMemoryBytes[tier]
+		if !ok {
+			t.Fatalf("tier %d has no expected quantity — a new tier needs its own number here", tier)
+		}
+		orch, cs := newReadyOrchestrator(t)
+		if _, err := orch.RestoreInto(context.Background(), "rmem"+strconv.Itoa(tier), ref,
+			k8s.WorkloadSpec{Type: session.WorkloadTypeShell, MemoryMultiplier: tier}); err != nil {
+			t.Fatalf("tier %d restore into: %v", tier, err)
+		}
+		p := listPods(t, cs)[0]
+		// Guard that this really is the restore branch and not a fresh start.
+		if got := p.Annotations[k8s.AnnotationRestoreArchive]; got != ref {
+			t.Fatalf("tier %d: annotation %s=%q, want the checkpoint ref", tier, k8s.AnnotationRestoreArchive, got)
+		}
+		c := p.Spec.Containers[0]
+		request, limit := c.Resources.Requests.Memory().String(), c.Resources.Limits.Memory().String()
+		if request != want || limit != want {
+			t.Errorf("tier %d restored memory request=%q limit=%q, want both %q", tier, request, limit, want)
+		}
+		if got := c.Resources.Limits.Cpu().String(); got != "0" {
+			t.Errorf("tier %d restored cpu limit=%q want unset (0)", tier, got)
+		}
+	}
+}
+
 // A tier above 1 goes where WithHighMemoryPlacement says; tier 1 and helper
 // pods keep scheduling as before, and without the option nothing moves.
 func TestClientOrchestrator_HighMemoryPlacement(t *testing.T) {
