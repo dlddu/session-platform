@@ -115,14 +115,19 @@ func (o *ClientOrchestrator) miniMaxCodePod(container *corev1.Container, model s
 // opts into the gate (session.HasApprovalGate) without a case here is a
 // configuration bug, refused rather than given another type's credentials.
 func (o *ClientOrchestrator) helperProxyContainers(sessionID string, workloadType session.WorkloadType, image string, plugins []string) ([]corev1.Container, error) {
-	switch workloadType {
-	case session.WorkloadTypeMiniMaxCode:
-		provider := o.credentialProxyContainer(HelperCredentialProxyContainerName, image, helperProxyListenAddr, proxyPlacementHelper)
-		o.repointToMiniMax(&provider)
-		return []corev1.Container{provider, o.k3sMCPProxy(sessionID, image, o.miniMaxCredentialsSecret, plugins)}, nil
-	default:
+	proxies := podProfile(workloadType).helperProxies
+	if proxies == nil {
 		return nil, fmt.Errorf("workload type %q has no helper pod proxy configuration", workloadType)
 	}
+	return proxies(o, sessionID, image, plugins), nil
+}
+
+// miniMaxHelperProxies runs the provider proxy re-pointed at minimax-code's
+// own Secret and ConfigMap, plus the K3s MCP proxy (AC-G5, AC-G6).
+func (o *ClientOrchestrator) miniMaxHelperProxies(sessionID, image string, plugins []string) []corev1.Container {
+	provider := o.credentialProxyContainer(HelperCredentialProxyContainerName, image, helperProxyListenAddr, proxyPlacementHelper)
+	o.repointToMiniMax(&provider)
+	return []corev1.Container{provider, o.k3sMCPProxy(sessionID, image, o.miniMaxCredentialsSecret, plugins)}
 }
 
 // repointToMiniMax moves every Secret and ConfigMap reference of a credential
@@ -172,7 +177,7 @@ func (o *ClientOrchestrator) k3sMCPProxy(sessionID, image, secret string, plugin
 // helperProxyVolumes are the helper pod volumes its proxy containers need:
 // the K3s MCP proxy's marketplace scratch space, for the type that runs it.
 func helperProxyVolumes(workloadType session.WorkloadType) []corev1.Volume {
-	if workloadType != session.WorkloadTypeMiniMaxCode {
+	if !podProfile(workloadType).helperMarketplaceScratch {
 		return nil
 	}
 	return []corev1.Volume{pluginSeedMarketplaceEmptyDir()}
