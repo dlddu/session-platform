@@ -54,9 +54,7 @@ const (
 	defaultClaudeCredentialsSecret = "claude-code-credentials"
 	defaultClaudeConfigConfigMap   = "claude-code-config"
 	// ContainerName is the workload container in each data plane pod.
-	ContainerName         = "session"
-	WorkloadMemoryRequest = "512Mi"
-	WorkloadMemoryLimit   = "1Gi"
+	ContainerName = "session"
 	// DataPlaneServiceAccountName is the dedicated identity mounted into every
 	// fresh and restored session pod (AC-E6).
 	DataPlaneServiceAccountName = "data-plane"
@@ -588,6 +586,7 @@ func (o *ClientOrchestrator) buildPod(sessionID, checkpointRef, suffix string, w
 	if err != nil {
 		return nil, err
 	}
+	tierMemory := TierMemory(workload.MemoryMultiplier)
 	// No command override: the data plane image's entrypoint owns starting the
 	// selected agent (AC-A1).
 	container := corev1.Container{
@@ -610,8 +609,10 @@ func (o *ClientOrchestrator) buildPod(sessionID, checkpointRef, suffix string, w
 			PeriodSeconds:       2,
 		},
 		Resources: corev1.ResourceRequirements{
-			Requests: corev1.ResourceList{corev1.ResourceMemory: scaledMemory(WorkloadMemoryRequest, workload.MemoryMultiplier)},
-			Limits:   corev1.ResourceList{corev1.ResourceMemory: scaledMemory(WorkloadMemoryLimit, workload.MemoryMultiplier)},
+			// Request and limit are the same quantity (TierMemory); CPU stays
+			// unset, as it was before memory tiers existed.
+			Requests: corev1.ResourceList{corev1.ResourceMemory: tierMemory},
+			Limits:   corev1.ResourceList{corev1.ResourceMemory: tierMemory},
 		},
 	}
 	container.Env = append(container.Env, corev1.EnvVar{Name: workloadEnvVar, Value: string(workloadType)})

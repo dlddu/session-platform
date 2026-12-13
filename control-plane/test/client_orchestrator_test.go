@@ -105,45 +105,62 @@ func TestClientOrchestrator_StartCreatesOnePodWithLabel(t *testing.T) {
 	}
 }
 
+// An omitted tier (the WorkloadSpec zero value) provisions tier 1's quantity
+// on both sides, the same as an explicit 1 — the submitted spec, not just the
+// computation, carries the whole-byte figures the API documents.
 func TestClientOrchestrator_WorkloadContainerHasMemoryRequestAndLimit(t *testing.T) {
-	orch, cs := newReadyOrchestrator(t)
-	if _, err := orch.Start(context.Background(), "mem1", k8s.WorkloadSpec{Type: session.WorkloadTypeShell}); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	c := listPods(t, cs)[0].Spec.Containers[0]
-	if c.Name != k8s.ContainerName {
-		t.Fatalf("first container=%q want %q", c.Name, k8s.ContainerName)
-	}
-	if got := c.Resources.Requests.Memory().String(); got != k8s.WorkloadMemoryRequest {
-		t.Fatalf("memory request=%q want %q", got, k8s.WorkloadMemoryRequest)
-	}
-	if got := c.Resources.Limits.Memory().String(); got != k8s.WorkloadMemoryLimit {
-		t.Fatalf("memory limit=%q want %q", got, k8s.WorkloadMemoryLimit)
+	for _, tier := range []int{0, 1} {
+		orch, cs := newReadyOrchestrator(t)
+		if _, err := orch.Start(context.Background(), "mem1", k8s.WorkloadSpec{Type: session.WorkloadTypeShell, MemoryMultiplier: tier}); err != nil {
+			t.Fatalf("tier %d start: %v", tier, err)
+		}
+		c := listPods(t, cs)[0].Spec.Containers[0]
+		if c.Name != k8s.ContainerName {
+			t.Fatalf("first container=%q want %q", c.Name, k8s.ContainerName)
+		}
+		if got := c.Resources.Requests.Memory().String(); got != tierMemoryBytes[1] {
+			t.Errorf("tier %d memory request=%q want %q", tier, got, tierMemoryBytes[1])
+		}
+		if got := c.Resources.Limits.Memory().String(); got != tierMemoryBytes[1] {
+			t.Errorf("tier %d memory limit=%q want %q", tier, got, tierMemoryBytes[1])
+		}
 	}
 }
 
-func TestClientOrchestrator_MemoryMultiplierScalesRequestAndLimit(t *testing.T) {
-	for _, tc := range []struct {
-		tier           int
-		request, limit string
-	}{{2, "1Gi", "2Gi"}, {4, "2Gi", "4Gi"}, {8, "4Gi", "8Gi"}} {
+// The quantity each tier submits, as the serialized byte integer that reaches
+// the API server: floor(512Mi × tier × 9/10), which is 0.45GiB per tier step.
+var tierMemoryBytes = map[int]string{
+	1:  "483183820",
+	2:  "966367641",
+	4:  "1932735283",
+	8:  "3865470566",
+	16: "7730941132",
+	32: "15461882265",
+}
+
+// Every tier puts the same quantity on request and limit, so the pod reserves
+// exactly what it may use. CPU and the sidecars stay out of it.
+func TestClientOrchestrator_MemoryMultiplierSetsEqualRequestAndLimit(t *testing.T) {
+	for _, tier := range session.MemoryMultipliers {
+		want, ok := tierMemoryBytes[tier]
+		if !ok {
+			t.Fatalf("tier %d has no expected quantity — a new tier needs its own number here", tier)
+		}
 		orch, cs := newReadyOrchestrator(t)
-		if _, err := orch.Start(context.Background(), "mem"+strconv.Itoa(tc.tier), k8s.WorkloadSpec{Type: session.WorkloadTypeShell, MemoryMultiplier: tc.tier}); err != nil {
-			t.Fatalf("tier %d start: %v", tc.tier, err)
+		if _, err := orch.Start(context.Background(), "mem"+strconv.Itoa(tier), k8s.WorkloadSpec{Type: session.WorkloadTypeShell, MemoryMultiplier: tier}); err != nil {
+			t.Fatalf("tier %d start: %v", tier, err)
 		}
 		c := listPods(t, cs)[0].Spec.Containers[0]
-		if got := c.Resources.Requests.Memory().String(); got != tc.request {
-			t.Errorf("tier %d memory request=%q want %q", tc.tier, got, tc.request)
-		}
-		if got := c.Resources.Limits.Memory().String(); got != tc.limit {
-			t.Errorf("tier %d memory limit=%q want %q", tc.tier, got, tc.limit)
+		request, limit := c.Resources.Requests.Memory().String(), c.Resources.Limits.Memory().String()
+		if request != want || limit != want {
+			t.Errorf("tier %d memory request=%q limit=%q, want both %q", tier, request, limit, want)
 		}
 		// The tier scales memory only; CPU is out of scope and must stay unset.
 		if got := c.Resources.Requests.Cpu().String(); got != "0" {
-			t.Errorf("tier %d cpu request=%q want unset (0)", tc.tier, got)
+			t.Errorf("tier %d cpu request=%q want unset (0)", tier, got)
 		}
 		if got := c.Resources.Limits.Cpu().String(); got != "0" {
-			t.Errorf("tier %d cpu limit=%q want unset (0)", tc.tier, got)
+			t.Errorf("tier %d cpu limit=%q want unset (0)", tier, got)
 		}
 	}
 }
@@ -164,7 +181,12 @@ func TestClientOrchestrator_HighMemoryPlacement(t *testing.T) {
 		{"tier 1", []k8s.Option{placed}, 1, false},
 		{"tier 2", []k8s.Option{placed}, 2, true},
 		{"tier 8", []k8s.Option{placed}, 8, true},
+		// The placement rule is "above tier 1", not a list of tiers, so the
+		// tiers added after it was written are placed without touching it.
+		{"tier 16", []k8s.Option{placed}, 16, true},
+		{"tier 32", []k8s.Option{placed}, 32, true},
 		{"unconfigured tier 8", nil, 8, false},
+		{"unconfigured tier 32", nil, 32, false},
 	} {
 		orch, cs := newReadyOrchestrator(t, tc.opts...)
 		if _, err := orch.Start(context.Background(), "place", k8s.WorkloadSpec{Type: session.WorkloadTypeShell, MemoryMultiplier: tc.tier}); err != nil {

@@ -1,8 +1,9 @@
 package session
 
 // MemoryMultipliers are the memory tiers a session can run at: the workload
-// container's memory request/limit is the platform default times the tier.
-var MemoryMultipliers = []int{1, 2, 4, 8}
+// container's memory request and limit are both the tier unit times the tier,
+// less the platform's headroom factor (adapter/k8s.TierMemory).
+var MemoryMultipliers = []int{1, 2, 4, 8, 16, 32}
 
 // ValidMemoryMultiplier reports whether m is one of MemoryMultipliers.
 func ValidMemoryMultiplier(m int) bool {

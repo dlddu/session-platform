@@ -23,6 +23,8 @@ func TestCreateSessionMemoryMultiplier(t *testing.T) {
 		{map[string]any{"memoryMultiplier": 2}, 2, 2},
 		{map[string]any{"memoryMultiplier": 4}, 4, 4},
 		{map[string]any{"memoryMultiplier": 8}, 8, 8},
+		{map[string]any{"memoryMultiplier": 16}, 16, 16},
+		{map[string]any{"memoryMultiplier": 32}, 32, 32},
 	} {
 		tc.body["name"] = "m"
 		status, s := createRaw(t, srv.URL, tc.body)
@@ -39,10 +41,16 @@ func TestCreateSessionMemoryMultiplier(t *testing.T) {
 	before := orch.RunningCount()
 	for _, body := range []map[string]any{
 		{"name": "x", "memoryMultiplier": 0},
+		{"name": "x", "memoryMultiplier": -1},
 		{"name": "x", "memoryMultiplier": 3},
-		{"name": "x", "memoryMultiplier": 16},
+		{"name": "x", "memoryMultiplier": 12},
+		// Neither neighbour of the top tier is a tier of its own.
+		{"name": "x", "memoryMultiplier": 24},
+		{"name": "x", "memoryMultiplier": 64},
 		{"name": "x", "memoryMultiplier": 2.5},
+		{"name": "x", "memoryMultiplier": 16.0000001},
 		{"name": "x", "memoryMultiplier": "4"},
+		{"name": "x", "memoryMultiplier": "16"},
 		{"name": "x", "memoryMultiplier": nil},
 		{"name": "x", "doubleMemory": true},
 	} {
@@ -72,6 +80,8 @@ func TestSwitchSessionMemoryMultiplier(t *testing.T) {
 	base := "/api/v1/sessions/" + s.ID
 	for _, body := range []map[string]any{
 		{"memoryMultiplier": 5},
+		{"memoryMultiplier": 24},
+		{"memoryMultiplier": 64},
 		{"memoryMultiplier": nil},
 		{"doubleMemory": true},
 	} {
@@ -86,11 +96,19 @@ func TestSwitchSessionMemoryMultiplier(t *testing.T) {
 		t.Fatalf("the tier it already has: status %d, want 200", status)
 	}
 
-	if status, _ := post(base+"/snapshot", nil); status != http.StatusOK {
-		t.Fatalf("snapshot: status %d", status)
-	}
-	status, got := post(base+"/switch", map[string]any{"memoryMultiplier": 8})
-	if status != http.StatusOK || got.MemoryMultiplier != 8 || orch.SpecFor(s.ID).MemoryMultiplier != 8 {
-		t.Fatalf("restore at tier 8: status %d, session %d, pod %d", status, got.MemoryMultiplier, orch.SpecFor(s.ID).MemoryMultiplier)
+	// Every tier is reachable from a snapshot, the two new top ones included.
+	for _, tier := range []int{8, 16, 32, 1} {
+		if status, _ := post(base+"/snapshot", nil); status != http.StatusOK {
+			t.Fatalf("tier %d: snapshot status %d", tier, status)
+		}
+		status, got := post(base+"/switch", map[string]any{"memoryMultiplier": tier})
+		stored := tier
+		if tier == 1 {
+			stored = 0
+		}
+		if status != http.StatusOK || got.MemoryMultiplier != stored || orch.SpecFor(s.ID).MemoryMultiplier != tier {
+			t.Fatalf("restore at tier %d: status %d, session %d (want stored %d), pod %d",
+				tier, status, got.MemoryMultiplier, stored, orch.SpecFor(s.ID).MemoryMultiplier)
+		}
 	}
 }
