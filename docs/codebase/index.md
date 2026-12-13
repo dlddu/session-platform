@@ -6,10 +6,11 @@
 - [용어집](glossary.md) · [도메인 관계도](domain-map.md)
 - 인터페이스: [진입점·테넌시](interfaces/entry.md) · [세션 수명주기](interfaces/lifecycle.md) · [워크로드 실행](interfaces/workload.md) · [자격 증명·플러그인 사이드카](interfaces/sidecars.md) · [승인 게이트·세션 MCP](interfaces/approval-gate.md) · [매니저 작업 체계](interfaces/work.md)
 - [데이터](data.md) · [외부 의존성](external-dependencies.md) · [복잡성](complexity.md)
-- 도메인 확대판: [매니저 작업 체계](manager-work-system/index.md) — 도메인 안쪽 하위 영역 9개의 용어·관계·인터페이스·데이터·복잡성. 이 도메인 용어의 전체 항목은 그쪽 [용어집](manager-work-system/glossary.md)에 있다
+- 도메인 확대판: [매니저 작업 체계](manager-work-system/index.md) — 도메인 안쪽 하위 영역 9개의 용어·관계·인터페이스·데이터·복잡성. 이 도메인 용어는 레포 용어집에 두지 않고 그쪽 [용어집](manager-work-system/glossary.md)에만 둔다
 
 ## 마지막 점검
 
+- 2026-12-13 용어집 분리 — 레포 [용어집](glossary.md)에서 매니저 작업 체계 용어 22개의 중복 항목을 지우고, 그 항목을 가리키던 링크를 [매니저 작업 체계 용어집](manager-work-system/glossary.md)으로 돌렸다. 레포 용어집은 다섯 도메인 용어 28개만 담는다. 링크·앵커를 문서 전체에서 다시 대조했다(깨진 링크 0).
 - 커밋: 2026-12-13 쓰기 멱등성 용어 브랜치 — 바뀐 파일이 가리키는 매니저 작업 체계 항목만 다시 봤다(용어 「멱등 영수증」→「매니저 작업 DB 쓰기 멱등성」, 퇴역 용어 「멱등 영수증」, 데이터 「쓰기 응답과 은퇴 id」·「파드 회수 기록」, 스키마 버전 10, 작업 기록 db MCP·회수 인터페이스).
 - 그 전: 2026-12-12 완료 판정(AC-N19) 브랜치 — 바뀐 파일이 가리키는 매니저 작업 체계 항목만 다시 봤다(용어 「완료 확인」→「완료 판정」, 퇴역 용어 「완료 확인」, 데이터 「수거와 완료 판정」, 스키마 버전 9, `task_book_put`·`task_put`·검토 완료 인터페이스).
 - 그 전: 2026-12-12 결과 수거(AC-N18) 브랜치 — 용어 `수거` 신설·`결과 관측` 퇴역, 데이터 「수거와 완료 확인」, 스키마 버전 8, `turn_collect` 인터페이스, 복잡성 「결과 수거」.

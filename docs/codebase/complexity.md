@@ -20,7 +20,7 @@
   - 같은 레코드를 쓰는 쪽이 넷이다 — 모니터 레인의 도구, 직접 진행 중인 부모 레인, 검토 답변 경로, 디버그 원시 SQL.
   - 계약이 PR마다 덧붙여졌다(AC-N9~N17, #274·#284·#291·#294·#303·#306). 그래서 한 판단이 여러 파일에 흩어져 있다. 예를 들어 검토를 닫는 판단은 `session_work_review.go`, `session_work_tasks.go`(`refuseToLeaveReviewWithoutTheAnswer`), `session_work_views.go`(요청 접수)를 함께 읽어야 한다. 2026-12-12에 AC-N15(사건 표·증거 검사·전이 트리거)를 걷어내 그 판단 하나는 줄었다.
 - **종류**: 본질적 — 사람의 요청과 여러 에이전트 턴 사이에서 "한 번만", "증거 위에서만"을 지킨다 / 우연적 — 계약 변경이 쌓이며 테이블·파일·주석이 늘었다
-- **이해하려면**: [작업 기록](glossary.md#작업-기록-work-records), [db MCP 공통 계약](interfaces/work.md#db-mcp-공통-계약), [상태 이동](interfaces/work.md#상태-이동), [매니저 작업 DB](data.md#매니저-작업-db-sqlite), `docs/manager-work-system-contract.md`, `docs/monitor-task-round.md`
+- **이해하려면**: [작업 기록](manager-work-system/glossary.md#작업-기록-work-records), [db MCP 공통 계약](interfaces/work.md#db-mcp-공통-계약), [상태 이동](interfaces/work.md#상태-이동), [매니저 작업 DB](data.md#매니저-작업-db-sqlite), `docs/manager-work-system-contract.md`, `docs/monitor-task-round.md`
 - **바꿀 때 주의**:
   - 부모 세션이 쓰는 스킬(`plugin-marketplace`의 `task-session-lifecycle`·`task-monitoring-lifecycle` 계열)이 도구 이름·인자·거절 문장에 기댄다. 깨우기 프롬프트는 그쪽 `review-answer-wake.md`가 인용한다(`wakeDeliveryPrompt` 주석). 바꾸면 그쪽도 바꿔야 한다.
   - 원장 이동 시절의 흔적이 코드에 남아 있다. 호출처가 없는 함수 `recordWorkMigrationStep`·`adoptMonitorRow`·`monitorAdoptionRefusals`·`legacyLedgerTaskWrite`·`legacyLedgerOwnedWrite`가 있고, `workArgs`의 `Paths`·`AllEligible`은 없어진 백업 도구의 인자다. 없는 파일(`session_work_retire.go`, `session_work_adopt.go`, `session_work_state.go`, `session_work_backups.go`)을 가리키는 주석도 있다. 주석만 믿고 이 흔적이 살아 있다고 보면 안 된다.
@@ -33,7 +33,7 @@
   - 검토 중인 작업은 트리거 둘이 지킨다. 턴 추가를 막는 트리거와 질문·선택지 변경을 막는 트리거다. 질문·선택지 트리거는 옛 결정 판정을 SQL로 다시 옮겨 적었다(`legacyDecisionPredicate`).
   - 상태 이동 자체는 제약이 거의 없다(2026-12-12, AC-N15 퇴역). 그래서 검토에 걸린 규칙 — `review`를 떠나는 길은 사람의 요청뿐, 열린 검토 기록은 `task_put`으로 버려지지 않음 — 이 상태를 지키는 거의 유일한 서버 쪽 울타리다.
 - **종류**: 본질적 — 사람의 판단을 기다리는 동안 기록을 지킨다 / 우연적 — 같은 판정이 Go와 SQL에 두 번 있다
-- **이해하려면**: [상태 이동](interfaces/work.md#상태-이동), [검토](glossary.md#검토-review), [스키마 버전](data.md#스키마-버전)
+- **이해하려면**: [상태 이동](interfaces/work.md#상태-이동), [검토](manager-work-system/glossary.md#검토-review), [스키마 버전](data.md#스키마-버전)
 - **바꿀 때 주의**:
   - 트리거 본문은 DB에 저장된 텍스트라서, Go 상수를 바꿔도 이미 만들어진 슬롯의 트리거는 바뀌지 않는다. `CREATE TRIGGER IF NOT EXISTS`는 있는 것을 덮지 않는다. 트리거를 바꾸거나 없애려면 스키마 버전을 올리고, 그 단계에서 명시적으로 다시 만들거나 지워야 한다 — 전이 펜스를 걷은 버전 6 단계(`workTransitionFenceDrops`)가 그 예다.
   - 표시 상태 해석을 바꾸면 트리거가 `review`로 보는 행도 같이 맞춰야 한다. 둘이 어긋나면 화면이 보여 주는 상태와 트리거가 판정하는 상태가 달라진다. 2026-12-12 전 이미지가 만든 슬롯의 트리거에는 퇴역한 `blocked`·[기술적 대기](manager-work-system/retired-terms.md#기술적-대기-technical-wait) 판정이 남아 있지만, 그 판정이 다르게 답하는 `blocked` 행은 더 쓰이지 않는다.
@@ -47,7 +47,7 @@
   - 상태 필터는 SQL 한 줄로 쓸 수 없다. 그래서 해석될 수 있는 후보를 넓게 읽고, 해석한 **뒤에** 쪽을 자른다. 짧은 쪽에도 커서가 붙어 있을 수 있다.
   - 쓰기 경로도 표시 상태로 판정한다. 검토 답변을 `planned`로 받을지는 읽기 경로의 답(`readWorkTask`)을 그대로 물어서 정한다(`workStatusAsShown`). 반면 CAS는 디스크 값과 버전으로 한다.
 - **종류**: 우연적 — 디스크를 다시 쓰지 않고 읽을 때 해석하기로 한 결정(AC-N13)의 대가
-- **이해하려면**: [작업 상태](glossary.md#작업-상태-work-status), [검토](glossary.md#검토-review), [task_get·task_list](interfaces/work.md#task_gettask_list), [GET /work/tasks](interfaces/work.md#get-worktasks)
+- **이해하려면**: [작업 상태](manager-work-system/glossary.md#작업-상태-work-status), [검토](manager-work-system/glossary.md#검토-review), [task_get·task_list](interfaces/work.md#task_gettask_list), [GET /work/tasks](interfaces/work.md#get-worktasks)
 - **바꿀 때 주의**:
   - 상태를 해석하는 곳을 하나 더 만들지 말고, `resolveWorkTaskAnswer`를 거친다. 도구·사이드카 보기·control plane이 같은 답을 내야 한다.
 
@@ -59,7 +59,7 @@
   - 깨우기는 커밋 뒤에 네트워크로 간다. 커밋과 전송 사이, 전송과 확인 사이, 사이드카 재시작, 레인 재시작이라는 네 틈을 DB 행 상태(`pending`·`delivering` 임대·`delivered`), 시도 횟수, 레인 영수증의 실행 id(`unknown_run`)로 메운다.
   - "한 번만 처리"는 깨우기가 아니라 턴의 `started_at`이 보장한다. 전달 직전에 그 턴을 다시 읽어, 이미 잡혔으면 행을 지운다. 정기 회차가 같은 턴을 먼저 집어도 두 번 일하지 않는다.
 - **종류**: 본질적 — 사람의 입력과 다른 프로세스의 큐 사이의 내구성
-- **이해하려면**: [검토 답변](glossary.md#검토-답변-review-answer), [깨우기](glossary.md#깨우기-request-wake), [POST /work/review-answers](interfaces/work.md#post-workreview-answers), [깨우기 의도](data.md#깨우기-의도)
+- **이해하려면**: [검토 답변](manager-work-system/glossary.md#검토-답변-review-answer), [깨우기](manager-work-system/glossary.md#깨우기-request-wake), [POST /work/review-answers](interfaces/work.md#post-workreview-answers), [깨우기 의도](data.md#깨우기-의도)
 - **바꿀 때 주의**: 턴 출처 `app_request`를 `review_answer`로 고쳐 쓰지 말 것 — 옛 행에는 `planned`·`running` 작업에 덧붙인 말도 섞여 있다. 깨우기 쪽에서 작업이 `review`인지 다시 검사하면 안 된다. 그 시점에는 이미 `planned`라서, 알리라고 한 바로 그 답을 버리게 된다(`receiveReviewAnswerOnReviewTask` 주석). 깨우기 프롬프트 문장은 모니터 스킬이 알아보는 문장이다. 2026-12-12에 문장을 바꿨으므로, 스킬은 옛 이미지 파드가 보내는 옛 문장도 함께 알아본다.
 
 ## 직접 진행의 쓰기 권한 이전
@@ -71,7 +71,7 @@
   - 같은 `selection_id`로 다시 claim하면 부모 재시작으로 보고 세대를 유지한다. 다른 `selection_id`는 거절한다. 놓으면 행이 남고 다음 claim은 세대를 올린다.
   - 회차 쪽(`roundDirectOwner`)은 옛 슬롯의 기장 `details.direct_execution`과 새 `sp_work_direct`를 모두 읽는다.
 - **종류**: 본질적 — 한 작업에 쓰는 쪽은 언제나 하나
-- **이해하려면**: [직접 진행](glossary.md#직접-진행-direct-hold), [claim 토큰](glossary.md#claim-토큰-claim-token), [task_direct_claim·task_direct_release·task_direct_get](interfaces/work.md#task_direct_claimtask_direct_releasetask_direct_get), [직접 진행](data.md#직접-진행)
+- **이해하려면**: [직접 진행](manager-work-system/glossary.md#직접-진행-direct-hold), [claim 토큰](manager-work-system/glossary.md#claim-토큰-claim-token), [task_direct_claim·task_direct_release·task_direct_get](interfaces/work.md#task_direct_claimtask_direct_releasetask_direct_get), [직접 진행](data.md#직접-진행)
 - **바꿀 때 주의**: `directUnlockedWrites`에 도구를 더하면 그 도구가 부모 목록에 나타나고 모니터 쪽 거절이 생긴다. 삭제·검토·모니터 행처럼 한 작업에 묶이지 않거나 사람의 판단을 기록하는 호출은 일부러 빠져 있다.
 
 ## 결과 수거
@@ -83,7 +83,7 @@
   - 부모가 작업자 없이 직접 답한 경우는 `task_direct_reply_context` → 부모 발화의 final → `turn.explanation`이라는 다른 사슬이다. 모니터 레인에 넘긴 배정은 `lane_answer`가 같은 쓰기로 수거한다.
   - 같은 사슬을 잔류 파드 회수 전 확인(`verifyTaskWorkerTurns`)이 SQL 한 문장으로 다시 검사한다.
 - **종류**: 본질적 — "작업자가 실제로 그렇게 답했다"를 모델의 말이 아니라 플랫폼이 읽은 값으로 세운다. 2026-12-12(AC-N18) 전에는 모델이 같은 값을 옮겨 적고 서버가 따로 남긴 관측 행과 대조하는 우연적 복잡성이 더 있었다
-- **이해하려면**: [수거](glossary.md#수거-collection), [완료 판정](glossary.md#완료-판정-completion-verdict), [발송 기록](glossary.md#발송-기록-dispatch), [수거와 완료 판정](data.md#수거와-완료-판정), [turn_collect](interfaces/work.md#turn_collect), [턴](glossary.md#턴-turn)
+- **이해하려면**: [수거](manager-work-system/glossary.md#수거-collection), [완료 판정](manager-work-system/glossary.md#완료-판정-completion-verdict), [발송 기록](manager-work-system/glossary.md#발송-기록-dispatch), [수거와 완료 판정](data.md#수거와-완료-판정), [turn_collect](interfaces/work.md#turn_collect), [턴](glossary.md#턴-turn)
 - **바꿀 때 주의**: 관리자 MCP 공급자(세션 MCP의 `session_write`·`session_read`)가 기본 응답에서 `ticket`·`accepted_seq`·`turn`을 빼면 영수증을 읽지 못해 수거가 거절된다. 이 의존은 컴파일로 드러나지 않는다(`docs/manager-work-system-contract.md` §Provider handoff). 수거한 칸을 쓰는 새 경로를 더하면 「쓰는 쪽은 플랫폼 하나」가 깨진다.
 
 ## 매니저 파드의 두 레인
@@ -91,7 +91,7 @@
 - **위치**: `data-plane/cmd/agent/manager_lane.go`, `turn_ticket.go`, `session_work_lane.go`, `scheduler.go`(레인별 주소), control plane `session/lane.go`, `api/lane.go`
 - **왜 복잡한가**: 한 파드가 서로 다른 대화 두 개를 돌리고, 각자 큐·워커·출력 버퍼·커서·관리 설정을 따로 갖는다. 어느 레인으로 갈지는 인자가 아니라 요청이 들어온 주소(`<접두어>/lane/<role>/<run>`)가 정한다. 그래서 같은 `/write`·`/read`라도 경로 접두어에 따라 다른 대화에 닿고, 예약 실행도 등록한 레인으로 돌아간다. 레인 짝이 하나라도 못 뜨면 파드 전체가 시작을 거부한다(AC-N11).
 - **종류**: 본질적 — 사람에게 답하는 일과 맡긴 일을 돌보는 일의 시간축이 다르다
-- **이해하려면**: [레인](glossary.md#레인-lane), [턴](glossary.md#턴-turn), [스케줄](glossary.md#스케줄-schedule), [scheduler MCP](interfaces/work.md#scheduler-mcp)
+- **이해하려면**: [레인](manager-work-system/glossary.md#레인-lane), [턴](glossary.md#턴-turn), [스케줄](manager-work-system/glossary.md#스케줄-schedule), [scheduler MCP](interfaces/work.md#scheduler-mcp)
 - **바꿀 때 주의**: 레인 주소를 만드는 규칙이 `MANAGER_WORK_DB_MCP_URL`의 경로에서 파생된다(`manager_lane.go` `errNotALaneDBURL`). DB MCP 경로를 바꾸면 레인 주소가 깨진다.
 
 ## 출력 커서·스트림·리댁션

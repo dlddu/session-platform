@@ -19,7 +19,7 @@ control plane은 `control-plane/internal/adapter/agent/client.go` `HTTPClient`�
 - **출력**: 에이전트 `POST /write`는 큐에 넣고 영수증(JSON, `turn_ticket.go`)을 돌려준다. `GET /read`는 출력 버퍼의 한 구간과 `nextOffset`, `GET /stream`은 같은 버퍼를 실시간으로 흘린다.
 - **실패**: 프롬프트 초과 413, 큐 가득 참 429(`errClaudeQueueFull`), 출력 한도 초과 507(`errClaudeOutputFull`), 복원 대기·종료 중 503, 그 밖의 거절 409 — control plane은 이를 `session.ErrWorkloadQueueFull`, `ErrWorkloadOutputFull`, `ErrWorkloadBusy` 등으로 바꾼다.
 - **지켜야 할 조건**: 출력 커서는 바이트 오프셋이고, Claude 출력에서는 모든 커서가 UTF-8 경계다(README §Architecture). 한 대화의 프롬프트는 직렬 워커 하나가 차례로 처리한다.
-- **사용 용어**: [턴](../glossary.md#턴-turn), [출력 버퍼](../glossary.md#출력-버퍼-scrollback), [레인](../glossary.md#레인-lane)
+- **사용 용어**: [턴](../glossary.md#턴-turn), [출력 버퍼](../glossary.md#출력-버퍼-scrollback), [레인](../manager-work-system/glossary.md#레인-lane)
 
 ## 셸 쓰기·attach
 

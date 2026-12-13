@@ -54,7 +54,7 @@
 - **퇴역**: 2026-12-12, AC-N18 신설(스키마 버전 8). 한 사실을 둘이 쓰던 구조라 둘째 기록과 대조가 필요했고, 용어가 하는 일과 맞지 않는다는 문제 제기에서 개념이 필요한지부터 따져 걷었다.
 - **코드 이름**: 없다. 옛 코드는 `session_work_terminal.go`의 `observeWorkIntake`·`observeDirectWorkAnswer`·`checkObservedPatch`·`requireObservedEnd`·`currentWorkObservation`·`bindSubmittedResult`·`rememberResultOffer`, `session_work_remote_receipt.go` `remoteEvidence`, `session_work_parent_reply.go` `parentEvidence`, 테이블 `sp_work_observed_turn`·`sp_work_result_check`·`sp_work_check_source`·`sp_work_result_offer`·`sp_work_decided_result`·`sp_work_decided_basis`·`sp_work_completed_result`와 트리거 `sp_work_capture_result_criteria`였다. 버전 7 이하 슬롯은 열릴 때 이것들을 발송 기록·턴·완료 확인 표로 옮기고 지운다(`session_work_collect.go` `collapseWorkObservation`, `session_work.go` `workObservationDrops`)
 - **혼동 주의**: 옛 문서·주석 판정 원장·커밋에 "관측 행", "관측된 final", "결과 관측 묶음"이 남아 있다. 모니터 분리 가시성(AC-N16)의 `observed`·`unobserved`는 레인에게 물었는지를 말하는 다른 낱말이다.
-- **지금은**: [수거](glossary.md#수거-collection)가 결과를 턴에 직접 쓰고, [완료 확인](glossary.md#완료-확인-completion-check)은 작업의 지금 기준과 대조한다. 경위는 [PRD AC-N18](../../prd/manager-work-system.md)에 있다.
+- **지금은**: [수거](glossary.md#수거-collection)가 결과를 턴에 직접 쓰고, [완료 판정](glossary.md#완료-판정-completion-verdict)이 작업의 지금 기준과 대조한다. 경위는 [PRD AC-N18](../../prd/manager-work-system.md)에 있다.
 
 ## 멱등 영수증 (Receipt)
 

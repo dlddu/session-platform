@@ -68,11 +68,11 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 - **스키마 위치**: `session_work.go` `workSchemaLive`. 기본 테이블에 다음 DDL을 더한 것이다 — `workRoundDDL`(`session_work_round.go`), `workCompletionVerdictDDL`(`session_work_completion.go`), `workReviewDecisionDDL`(`session_work_open_decision.go`), `workDirectDDL`(`session_work_direct.go`)
 - **소유 도메인**: 매니저 작업 체계. 파일을 여는 것은 사이드카 프로세스뿐이고, 워크로드 컨테이너는 마운트하지 않는다
 - **읽는 도메인**: 워크로드 실행은 [db MCP](interfaces/work.md#db-mcp)로만, 세션 수명주기·진입점은 [작업 기록 조회·요청 API](interfaces/work.md#작업-기록-조회요청-api)로만 닿는다
-- **담는 것**: 채팅 슬롯의 [작업 기록](glossary.md#작업-기록-work-records)(task·turn)과 그 옆의 부기 — 쓰기 응답(쓰기 멱등성), 파드 회수 기록, 턴 claim·발송 기록(수거한 작업자 영수증 포함), [부모 기장](glossary.md#부모-기장-task-book), 완료 판정, [직접 진행](glossary.md#직접-진행-direct-hold), [모니터 루프](glossary.md#모니터-루프-monitor-row), [모니터 회차](glossary.md#모니터-회차-monitor-round), [깨우기](glossary.md#깨우기-request-wake) 의도
+- **담는 것**: 채팅 슬롯의 [작업 기록](manager-work-system/glossary.md#작업-기록-work-records)(task·turn)과 그 옆의 부기 — 쓰기 응답(쓰기 멱등성), 파드 회수 기록, 턴 claim·발송 기록(수거한 작업자 영수증 포함), [부모 기장](manager-work-system/glossary.md#부모-기장-task-book), 완료 판정, [직접 진행](manager-work-system/glossary.md#직접-진행-direct-hold), [모니터 루프](manager-work-system/glossary.md#모니터-루프-monitor-row), [모니터 회차](manager-work-system/glossary.md#모니터-회차-monitor-round), [깨우기](manager-work-system/glossary.md#깨우기-request-wake) 의도
 - **지켜야 할 조건**:
   - DB는 세션이 아니라 **슬롯**의 것이다. 채팅 세션을 지우고 다시 만들어도 같은 슬롯에 앉으면 같은 DB를 이어 쓴다(AC-N6).
   - 밖으로 나가는 개체는 task와 turn 둘뿐이다(AC-N9).
-  - 모든 접근은 [스키마 게이트](glossary.md#스키마-게이트-schema-gate)를 먼저 지난다.
+  - 모든 접근은 [스키마 게이트](manager-work-system/glossary.md#스키마-게이트-schema-gate)를 먼저 지난다.
   - 다른 프로세스의 SQLite 쓰기는 지원하지 않는다. 상태 변경을 막는 트리거는 버전 6에서 걷혔다.
 - **보존·삭제**:
   - DB는 세션 아카이브 밖에 있다. 재시작·복원·재생성 때는 스냅샷이 아니라 같은 PVC 경로를 다시 연다.
@@ -94,10 +94,10 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 | 2 | 원장 은퇴 | 검토 답변 이름 바꾸기(아래 7)를 먼저 하고, 전환 기록 테이블(`sp_work_migration`, `sp_work_retirement`, `sp_work_task_legacy`, `sp_work_turn_legacy`)을 지우고 `sp_work_meta`를 다시 만들어 3으로 |
 | 3, 4, 5 | 전이 펜스 이전(3), 펜스가 있는 슬롯(4, 5 — AC-N15, 퇴역) | 검토 답변 이름으로 바꾸고(아래 7) 전이 펜스(트리거 `sp_work_tasks_insert_is_planned`·`sp_work_tasks_status_needs_an_event`, 테이블 `sp_work_transition_intent`)를 지운 뒤 수거로 옮겨(아래 8) 8로 |
 | 6 | 전이 펜스 없음(2026-12-12) | 검토 답변 이름으로 바꾸고(아래 7) 수거로 옮겨(아래 8) 8로 |
-| 7 | [검토 답변](glossary.md#검토-답변-review-answer) 이름(2026-12-12) | 수거로 옮겨(아래 8) 8로. 7로 오르는 단계(`renameReviewAnswerRecords`)는 검토 트리거 둘을 지우고, `sp_work_request_decision`→`sp_work_review_answer_decision`, `sp_work_request_wake`→`sp_work_review_answer_wake`로 이름을 바꾼 뒤 트리거를 새 본문으로 다시 만든다. 턴 출처 `app_request`는 고쳐 쓰지 않는다 |
-| 8 | [수거](glossary.md#수거-collection)(2026-12-12, AC-N18) | `sp_work_completion_check`를 행째 `sp_work_completion_verdict`로 바꿔 10으로(`upgradeToVerdict` — 2026-12-13 전에는 9로, 두 표가 함께 있으면 거절). 8로 오르던 단계(`upgradeToCollected`)는 발송 기록에 `ticket`·`worker_ended_at`을 더하고, 관측 행의 영수증·끝 시각을 발송 기록으로, 지금 배정에 대해 관측됐지만 턴에 옮겨지지 않은 seq·final을 턴으로(열린 턴은 연 채로), 작업마다 증거가 있는 마지막 판정을 완료 판정 표로 옮긴 뒤 관측 묶음 일곱 테이블과 트리거를 지운다(`collapseWorkObservation`). 지금은 7 이하 슬롯이 이 단계를 거쳐 곧장 10이 된다 |
-| 9 | [완료 판정](glossary.md#완료-판정-completion-verdict)(2026-12-12, AC-N19) | `sp_work_receipts`를 나눠 10으로(아래 10). 8까지만 아는 이미지는 9 이상인 슬롯을 거절한다 — 판정 없이 완료하지 못하게 |
-| 10 | 현재 — [매니저 작업 DB 쓰기 멱등성](glossary.md#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency) 이름(2026-12-13) | 열 때마다 `CREATE ... IF NOT EXISTS`로 새로 더해진 테이블만 보충. 2~9 슬롯은 어느 단계보다 먼저 `sp_work_receipts`의 `monitor-pod/<UID>` 행을 `sp_work_reclaim_claims`로(키는 UID만) 옮기고 나머지를 `sp_work_write_replies`로 이름을 바꾼다(`splitWorkReceipts`, 옛 표가 새 표 하나와 함께 있으면 거절). 8로 오르던 단계와 9로 오르던 단계는 지금 곧장 10이 된다. 9까지만 아는 이미지는 10인 슬롯을 거절한다 — 빈 `sp_work_receipts`를 새로 만들어 아무것도 재생하지 않게 되므로 |
+| 7 | [검토 답변](manager-work-system/glossary.md#검토-답변-review-answer) 이름(2026-12-12) | 수거로 옮겨(아래 8) 8로. 7로 오르는 단계(`renameReviewAnswerRecords`)는 검토 트리거 둘을 지우고, `sp_work_request_decision`→`sp_work_review_answer_decision`, `sp_work_request_wake`→`sp_work_review_answer_wake`로 이름을 바꾼 뒤 트리거를 새 본문으로 다시 만든다. 턴 출처 `app_request`는 고쳐 쓰지 않는다 |
+| 8 | [수거](manager-work-system/glossary.md#수거-collection)(2026-12-12, AC-N18) | `sp_work_completion_check`를 행째 `sp_work_completion_verdict`로 바꿔 10으로(`upgradeToVerdict` — 2026-12-13 전에는 9로, 두 표가 함께 있으면 거절). 8로 오르던 단계(`upgradeToCollected`)는 발송 기록에 `ticket`·`worker_ended_at`을 더하고, 관측 행의 영수증·끝 시각을 발송 기록으로, 지금 배정에 대해 관측됐지만 턴에 옮겨지지 않은 seq·final을 턴으로(열린 턴은 연 채로), 작업마다 증거가 있는 마지막 판정을 완료 판정 표로 옮긴 뒤 관측 묶음 일곱 테이블과 트리거를 지운다(`collapseWorkObservation`). 지금은 7 이하 슬롯이 이 단계를 거쳐 곧장 10이 된다 |
+| 9 | [완료 판정](manager-work-system/glossary.md#완료-판정-completion-verdict)(2026-12-12, AC-N19) | `sp_work_receipts`를 나눠 10으로(아래 10). 8까지만 아는 이미지는 9 이상인 슬롯을 거절한다 — 판정 없이 완료하지 못하게 |
+| 10 | 현재 — [매니저 작업 DB 쓰기 멱등성](manager-work-system/glossary.md#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency) 이름(2026-12-13) | 열 때마다 `CREATE ... IF NOT EXISTS`로 새로 더해진 테이블만 보충. 2~9 슬롯은 어느 단계보다 먼저 `sp_work_receipts`의 `monitor-pod/<UID>` 행을 `sp_work_reclaim_claims`로(키는 UID만) 옮기고 나머지를 `sp_work_write_replies`로 이름을 바꾼다(`splitWorkReceipts`, 옛 표가 새 표 하나와 함께 있으면 거절). 8로 오르던 단계와 9로 오르던 단계는 지금 곧장 10이 된다. 9까지만 아는 이미지는 10인 슬롯을 거절한다 — 빈 `sp_work_receipts`를 새로 만들어 아무것도 재생하지 않게 되므로 |
 | 그 밖 | 모르는 버전 | 거절. 버전을 내리지 않는다 |
 
 - **지켜야 할 조건**: 직접 진행 테이블(`sp_work_direct`)은 버전을 올리지 않고 덧붙였다. 이 테이블을 모르는 이미지는 그냥 무시하고, 부모 레인에 쓰기 권한을 주지 않는 쪽으로 닫힌다.
@@ -110,7 +110,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 - **스키마 위치**: `session_work.go` `workSchemaLive`. Go 모양은 `workTask`·`workTurn`, control plane 모양은 `control-plane/internal/session/work.go` `WorkTask`·`WorkTurn`
 - **소유 도메인**: 매니저 작업 체계. 쓰는 길은 셋이다.
   - 모니터 레인(또는 레인 하나인 매니저)의 도구
-  - [직접 진행](glossary.md#직접-진행-direct-hold) 중인 부모 레인
+  - [직접 진행](manager-work-system/glossary.md#직접-진행-direct-hold) 중인 부모 레인
   - 검토 답변 경로 — 턴 추가와 `review → planned`
 - **담는 것**: 합의된 두 개체만. 부모의 부기는 이 열들에 넣지 않는다
 - **지켜야 할 조건**:
@@ -118,7 +118,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
   - `version`은 작업 상태가 바뀔 때만 오른다. 턴이 추가되면 `updated_at`만 움직인다(`touchWorkTask`).
   - 턴 id는 DB 전체에서 증가하므로, id 순서가 곧 일어난 순서다.
   - 끝난 턴의 원문 필드 넷(`request`·`instruction`·`response`·`explanation`)은 고치지 않는다.
-  - `response`, 배정 턴의 `session_seq`·`ended_at`, 부모가 답한 요청을 닫는 `ended_at`은 [수거](glossary.md#수거-collection)만 쓴다(AC-N18).
+  - `response`, 배정 턴의 `session_seq`·`ended_at`, 부모가 답한 요청을 닫는 `ended_at`은 [수거](manager-work-system/glossary.md#수거-collection)만 쓴다(AC-N18).
   - 상태는 쓰는 쪽이 version CAS 아래 쓴 값이다. 옮기는 순서는 모니터의 규약이고, 서버는 검토를 떠나는 길(사람의 요청)과 열린 검토 기록만 지킨다.
   - 검토 중인 작업에는 턴을 더할 수 없다(`sp_work_review_refuses_turn`). 열린 질문과 선택지는 사람이 제출하기 전까지 바꿀 수 없다(`sp_work_review_preserves_offer`).
 - **보존·삭제**: `task_delete`(`session_work_tasks.go` `deleteWorkTask`)가 지우는 것과 남기는 것은 다음과 같다.
@@ -136,7 +136,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 - **스키마 위치**: `session_work.go` `replayWorkWrite`, `storeWorkWriteReply`
 - **소유 도메인**: 매니저 작업 체계
 - **담는 것**:
-  - 쓰기 도구의 `request_id`별 첫 응답과 인자 지문 — [매니저 작업 DB 쓰기 멱등성](glossary.md#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency)이 다시 온 요청에 돌려주는 답
+  - 쓰기 도구의 `request_id`별 첫 응답과 인자 지문 — [매니저 작업 DB 쓰기 멱등성](manager-work-system/glossary.md#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency)이 다시 온 요청에 돌려주는 답
   - 지운 작업 id
 - **지켜야 할 조건**: `request_id`는 DB 전체에서 유일하다. 같은 id·같은 인자로 다시 부르면, 그 뒤에 작업이 바뀌었거나 지워졌어도 처음 응답을 돌려준다.
 - **보존·삭제**: TTL이 없다. 슬롯의 저장 예산을 함께 쓰므로 레코드를 작게 유지해야 한다(`docs/manager-work-system-contract.md`)
@@ -190,7 +190,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 - **테이블**:
   - 돌아온 결과는 따로 두지 않는다 — 작업자의 final은 `sp_work_turns.response`, 수락 seq는 `session_seq`, 부모의 직접 답은 `explanation`, 끝 시각은 `ended_at`에 있다
   - `sp_work_turn_admin`의 `ticket`(수거한 작업자 영수증)·`worker_ended_at`(작업자의 끝 시각) — [턴 부기](#턴-부기)의 발송 기록에 붙는다
-  - `sp_work_completion_verdict (task_id, result_turn_id, criteria, evidence)` — 모니터의 마지막 [완료 판정](glossary.md#완료-판정-completion-verdict), 작업마다 한 행
+  - `sp_work_completion_verdict (task_id, result_turn_id, criteria, evidence)` — 모니터의 마지막 [완료 판정](manager-work-system/glossary.md#완료-판정-completion-verdict), 작업마다 한 행
 - **스키마 위치**: `session_work.go` `workSchemaLive` · `session_work_completion.go` `workCompletionVerdictDDL`, `recordCompletionVerdict`, `requireCompletionVerdict` · `session_work_collect.go` `recordWorkerResult`·`recordParentReply`·`closeStoredResult`, 옮기기 `collapseWorkObservation`
 - **소유 도메인**: 매니저 작업 체계. 결과는 사이드카가 같은 파드 에이전트의 `/turn`에서 읽어 `turn_collect`(모니터 레인 배정은 `lane_answer`)로 쓴다(`session_work_collect.go`). 모델은 이 칸을 쓰지 못한다
 - **담는 것**: 턴의 결과가 그 배정의 작업자(또는 그 요청에 묶인 부모 답)에게서 왔다는 것, 그리고 그 결과에 대한 마지막 판정
