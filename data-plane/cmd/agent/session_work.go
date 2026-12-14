@@ -531,12 +531,11 @@ type workTurnInput struct {
 }
 
 type workArgs struct {
-	ProofID     string           `json:"proof_id,omitempty"`
-	Action      string           `json:"action,omitempty"`
-	TaskVersion int64            `json:"task_version,omitempty"`
-	RunID       string           `json:"run_id,omitempty"`
-	Generation  int64            `json:"generation,omitempty"`
-	Settlement  *roundSettlement `json:"settlement,omitempty"`
+	ProofID     string `json:"proof_id,omitempty"`
+	Action      string `json:"action,omitempty"`
+	TaskVersion int64  `json:"task_version,omitempty"`
+	RunID       string `json:"run_id,omitempty"`
+	Generation  int64  `json:"generation,omitempty"`
 
 	ID              string `json:"id,omitempty"`
 	TaskID          string `json:"task_id,omitempty"`
@@ -610,7 +609,7 @@ type workArgs struct {
 func (a workArgs) closes() bool { return a.Close != nil && *a.Close }
 
 var workTools = []string{
-	roundPrepare, roundNext, roundSettle, roundInspect, roundIntent,
+	roundPrepare, roundNext, roundInspect, roundIntent,
 	"task_get", "task_list", "task_put", "task_delete",
 	"turn_append", "turn_patch", "turn_list", "turn_dispatch",
 	// The platform writing a collected result on its turn: the worker's
@@ -718,7 +717,20 @@ var workRemovedTools = map[string]string{
 		"a refusal with code schema_version means it cannot, and says why",
 	workBackupsTool:      "nothing — the snapshots the move left are no longer this image's to report",
 	workBackupsPruneTool: "nothing — the snapshots the move left are no longer this image's to delete",
+	// A round settled nothing a reader could not already see: the task's own
+	// status, its turns and the worker receipt on them are what say where the
+	// work stands. Recording the monitor's own reading of them beside the
+	// inventory only added a second answer that could be left behind, so the
+	// call is gone and nothing takes its name.
+	roundSettleTool: "nothing — a round reads its inventory and records no observation of its own. " +
+		"Where a task stands is its own status and turns (task_get, turn_list); " +
+		"what the monitor reserved outside this database is still " + roundIntent + " and turn_dispatch",
 }
+
+// roundSettleTool is the per-item observation call a round used to end on. It
+// is only here so a monitor holding an older tools/list is told that, rather
+// than "unknown tool"; nothing in this image offers it (2026-12-14).
+const roundSettleTool = "monitor_round_settle"
 
 const (
 	// The names the transition offered, kept only so a call to one is answered
@@ -1129,7 +1141,7 @@ func (s *managerWorkDB) work(ctx context.Context, caller workCaller, name string
 	now := workClock()
 	var result any
 	switch name {
-	case roundPrepare, roundNext, roundSettle, roundInspect, roundIntent:
+	case roundPrepare, roundNext, roundInspect, roundIntent:
 		result, err = runRound(ctx, tx, caller, name, a, now)
 	case "task_get":
 		result, err = readWorkTask(ctx, tx, a.ID)

@@ -283,23 +283,22 @@
 
 ## 모니터 회차 도구
 
-`monitor_round_prepare`·`monitor_round_next`·`monitor_round_intent`·`monitor_round_settle`·`monitor_round_inspect`.
+`monitor_round_prepare`·`monitor_round_next`·`monitor_round_intent`·`monitor_round_inspect`.
 
 - **방식**: MCP 도구
-- **코드 위치**: `session_work_round.go` `runRound`, `nextRoundBatch`, `reserveRoundEffect`, `checkSettlement`, `inspectRound`, `guardRoundDispatch`
+- **코드 위치**: `session_work_round.go` `runRound`, `nextRoundBatch`, `reserveRoundEffect`, `inspectRound`, `guardRoundDispatch`
 - **소비**: 모니터 레인만. 다른 호출자는 `conflict "requires the monitor lane"`을 받고, 레인 하나인 매니저의 목록에도 없다
-- **입력**: 모두 `{id(모니터 행 id), generation, run_id}`를 받는다. `inspect`를 뺀 넷은 `expected_version`(모니터 행 버전)도 받는다.
+- **입력**: 모두 `{id(모니터 행 id), generation, run_id}`를 받는다. `inspect`를 뺀 셋은 `expected_version`(모니터 행 버전)도 받는다.
   - `prepare`: `dry_run`
-  - `next`: `limit` 1~6
+  - `next`: `limit` 1~6, `after_id`, `after_turn_id`
   - `intent`: `task_id`, `turn_id`(등록 근거는 0), `action`(`assign`|`cancel`), `operation_target`, `task_version`, `expected_turn_version`, `expected_book_version`, `claim_token?`, `proof_id?`
-  - `settle`: `task_id`, `turn_id`, `settlement{state, owner, evidence, next, receipt_turn_id?}` — `state`는 `accepted`·`observing`·`review`·`direct`·`terminal`·`unknown`
-  - `inspect`: `limit`, `after_id`, `after_turn_id`
+  - `inspect`: `limit`, `after_id`, `after_turn_id` — 응답은 `tasks`·`items`와 `inventory` 배열(항목마다 `task_id`·`turn_id`·`action_intents`)
 - **지켜야 할 조건**:
   - `prepare`는 한 트랜잭션에서 모든 작업과 미결 요청 턴을 색인한다. 턴이 없는 작업은 등록 항목(턴 0)이 된다. 같은 실행으로 다시 부르면 기존 집합을 돌려준다.
   - 모니터 행이 `running`이고 버전과 `note`가 이 실행을 가리켜야 한다. 아니면 `conflict`다.
-  - `next`는 작업마다 첫 요청을 둘째 요청보다 먼저 내준다. 순번이 같으면 미결 이월 → 시작하지 않은 검토 답변 턴(출처 `review_answer`) → 나머지 순서다. 돌려받은 항목에는 발송 권한이 없다.
+  - `next`는 목록을 소비하지 않는 페이지 읽기다. 순번(`position`)이 선행 키라 모든 작업의 첫 요청이 어느 작업의 둘째 요청보다 먼저 나오고, 순번이 같으면 시작하지 않은 검토 답변 턴(출처 `review_answer`)이 먼저다. 다음 페이지는 직전 페이지 마지막 항목의 두 id를 `after_id`·`after_turn_id`로 주고, `next_cursor`가 없으면 마지막 페이지다. 커서는 저장하지 않으므로 끊긴 순회는 첫 페이지부터 다시 읽는다. 돌려받은 항목에는 발송 권한이 없다.
   - `intent`는 슬롯 난수·작업·턴·행동·대상으로 실행 키를 만들고, 처음 기록된 키에만 `may_attempt`를 준다. 실제 발송은 여전히 턴 claim과 `turn_dispatch`를 거친다.
-  - `settle`은 같은 관측이면 다시 불러도 안전하고, 다른 관측이면 `conflict`다. 최초 정산 시각은 유지된다.
+  - 회차는 항목마다 처리 여부·판단을 적지 않는다. 그 칸도, 중단 지점을 남기는 체크포인트도 없다 — 2026-12-14에 `monitor_round_settle`과 함께 걷었다. 어디까지 왔는지는 Task·Turn의 공식 기록과 작업자 영수증이 답한다.
   - 회차 도구는 상태 전이를 하지 않는다. 전이는 위의 전이 도구와 검토 답변 경로의 몫이다.
 - **사용 용어**: [모니터 회차](../manager-work-system/glossary.md#모니터-회차-monitor-round)
 
@@ -397,7 +396,6 @@
   - 합의된 작업 열
   - `turns_total`, `latest_turn`
   - `migrated` — 옛 원장에서 온 작업
-  - `monitor_observation` — 최근 회차 관측
   - 해석된 상태라면 `stored_status`·`status_basis`
 - **지켜야 할 조건**:
   - `limit`이 1~100 밖이면 깎지 않고 400이다.

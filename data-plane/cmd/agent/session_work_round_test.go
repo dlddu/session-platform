@@ -1,11 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -121,7 +123,7 @@ func TestRoundDiscoveryParity(t *testing.T) {
 	for {
 		page := callTestRound(t, s, roundInspect, map[string]any{"limit": 7, "after_id": lastTask, "after_turn_id": lastTurn})
 		pages++
-		for _, v := range page["observations"].([]any) {
+		for _, v := range page["inventory"].([]any) {
 			row := v.(map[string]any)
 			key := fmt.Sprintf("%s/%.0f", row["task_id"], row["turn_id"])
 			if staged[key] || !want[key] {
@@ -169,6 +171,248 @@ func callTestRound(t *testing.T, s *managerWorkDB, name string, params map[strin
 }
 func createRoundMonitor(t *testing.T, s *managerWorkDB) {
 	mustWork(t, s, monitorPutTool, map[string]any{"id": "monitor", "request_id": "monitor-create", "expected_version": 0, "monitor": map[string]any{"title": "fixture", "state": "running", "note": `{"dispatch_mode":"platform","generation":1,"run":{"id":"one"}}`}})
+}
+
+// A round ends on its last page, not on a per-item write. The call that
+// recorded one is not on any lane's list, no listed tool sends a monitor to it,
+// nothing dispatches it, and a monitor still holding the older list is told
+// what is true rather than "unknown tool".
+func TestRoundSettlementIsNeitherOfferedNorCallable(t *testing.T) {
+	db, h := newTestManagerWorkDB(t)
+	for _, caller := range []workCaller{{lane: laneMonitor, incarnation: "m1"}, {lane: laneParent, incarnation: "p1"}, {}} {
+		for _, definition := range managerWorkDBToolDefinitions(true, caller) {
+			name, _ := definition["name"].(string)
+			text, _ := definition["description"].(string)
+			if name == roundSettleTool {
+				t.Fatalf("the %q lane is still offered %s", caller.lane, roundSettleTool)
+			}
+			if strings.Contains(text, roundSettleTool) {
+				t.Fatalf("%s's description still sends a monitor to %s", name, roundSettleTool)
+			}
+		}
+	}
+	if isWorkTool(roundSettleTool) || isRoundTool(roundSettleTool) {
+		t.Fatalf("%s is still dispatched", roundSettleTool)
+	}
+	if !containsString(laneNames(t, db, workCaller{lane: laneMonitor, incarnation: "m1"}), roundNext) {
+		t.Fatal("the monitor lane lost the round pages along with the settlement call")
+	}
+	resp := managerWorkDBCall(t, h, "tools/call", map[string]any{"name": roundSettleTool, "arguments": map[string]any{}})
+	if resp.Error == nil {
+		t.Fatalf("%s = %+v, want a refusal", roundSettleTool, resp.Result)
+	}
+	if strings.Contains(resp.Error.Message, "unknown tool") {
+		t.Fatalf("%s = %q, want the real answer rather than \"unknown tool\"", roundSettleTool, resp.Error.Message)
+	}
+	if !strings.Contains(resp.Error.Message, workRemovedToolSuccessor(roundSettleTool)) {
+		t.Fatalf("%s = %q, want it to carry the answer", roundSettleTool, resp.Error.Message)
+	}
+}
+
+// roundInventory is the whole stored inventory of one round, read straight from
+// the table so a test can say the round's own pages changed nothing.
+func roundInventory(t *testing.T, s *managerWorkDB) []string {
+	t.Helper()
+	db, err := s.handle(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.Query("SELECT monitor,generation,run,task,turn,position,priority FROM sp_work_round_item ORDER BY task,turn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var monitor, run, task string
+		var generation, turn, position, priority int64
+		if err := rows.Scan(&monitor, &generation, &run, &task, &turn, &position, &priority); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, fmt.Sprintf("%s/%d/%s/%s/%d/%d/%d", monitor, generation, run, task, turn, position, priority))
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// Walking every page of a round writes nothing: the pages run out on their own,
+// the inventory is byte-for-byte what preparation committed, and the counts and
+// the audit page carry no per-item verdict for a later round to inherit. An
+// interrupted walk is simply read again from the first page.
+func TestRoundNextWalksEveryPageAndWritesNothing(t *testing.T) {
+	s, _ := newTestManagerWorkDB(t)
+	createRoundMonitor(t, s)
+	want := map[string]bool{}
+	for _, id := range []string{"a", "b", "c", "d", "e"} {
+		newWorkTask(t, s, id, "make-"+id, nil)
+		want[id+"/0"] = true
+	}
+	// One task with several open requests: its later ones must not crowd the
+	// first page, and they still have to be reached before the walk ends.
+	for i := 0; i < 4; i++ {
+		result := mustWork(t, s, "turn_append", map[string]any{"task_id": "a", "turn": map[string]any{"request": "fixture"}, "request_id": fmt.Sprintf("turn-a-%d", i)})
+		want[fmt.Sprintf("a/%.0f", result["turn"].(map[string]any)["id"])] = true
+		delete(want, "a/0")
+	}
+	if got := callTestRound(t, s, roundPrepare, map[string]any{"dry_run": false}); got["items"] != float64(len(want)) || got["tasks"] != float64(5) {
+		t.Fatal(got)
+	}
+	for _, key := range []string{"pending", "unknown"} {
+		if _, ok := callTestRound(t, s, roundPrepare, map[string]any{"dry_run": false})[key]; ok {
+			t.Fatalf("preparation still counts %q", key)
+		}
+	}
+	before := roundInventory(t, s)
+	seen := map[string]bool{}
+	args := map[string]any{"limit": 2}
+	pages := 0
+	for {
+		page := callTestRound(t, s, roundNext, args)
+		pages++
+		if pages > len(want)+2 {
+			t.Fatal("the pages never ran out")
+		}
+		items := page["items"].([]any)
+		for i, v := range items {
+			item := v.(map[string]any)
+			key := fmt.Sprintf("%s/%.0f", item["task_id"], item["turn_id"])
+			if seen[key] || !want[key] {
+				t.Fatalf("page %d item %d = %s", pages, i, key)
+			}
+			seen[key] = true
+			// The first page is one item per task, so no task's second request
+			// arrives before every task's first.
+			if pages == 1 && item["turn_id"].(float64) != float64(1) && item["turn_id"].(float64) != float64(0) {
+				t.Fatalf("a later request came first: %v", item)
+			}
+		}
+		cursor, more := page["next_cursor"].(map[string]any)
+		if !more {
+			if len(items) == 2 {
+				// The last page is allowed to be full; it just has no cursor.
+				t.Logf("the walk ended on a full page of %d", len(items))
+			}
+			break
+		}
+		args["after_id"] = cursor["task_id"]
+		args["after_turn_id"] = cursor["turn_id"]
+	}
+	if len(seen) != len(want) {
+		t.Fatalf("the walk reached %d of %d items in %d pages", len(seen), len(want), pages)
+	}
+	// Nothing in the walk, the count or the audit touched a row.
+	after := callTestRound(t, s, roundInspect, map[string]any{"limit": 50})
+	if after["items"] != float64(len(want)) || after["tasks"] != float64(5) {
+		t.Fatal(after)
+	}
+	for _, key := range []string{"pending", "unknown", "observations"} {
+		if _, ok := after[key]; ok {
+			t.Fatalf("the audit still reports %q", key)
+		}
+	}
+	for _, v := range after["inventory"].([]any) {
+		row := v.(map[string]any)
+		if _, ok := row["settlement"]; ok {
+			t.Fatalf("the audit still carries a settlement: %v", row)
+		}
+		if _, ok := row["settled_at"]; ok {
+			t.Fatalf("the audit still carries a settlement time: %v", row)
+		}
+	}
+	if got := roundInventory(t, s); fmt.Sprint(got) != fmt.Sprint(before) {
+		t.Fatalf("the walk wrote to the inventory:\n%v\n%v", before, got)
+	}
+	// Reading the same round again starts at the first page and sees the same
+	// first item — an interrupted walk has nothing to resume from and needs none.
+	first := callTestRound(t, s, roundNext, map[string]any{"limit": 2})["items"].([]any)
+	if len(first) != 2 || first[0].(map[string]any)["task_id"] != "a" {
+		t.Fatal(first)
+	}
+	if got := callTestRound(t, s, roundNext, map[string]any{"limit": 2, "after_id": "no-such-task", "after_turn_id": 0}); got["code"] != "not_found" {
+		t.Fatal(got)
+	}
+	if got := roundInventory(t, s); fmt.Sprint(got) != fmt.Sprint(before) {
+		t.Fatal("re-reading the round wrote to the inventory")
+	}
+}
+
+// A slot the previous image served carries its own round items, settlement
+// columns and partial indexes included, and some of them never settled. This
+// image opens it, leaves every one of those rows alone, and runs a round on top
+// of them without reading or writing a verdict.
+func TestARoundSlotWithUnsettledItemsOpensAndKeepsThem(t *testing.T) {
+	s, _ := newTestManagerWorkDB(t)
+	newWorkTask(t, s, "kept", "seed-kept", nil)
+	// Put the item table back the way the settling image left it.
+	workExec(t, s, "ALTER TABLE sp_work_round_item ADD COLUMN settlement TEXT")
+	workExec(t, s, "ALTER TABLE sp_work_round_item ADD COLUMN settled TEXT")
+	workExec(t, s, "DROP INDEX IF EXISTS sp_work_round_order")
+	workExec(t, s, "CREATE INDEX sp_work_round_pending ON sp_work_round_item(monitor,generation,run,position,priority,task) WHERE settled IS NULL")
+	workExec(t, s, "CREATE INDEX sp_work_round_waiting ON sp_work_round_item(monitor,task,turn) WHERE settled IS NULL")
+	workExec(t, s, "CREATE INDEX sp_work_round_history ON sp_work_round_item(task,settled DESC) WHERE settled IS NOT NULL")
+	workExec(t, s, "INSERT INTO sp_work_round VALUES('monitor',1,'old',1,'2026-12-01T00:00:00Z')")
+	const settlement = `{"state":"unknown","owner":"monitor","evidence":"acknowledgement unavailable","next":"read worker receipt"}`
+	workExec(t, s, "INSERT INTO sp_work_round_item(monitor,generation,run,task,turn,position,priority,settlement,settled) VALUES('monitor',1,'old','kept',0,1,2,?,'2026-12-01T00:01:00Z')", settlement)
+	workExec(t, s, "INSERT INTO sp_work_round_item(monitor,generation,run,task,turn,position,priority) VALUES('monitor',1,'old','never-settled',0,1,2)")
+
+	path := filepath.Dir(s.path)
+	s.Close()
+	resumed, err := newManagerWorkDB(path, false, testLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resumed.Close()
+	// The open itself is what has to be proved, so a call goes through the
+	// schema gate first.
+	if task := mustWork(t, resumed, "task_get", map[string]any{"id": "kept"}); task["task"] == nil {
+		t.Fatal(task)
+	}
+	if v := workRow(t, resumed, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionAnswerNotice {
+		t.Fatalf("version = %d, want %d", v, workSchemaVersionAnswerNotice)
+	}
+	// Both old rows are still there, with the verdict and the blank the old
+	// image left on them.
+	kept := workRow(t, resumed, "SELECT settlement,settled FROM sp_work_round_item WHERE run='old' AND task='kept'")
+	if kept["settlement"] != settlement || kept["settled"] != "2026-12-01T00:01:00Z" {
+		t.Fatalf("the stored observation changed: %v", kept)
+	}
+	open := workRow(t, resumed, "SELECT count(*) AS n FROM sp_work_round_item WHERE run='old' AND settled IS NULL")
+	if open["n"].(int64) != 1 {
+		t.Fatalf("the never-settled row is gone: %v", open)
+	}
+	for _, index := range []string{"sp_work_round_pending", "sp_work_round_waiting", "sp_work_round_history"} {
+		if n := workRow(t, resumed, "SELECT count(*) AS n FROM sqlite_master WHERE type='index' AND name=?", index)["n"].(int64); n != 1 {
+			t.Errorf("the open dropped %s", index)
+		}
+	}
+	if n := workRow(t, resumed, "SELECT count(*) AS n FROM sqlite_master WHERE type='index' AND name='sp_work_round_order'")["n"].(int64); n != 1 {
+		t.Error("the open did not add the page index to an older slot")
+	}
+	// And a new round on the same slot neither inherits nor repeats the blank:
+	// the old run's unsettled row gives this one no priority and no pending count.
+	createRoundMonitor(t, resumed)
+	prepared := callTestRound(t, resumed, roundPrepare, map[string]any{"dry_run": false})
+	if prepared["items"] != float64(1) || prepared["tasks"] != float64(1) {
+		t.Fatal(prepared)
+	}
+	if _, ok := prepared["pending"]; ok {
+		t.Fatal("the new round counts a carry-over", prepared)
+	}
+	if p := workRow(t, resumed, "SELECT priority AS p FROM sp_work_round_item WHERE run='one' AND task='kept'")["p"].(int64); p != 2 {
+		t.Fatalf("priority = %d, want the ordinary 2: the previous run's blank is not a priority any more", p)
+	}
+	batch := callTestRound(t, resumed, roundNext, nil)["items"].([]any)
+	if len(batch) != 1 || batch[0].(map[string]any)["task_id"] != "kept" {
+		t.Fatal(batch)
+	}
+	if _, more := callTestRound(t, resumed, roundNext, nil)["next_cursor"]; more {
+		t.Fatal("a one-item round asked for another page")
+	}
+	if n := workRow(t, resumed, "SELECT count(*) AS n FROM sp_work_round_item WHERE run='one' AND settled IS NOT NULL")["n"].(int64); n != 0 {
+		t.Fatal("the new round settled an item")
+	}
 }
 func TestRoundEffectRecoveryAndAuthority(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
@@ -231,21 +475,14 @@ func TestRoundEffectRecoveryAndAuthority(t *testing.T) {
 			t.Fatal(r)
 		}
 	}
-	evidence := map[string]any{"task_id": "a", "turn_id": 0, "settlement": map[string]any{"state": "unknown", "owner": "monitor", "evidence": "acknowledgement unavailable", "next": "read worker receipt"}}
-	for i := 0; i < 2; i++ {
-		if result := callTestRound(t, resumed, roundSettle, evidence); result["recorded"] != true {
-			t.Fatal(result)
-		}
-	}
+	// The reservation is what the audit page carries — the round records no
+	// reading of its own beside it.
 	observed := callTestRound(t, resumed, roundInspect, nil)
-	if observed["unknown"] != float64(1) || observed["pending"] != float64(0) {
-		t.Fatal(observed)
-	}
-	item := observed["observations"].([]any)[0].(map[string]any)
+	item := observed["inventory"].([]any)[0].(map[string]any)
 	if item["action_intents"].([]any)[0].(map[string]any)["operation_key"] != got["operation_key"] {
 		t.Fatal(item)
 	}
-	// Neither the inventory nor its observation creates a user turn.
+	// The inventory creates no user turn.
 	if task := mustWork(t, resumed, "task_get", map[string]any{"id": "a"}); task["turns_total"] != float64(0) {
 		t.Fatal(task)
 	}
@@ -253,9 +490,14 @@ func TestRoundEffectRecoveryAndAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	view := page.(map[string]any)["tasks"].([]workTaskView)[0].Observation
-	if view == nil || view.Owner != "monitor" || view.Evidence != "acknowledgement unavailable" || view.Next != "read worker receipt" || view.Requested != nil {
-		t.Fatal(view)
+	// The work view is the task's own record. A round adds no second answer to
+	// it, so a reader of the task cannot find a stale verdict beside it.
+	raw, err := json.Marshal(page.(map[string]any)["tasks"].([]workTaskView)[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("monitor_observation")) {
+		t.Fatalf("the work view still carries a round's own observation: %s", raw)
 	}
 	version := int64(1)
 	dry := false
@@ -267,7 +509,7 @@ func TestRoundEffectRecoveryAndAuthority(t *testing.T) {
 // Both arms use a real slot, loopback worker admission and matching final/end.
 // The runner alone is local and synthetic, so these timings include neither
 // remote queue pressure nor model inference.
-func TestRoundWorkerWaitAndSettlement(t *testing.T) {
+func TestRoundWorkerWaitAndAdmission(t *testing.T) {
 	for _, mode := range []string{"legacy", "platform"} {
 		t.Run(mode, func(t *testing.T) {
 			s, _ := newTestManagerWorkDB(t)
@@ -312,7 +554,15 @@ func TestRoundWorkerWaitAndSettlement(t *testing.T) {
 				turnID := int64(i + 1)
 				var key string
 				if mode == "platform" {
-					batch := callTestRound(t, s, roundNext, map[string]any{"limit": 1})
+					// The pages are a read, so the second task is reached with
+					// the cursor the first page ended on rather than by taking
+					// the first item out of the inventory.
+					args := map[string]any{"limit": 1}
+					if i > 0 {
+						args["after_id"] = ids[i-1]
+						args["after_turn_id"] = int64(i)
+					}
+					batch := callTestRound(t, s, roundNext, args)
 					entry := batch["items"].([]any)[0].(map[string]any)
 					if entry["task_id"] != id || int64(entry["turn_id"].(float64)) != turnID {
 						t.Fatal(entry)
@@ -336,9 +586,16 @@ func TestRoundWorkerWaitAndSettlement(t *testing.T) {
 				waits = append(waits, answer.acceptedAt.Sub(start))
 				answerWorkTurn(t, s, id, "dispatch-"+id, turnID, answer)
 				if mode == "platform" {
-					done := callTestRound(t, s, roundSettle, map[string]any{"task_id": id, "turn_id": turnID, "settlement": map[string]any{"state": "accepted", "owner": "worker", "evidence": answer.FinalAnswer, "next": "review the result"}})
-					if done["recorded"] != true {
-						t.Fatal(done)
+					// The worker's receipt on its own turn is what says the
+					// instruction landed, and asking the round to send the same
+					// assignment again is refused on that record.
+					if ticket := workRow(t, s, "SELECT ticket FROM sp_work_turn_admin WHERE turn_id=?", turnID)["ticket"]; ticket == nil || ticket == "" {
+						t.Fatalf("%s kept no worker receipt on turn %d", id, turnID)
+					}
+					book := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id})
+					again := callTestRound(t, s, roundIntent, map[string]any{"task_id": id, "turn_id": turnID, "action": "assign", "operation_target": "worker-" + id, "task_version": 1, "expected_turn_version": 1, "expected_book_version": book["book_version"]})
+					if again["may_attempt"] != false && again["code"] != "conflict" {
+						t.Fatalf("%s was cleared to send its instruction a second time: %v", id, again)
 					}
 				}
 			}
@@ -366,7 +623,9 @@ func TestRoundRollbackRefusesAnAmbiguousSend(t *testing.T) {
 	if r := callTestRound(t, s, roundNext, nil); r["code"] != "conflict" {
 		t.Fatal(r)
 	}
-	if r := callTestRound(t, s, roundInspect, nil); r["pending"] != float64(1) {
+	// The round is still readable during the rollback, and its item is still
+	// exactly the one the reservation hangs off.
+	if r := callTestRound(t, s, roundInspect, nil); r["items"] != float64(1) || len(r["inventory"].([]any)) != 1 {
 		t.Fatal(r)
 	}
 	proof := map[string]any{"operation_key": grant["operation_key"], "target": "worker-a", "proof_id": "refusal", "outcome": "not_accepted", "evidence": "fixture receiver refused before enqueue"}
@@ -413,33 +672,35 @@ func TestRoundPartialInventoryAndFairBatches(t *testing.T) {
 		t.Fatal(got)
 	}
 	mustWork(t, s, "task_delete", map[string]any{"id": "b", "request_id": "retire-b", "expected_version": 1})
-	batch := callTestRound(t, s, roundNext, map[string]any{"limit": 6})["items"].([]any)
+	// Position is what interleaves the inventory, so the first page of three is
+	// one item per task: the busy task's later requests wait behind them.
+	first := callTestRound(t, s, roundNext, map[string]any{"limit": 3})
+	batch := first["items"].([]any)
 	if len(batch) != 3 {
-		t.Fatal("a task monopolized the batch", batch)
+		t.Fatal("a task monopolized the page", batch)
 	}
 	for i, v := range batch {
 		item := v.(map[string]any)
 		if item["task_id"] != []string{"a", "b", "c"}[i] {
 			t.Fatal(item)
 		}
-		outcome := "observing"
-		if item["task_id"] == "b" {
-			if item["error"].(map[string]any)["code"] != "not_found" {
-				t.Fatal(item)
-			}
-			outcome = "unknown"
-		}
-		settled := callTestRound(t, s, roundSettle, map[string]any{"task_id": item["task_id"], "turn_id": item["turn_id"], "settlement": map[string]any{"state": outcome, "owner": "monitor", "evidence": "fixture observation", "next": "reconcile original record"}})
-		if settled["recorded"] != true {
-			t.Fatal(settled)
+		// A task deleted after preparation is reported on its own item rather
+		// than taking the page down with it.
+		if item["task_id"] == "b" && item["error"].(map[string]any)["code"] != "not_found" {
+			t.Fatal(item)
 		}
 	}
-	pending := callTestRound(t, s, roundNext, nil)["items"].([]any)
-	if len(pending) != 1 || pending[0].(map[string]any)["turn_id"] != float64(2) {
-		t.Fatal(pending)
+	cursor := first["next_cursor"].(map[string]any)
+	rest := callTestRound(t, s, roundNext, map[string]any{"limit": 6, "after_id": cursor["task_id"], "after_turn_id": cursor["turn_id"]})
+	tail := rest["items"].([]any)
+	if len(tail) != 2 || tail[0].(map[string]any)["turn_id"] != float64(2) || tail[1].(map[string]any)["turn_id"] != float64(3) {
+		t.Fatal(tail)
+	}
+	if _, more := rest["next_cursor"]; more {
+		t.Fatal("the walk asked for a page past the last item", rest)
 	}
 	audit := callTestRound(t, s, roundInspect, nil)
-	if audit["unknown"] != float64(1) || audit["pending"] != float64(2) {
+	if audit["items"] != float64(5) || audit["tasks"] != float64(3) {
 		t.Fatal(audit)
 	}
 }
