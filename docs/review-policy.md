@@ -25,7 +25,7 @@
 
 | ID | 대상 | 이유 |
 |---|---|---|
-| MA1 | 제품 문서 — 가치·제약·PRD·테스트·여정: `docs/values.md` · `docs/constraints.md` · `docs/prd/` · `docs/test/` · `docs/user-journeys/` 의 **모든** 변경(개명은 옛 경로와 새 경로 둘 다 판정 입력이 된다) | 제품이 무엇을 왜 하는가의 결정이고, 소유자는 사용자다(`docs/values.md` 「제품 소유자」). 정합성 루프(reconciler docs-impl·scenario-e2e 등)가 어긋남을 「문서를 구현에 맞추는」 방향으로 닫으면 제품 결정이 사람 눈 없이 바뀐다. 테스트 문서는 AC 의 검증 기준을 정하므로 함께 건다. 제약 문서는 넘으면 안 되는 경계와 그 완화를 정하므로 함께 건다 — 구현이 어긋난 제약을 「제약을 완화하는」 방향으로 닫는 것도 제품 결정이다. 집계(doc-tracker)·목업은 결정을 옮겨 적을 뿐이라 대상이 아니다 |
+| MA1 | 제품 문서 — 가치·제약·PRD·설계·테스트·여정: `docs/values.md` · `docs/constraints.md` · `docs/prd/` · `docs/design/` · `docs/test/` · `docs/user-journeys/` 의 **모든** 변경(개명은 옛 경로와 새 경로 둘 다 판정 입력이 된다) | 제품이 무엇을 왜 하는가의 결정이고, 소유자는 사용자다(`docs/values.md` 「제품 소유자」). 정합성 루프(reconciler docs-impl·scenario-e2e 등)가 어긋남을 「문서를 구현에 맞추는」 방향으로 닫으면 제품 결정이 사람 눈 없이 바뀐다. 테스트 문서는 AC 의 검증 기준을 정하므로 함께 건다. 제약 문서는 넘으면 안 되는 경계와 그 완화를 정하므로 함께 건다 — 구현이 어긋난 제약을 「제약을 완화하는」 방향으로 닫는 것도 제품 결정이다. 설계 문서는 그 결정의 모양(시퀀스·ERD·스키마 버전)을 고정하므로 함께 건다 — 구현이 어긋난 설계를 「코드 기준」으로 덮어쓰는 것도 제품 결정이다. 집계(doc-tracker)·목업은 결정을 옮겨 적을 뿐이라 대상이 아니다 |
 | MA2 | 판정기·워크플로·정책 자신 — `scripts/review-policy/` · `.github/workflows/review-policy.yml` · `docs/review-policy.md` | 워크플로가 `pull_request_target` 이라 PR 은 **base 쪽 판정기**로 판정된다 — PR 이 규칙을 고쳐 자기를 통과시킬 수는 없지만, 그 변경 자체(케이스를 줄이거나 자기 경로를 빼는 편집)는 옛 판정기가 보지 못한 채 다음 PR 부터 효력을 가진다. 그래서 이 경로의 변경은 사람 눈에 올린다 |
 | MA3 | RBAC·ServiceAccount·네트워크 정책 — `deploy/base/rbac.yaml` · `deploy/base/data-plane-rbac.yaml` · `deploy/base/session-mcp-serviceaccount.yaml` · `deploy/base/network-policy.yaml` 의 모든 변경. 배포 매니페스트(`deployment.yaml` · `service.yaml` · `kustomization.yaml` 등)는 대상이 아니다 | Flux 가 `deploy/base/` 를 `deploy/overlays/prod/` 로 감싸 그대로 운영에 적용한다. control-plane Role 의 파드·ConfigMap·PVC 생성/삭제 권한, data-plane 의 `view` 바인딩, 인증 없는 control-plane API 를 지키는 유일한 선인 ingress NetworkPolicy 와 셸 워크로드 egress 차단이 이 파일들에 있다 — 넓어지면 에이전트 워크로드가 닿는 범위가 그대로 넓어진다 |
 | MA4 | 저장 형식 — 레포 접근 허용목록 SQLite(`control-plane/internal/repoaccess/`) · 세션 ConfigMap 저장(`control-plane/internal/adapter/configmap/`, `control-plane/internal/session/session.go`) · S3 체크포인트·아카이브(`control-plane/internal/adapter/checkpointstore/`, `control-plane/internal/adapter/archive/`) · 데이터 플레인 상태 아카이브(`data-plane/cmd/agent/state_archive.go`, `data-plane/cmd/agent/checkpoint.go`). 테스트(`*_test.go`, `envtest/`)는 대상이 아니다 | 이미 쓰인 데이터를 읽어야 하는 형식이다 — 허용목록 SQLite 는 마이그레이션 장치 없이 `CREATE TABLE IF NOT EXISTS` 로 만들어지고, 세션 JSON 태그·tar 아카이브 레이아웃·S3 키 접두사가 바뀌면 기존 세션과 아카이브를 복원할 수 없게 된다. 단위 테스트는 「새로 쓰고 새로 읽는」 왕복만 보므로 옛 데이터와의 호환 파괴를 잡지 못한다 |
@@ -52,6 +52,7 @@ ere: TokenReviews\(\)|deniedTools|x-access-token|AllowPrivilegeEscalation
 docs/values.md
 docs/constraints.md
 docs/prd/*
+docs/design/*
 docs/test/*
 docs/user-journeys/*
 scripts/review-policy/*
