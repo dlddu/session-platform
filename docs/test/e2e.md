@@ -617,9 +617,9 @@ e2e 자동 검증이 곤란해 전용 파일을 두지 않는 시나리오. 등�
 ## 집계
 
 <!-- scenario-summary:begin -->
-- 시나리오 총계: 93
+- 시나리오 총계: 94
 - 예외: 13
-- 유예: 74
+- 유예: 75
 - 시나리오 매칭 파일: 6
 - 공백: 0
 <!-- scenario-summary:end -->
@@ -884,6 +884,7 @@ in-flight 위상은 전이와 경주해야 보이고, 운으로 이긴 관측은
 | stream의 `idle` 갈래(「active/idle은 기존 pod에서만 stream한다」의 idle 절반) | `e2e_state_api_6_stream_contract_test.go` | 〃 — 위 세 행과 같은 선행이다. active 절반은 소유 파일이 사고, 「상태 승격이 없다」도 active 세션에서 산다(왕복 전후로 상태·pod·`lastAccess`가 불변). idle에서만 갈리는 것은 「승격시키지 않는다」의 대상이 idle이라는 것 하나이고, 그 진입 트리거가 없다 |
 | 승인 컨텍스트에 자격 증명·게이트웨이 키가 실리지 않음 | 〃 | **선행은 2026-09-12 에 풀렸다** — 「승인 왕복 자체가 아직 없다」가 이 행의 막힌 이유였는데, `e2e_approval_gate_3_approval_path_test.go` 가 그 왕복을 세워 게이트웨이에 실제 요청 레코드가 생기고, 2026-10-24 부터는 그 레코드의 `context` 를 실물 PocketAide 의 사용자 API(`/api/approvals`)로 승인자가 보는 그대로 읽을 수 있다(하네스 `harness_pocket_aide_test.go`). 남은 것은 **저작**이며 소유 파일은 그대로 f6 이다(승인 컨텍스트는 자격 증명 배치의 조항이지 승인 경로의 조항이 아니다 — 두 파일에 담으면 규칙 1 의 중복이 된다). 토큰이 **조회 응답·목록 응답·`read` 응답·control-plane 로그**에 나타나지 않는 것은 소유 파일이 이미 산다 |
 | `read`·SSE **출력 본문(scrollback)** 에 토큰 부재 | 〃 | 게이트 타입(`minimax-code`)은 `claude-code`와 같은 one-shot 실행 모델이라 상주 셸이 없다 — 프롬프트를 한 번 돌리기 전까지 scrollback이 **비어 있어** 「토큰이 출력에 없다」가 vacuous하다. 소유 파일이 사는 것은 read **응답(엔벨로프)** 이고, 그 응답이 자기 세션 id를 담는다는 대조군을 먼저 통과시킨다. 선행은 이 타입의 프롬프트 왕복(공급자 대역 + 세션 MCP)을 e2e가 구동하는 것이고 그 구동 기구는 **AC-E2·E3**의 것이다. ⚠️ 같은 반쪽이 `e2e_e6_credential_placement_test.go`의 `NeitherTokenIsEchoedByThePublicAPI`에도 있다(`claude-code`도 one-shot이라 그 `session output` 표면이 빈 문자열이다) — 그쪽은 대조군이 없어 조용히 통과하므로, 다음 감지가 함께 볼 것 |
+| `lifecycle.md#시나리오 7` | **전용 spec 미저작.** 기능은 착지했고 예외 사유도 없다 — 기대 결과의 핵심은 등급별 파드 request/limit 과 고메모리 노드 선택자·toleration 부착이고, 그것은 kube 관측이라 브라우저로도 control-plane HTTP API 로도 보이지 않는다. e2e 하네스에는 그 배치를 세울 길이 없다. | `control-plane/internal/api/memory_test.go` · `control-plane/internal/session/memory_test.go` · `control-plane/cmd/control-plane/memory_placement_test.go` · `control-plane/test/client_orchestrator_test.go` | 이 모델 | `web/e2e/` 최상위 전용 spec 이 이 시나리오를 선언하며 착지하면 이 행을 같은 PR 에서 제거한다. | control-plane HTTP API 만으로 등급 선택·422·기본값은 읽히지만, 배치(노드 선택자·toleration)는 파드 스펙 관측이라 배치까지 말하려면 전용 spec 이 필요하다. |
 | control-plane **요청 단위 로그**에 토큰 부재 | 〃 | 요청 로거(`withLogging`)가 `Debug`로 적고 핸들러가 기본 `Info`라 **세션 수명 동안 한 줄도 나오지 않는다**(CI 실측 — 이 파일의 첫 실행이 그 대조군에 걸렸다). 소유 파일이 사는 것은 **프로세스 시작부터의 전체 로그**이고, 그 로그가 Secret에서 해소한 값(optional `model`)을 실제로 echo한다는 것을 두 번째 대조군으로 둔다. 요청 단위 로그를 켜는 것은 **제품 결정**(로그 수준 또는 `Info` 요청 로그)이라 이 원장의 산출물(e2e 파일 + 등재 문서) 밖이다 |
 | 가져온 응답이 세션 버퍼의 **같은 바이트열에 이어 붙음** | `e2e_approval_gate_3_approval_path_test.go` | **공급자 대역이 그 산출물을 만들 수 없다** — 위 (5) 이고 `claude-code-workload.md#시나리오 5`·동결 후 정상 응답 행과 **같은 벽**이다. 도구 결과를 되돌려 보내는 턴은 `content` 가 `tool_result` 뿐이라 대역의 `lastUserText` 가 빈 문자열을 내고, 지시어를 찾지 못한 대역은 **프롬프트와 무관한 상수 한 줄**로 답한다(`deploy/overlays/e2e/e2e-anthropic-fake.yaml` 의 `replyShape`) — 가져온 본문은 모델 응답으로 되돌아오지 않는다. 본문이 버퍼에 닿을 나머지 한 길은 CLI 가 도구 결과를 스크롤백에 렌더링하는 것인데 그것은 이 SUT 가 정하지 않는다. ⚠️ **이 행의 나머지 절반은 2026-09-13 에 소유 파일로 돌아왔다** — 「승인 후 GET 이 정확히 1회」와 「결정 전 무도달」은 `deploy/overlays/e2e/fetch-origin.yaml` 이 서면서 단언이 됐고(원본 자신의 액세스 로그가 방문을 센다), 차단 요인 `FETCH-ORIGIN` 은 그 실물 배포로 나갔다. 여기 남은 것은 **본문의 도달**뿐이고, 그 선행은 upstream 부재가 아니라 **대역의 표현력**이라 원장이 아니라 이 표에 산다. 소유 파일이 사는 것은 호출이 일어났다는 것까지이고, 그 바이트가 어디로 갔는지는 도구 결과 안이다 |
 | 동결 전 대화를 참조하는 프롬프트의 **정상 응답**(의미) | `e2e_claude_code_6_archive_freeze_test.go` | 대역이 프롬프트와 무관한 상수 한 줄을 돌려주므로(`deploy/overlays/e2e/e2e-anthropic-fake.yaml`) 「대화가 이어졌다」를 가리키는 문장 자체가 만들어지지 않는다 — `claude-code-workload.md#시나리오 5` 예외와 **같은 벽·같은 해제 조건**(provider opt-in smoke)이다. 소유 파일이 사는 것은 그 의미가 타고 갈 **배선**이고 그쪽은 전부 산다: 워크스페이스 파일 · 출력 scrollback · `--continue` 가 아카이브를 건넜다는 것 |
