@@ -19,6 +19,8 @@
 > 사람의 브라우저와 실 ChatGPT 계정이 필요하다. 그래서 로그인 뒤의 대화 왕복·복원 후 로그인 유지·하위 에이전트 왕복(시나리오 3·5·8)은
 > `e2e.md`의 예외이고, 그 부분의 현재 검증은 data plane 단위 테스트(러너 투영·킬 스위치·하위 에이전트 대기·아카이브 대상 트리·슬롯 동기화)다.
 
+> **AC-J6의 텔레메트리 환경 계약**(러너가 Codex 프로세스에 주는 환경 — 레인별 `OTEL_RESOURCE_ATTRIBUTES`·자격 증명 헤더 `OTEL_EXPORTER_OTLP_HEADERS`·메트릭 누적성 `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative`)은 data plane 단위 테스트가 확인한다 — `data-plane/cmd/agent/codex_test.go` 의 `TestCodexOTelRunEnv`(에이전트가 러너에 주는 환경이 그 셋과 같고, 목적지 env 가 없으면 아무것도 주지 않는다)와 `data-plane/codex-runner` 의 `node --test`(`minimalEnv` 가 이 변수만 Codex 프로세스에 통과시킨다). 이 환경은 컨테이너 안에서 계산되므로 파드 스펙(e2e `control-plane/test/e2e_codex_2_pod_shape_test.go`)에서는 보이지 않는다.
+
 ## 검증 대상 제약
 
 - C3: 플랫폼 자격 증명은 에이전트가 도는 컨테이너와 출력에 나타나지 않는다 ([제약 문서](../constraints.md))
