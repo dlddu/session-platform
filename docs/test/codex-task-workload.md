@@ -5,6 +5,7 @@
 - AC-M2: 로그인은 슬롯의 `auth.json`, 빈 슬롯은 첫 프롬프트에서 device code (PRD: Codex 작업용 워크로드)
 - AC-M3: 파일시스템 아카이브, 로그인 제외, 전용 게이트 (PRD: Codex 작업용 워크로드)
 - AC-M4: 모델과 추론 수준을 세션마다 정한다 (PRD: Codex 작업용 워크로드)
+- AC-M5: GitHub 단명 토큰 설치 도구 — claude-code의 AC-E9와 같은 서버 (PRD: Codex 작업용 워크로드)
 
 > ⚠️ **e2e 범위 주의**: kind SUT는 `codex-task` 파드를 실물로 띄우지만(같은 로컬 빌드 이미지, 풀 크기 2) ChatGPT 로그인은
 > 할 수 없다. 로그인 뒤의 턴(시나리오 3)은 `e2e.md`의 예외이고, 러너의 작업 모드 옵션·로그인 흐름은 data plane 단위 테스트가 맡는다.
@@ -40,3 +41,9 @@
 - **실행 단계**: (a) 프롬프트를 보낸 세션을 동결한다 → (b) 세션에 접근해 복원한다 → (c) 프롬프트를 보낸다
 - **기대 결과**: (a) 파드가 회수되고 슬롯이 반납되며 아카이브에 `home/.codex/auth.json`이 없다. (b) 새로 임대한 슬롯으로 `active`가 되고 출력·커서가 이어진다. (c) 로그인 안내 없이 앞 대화를 이어 답한다
 - **검증 AC**: AC-M3
+
+### 시나리오 6: 셸이 있는 codex-task에만 GitHub 토큰 설치 서버가 붙는다
+- **사전 조건**: K3s MCP 사이드카가 configured인 `codex-task` 세션 1개(주 컨테이너에 셸이 있다). 같은 클러스터의 `codex-manager` 세션 1개. K3s MCP 를 대신할 가짜(루프백) 서버를 세울 수 있다
+- **실행 단계**: (a) `codex-task` 파드의 주 컨테이너가 받는 관리형 설정(`config.toml`)의 `mcp_servers` 표를 읽는다 → (b) 그 세션의 모델이 부를 수 있는 도구 목록을 본다 → (c) 가짜 K3s MCP 로 `github_credentials_install` 도구를 `{"repositories":["repo"],"permissions":{"contents":"write"}}`로 부른다 → (d) 그 세션 HOME 의 `~/.git-credentials`·`~/.gitconfig`·`~/.config/gh/hosts.yml`을 읽는다 → (e) `codex-manager` 세션의 같은 표를 읽는다
+- **기대 결과**: (a) `codex-task` 의 `config.toml` 에 `mcp_servers.github` 이 `github-credentials-mcp --k3s-mcp-url <사이드카 주소> --home <HOME>` 으로 등록돼 있고 그 서버의 도구 승인은 `approve` 다. (b) 그 서버의 도구 하나(`github_credentials_install`)가 그 세션의 도구 목록에 든다. (c) 도구 인자가 K3s MCP `github_app_installation_token` 의 인자로 **그대로** 전달된다 — 무엇을 발급할지는 K3s MCP의 판단이다. (d) `~/.git-credentials` 의 `github.com` 줄·`~/.gitconfig` 의 helper·`~/.config/gh/hosts.yml`의 `github.com` 블록이 claude-code 와 같고, 도구 결과에는 토큰이 없다. (e) `codex-manager` 의 `config.toml` 에 `mcp_servers.github` 이 없다 — 셸이 꺼져 있어 git·gh 를 실행할 수 없기 때문이다(AC-J5)
+- **검증 AC**: AC-M5
