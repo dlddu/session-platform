@@ -32,7 +32,7 @@
 
     커밋한 뒤 사이드카가 모니터 레인에 답변 통지를 한 번 보낸다(기록하지 않는다 — 놓치면 정기 회차가 찾는다).
 7. **재개와 완료** — 모니터가 제출된 턴을 처리하고 [task_review_resume](#task_review_opentask_review_resumetask_review_complete)으로 `running`에 되돌린다. 수락이 제출되면 `task_review_complete`(`accept_and_complete`)로 끝낸다.
-8. **백스톱** — 예약된 반복 프롬프트([scheduler MCP](#scheduler-mcp))가 모니터를 깨우면 [모니터 회차 도구](#모니터-회차-도구)로 진행 중·예정 작업(planned·running)과 그 작업의 미결 요청을 훑는다.
+8. **백스톱** — 예약된 반복 프롬프트([scheduler MCP](#scheduler-mcp))가 모니터를 깨우면 `task_list`(status=planned, 이어서 status=running)와 각 작업의 `turn_list`(open=true)로 진행 중·예정 작업과 그 미결 요청을 훑는다. 회차 전용 명단 도구는 없다.
 
 갈래는 둘이다. 끝난 작업(`completed`·`cancelled`)은 다시 열리지 않는다 — 정정은 새 작업이다(2026-12-11).
 
@@ -283,20 +283,18 @@
 
 ## 모니터 회차 도구
 
-`monitor_round_prepare`·`monitor_round_next`·`monitor_round_intent`·`monitor_round_inspect`.
+`monitor_round_intent`·`monitor_round_inspect`. 2026-12-14에 `monitor_round_prepare`·`monitor_round_next`가 퇴역했다 — 회차는 명단을 만들지 않고 `task_list`·`turn_list`로 살아 있는 기록을 순회한다.
 
 - **방식**: MCP 도구
-- **코드 위치**: `session_work_round.go` `runRound`, `nextRoundBatch`, `reserveRoundEffect`, `inspectRound`, `guardRoundDispatch`
+- **코드 위치**: `session_work_round.go` `runRound`, `reserveRoundEffect`, `inspectRound`, `guardRoundDispatch` · 표 퇴역의 백업·게이트 드롭은 `session_work_round_retire.go`(호출처 없음, 2단계 전용)
 - **소비**: 모니터 레인만. 다른 호출자는 `conflict "requires the monitor lane"`을 받고, 레인 하나인 매니저의 목록에도 없다
-- **입력**: 모두 `{id(모니터 행 id), generation, run_id}`를 받는다. `inspect`를 뺀 셋은 `expected_version`(모니터 행 버전)도 받는다.
-  - `prepare`: `dry_run`
-  - `next`: `limit` 1~6, `after_id`, `after_turn_id`
+- **입력**: 둘 다 `{id(모니터 행 id), generation, run_id}`를 받는다. `intent`는 `expected_version`(모니터 행 버전)도 받는다.
   - `intent`: `task_id`, `turn_id`(등록 근거는 0), `action`(`assign`|`cancel`), `operation_target`, `task_version`, `expected_turn_version`, `expected_book_version`, `claim_token?`, `proof_id?`
-  - `inspect`: `limit`, `after_id`, `after_turn_id` — 응답은 `tasks`·`items`와 `inventory` 배열(항목마다 `task_id`·`turn_id`·`action_intents`)
+  - `inspect`: `limit`, `after_id`, `after_turn_id` — 응답은 `reserved`·`uncollected`와 `reservations` 배열(항목마다 `task_id`·`turn_id`·`action_intents`). 예약 원장을 읽으며 세대로 거르지 않는다
 - **지켜야 할 조건**:
-  - `prepare`는 한 트랜잭션에서 공식 상태가 `planned`·`running` 인 작업과 그 작업의 미결 요청 턴을 색인한다. 턴이 없는 작업은 등록 항목(턴 0)이 된다. `review`·`completed`·`cancelled`·`unknown` 작업은 열린 요청이 남아 있어도 들어오지 않는다 — 등록 항목도 만들지 않는다(2026-12-14). 같은 실행으로 다시 부르면 기존 집합을 돌려준다. 대상이 하나도 없으면 빈 회차가 준비된다(`items`·`tasks` 0, `dry_run` 지문은 빈 digest).
+  - 회차는 색인하지 않는다. 모니터가 `task_list status=planned`·`task_list status=running`을 각자의 `next_cursor`로 끝까지 읽고, 그 작업마다 `turn_list open=true`를 그 턴 커서로 끝까지 읽는다. 열린 턴이 없는 작업이 등록 경우(턴 0)다. `review`·`completed`·`cancelled`·`unknown` 작업은 `task_list`의 상태 필터에서 이미 빠진다. 대상이 없으면 빈 페이지가 오고, 그것이 빈 회차다. 끊기면 첫 페이지부터 다시 읽는다 — 저장된 커서가 없다.
   - 모니터 행이 `running`이고 버전과 `note`가 이 실행을 가리켜야 한다. 아니면 `conflict`다.
-  - `next`는 목록을 소비하지 않는 페이지 읽기다. 순번(`position`)이 선행 키라 모든 작업의 첫 요청이 어느 작업의 둘째 요청보다 먼저 나오고, 순번이 같으면 시작하지 않은 검토 답변 턴(출처 `review_answer`)이 먼저다. 다음 페이지는 직전 페이지 마지막 항목의 두 id를 `after_id`·`after_turn_id`로 주고, `next_cursor`가 없으면 마지막 페이지다. 커서는 저장하지 않으므로 끊긴 순회는 첫 페이지부터 다시 읽는다. 돌려받은 항목에는 발송 권한이 없다.
+  - 순회가 돌려주는 것에는 발송 권한이 없다. 「시작하지 않은 검토 답변 턴 먼저」는 명단의 우선순위 칸이었고 함께 퇴역했다(`turn_list`는 턴 출처를 싣지 않는다) — 검토 답변의 빠른 길은 답변 통지이고 회차는 백스톱이므로, 백스톱 안의 순서는 작업 id·턴 id 순이다.
   - `intent`는 슬롯 난수·작업·턴·행동·대상으로 실행 키를 만들고, 처음 기록된 키에만 `may_attempt`를 준다. 실제 발송은 여전히 턴 claim과 `turn_dispatch`를 거친다.
   - 회차는 항목마다 처리 여부·판단을 적지 않는다. 그 칸도, 중단 지점을 남기는 체크포인트도 없다 — 2026-12-14에 `monitor_round_settle`과 함께 걷었다. 어디까지 왔는지는 Task·Turn의 공식 기록과 작업자 영수증이 답한다.
   - 회차 도구는 상태 전이를 하지 않는다. 전이는 위의 전이 도구와 검토 답변 경로의 몫이다.

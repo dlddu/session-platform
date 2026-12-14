@@ -214,8 +214,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 
 - **테이블**:
   - `sp_work_monitor (id, title, state, note, version, updated_at)` — 부모의 감시 루프(`session_work_monitor.go`)
-  - `sp_work_round (monitor, generation, run, version, prepared)`
-  - `sp_work_round_item (monitor, generation, run, task, turn, position, priority)`, 색인 `sp_work_round_order`. 2026-12-14 전에 만들어진 슬롯은 `settlement`·`settled` 칸과 부분 색인 `sp_work_round_pending`·`sp_work_round_waiting`·`sp_work_round_history`를 그대로 들고 있다 — 이 이미지는 그 칸을 읽지도 지우지도 않는다
+  - 퇴역: `sp_work_round_item`과 `sp_work_round`, 그리고 그 전용 색인(`sp_work_round_order`와 정산 시절의 `_pending`·`_waiting`·`_history`). 2026-12-14부터 이 이미지는 **만들지도 읽지도 쓰지도 않는다.** 남아 있는 슬롯은 행째 보존하고, 제거는 그 슬롯의 검증된 일관 백업을 요구하는 별도 단계다(`session_work_round_retire.go`)
   - `sp_work_round_effect (task, turn, action, target, operation_key)` — 예약된 바깥 행동. `task_get`·`task_book_get`의 `action_intents`로 보인다
   - `sp_work_round_permit` — 키를 발급할 때의 모니터·작업·기장 버전
   - `sp_work_round_retry (operation_key, proof_id, book_version)` — 비수락 증거를 한 번만 쓰게 하는 기록
@@ -223,15 +222,13 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 - **스키마 위치**: `session_work_round.go` `workRoundDDL`
 - **소유 도메인**: 매니저 작업 체계 (모니터 레인)
 - **지켜야 할 조건**:
-  - 회차 행은 내부 관측이다. 작업·턴·검토 선택지를 만들지 않는다.
-  - 색인 대상은 공식 상태가 `planned`·`running` 인 작업과 그 작업의 열린 요청뿐이다(2026-12-14, `roundSource`). 다른 상태의 작업은 열린 요청이 있어도 행이 생기지 않는다.
-  - 같은 `(monitor, generation, run)`은 한 번만 색인한다.
-  - 회차 항목에는 처리 여부·판단을 적는 칸이 없다. `monitor_round_next`는 소비하지 않는 페이지 읽기이고, 중단 지점을 남기는 체크포인트도 두지 않는다.
+  - 회차는 자기 행을 남기지 않는다. 작업·턴·검토 선택지를 만들지 않고, 순회는 아무것도 쓰지 않는다.
+  - 남는 것은 예약 원장뿐이다(`_effect`의 실행 키, `_permit`의 발급 당시 권한, `_retry`의 비수락 증거). 중단 지점을 남기는 체크포인트는 없다.
 - **보존·삭제**: 루프 행은 끝나면 `monitor_delete`로 지운다. 회차 행은 지우는 코드가 없다
 
 ### 현재 스키마 (스키마 버전 11)
 
-이 이미지의 `migrateWork`로 빈 파일에 새 매니저 작업 DB를 만들고 `sqlite_master`에서 뽑은 것이다. `sp_work_` 접두의 테이블 23개, 인덱스 5개, 트리거 2개로, 아래 세 표의 행 수와 같다(2026-12-14 실측 — 그전 집계는 2026-12-12 전이 펜스·2026-12-13 답변 통지 행·2026-12-14 회차 부분 색인 셋이 빠지기 전의 수였다). 원문 DDL은 [스키마 위치](#매니저-작업-db-sqlite)의 상수들에 있다. 트리거 본문은 처음 만들어질 때의 텍스트로 DB에 남는다.
+이 이미지의 `migrateWork`로 빈 파일에 새 매니저 작업 DB를 만들고 `sqlite_master`에서 뽑은 것이다. `sp_work_` 접두의 테이블 21개, 인덱스 4개, 트리거 2개로, 아래 세 표의 행 수와 같다(2026-12-14 실측 — 같은 날 회차 명단 `sp_work_round_item`·`sp_work_round`과 전용 색인이 빠져 23/5에서 줄었다. 남은 슬롯은 그 표를 아직 들고 있지만 이 이미지는 닿지 않는다). 원문 DDL은 [스키마 위치](#매니저-작업-db-sqlite)의 상수들에 있다. 트리거 본문은 처음 만들어질 때의 텍스트로 DB에 남는다.
 
 표기: 컬럼 타입은 모두 `TEXT` 또는 `INTEGER`다. `!`는 `NOT NULL`, `='[]'`는 기본값이다. JSON 필드(`choices`, `artifacts`, `sessions`, `details`, `evidence` 등)도 `TEXT`로 저장된다. 연결이 `foreign_keys(1)`이라 아래 외래 키는 실제로 검사된다.
 
@@ -256,8 +253,6 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 | `sp_work_completion_verdict` | [수거와 완료 판정](#수거와-완료-판정) | task_id | `task_id TEXT`, `result_turn_id INTEGER!`, `criteria TEXT!`, `evidence TEXT!` | — |
 | `sp_work_direct` | [직접 진행](#직접-진행) | task_id, generation | `task_id TEXT!`, `generation INTEGER!`, `selection_id TEXT!`, `holder_lane TEXT!`, `holder_incarnation TEXT!`, `basis TEXT!`, `version INTEGER!`, `state TEXT!`, `opened_at TEXT!`, `released_at TEXT`, `release_reason TEXT`, `release_next_action TEXT` | — |
 | `sp_work_monitor` | [모니터 회차](#모니터-루프와-회차) | id | `id TEXT`, `title TEXT!`, `state TEXT!`, `note TEXT!`, `version INTEGER!`, `updated_at TEXT!` | — |
-| `sp_work_round` | [모니터 회차](#모니터-루프와-회차) | monitor, generation, run | `monitor TEXT!`, `generation INTEGER!`, `run TEXT!`, `version INTEGER!`, `prepared TEXT!` | — |
-| `sp_work_round_item` | [모니터 회차](#모니터-루프와-회차) | monitor, generation, run, task, turn | `monitor TEXT!`, `generation INTEGER!`, `run TEXT!`, `task TEXT!`, `turn INTEGER!`, `position INTEGER!`, `priority INTEGER!` | — |
 | `sp_work_round_effect` | [모니터 회차](#모니터-루프와-회차) | task, turn, action | `task TEXT!`, `turn INTEGER!`, `action TEXT!`, `target TEXT!`, `operation_key TEXT!` | — |
 | `sp_work_round_permit` | [모니터 회차](#모니터-루프와-회차) | operation_key | `operation_key TEXT`, `monitor TEXT!`, `generation INTEGER!`, `run TEXT!`, `monitor_version INTEGER!`, `task_version INTEGER!`, `book_version INTEGER!`, `linked_turn INTEGER` | — |
 | `sp_work_round_retry` | [모니터 회차](#모니터-루프와-회차) | operation_key, proof_id | `operation_key TEXT!`, `proof_id TEXT!`, `book_version INTEGER!` | — |
@@ -273,7 +268,6 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 | `sp_work_turn_origin_source` | `sp_work_turn_origin` | origin, source_id | 유니크 |
 | `sp_work_direct_one_held` | `sp_work_direct` | state | 유니크, `WHERE state='held'` |
 | `sp_work_turn_admin_ticket` | `sp_work_turn_admin` | operation_target, ticket | 유니크, `WHERE ticket IS NOT NULL` |
-| `sp_work_round_order` | `sp_work_round_item` | monitor, generation, run, position, priority, task | 일반 |
 
 #### 트리거
 

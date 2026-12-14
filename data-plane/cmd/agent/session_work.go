@@ -609,7 +609,7 @@ type workArgs struct {
 func (a workArgs) closes() bool { return a.Close != nil && *a.Close }
 
 var workTools = []string{
-	roundPrepare, roundNext, roundInspect, roundIntent,
+	roundInspect, roundIntent,
 	"task_get", "task_list", "task_put", "task_delete",
 	"turn_append", "turn_patch", "turn_list", "turn_dispatch",
 	// The platform writing a collected result on its turn: the worker's
@@ -725,7 +725,29 @@ var workRemovedTools = map[string]string{
 	roundSettleTool: "nothing — a round reads its inventory and records no observation of its own. " +
 		"Where a task stands is its own status and turns (task_get, turn_list); " +
 		"what the monitor reserved outside this database is still " + roundIntent + " and turn_dispatch",
+	// The roster and the call that paged it. A round takes no roster now: the
+	// monitor reads the live records with the calls everybody else uses, which
+	// is why these two are answered with those calls rather than with a new
+	// name. Nothing is re-offered — there is no second way to list the work.
+	roundPrepareTool: roundWalkAnswer,
+	roundNextTool:    roundWalkAnswer,
 }
+
+// roundWalkAnswer is what a monitor still holding the older list is told. It
+// names the two walks that replace the roster, in the order a round does them,
+// because "the roster is gone" without them would leave the lane with no way to
+// find its work (2026-12-14).
+const roundWalkAnswer = "nothing — a round keeps no roster. Walk the live records instead: " +
+	"task_list with status=planned and again with status=running, paging each on its own next_cursor as after_id, " +
+	"then turn_list with open=true on each task it returned, paging that on its own next_cursor as after_turn_id. " +
+	"A task with no open turn is the registration case. An interrupted walk starts again from the first page"
+
+// roundPrepareTool and roundNextTool are the retired roster calls, kept only so
+// a monitor that calls one is told what to do instead of "unknown tool".
+const (
+	roundPrepareTool = "monitor_round_prepare"
+	roundNextTool    = "monitor_round_next"
+)
 
 // roundSettleTool is the per-item observation call a round used to end on. It
 // is only here so a monitor holding an older tools/list is told that, rather
@@ -1141,7 +1163,7 @@ func (s *managerWorkDB) work(ctx context.Context, caller workCaller, name string
 	now := workClock()
 	var result any
 	switch name {
-	case roundPrepare, roundNext, roundInspect, roundIntent:
+	case roundInspect, roundIntent:
 		result, err = runRound(ctx, tx, caller, name, a, now)
 	case "task_get":
 		result, err = readWorkTask(ctx, tx, a.ID)
