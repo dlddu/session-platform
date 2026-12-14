@@ -146,7 +146,7 @@
 - **정의**: 모니터 레인이 한 번 돌며 진행 중이거나 예정된 작업(공식 상태 planned·running)과 그 작업의 미결 요청을 훑고 처리하는 단위. 자기 명단을 만들지 않고 `task_list`·`turn_list`로 살아 있는 기록을 순회하며, 끊기면 첫 페이지부터 다시 읽는다(2026-12-14). 준비·다음·의도·조회 도구로 진행한다. 마지막 페이지를 읽으면 끝이고, 항목마다 판단을 적지 않는다.
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [모니터 루프·회차·회수](interfaces/monitor.md)
-- **코드 이름**: `monitor_round_intent`·`monitor_round_inspect` (`data-plane/cmd/agent/session_work_round.go`), 순회는 `task_list`·`turn_list`, 테이블 `sp_work_round_scope`·`_effect`·`_permit`·`_retry` (`docs/monitor-task-round.md`). 2026-12-14에 없어진 것: 도구 `monitor_round_settle`·`monitor_round_prepare`·`monitor_round_next`, 작업 보기의 `monitor_observation`, 그리고 명단 자체 — `sp_work_round_item`·`sp_work_round`은 이 이미지가 만들지도 읽지도 쓰지도 않는다(남은 슬롯의 행은 보존하고, 제거는 백업을 거친 2단계)
+- **코드 이름**: `monitor_round_intent`·`monitor_round_inspect` (`data-plane/cmd/agent/session_work_round.go`), 순회는 `task_list`·`turn_list`, 테이블 `sp_work_round_scope`·`_effect`·`_permit`·`_retry` (`docs/monitor-task-round.md`). 2026-12-14에 없어진 것: 도구 `monitor_round_settle`·`monitor_round_prepare`·`monitor_round_next`, 작업 보기의 `monitor_observation`, 그리고 명단 자체 — `sp_work_round_item`·`sp_work_round`은 이 이미지가 만들지도 읽지도 쓰지도 않는다(남은 슬롯의 행은 보존). 물리 제거는 `sp_work_round_item`과 그 전용 색인만이고 헤더는 보존하며, 운영자가 사이드카 루프백으로 부르는 backup→verify→apply 경로다
 - **혼동 주의**: 한 회차는 `(모니터 행 id, generation, run_id)`로 식별하고, [모니터 루프](#모니터-루프-monitor-row) 행의 `note`가 `dispatch_mode: "platform"`과 같은 세대·실행을 가리켜야 열린다. 회차는 자기 행을 남기지 않는다 — 남는 것은 예약 원장(`sp_work_round_effect`·`_permit`)뿐이고, 그것이 재시작이 대조하는 전부다. 레인 짝의 모니터 레인은 회차마다 새 대화로 시작하므로(AC-N11 11번) 회차를 넘어 이어질 것은 대화가 아니라 기록에 적는다.
 
 ### 매니저 작업 DB 쓰기 멱등성 (Manager work DB write idempotency)

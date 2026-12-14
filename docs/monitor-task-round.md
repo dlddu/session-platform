@@ -38,12 +38,86 @@ Linux arm64, Go 1.25.5, 임시 SQLite, 순차 호출, 같은 작업 집합을 �
 
 직접 진행 소유자는 기존 슬롯의 task_book.details.direct_execution과 #303이 설치된 슬롯의 held 선택 행에서 읽는다. 소유 이관이 불명확하면 항목을 보류한다. 같은 Task의 task_get 및 task_book_get에는 아직 대조할 action_intents가 포함된다. #303의 인수 응답에서도 task에 포함된 동일 기록을 읽는다.
 
-## 표 퇴역의 단계
+## 표 퇴역의 단계와 운영 runbook
 
-런타임(1단계)과 표 제거(2단계)는 따로 간다. 1단계는 이 저장소에서 끝났고, 2단계는 사람이 한 번 돌리는 일이다.
+런타임(1단계)과 표 제거(2단계)는 따로 간다. 1단계는 끝났고, 2단계는 **사람이 손으로 부르는 경로**다 — 평상시 시작·배포에서는 아무것도 지워지지 않는다.
 
-1. **런타임** — 이 이미지는 `sp_work_round_item`·`sp_work_round`를 만들지도, 읽지도, 쓰지도 않는다. 표가 남아 있는 슬롯은 그대로 들고 있고, 새로 만들거나 다시 연 DB에는 그 표가 생기지 않는다. 검증은 격리 SQLite에서 두 표를 뷰로 바꿔 모든 읽기·쓰기가 실패하도록 무장한 뒤(`armRetiredRosterTripwire`, 양성 대조 테스트 포함) 회차 전체·예약·조회·사람 읽기·재시작을 통과시키는 것으로 한다.
-2. **일관 백업** — 슬롯은 운영에서 `journal_mode=DELETE`로 열린다(NFS). 그래서 WAL 체크포인트가 아니라 `VACUUM INTO`가 일관 사본의 수단이다 — 읽기 트랜잭션 안에서 완결된 DB 파일 하나를 쓰고, 동시 쓰기를 멈추지 않는다. 사본은 따로 열어 자기 `integrity_check`를 받고, 핵심 표와 퇴역 표의 **행 수**를 원본과 대조한다(내용은 비교하지도 기록하지도 않는다). 보고서에는 위치·시각·integrity 결과·행 수·바이트만 남는다(`workRoundBackup`).
-3. **게이트 드롭** — `workRoundDropRetired`는 그 슬롯 자신의 검증된 보고서가 있을 때만 돈다. 다른 슬롯의 보고서나 검증되지 않은 보고서로는 거절되고, 표는 그대로다. 드롭은 퇴역 표가 실제로 들고 있던 인덱스를 `sqlite_master`에서 찾아 함께 지우므로, 이 이미지가 모르는 이름의 인덱스도 남지 않는다. 다른 표의 의미 있는 데이터는 건드리지 않는다.
+### 물리 삭제 범위
 
-**이 저장소에는 2단계를 발동하는 호출처가 없다.** `migrateWork`는 이 경로에 닿지 않고, DB를 여는 어떤 경로도 드롭을 돌리지 않는다. 운영 실측과 부모 검증, 그리고 그 슬롯의 일관 백업이 확인된 뒤 사람이 한 번 돌리는 것이 2단계다.
+지우는 것은 **`sp_work_round_item` 하나와 그 표에만 달린 색인**(`sp_work_round_order`, 정산 시절의 `_pending`·`_waiting`·`_history`)뿐이다. 헤더 **`sp_work_round`는 스키마·행·값 모두 보존**한다 — 이 이미지가 읽지 않는 것과 지우는 것은 다른 결정이고, 헤더는 작고 그 슬롯이 어떤 run을 준비했었는지를 사람이 읽는 자리다. 다른 표·색인은 건드리지 않는다. apply는 헤더가 삭제 전후로 그대로인지를 **단언**하고, 어긋나면 아무것도 바꾸지 않는다.
+
+### 왜 사이드카의 HTTP 경로인가
+
+슬롯 DB는 사이드카 **한 프로세스만** 연다(`manager_work_db_mcp.go`). 옆에서 별도 바이너리를 exec하면 NFS·DELETE 저널 위의 두 번째 writer가 된다. 그래서 유지보수도 그 프로세스가 서브한다. 같은 이유로 `kubectl exec`의 30초 제한도 해결된다 — POST는 밀리초 안에 run id를 돌려주고 1.5 GiB `VACUUM INTO`는 사이드카 안에서 계속 돈다. **MCP 도구가 아니며 어떤 tools/list에도 없다**(모델이 닿으면 안 된다). 루프백 리스너에만 있으므로 부르는 길은 그 파드 안에서의 exec 하나다.
+
+run 기록은 사본 옆의 파일이라 **사이드카가 재시작해도 남는다**. 위치는 슬롯 DB 디렉터리 아래 `maintenance/round-item/<run id>/`(`slot-backup.db`, `run.json`) — 사본은 그 슬롯 저장소에 속하고, 이미 DB가 가진 영속 볼륨의 접근통제를 그대로 받는다. 새로 지킬 자리가 생기지 않는다.
+
+### 대상 식별 — 운영 매니저 슬롯 하나
+
+대상은 **운영 매니저의 manager-work DB가 있는 그 슬롯**이다. 작업자 테넌트는 별개이고 작업자 DB나 다른 슬롯은 대상이 아니다. 확인:
+
+- 매니저 세션의 파드를 찾고(`session_list`의 workloadType `codex-manager`), 그 파드의 `k3s-mcp-proxy` 컨테이너에 들어간다.
+- 그 컨테이너의 `MANAGER_WORK_DB_DIR`가 슬롯 DB 디렉터리다. 경로는 슬롯 PVC(`AuthSlotClaimName`)의 `db/`이고 파일은 `manager-work.db`.
+- 모든 응답과 run 기록의 `slot` 필드가 그 경로를 말한다. **다른 경로를 말하는 run으로는 apply가 거절된다**(기록을 고쳐도 마찬가지).
+
+### 필요 공간
+
+사본은 원본과 같은 크기 정도다(1.54 GiB면 ≥1.6 GiB 여유). 같은 PVC에 쓰므로 미리 본다: `df -h <MANAGER_WORK_DB_DIR>`. 모자라면 `VACUUM INTO`가 실패하고 run이 `failed`로 그 이유를 남긴다 — 원본은 손대지 않는다.
+
+### 명령
+
+컨테이너 안에서 루프백으로 부른다(포트는 `k3sMCPProxyPort` 8093).
+
+```
+# 1) 사본 시작 — 즉시 run id 를 돌려준다 (30초 제한과 무관)
+curl -sS -XPOST http://127.0.0.1:8093/manager-work-db/maintenance/round-item/backup
+# → {"run_id":"20261215T0103Z...","phase":"copying","slot":"/.../db/manager-work.db",...}
+
+# 2) 나중에 다시 들어와 진행·종료·실패를 읽는다
+curl -sS http://127.0.0.1:8093/manager-work-db/maintenance/round-item/runs/<run id>
+# phase: copying | verified | failed  (failed 면 error 에 이유)
+curl -sS http://127.0.0.1:8093/manager-work-db/maintenance/round-item/runs   # 전체 목록
+
+# 3) 검증된 run 에만 apply
+curl -sS -XPOST -d '{"run_id":"<run id>"}'   http://127.0.0.1:8093/manager-work-db/maintenance/round-item/apply
+# → phase: applied, dropped: [sp_work_round_item, ...색인], preserved: [...핵심 표]
+```
+
+`verified` run의 `backup`에 **위치·시각·`integrity_check`·대조한 행 수·바이트·스키마 버전**이 들어 있다. 사본 자체를 더 보고 싶으면 그 경로를 읽기 전용으로 열어 `PRAGMA integrity_check`를 직접 돌리면 된다.
+
+### 재시도·복구
+
+- 사본이 `failed`면 **새 run**으로 다시 시작한다. 기존 사본을 덮어쓰지 않는다 — 덮어쓰면 직전 시도의 증거가 사라진다.
+- 사본 중에 다시 POST하면 `409`와 진행 중인 run id가 온다(동시 두 벌 방지). 사이드카가 재시작해 run이 `copying`에 멈춰 있으면 그 run은 끝나지 않은 것이므로 새 run으로 다시 뜬다.
+- apply를 재시도하면 같은 답을 돌려준다(두 번 지우지 않는다). 중간에 끊겨 표가 이미 없으면 apply는 성공으로 끝난다.
+
+### apply 직전 재검증 — 어긋나면 멈춘다
+
+삭제와 **같은 트랜잭션 안에서** 다시 본다. 하나라도 어긋나면 아무것도 지우지 않고 run에 이유를 남긴다.
+
+| 재검증 | 어긋나면 |
+|---|---|
+| 보고서가 이 슬롯의 검증된 보고서인가, 사본이 아직 그 자리에 비어 있지 않게 있는가 | 정지 — 사본을 옮겼거나 잘렸다 |
+| 슬롯의 스키마 버전이 사본 시점과 같은가 | 정지 — 다른 이미지가 슬롯을 넘겨받았다 |
+| **`sp_work_round_item`의 행 수가 사본과 같은가** | 정지 — 이 이미지는 그 표를 쓰지 않으므로, 달라졌다면 **옛 버전 writer가 재진입**해 사본에 없는 행을 썼다는 뜻이다. 새 사본을 뜬다 |
+| 헤더가 삭제 전후로 그대로인가 | 정지 — 범위를 벗어났다 |
+
+핵심 표(작업·턴 등)의 행 수는 **일부러 일치를 요구하지 않는다.** 사본을 검증하는 동안에도 슬롯은 계속 일하므로, 일치를 요구하면 안전해지는 게 아니라 apply가 영원히 불가능해진다.
+
+### 사후 검증
+
+```
+# 표와 전용 색인이 없고, 헤더와 핵심 표는 그대로
+curl -sS http://127.0.0.1:8093/manager-work-db/maintenance/round-item/runs/<run id>   # dropped/preserved
+```
+그리고 다음 자연 회차가 평소대로 끝나는지(순회 → 마지막 페이지 → 종료, `monitor_round_inspect`의 예약 원장 유지)를 본다. 재기동해도 표는 다시 생기지 않는다.
+
+### 순서 게이트
+
+- **운영 backup을 시작하려면**: 1단계 새 이미지와 양 레인으로 기존 표가 남은 채 **첫 자연 회차의 무접근을 부모가 입증**한 뒤여야 한다.
+- **apply를 하려면**: 거기에 더해 **그 슬롯의 백업이 `verified`** 여야 한다.
+- 이 저장소의 어떤 시작·배포 경로도 DROP을 부르지 않는다. `migrateWork`는 이 경로에 닿지 않는다.
+
+### 구버전 rollback·혼용 경계
+
+구버전 이미지로 되돌리면 그 이미지가 `sp_work_round_item`을 `CREATE TABLE IF NOT EXISTS`로 다시 만들고 다시 명단을 쓴다. **아직 지우지 않은 슬롯**은 그대로 되돌아가고, **이미 지운 슬롯**은 빈 표로 다시 시작한다(옛 행은 사본에만 남는다). 헤더는 어느 쪽이든 그대로다. 신·구 이미지를 같은 슬롯에 번갈아 붙이는 것은 경계 밖이고, 그 상태로 apply를 부르면 위 행 수 재검증이 멈춘다.

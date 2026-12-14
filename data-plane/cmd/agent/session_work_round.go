@@ -34,24 +34,37 @@ CREATE TABLE IF NOT EXISTS sp_work_round_permit (
  monitor_version INTEGER NOT NULL,task_version INTEGER NOT NULL,book_version INTEGER NOT NULL,linked_turn INTEGER);
 CREATE TABLE IF NOT EXISTS sp_work_round_retry(operation_key TEXT NOT NULL,proof_id TEXT NOT NULL,book_version INTEGER NOT NULL,PRIMARY KEY(operation_key,proof_id));`
 
-// workRoundRetiredTables are the round's own roster and the header that said a
-// roster had been taken. Nothing in this image creates, reads or writes them
-// any more: the round walks the live records instead (see the file comment), so
-// a slot that still carries them carries them untouched and a database created
-// or reopened by this image never gets them back.
+// workRoundUntouchedTables are the round's own roster and the header that said
+// a roster had been taken. Nothing in this image creates, reads or writes
+// either: the round walks the live records instead (see the file comment), so a
+// slot that still carries them carries them untouched and a database created or
+// reopened by this image never gets them back.
 //
-// They are not dropped here. Dropping is a separate, gated step that runs only
-// after that slot has a verified consistent backup (workRoundDropRetired), and
-// the step is never part of opening a database — an image that deleted a
-// person's rows on first contact would have no way to be wrong safely.
-var workRoundRetiredTables = []string{"sp_work_round_item", "sp_work_round"}
+// "Untouched" and "deleted" are deliberately not the same list. Not reading a
+// table is this image's own business and costs a person nothing; deleting one
+// is irreversible, so only the roster is ever deleted and only through the
+// gated maintenance path (session_work_round_retire.go). The header keeps its
+// schema, its rows and their values — it is small, it is what an operator reads
+// to see which runs a slot once prepared, and nothing is gained by taking it.
+var workRoundUntouchedTables = []string{"sp_work_round_item", "sp_work_round"}
 
-// workRoundRetiredIndexes are the indexes those tables alone carried, under
-// every name this slot could have given them: sp_work_round_order is this
-// image's, and the three partial ones are from the settlement era.
-var workRoundRetiredIndexes = []string{
+// workRoundDroppedTable is the one table the maintenance path removes, and
+// workRoundDroppedIndexes are the indexes that table alone carried, under every
+// name this slot could have given them: sp_work_round_order is this image's,
+// and the three partial ones are from the settlement era. An index belonging to
+// any other table is never in this list, and the drop also asks sqlite_master
+// which indexes actually hang off the roster so a name this image never knew
+// cannot be left pointing at a table that is gone.
+const workRoundDroppedTable = "sp_work_round_item"
+
+var workRoundDroppedIndexes = []string{
 	"sp_work_round_order", "sp_work_round_pending", "sp_work_round_waiting", "sp_work_round_history",
 }
+
+// workRoundPreservedHeader is the header the drop must leave behind. It is
+// named here so the drop can assert its survival rather than trusting that it
+// simply was not mentioned.
+const workRoundPreservedHeader = "sp_work_round"
 
 // roundWhere scopes the permission rows to one monitor run. The reservation
 // ledger beside them is deliberately not scoped that way — an operation key
