@@ -214,7 +214,8 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 
 - **테이블**:
   - `sp_work_monitor (id, title, state, note, version, updated_at)` — 부모의 감시 루프(`session_work_monitor.go`)
-  - 퇴역: `sp_work_round_item`과 `sp_work_round`, 그리고 그 전용 색인(`sp_work_round_order`와 정산 시절의 `_pending`·`_waiting`·`_history`). 2026-12-14부터 이 이미지는 **만들지도 읽지도 쓰지도 않는다.** 남아 있는 슬롯은 행째 보존하고, 제거는 그 슬롯의 검증된 일관 백업을 요구하는 별도 단계다(`session_work_round_retire.go`)
+  - 접근하지 않음: `sp_work_round_item`과 `sp_work_round`, 그리고 그 전용 색인. 2026-12-14부터 이 이미지는 **만들지도 읽지도 쓰지도 않는다.** 남아 있는 슬롯은 행째 보존한다
+  - 물리 제거 대상은 **`sp_work_round_item`과 그 전용 색인뿐**이다(`sp_work_round_order`, 정산 시절의 `_pending`·`_waiting`·`_history`). 헤더 `sp_work_round`는 스키마·행·값을 보존한다. 제거는 그 슬롯의 검증된 일관 백업을 요구하는, 운영자가 손으로 부르는 별도 경로다(`session_work_round_retire.go`, `session_work_round_maintenance.go`)
   - `sp_work_round_effect (task, turn, action, target, operation_key)` — 예약된 바깥 행동. `task_get`·`task_book_get`의 `action_intents`로 보인다
   - `sp_work_round_permit` — 키를 발급할 때의 모니터·작업·기장 버전
   - `sp_work_round_retry (operation_key, proof_id, book_version)` — 비수락 증거를 한 번만 쓰게 하는 기록

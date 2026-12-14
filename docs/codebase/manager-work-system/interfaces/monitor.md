@@ -31,7 +31,8 @@
     - 회차 행은 목록이다. 상태를 옮기지 않고, 작업·턴·선택지를 만들지 않으며, 회차 자신의 판단도 적지 않는다.
     - 상태 이동은 기존 `task_put`·검토 호출이 한다.
     - `next`는 목록을 소비하지 않는 페이지 읽기다. 커서는 직전 페이지 마지막 항목의 두 id이고 어디에도 저장하지 않는다 — 끊긴 순회는 첫 페이지부터 다시 읽는다.
-    - `sp_work_round_item`·`sp_work_round`과 그 전용 색인은 이 이미지가 만들지도 읽지도 쓰지도 않는다. 남아 있는 슬롯은 행째 보존하고, 새로 만들거나 다시 연 DB에는 생기지 않는다. 제거는 그 슬롯의 검증된 일관 백업을 요구하는 별도 단계이고 호출처가 없다(`session_work_round_retire.go`, 스키마 버전은 11 그대로).
+    - `sp_work_round_item`·`sp_work_round`과 그 전용 색인은 이 이미지가 만들지도 읽지도 쓰지도 않는다. 남아 있는 슬롯은 행째 보존하고, 새로 만들거나 다시 연 DB에는 생기지 않는다.
+    - 물리 제거는 **`sp_work_round_item`과 그 전용 색인만** 가져가고 헤더 `sp_work_round`는 보존한다(삭제 전후 단언). 운영자가 사이드카 루프백 경로로 손수 부르는 backup→verify→apply이며, 시작·배포 경로는 이것을 부르지 않는다(`session_work_round_retire.go`, `session_work_round_maintenance.go`, 스키마 버전은 11 그대로).
     - `intent`는 새 실행 키에 대해 한 번만 `may_attempt`를 돌려준다. 그때 실행 허가(`sp_work_round_permit`)에 모니터 행 version·generation·run과 작업·기장 version을 적는다.
 - **사용 용어**: [모니터 회차](../glossary.md#모니터-회차-monitor-round)
 

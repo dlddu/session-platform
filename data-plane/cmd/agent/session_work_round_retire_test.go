@@ -216,10 +216,10 @@ func TestARoundRunsWithTheRetiredTablesGone(t *testing.T) {
 
 	// A database this image created never had them; drop them anyway so the
 	// test states the post-drop shape rather than assuming it.
-	for _, name := range workRoundRetiredTables {
+	for _, name := range workRoundUntouchedTables {
 		workExec(t, s, "DROP TABLE IF EXISTS "+name)
 	}
-	for _, name := range workRoundRetiredIndexes {
+	for _, name := range workRoundDroppedIndexes {
 		workExec(t, s, "DROP INDEX IF EXISTS "+name)
 	}
 
@@ -253,7 +253,7 @@ func TestARoundRunsWithTheRetiredTablesGone(t *testing.T) {
 	}
 	defer resumed.Close()
 	mustWork(t, resumed, "task_list", map[string]any{})
-	for _, name := range append(append([]string{}, workRoundRetiredTables...), workRoundRetiredIndexes...) {
+	for _, name := range append(append([]string{}, workRoundUntouchedTables...), workRoundDroppedIndexes...) {
 		if n := workRow(t, resumed, "SELECT count(*) AS n FROM sqlite_master WHERE name=?", name)["n"].(int64); n != 0 {
 			t.Errorf("reopening the slot put %s back", name)
 		}
@@ -379,15 +379,21 @@ func TestWorkRoundBackupGatesTheDrop(t *testing.T) {
 		t.Fatalf("the copy lost the agreed records: %d %v", tasks, err)
 	}
 
-	// Only now does the drop run, and it takes the tables and their own
-	// indexes — including the settlement-era index this image never made.
+	// Only now does the drop run, and it takes the roster and the indexes that
+	// roster alone carried — including the settlement-era one this image never
+	// made — and nothing else.
 	if err := workRoundDropRetired(ctx, db, s.path, report); err != nil {
 		t.Fatalf("gated drop: %v", err)
 	}
-	for _, name := range append(append([]string{}, workRoundRetiredTables...), workRoundRetiredIndexes...) {
+	for _, name := range append([]string{workRoundDroppedTable}, workRoundDroppedIndexes...) {
 		if n := workRow(t, s, "SELECT count(*) AS n FROM sqlite_master WHERE name=?", name)["n"].(int64); n != 0 {
 			t.Errorf("%s survived the drop", name)
 		}
+	}
+	// The header is preserved: its schema, its row and that row's values.
+	header := workRow(t, s, "SELECT monitor,generation,run,version,prepared FROM sp_work_round")
+	if header["monitor"] != "monitor" || header["run"] != "old" || header["prepared"] != "2026-12-01T00:00:00Z" {
+		t.Fatalf("the drop changed the preserved header: %v", header)
 	}
 	// Everything else that matters is still there.
 	if n := workRow(t, s, "SELECT count(*) AS n FROM sp_work_tasks")["n"].(int64); n != 1 {
@@ -397,5 +403,10 @@ func TestWorkRoundBackupGatesTheDrop(t *testing.T) {
 		if n := workRow(t, s, "SELECT count(*) AS n FROM sqlite_master WHERE name=?", name)["n"].(int64); n != 1 {
 			t.Errorf("the drop took %s", name)
 		}
+	}
+	// A retried apply on an already-dropped slot is the same answer, not a
+	// second drop and not an error.
+	if err := workRoundDropRetired(ctx, db, s.path, report); err != nil {
+		t.Fatalf("retried drop: %v", err)
 	}
 }
