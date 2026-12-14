@@ -20,7 +20,7 @@
 ### 시나리오 1: 60분 유휴 도달 시 스냅샷 (경계값 포함)
 - **사전 조건**: active 세션 1개 존재, 유휴 타이머 측정 기준이 설정됨
 - **실행 단계**: (a) 세션을 59분간 미사용 후 상태 확인 → (b) Claude 세션에는 passive output SSE를 열고 keepalive만 전달 → (c) 추가로 1분 더 미사용(누적 60분) 후 상태 확인
-- **기대 결과**: 59분 시점에는 동결되지 않음. passive stream의 output/reset/keepalive 신호 자체는 `lastAccess`를 touch하지 않아 60분 시점에는 workload별 filesystem archive snapshot(*2026-11-01*: 모든 타입 공통 — 보존 대상만 `shell`=홈 디렉터리+scrollback, `claude-code`=workspace·HOME·대화+scrollback, 게이트 타입(`minimax-code`)=그것+공유 볼륨) 생성 + 상태 `snapshot` 전이 + pod 회수. reset 뒤 read(0) reconciliation을 실제 호출하면 일반 read 활동이므로 이 시나리오의 “미사용” 조건이 깨진다. 해당 workload의 snapshot gate가 꺼져 있으면 reaper는 대상을 skip/log하고 live pod를 보존하며, 명시적 Snapshot 호출은 unavailable 오류를 반환
+- **기대 결과**: 59분 시점에는 동결되지 않음. passive stream의 output/reset/keepalive 신호 자체는 `lastAccess`를 touch하지 않아 60분 시점에는 workload별 filesystem archive snapshot(*2026-11-01*: 모든 타입 공통 — 보존 대상만 `shell`=홈 디렉터리+scrollback, `claude-code`=workspace·HOME·대화+scrollback, 게이트 타입(`minimax-code`)=그것+공유 볼륨) 생성 + 상태 `snapshot` 전이 + pod 회수. reset 뒤 read(0) reconciliation을 실제 호출하면 일반 read 활동이므로 이 시나리오의 “미사용” 조건이 깨진다. 해당 workload의 snapshot gate가 꺼져 있으면 reaper는 대상을 skip/log하고 live pod를 보존하며, 명시적 Snapshot 호출은 unavailable 오류를 반환 **명시적 동결은 호출자의 연결보다 오래 간다**(*2026-12-09 개정*) — `POST /sessions/{id}/snapshot`은 호출자의 요청과 분리되어 **자체 상한(15분) 안에서** 끝까지 진행하고, 포기한 호출자는 Get·List로 `snapshot`이 된 것을 확인하며, 실패한 회차는 control plane 로그로 남는다. 이 규칙은 `control-plane/internal/service/create_detached_test.go`의 `TestSnapshotOutlivesTheCallersContext`(취소된 컨텍스트로 호출해도 snapshot 커밋)와 `control-plane/internal/service/manager_test.go`의 `TestCanceledSnapshotUsesFreshUnlockContext`(취소 뒤에도 새 컨텍스트로 잠금 해제)가 단위 검증한다
 - **검증 AC**: AC-B1
 
 ### 시나리오 2: 스냅샷 세션 접근 시 복원
