@@ -1,10 +1,10 @@
 # 통합 모니터의 작업별 회차
 
-기존 통합 예약의 프롬프트가 같은 모니터 레인을 깨운다. 스케줄러 변경 없이 SQLite의 한 트랜잭션이 스냅샷 시점의 모든 작업과 미결 사용자 요청을 인덱싱한다. 마지막 페이지 밖의 작업, 요청이 여러 개인 작업, 턴이 없는 최초 등록도 포함된다. 행은 내부 목록이며 Task·Turn 및 사용자의 검토 선택지를 생성하지 않는다. 회차는 항목마다 판단을 적지 않는다 — 어디까지 왔는지는 Task·Turn의 공식 기록과 작업자 영수증이 답한다(2026-12-14, monitor_round_settle 제거).
+기존 통합 예약의 프롬프트가 같은 모니터 레인을 깨운다. 스케줄러 변경 없이 SQLite의 한 트랜잭션이 스냅샷 시점의 **공식 상태가 planned·running 인 작업**과 그 작업의 미결 사용자 요청을 인덱싱한다(2026-12-14). 마지막 페이지 밖의 작업, 요청이 여러 개인 작업, 턴이 없는 최초 등록도 포함된다. review·completed·cancelled·unknown 작업은 열린 요청이 남아 있어도 쿼리 단계에서 빠진다 — 그 요청을 어떻게 할지는 작업 자신의 상태가 이미 답했기 때문이다(review 는 사람을 기다리고, completed·cancelled 는 끝났고, 모르는 상태는 사람이 정리할 일이다). 저장된 상태 칸으로 거르는 것이 곧 공식 상태로 거르는 것이다 — 아는 상태는 그대로 읽히고, 모르는 말은 planned·running 이 아니라 unknown 으로 투영된다(`projectUnknownWorkStatus`). 행은 내부 목록이며 Task·Turn 및 사용자의 검토 선택지를 생성하지 않는다. 회차는 항목마다 판단을 적지 않는다 — 어디까지 왔는지는 Task·Turn의 공식 기록과 작업자 영수증이 답한다(2026-12-14, monitor_round_settle 제거).
 
 | 모니터 전용 도구 | 근거와 결과 |
 |---|---|
-| monitor_round_prepare | dry_run=true는 대상 수만 반환한다. 실제 준비는 running monitor와 version, note의 dispatch_mode=platform, generation, run.id가 모두 일치해야 한다. 같은 run은 기존 집합을 반환한다. |
+| monitor_round_prepare | 대상은 공식 상태가 planned·running 인 작업과 그 작업의 열린 요청뿐이다. dry_run=true는 대상 수만 반환한다. 실제 준비는 running monitor와 version, note의 dispatch_mode=platform, generation, run.id가 모두 일치해야 한다. 같은 run은 기존 집합을 반환한다. |
 | monitor_round_next | 최신 공식 상태·실제 턴·기장·버전·direct 담당을 읽는다. 목록을 소비하지 않고 페이지로 읽는다 — 순번(position)이 선행 키라 모든 작업의 첫 요청이 어느 작업의 두 번째 요청보다 먼저 나오고, 같은 순번에서는 시작하지 않은 검토 답변 턴이 먼저다. 다음 페이지는 직전 페이지 마지막 항목의 task_id·turn_id를 after_id·after_turn_id로 전달하고, next_cursor가 없으면 마지막 페이지다. 묶음은 기본 2개, 최대 6개이며 외부 호출을 시작하지 않는다. |
 | monitor_round_intent | 최신 담당, 원장의 task·turn·book 버전, 미결 항목과 과거 intent를 확인한다. 실행 키는 슬롯별 난수·task·실제 turn(등록은 0)·행동·대상에서 만든다. 새 키만 한 번 may_attempt를 반환한다. 실제 턴은 기존 turn claim과 turn_dispatch를 통과해야 한다. |
 | monitor_round_inspect | 이전 세대라도 목록 전량(tasks·items)과 항목별 action intent를 복구할 수 있다. 응답의 배열 이름은 inventory다. 다음 페이지는 next_cursor의 두 필드를 after_id·after_turn_id로 전달한다. |

@@ -41,8 +41,24 @@ CREATE INDEX IF NOT EXISTS sp_work_round_order ON sp_work_round_item(monitor,gen
 // A left join emits one registration item for a task without open requests.
 // One transaction captures the entire set (including tasks beyond an API page).
 // Position interleaves tasks before serving their second and later requests.
+//
+// A regular round reads the work that is under way or waiting to start, and
+// nothing else. The filter is on the task's own status rather than on its
+// turns: a task that has left those two statuses is out of the round even when
+// an open request is still hanging off it, because what to do with that request
+// is the question the task's status has already answered — review is waiting on
+// the person, completed and cancelled are finished, and a status this image
+// does not recognise needs a person to reconcile it rather than a round to act
+// on it. Filtering the stored column is filtering the official status: every
+// status this image knows reads as itself, and a word it does not know projects
+// to unknown rather than to one of these two (projectUnknownWorkStatus).
+//
+// One constant carries the filter so the dry run, the real preparation and
+// therefore every later read of the inventory cannot disagree about what the
+// round's set is.
 const roundSource = ` FROM sp_work_tasks t LEFT JOIN sp_work_turns u
- ON u.task_id=t.id AND u.request IS NOT NULL AND u.ended_at IS NULL`
+ ON u.task_id=t.id AND u.request IS NOT NULL AND u.ended_at IS NULL
+ WHERE t.status IN ('` + workStatusPlanned + `','` + workStatusRunning + `')`
 const roundWhere = "monitor=? AND generation=? AND run=?"
 
 func isRoundTool(name string) bool {
@@ -53,7 +69,7 @@ func roundDefinitions() []map[string]any {
 	integer := map[string]any{"type": "integer", "minimum": 0}
 	var out []map[string]any
 	for _, tool := range []struct{ name, description string }{
-		{roundPrepare, "Snapshot every task and open request under the current monitor run. dry_run counts without creating instructions."},
+		{roundPrepare, "Snapshot every planned or running task, and their open requests, under the current monitor run. A task in review, completed, cancelled or an unrecognised status is left out even if an open request is hanging off it. dry_run counts without creating instructions."},
 		{roundIntent, "Reserve a stable external action after checking the live monitor, task, direct owner and booking counters. Only a newly recorded intent may be attempted. Reconcile prior intents."},
 		{roundNext, "Read one page of the inventory with current ownership, turn and bookkeeping. Pass the last item back as after_id and after_turn_id for the next page; no next_cursor means the last page. A returned item has no authority to send."},
 		{roundInspect, "Read durable counts and a page of the inventory, including old generations during recovery."},
