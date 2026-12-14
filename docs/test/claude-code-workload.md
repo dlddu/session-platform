@@ -9,6 +9,8 @@
 - AC-E6: 공급자 자격 증명은 sidecar Secret, 플러그인 토큰은 main Secret, 플랫폼 모델은 optional ConfigMap (PRD: 세션 워크로드 — 클로드 코드 CLI)
 - AC-E7: 공급자 인증 모드 — Claude 구독(OAuth 토큰) 또는 게이트웨이 (PRD: 세션 워크로드 — 클로드 코드 CLI)
 - AC-E8: 세션 추론 수준(`reasoningEffort`) — 생성 시 고정 (PRD: 세션 워크로드 — 클로드 코드 CLI)
+- AC-E9: GitHub 단명 토큰은 대화를 거치지 않고 git·gh 설정 파일로 들어간다 (PRD: 세션 워크로드 — 클로드 코드 CLI)
+- AC-E10: 다른 세션이 지목해 GitHub 토큰을 설치한다 — 토큰은 대상 세션 파드 밖으로 나가지 않는다 (PRD: 세션 워크로드 — 클로드 코드 CLI)
 ## 검증 대상 제약
 
 - C3: 플랫폼 자격 증명은 에이전트가 도는 컨테이너와 출력에 나타나지 않는다 ([제약 문서](../constraints.md))
@@ -117,3 +119,15 @@
 - **실행 단계**: (a) 파드 안에서 결정 경로를 부른다 → (b) 파드 자신의 IP로 부른다 → (c) 러너로서 `AskUserQuestion`·`EnterPlanMode`·`ExitPlanMode`를 승인 데스크에 올린다 → (d) 파드 밖에서 올리기·상태 조회를 부른다 → (e) `shell` 세션에 `toolApprovals: true`로 write 한다
 - **기대 결과**: (a)(b) 403 — 결정은 control plane을 거친 소유자만 한다. (c) 모두 403이고 그 도구의 판정은 정책 그대로다. (d) 403 — 올리기·조회는 세션 자신의 러너만 한다. (e) 400이고 아무것도 쓰이지 않는다
 - **검증 AC**: AC-E2
+
+### 시나리오 16: GitHub 단명 토큰은 대화를 거치지 않고 git·gh 설정 파일로 들어간다
+- **사전 조건**: K3s MCP 사이드카가 configured인 `claude-code` 세션 1개(사이드카에 K3s MCP 토큰이 있고 그 토큰으로 GitHub App 설치 토큰을 발급할 수 있다). 그 세션의 파드 안에서 HOME 이 고정되어 있고, K3s MCP 를 대신할 가짜(루프백) 서버를 세울 수 있다
+- **실행 단계**: (a) 그 세션의 러너 argv를 본다 → (b) 러너가 등록한 MCP 서버 목록과 그 서버 도구의 허용 여부를 본다 → (c) 가짜 K3s MCP 로 `github_credentials_install` 도구를 `{"repositories":["repo"],"permissions":{"contents":"write"}}`로 부른다 → (d) 그 세션 HOME 의 `~/.git-credentials`·`~/.gitconfig`·`~/.config/gh/hosts.yml`·`~/.config/gh/config.yml` 을 읽는다 → (e) 다른 호스트의 자격 증명 줄과 다른 hosts 블록, `config.yml` 의 최상위 `version` 을 미리 넣어 둔 상태에서 다시 부른다 → (f) 도구 결과(JSON·SSE 응답)를 읽고, 업스트림이 토큰 모양의 오류를 내는 경우를 만든다
+- **기대 결과**: (a) 러너 argv에 `--github-credentials-agent <절대경로>`가 `--k3s-mcp-url` 뒤에 있다. 사이드카가 unconfigured면 둘 다 없고, `--github-credentials-agent` 은 `--k3s-mcp-url` 없이 거부된다. (b) `github` 이름의 stdio 서버(`github-credentials-mcp --k3s-mcp-url <사이드카 주소>`)가 등록되고 그 서버의 도구(`mcp__github__…`)만 허용된다. (c) 도구 인자가 K3s MCP `github_app_installation_token` 의 인자로 **그대로** 전달된다 — 바꾸지 않는다. (d) `~/.git-credentials` 에 `https://x-access-token:<토큰>@github.com` 한 줄이 있고(0600), `~/.gitconfig` 에 `credential.https://github.com.helper = store` 항목이 하나뿐이며, `~/.config/gh/hosts.yml` 의 `github.com` 블록만 `user: x-access-token`·`git_protocol: https` 로 바뀌었고(0600), `~/.config/gh/config.yml` 의 최상위 `version: "1"` 이 있으면 그대로다. (e) 다른 호스트 줄과 다른 hosts 블록은 보존되고 `github.com` 항목은 하나뿐이다 — 다시 불러도 중복되지 않는다. (f) 도구 결과에는 만료 시각·레포 선택·권한·쓴 파일 경로와 안내 문장만 있고 **토큰이 없다**. 업스트림 오류 문장의 토큰 모양(`gh?_…`·`github_pat_…`)은 가려졌고 아무 파일도 쓰지 않았다
+- **검증 AC**: AC-E9
+
+### 시나리오 17: 다른 세션이 지목해 GitHub 토큰을 설치한다 — 토큰은 대상 세션 파드 밖으로 나가지 않는다
+- **사전 조건**: `claude-code` 또는 `codex-task` 세션 1개(대상). 그 세션의 사이드카에 K3s MCP 토큰이 있다. 테넌트가 설정된 환경과 그 테넌트의 토큰
+- **실행 단계**: (a) 본문 없이 `POST /api/v1/sessions/{id}/github-credentials`를 부른다 → (b) `{"repositories":["repo"],"permissions":{"contents":"write"}}`로 부른다 → (c) 모르는 필드·`permissions` 값이 문자열이 아닌 본문·배열 본문으로 부른다 → (d) `codex-manager` 세션·다른 테넌트의 세션·없는 세션으로 각각 부른다 → (e) 사이드카에 K3s MCP 토큰이 없는 세션으로 부른다 → (f) K3s MCP가 토큰을 발급하지 않게 한 뒤 부른다 → (g) 동결된 세션을 복원한 뒤 같은 호출을 반복한다
+- **기대 결과**: (a)(b) 200이고 응답은 대상 세션·상태 분기(`path`)·만료 시각·레포 선택·권한·쓴 파일 경로만 담고 **토큰이 없다**. 토큰은 대상 파드가 자기 사이드카로 발급해 자기 HOME에 쓴다 — 부른 쪽의 대화에도 제어면의 응답에도 토큰이 없다. (c) 400이고 아무것도 쓰지 않는다. (d) `codex-manager` 는 파드에 닿기 전에 422, 다른 테넌트·없는 세션은 404. (e) 503. (f) 502. 어느 거절에서도 아무 파일도 쓰지 않는다. (g) 복원된 파드가 그 자리에서 설치하고 같은 세션에 다시 부르면 github.com 자격 증명이 바뀐다
+- **검증 AC**: AC-E10
