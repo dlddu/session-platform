@@ -19,17 +19,19 @@
 ## runRound
 
 - **방식**: 함수 호출 (공유 데이터 `sp_work_round_*`)
-- **코드 위치**: `session_work_round.go` `runRound`, `roundDefinitions`, `validateRound`, `isRoundTool`, `nextRoundBatch`, `roundInstruction`, `inspectRound`, `reserveRoundEffect`, `checkSettlement`, `previewRound`, `consumeRoundRefusal`, `recordRoundPermit`, `roundCounts`, `roundSettlement`, `workRoundDDL`
+- **코드 위치**: `session_work_round.go` `runRound`, `roundDefinitions`, `validateRound`, `isRoundTool`, `nextRoundBatch`, `roundInstruction`, `inspectRound`, `reserveRoundEffect`, `previewRound`, `consumeRoundRefusal`, `recordRoundPermit`, `roundCounts`, `workRoundDDL`
 - **소비 하위 영역**: 저장소(도구 분배, 도구 목록, DDL)
-- **입력**: `monitor_round_prepare`·`next`·`intent`·`settle`·`inspect`. 호출자는 모니터 레인이어야 한다(`workCaller`).
+- **입력**: `monitor_round_prepare`·`next`·`intent`·`inspect`. 호출자는 모니터 레인이어야 한다(`workCaller`). 없어진 `monitor_round_settle`은 `workRemovedTools`가 받는다(`session_work.go` `roundSettleTool`).
 - **부르는 다른 하위 영역**:
     - 작업·턴 기록: `loadWorkTask`, `loadWorkTurn`
     - 상태 전이: `resolveWorkTaskAnswer`
     - 부모 기장: `readWorkLegacy`, `workTableExists`(직접 진행 소유자를 옛 기장과 `sp_work_direct` 중 있는 곳에서 읽는다, `roundDirectOwner`)
     - 결과 수거: `receiptDigest`
 - **지켜야 할 조건**:
-    - 회차 행은 관측이다. 상태를 옮기지 않고, 작업·턴·선택지를 만들지 않는다.
+    - 회차 행은 목록이다. 상태를 옮기지 않고, 작업·턴·선택지를 만들지 않으며, 회차 자신의 판단도 적지 않는다.
     - 상태 이동은 기존 `task_put`·검토 호출이 한다.
+    - `next`는 목록을 소비하지 않는 페이지 읽기다. 커서는 직전 페이지 마지막 항목의 두 id이고 어디에도 저장하지 않는다 — 끊긴 순회는 첫 페이지부터 다시 읽는다.
+    - 새 슬롯의 `sp_work_round_item`에는 `settlement`·`settled` 칸이 없고, 부분 색인 셋 대신 `sp_work_round_order` 하나를 만든다. 이미 그 칸을 가진 슬롯은 칸·값·색인을 그대로 두고 읽지 않는다(파괴적 이관 없음, 스키마 버전은 11 그대로).
     - `intent`는 새 실행 키에 대해 한 번만 `may_attempt`를 돌려준다. 그때 실행 허가(`sp_work_round_permit`)에 모니터 행 version·generation·run과 작업·기장 version을 적는다.
 - **사용 용어**: [모니터 회차](../glossary.md#모니터-회차-monitor-round)
 
@@ -53,12 +55,6 @@
 - **코드 위치**: `session_work_round.go` `roundEffects(ctx, tx, task) ([]roundEffect, error)`, `roundEffect`
 - **소비 하위 영역**: 작업·턴 기록, 부모 기장(`task_book_get`의 `action_intents`)
 - **지켜야 할 조건**: 직접 진행 인계나 옛 경로가 예약 **뒤**, `turn_dispatch` **전**에 끼어들 수 있다. 그래서 같은 작업의 기장 읽기에 예약된 행동을 함께 싣는다. 대조는 작업자 영수증으로 한다.
-
-## 회차 관측 읽기
-
-- **방식**: 함수 호출
-- **코드 위치**: `session_work_round.go` `latestRoundObservation(ctx, tx, id) (*roundTaskView, error)`, `roundTaskView`
-- **소비 하위 영역**: 세션 밖 경로(작업 보기의 `monitor_observation`)
 
 ## callMonitorReclaim
 
