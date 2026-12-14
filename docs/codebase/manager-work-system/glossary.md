@@ -143,7 +143,7 @@
 
 ### 모니터 회차 (Monitor round)
 
-- **정의**: 모니터 레인이 한 번 돌며 스냅샷 시점의 모든 작업과 미결 요청을 훑고 처리하는 단위. 준비·다음·의도·조회 도구로 진행한다. 마지막 페이지를 읽으면 끝이고, 항목마다 판단을 적지 않는다.
+- **정의**: 모니터 레인이 한 번 돌며 스냅샷 시점의 진행 중이거나 예정된 작업(공식 상태 planned·running)과 그 작업의 미결 요청을 훑고 처리하는 단위. 다른 상태의 작업은 열린 요청이 있어도 쿼리 단계에서 빠진다(2026-12-14). 준비·다음·의도·조회 도구로 진행한다. 마지막 페이지를 읽으면 끝이고, 항목마다 판단을 적지 않는다.
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [모니터 루프·회차·회수](interfaces/monitor.md)
 - **코드 이름**: `monitor_round_prepare`·`monitor_round_next`·`monitor_round_intent`·`monitor_round_inspect` (`data-plane/cmd/agent/session_work_round.go`), 테이블 `sp_work_round*` (`docs/monitor-task-round.md`). 2026-12-14에 없어진 것: 도구 `monitor_round_settle`, `sp_work_round_item`의 `settlement`·`settled` 칸(새 슬롯 한정 — 기존 슬롯의 칸과 값은 그대로 둔다), 작업 보기의 `monitor_observation`

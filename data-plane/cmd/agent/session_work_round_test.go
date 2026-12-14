@@ -78,7 +78,10 @@ func TestRoundDiscoveryParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	shadowStart := time.Now()
-	rows, err := db.Query("SELECT t.id,coalesce(u.id,0) FROM sp_work_tasks t LEFT JOIN sp_work_turns u ON u.task_id=t.id AND u.request IS NOT NULL AND u.ended_at IS NULL")
+	// The shadow mirrors roundSource, status filter included, so the parity it
+	// claims is parity with what a round actually reads. Every fixture above is
+	// planned, so the filter changes nothing here — it keeps the mirror a mirror.
+	rows, err := db.Query("SELECT t.id,coalesce(u.id,0) FROM sp_work_tasks t LEFT JOIN sp_work_turns u ON u.task_id=t.id AND u.request IS NOT NULL AND u.ended_at IS NULL WHERE t.status IN ('planned','running')")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -759,6 +762,271 @@ func TestRoundPutsAnUnstartedReviewAnswerFirst(t *testing.T) {
 	}
 	batch := callTestRound(t, s, roundNext, map[string]any{"limit": 1})["items"].([]any)
 	if len(batch) != 1 || batch[0].(map[string]any)["task_id"] != "b" {
+		t.Fatalf("the first item = %v, want the task holding the review answer", batch)
+	}
+}
+
+// A regular round reads the work that is under way or waiting to start. A task
+// that has left those two statuses is out of the round from the query onwards,
+// and that removes two kinds of item the wider query produced: the registration
+// row a task gets when it has no open request, and the request row of a task
+// that does still hold one. The dry run and the real preparation agree about
+// the set, and the person's own reads are untouched by the narrower round.
+func TestRoundReadsOnlyPlannedAndRunningTasks(t *testing.T) {
+	s, _ := newTestManagerWorkDB(t)
+	createRoundMonitor(t, s)
+
+	// In scope: one registration with no turn yet, and one running task.
+	newWorkTask(t, s, "plan", "make-plan", nil)
+	newWorkTask(t, s, "run", "make-run", map[string]any{"status": workStatusRunning})
+	mustWork(t, s, "turn_append", map[string]any{"task_id": "run", "request_id": "ask-run", "turn": map[string]any{"request": "fixture"}})
+
+	// Out of scope, reached the way the status table allows. The events leave
+	// these with no open request, so what the wider query gave them was the
+	// registration row — which is exactly what goes away.
+	walked := []string{"rev", "done", "off"}
+	newWorkTask(t, s, "rev", "make-rev", map[string]any{"status": workStatusReview})
+	newWorkTask(t, s, "done", "make-done", map[string]any{"status": workStatusCompleted})
+	newWorkTask(t, s, "off", "make-off", map[string]any{"status": workStatusCancelled})
+
+	// Out of scope while still holding an open request. The request is appended
+	// while the task is planned and the status is moved under it, which is the
+	// only shape that carries one — including the old word this image does not
+	// know, which reads as unknown rather than as itself.
+	holding := map[string]string{
+		"hold-rev":  workStatusReview,
+		"hold-done": workStatusCompleted,
+		"hold-off":  workStatusCancelled,
+		"odd":       legacyBlockedWord,
+	}
+	for id, status := range holding {
+		newWorkTask(t, s, id, "make-"+id, nil)
+		mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": "ask-" + id, "turn": map[string]any{"request": "fixture"}})
+		workExec(t, s, "UPDATE sp_work_tasks SET status=? WHERE id=?", status, id)
+	}
+	// The exclusions have to be exclusions of real candidates: each of these
+	// holds an open request the wider query would have inventoried.
+	for id := range holding {
+		open := workRow(t, s, "SELECT count(*) AS n FROM sp_work_turns WHERE task_id=? AND request IS NOT NULL AND ended_at IS NULL", id)["n"].(int64)
+		if open != 1 {
+			t.Fatalf("fixture %s holds %d open requests, want 1", id, open)
+		}
+	}
+	for _, id := range walked {
+		open := workRow(t, s, "SELECT count(*) AS n FROM sp_work_turns WHERE task_id=? AND request IS NOT NULL AND ended_at IS NULL", id)["n"].(int64)
+		if open != 0 {
+			t.Fatalf("fixture %s unexpectedly holds an open request (%d); the registration case is no longer what it tests", id, open)
+		}
+	}
+
+	// The person's own reads are unchanged: the narrower round is not a
+	// narrower slot.
+	listed := map[string]string{}
+	for _, v := range mustWork(t, s, "task_list", map[string]any{})["tasks"].([]any) {
+		row := v.(map[string]any)
+		listed[row["id"].(string)], _ = row["status"].(string)
+	}
+	for id := range holding {
+		if _, ok := listed[id]; !ok {
+			t.Fatalf("task_list dropped %s: %v", id, listed)
+		}
+	}
+	for _, id := range append([]string{"plan", "run"}, walked...) {
+		if _, ok := listed[id]; !ok {
+			t.Fatalf("task_list dropped %s: %v", id, listed)
+		}
+	}
+	if listed["odd"] != "unknown" {
+		t.Fatalf("the old word did not read as unknown: %q", listed["odd"])
+	}
+	// And each out-of-scope task's own request is still readable on the task.
+	for id := range holding {
+		if turns := mustWork(t, s, "turn_list", map[string]any{"task_id": id, "open": true})["turns"].([]any); len(turns) != 1 {
+			t.Fatalf("turn_list lost %s's open request: %v", id, turns)
+		}
+	}
+
+	runTurn := workRow(t, s, "SELECT id FROM sp_work_turns WHERE task_id='run' AND request IS NOT NULL AND ended_at IS NULL ORDER BY id LIMIT 1")["id"].(int64)
+	order := []string{"plan/0", fmt.Sprintf("run/%d", runTurn)}
+	want := map[string]bool{order[0]: true, order[1]: true}
+
+	// The dry run counts the same set and fingerprints it in the agreed order
+	// (task id ascending, then turn id ascending).
+	digest := sha256.New()
+	for _, key := range order {
+		fmt.Fprintf(digest, "%s\n", key)
+	}
+	shadow := callTestRound(t, s, roundPrepare, map[string]any{"dry_run": true})
+	if shadow["items"] != float64(len(want)) || shadow["tasks"] != float64(2) {
+		t.Fatalf("dry run = %v, want the two in-scope tasks", shadow)
+	}
+	if shadow["sha256"] != fmt.Sprintf("%x", digest.Sum(nil)) {
+		t.Fatalf("dry run fingerprinted a different set: %v", shadow)
+	}
+
+	// The real preparation commits exactly what the dry run counted.
+	prepared := callTestRound(t, s, roundPrepare, map[string]any{"dry_run": false})
+	if prepared["items"] != float64(len(want)) || prepared["tasks"] != float64(2) {
+		t.Fatalf("prepared = %v, want the two in-scope tasks", prepared)
+	}
+	for _, row := range roundInventory(t, s) {
+		parts := strings.Split(row, "/")
+		if key := parts[3] + "/" + parts[4]; !want[key] {
+			t.Fatalf("the inventory holds an out-of-scope item: %s", row)
+		}
+	}
+
+	// Paging and the audit read the same set, and neither invents a page.
+	seen := map[string]bool{}
+	args := map[string]any{"limit": 1}
+	for {
+		page := callTestRound(t, s, roundNext, args)
+		for _, v := range page["items"].([]any) {
+			item := v.(map[string]any)
+			seen[fmt.Sprintf("%s/%.0f", item["task_id"], item["turn_id"])] = true
+		}
+		cursor, more := page["next_cursor"].(map[string]any)
+		if !more {
+			break
+		}
+		args["after_id"], args["after_turn_id"] = cursor["task_id"], cursor["turn_id"]
+	}
+	if len(seen) != len(want) {
+		t.Fatalf("the walk reached %v, want %v", seen, want)
+	}
+	audit := callTestRound(t, s, roundInspect, map[string]any{"limit": 50})
+	if audit["items"] != float64(len(want)) || audit["tasks"] != float64(2) {
+		t.Fatalf("audit = %v", audit)
+	}
+	for _, v := range audit["inventory"].([]any) {
+		item := v.(map[string]any)
+		if key := fmt.Sprintf("%s/%.0f", item["task_id"], item["turn_id"]); !want[key] {
+			t.Fatalf("the audit holds an out-of-scope item: %s", key)
+		}
+	}
+}
+
+// A slot whose every task has left planned and running prepares an empty round
+// and says so, rather than refusing or inventing an item to have something to
+// return. The round is still a round: it is readable, it ends on its first
+// page, and a second preparation of the same run returns the same empty set.
+func TestRoundWithNothingPlannedOrRunningIsEmptyRatherThanAbsent(t *testing.T) {
+	s, _ := newTestManagerWorkDB(t)
+	createRoundMonitor(t, s)
+	newWorkTask(t, s, "rev", "make-rev", map[string]any{"status": workStatusReview})
+	newWorkTask(t, s, "done", "make-done", map[string]any{"status": workStatusCompleted})
+
+	shadow := callTestRound(t, s, roundPrepare, map[string]any{"dry_run": true})
+	if shadow["items"] != float64(0) || shadow["tasks"] != float64(0) {
+		t.Fatalf("dry run = %v, want an empty set", shadow)
+	}
+	// The empty fingerprint is the digest of nothing, not an absent field.
+	if shadow["sha256"] != fmt.Sprintf("%x", sha256.New().Sum(nil)) {
+		t.Fatalf("empty dry run fingerprint = %v", shadow["sha256"])
+	}
+	prepared := callTestRound(t, s, roundPrepare, map[string]any{"dry_run": false})
+	if prepared["items"] != float64(0) || prepared["tasks"] != float64(0) {
+		t.Fatalf("prepared = %v, want an empty set", prepared)
+	}
+	// Prepared, not absent: the audit finds the round rather than not_found.
+	audit := callTestRound(t, s, roundInspect, nil)
+	if audit["items"] != float64(0) || audit["prepared_at"] == nil {
+		t.Fatalf("audit = %v, want a prepared but empty round", audit)
+	}
+	if len(audit["inventory"].([]any)) != 0 {
+		t.Fatal(audit)
+	}
+	batch := callTestRound(t, s, roundNext, nil)
+	if len(batch["items"].([]any)) != 0 {
+		t.Fatal(batch)
+	}
+	if _, more := batch["next_cursor"]; more {
+		t.Fatal("an empty round asked for another page", batch)
+	}
+	// Calling the same run again returns the same empty set rather than
+	// re-indexing or refusing.
+	if again := callTestRound(t, s, roundPrepare, map[string]any{"dry_run": false}); again["items"] != float64(0) {
+		t.Fatal(again)
+	}
+}
+
+// A task that leaves planned or running after its round was prepared keeps its
+// inventoried item — the round is a snapshot, and re-reading it is not
+// re-deciding it. What stops the round acting on that item is the pre-send
+// fence, which reads the task's status as it is now.
+func TestRoundKeepsItsSnapshotButTheSendFenceStillReadsTheTaskNow(t *testing.T) {
+	s, _ := newTestManagerWorkDB(t)
+	createRoundMonitor(t, s)
+	newWorkTask(t, s, "a", "make-a", nil)
+	if got := callTestRound(t, s, roundPrepare, map[string]any{"dry_run": false}); got["items"] != float64(1) {
+		t.Fatal(got)
+	}
+	// It leaves the round's scope after the snapshot was taken.
+	walkWorkTaskTo(t, s, "a", "move-a", map[string]any{
+		"session_id": "worker-1", "title": "작업 '하나'", "description": "목적과 요구",
+		"completion_criteria": "PR 이 머지되면 끝",
+	}, workStatusReview)
+	if status := workRow(t, s, "SELECT status FROM sp_work_tasks WHERE id='a'")["status"]; status != workStatusReview {
+		t.Fatalf("fixture did not reach review: %v", status)
+	}
+	// The snapshot is unchanged and still readable.
+	if audit := callTestRound(t, s, roundInspect, nil); audit["items"] != float64(1) {
+		t.Fatalf("the prepared round lost its item: %v", audit)
+	}
+	if len(callTestRound(t, s, roundNext, nil)["items"].([]any)) != 1 {
+		t.Fatal("the page dropped the inventoried item")
+	}
+	// But nothing may be sent for it: the fence reads the task now.
+	task := mustWork(t, s, "task_get", map[string]any{"id": "a"})
+	turn := workRow(t, s, "SELECT id FROM sp_work_turns WHERE task_id='a' AND ended_at IS NULL ORDER BY id LIMIT 1")["id"].(int64)
+	denied := callTestRound(t, s, roundIntent, map[string]any{
+		"task_id": "a", "turn_id": turn, "action": "assign", "operation_target": "worker-a",
+		"task_version": task["task"].(map[string]any)["version"], "expected_turn_version": task["turn_version"],
+		"expected_book_version": task["book_version"],
+	})
+	if denied["code"] != "conflict" {
+		t.Fatalf("a task out of planned and running was cleared to send: %v", denied)
+	}
+}
+
+// The backstop survives the narrower round. A person's submitted review answer
+// receives the task as planned in the transaction that stores their words, so
+// the task the answer notice may have missed is in the next round's scope by
+// the time the round looks — and its unstarted answer turn still comes first.
+// This is the one path the planned/running filter could have cut, so it is
+// asserted on the real review-answer write rather than on a hand-made origin row.
+func TestARoundStillCatchesASubmittedReviewAnswer(t *testing.T) {
+	s, _ := newTestManagerWorkDB(t)
+	createRoundMonitor(t, s)
+	// Another planned task so "the answer comes first" is a real ordering
+	// rather than the only item there was.
+	newWorkTask(t, s, "other", "make-other", nil)
+	mustWork(t, s, "turn_append", map[string]any{"task_id": "other", "request_id": "ask-other", "turn": map[string]any{"request": "fixture"}})
+
+	newWorkTask(t, s, "asked", "make-asked", map[string]any{"status": workStatusReview})
+	if status := workRow(t, s, "SELECT status FROM sp_work_tasks WHERE id='asked'")["status"]; status != workStatusReview {
+		t.Fatalf("fixture did not reach review: %v", status)
+	}
+	// While it is at review it is out of the round's scope.
+	if got := callTestRound(t, s, roundPrepare, map[string]any{"dry_run": true}); got["tasks"] != float64(1) {
+		t.Fatalf("a task at review was in scope: %v", got)
+	}
+
+	// The person submits. The same transaction takes the task out of review.
+	if _, _, err := storeReviewAnswer(t, s, "app-answer-1", "asked", "권한이 붙었다", nil); err != nil {
+		t.Fatal(err)
+	}
+	if status := workRow(t, s, "SELECT status FROM sp_work_tasks WHERE id='asked'")["status"]; status != workStatusPlanned {
+		t.Fatalf("a submitted review answer left the task at %v, want %s", status, workStatusPlanned)
+	}
+
+	// So the next round sees it, and the unstarted answer turn is served first.
+	prepared := callTestRound(t, s, roundPrepare, map[string]any{"dry_run": false})
+	if prepared["tasks"] != float64(2) {
+		t.Fatalf("the answered task is not in the round: %v", prepared)
+	}
+	batch := callTestRound(t, s, roundNext, map[string]any{"limit": 1})["items"].([]any)
+	if len(batch) != 1 || batch[0].(map[string]any)["task_id"] != "asked" {
 		t.Fatalf("the first item = %v, want the task holding the review answer", batch)
 	}
 }
