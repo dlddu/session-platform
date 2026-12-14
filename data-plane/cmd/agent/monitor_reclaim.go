@@ -23,9 +23,7 @@ const monitorReclaimTool = "reclaim_snapshot_workload_pod"
 
 var errReclaimRefused = errors.New("control plane refused before deletion")
 
-// workReclaimClaimDDL keeps one claim per reclaimed pod UID. Until version 10
-// these rows sat beside the write replies under the key monitor-pod/<UID>;
-// they are a pod's outcome, not a tool's answer, so they have their own table.
+// A reclaim claim is a pod's outcome, not a tool's answer, so it has its own table.
 const workReclaimClaimDDL = `CREATE TABLE IF NOT EXISTS sp_work_reclaim_claims (uid TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, outcome TEXT NOT NULL);
 `
 
