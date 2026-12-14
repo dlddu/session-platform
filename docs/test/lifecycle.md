@@ -6,6 +6,7 @@
 - AC-B3: 스냅샷·복원 무결성 (PRD: 세션 라이프사이클 & 워크로드별 스냅샷)
 - AC-B4: 삭제된 세션 복원 (PRD: 세션 라이프사이클 & 워크로드별 스냅샷)
 - AC-B5: 파드 종료 시 자동 아카이브 (PRD: 세션 라이프사이클 & 워크로드별 스냅샷)
+- AC-B6: 세션 메모리 등급 — 생성 때 골라 배수로 정하고, 복원할 때만 바꾼다 (PRD: 세션 라이프사이클 & 워크로드별 스냅샷)
 
 ## 검증 대상 제약
 
@@ -55,3 +56,10 @@
 - **기대 결과**: (a) read가 200이고 세션이 **지우기 전과 다른 파드** 위의 `active`이며, 지우기 전 누적 출력 마커와 파일이 그대로다. `claude-code`는 진행 중이던 턴이 `status=canceled`로 끝나 있고 대기 프롬프트는 실행되지 않았으며 그 사실이 출력에 한 줄 남는다. `minimax-code`는 헬퍼 파드가 업로드를 중계한 뒤 사라진다 (b) 키의 `writer`가 동결의 세대(`generation:…`)다 — 동결로 회수된 파드는 자동 아카이브를 올리지 않는다. 세션마다 아카이브 객체는 하나다 (c) recover가 지우기 직전 상태로 `active`가 된다 — 한 번도 동결되지 않은 세션이어도 같다 (d) 키에 이전 동결이 남아 있어도 채택하지 않고 404이며 레코드가 지워진다(AC-C5)
 - **검증 AC**: AC-B5 (보조 AC-B2, AC-B3, AC-B4, AC-C5)
 - **단위 수준 보조 검증**: URL 전달·1시간 이하 갱신·10분 재전달, 채택과 정리, 이전 동결이 남은 키의 채택 거부, 리퍼의 채택, 동결 확정 시 URL 회수, 삭제 세션의 `writer`에 따른 복원 선택은 `control-plane/internal/service/auto_archive_test.go`, 세션당 키·`writer` 읽기(404와 403 구분)·2시간 미만 자격 거부·`writer` 헤더를 덮는 체크섬 없는 서명은 `control-plane/internal/adapter/checkpointstore/auto_archive_test.go`, 동결의 세션 키·세대 `writer`와 덮어쓰인 아카이브 복원(경고)은 `control-plane/internal/adapter/archive/agent_checkpointer_test.go`, 다른 주소 URL·메타데이터 밖 헤더 거부·`writer` 헤더 전달·`shell` 업로드 후 복원·URL 없음/회수됨/복원 전 건너뜀·턴 중단과 대기 프롬프트 폐기·헬퍼 중계와 대기는 `data-plane/cmd/agent/auto_archive_test.go`, 파드의 env·preStop·유예 시간은 통합 `control-plane/test/auto_archive_orchestrator_test.go`가 검증한다.
+
+### 시나리오 7: 생성 시 메모리 등급 선택과 복원할 때의 등급 변경
+- **사전 조건**: 등급 목록(`1`·`2`·`4`·`8`)을 아는 control plane 배포. 고메모리 배치 설정(`SESSION_HIGH_MEMORY_NODE_SELECTOR`·`SESSION_HIGH_MEMORY_TOLERATIONS`)이 켜진 배포와 꺼진 배포를 각각 쓴다
+- **실행 단계**: (a) `memoryMultiplier` 를 생략한 생성(`codex-manager` 와 `shell` 타입) → (b) 등급 1·2·4·8 을 명시한 생성 → (c) 목록 밖 값(0·3·5)으로 생성 → (d) 등급 2 인 세션을 `snapshot` 으로 동결한 뒤 `POST /sessions/{id}/switch` 에 다른 등급을 실어 복원 → (e) 파드를 가진 세션에 다른 등급으로 switch·recover → (f) 옛 `doubleMemory` 플래그만 든 레코드를 읽기
+- **기대 결과**: (a) `codex-manager` 는 등급 2(`memoryMultiplier` 2 · 파드 request/limit 1Gi/2Gi), `shell` 은 등급 1 로 뜬다 — 생략은 타입 기본값이다 (b) 명시한 등급이 그대로 응답·레코드·파드에 실리고, 등급 2 이상이면 파드가 고메모리 노드 선택자·toleration 을 갖고 등급 1 의 세션은 그렇지 않다 (c) 400 이고 파드가 생기지 않는다 (d) `snapshot` 세션은 등급을 바꿔 복원할 수 있고 그 등급이 응답에 있으며 다음 복원에도 남는다 (e) 422 이고 그 세션의 등급·파드는 그대로다 (f) 옛 `doubleMemory` 레코드는 등급 2 로 읽힌다
+- **검증 AC**: AC-B6
+- **단위 수준 보조 검증**: `control-plane/internal/api/memory_test.go`(생략·명시·타입 기본값·목록 밖 값 400 과 파드 미생성 · 살아 있는 세션의 다른 등급 422), `control-plane/internal/session/memory_test.go`(등급 저장·타입 기본값·옛 `doubleMemory` 이관), `control-plane/cmd/control-plane/memory_placement_test.go`(노드 선택자·toleration 파싱), `control-plane/test/client_orchestrator_test.go`(등급 2 이상 파드의 노드 선택자·toleration 부착)

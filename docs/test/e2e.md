@@ -578,6 +578,7 @@ e2e 자동 검증이 곤란해 전용 파일을 두지 않는 시나리오. 등�
 | `claude-code-workload.md#시나리오 12` | **전용 spec 미저작 — 두 번째 행위자가 필요하다.** 기대 결과가 「턴이 올린 호출을 **소유자가** 결정한다」라서, 턴이 호출을 올려 둔 동안 다른 신원으로 control plane 을 부르는 단계가 하네스에 있어야 한다. 모델이 자기 호출을 승인하지 못하는 것이 이 기능의 요점이므로 한 행위자만으로는 밟을 수 없다. | 없음 | 이 모델 | 하네스에 「턴을 띄운 채 다른 토큰으로 결정한다」 단계가 서면 `web/e2e/` 최상위 전용 spec 을 둔다. 그때 이 행을 같은 PR 에서 제거한다. | AC-E2 (2026-11-16 신설). 현재 검증은 매칭 공간 밖의 단위 테스트다 — 데스크·경로·출력은 `data-plane/cmd/agent/claude_approvals_test.go` 의 `TestClaudeToolApprovalRoundTrip`·`TestClaudeToolApprovalDenial`, control plane 경로는 `control-plane/internal/service/tool_approvals_test.go`·`control-plane/internal/api/tool_approvals_test.go`. |
 | `claude-code-workload.md#시나리오 13` | **전용 spec 미저작 — 시나리오 12 와 같은 선행.** 결정의 결속(인자·실행)을 밟으려면 먼저 소유자 결정 단계가 하네스에 서야 하고, 창 만료는 운영 기준(30분)으로 스위트 시간 안에 밟을 수 없다. | 없음 | 이 모델 | 시나리오 12 의 단계와 창을 줄인 SUT 가 서면 전용 spec 을 둔다. | AC-E2 (2026-11-16 신설). 현재 검증은 단위 테스트 `data-plane/cmd/agent/claude_approvals_test.go` 의 `TestClaudeToolApprovalBindsToTheArguments`·`TestClaudeToolApprovalBindsToTheRun`·`TestClaudeToolApprovalExpires` 와 `control-plane/internal/service/tool_approvals_test.go` 의 `TestToolApprovalDecisionIsBound`. |
 | `claude-code-workload.md#시나리오 14` | **전용 spec 미저작 — 파드 안 관측 의존.** 「모델이 자기 호출을 승인하지 못한다」는 세션 파드 안에서 loopback·파드 IP 로 결정 경로를 부르는 단계(exec)가 필요해 브라우저로도 control-plane HTTP API 로도 닿지 않는다. 규칙 4 의 **예외 전환 후보**다. | 없음 | 이 모델 | 세션 파드 exec 단계가 하네스에 서면 전용 spec 착지 **또는** 규칙 4 예외로 전환. 어느 쪽이든 이 행을 같은 PR 에서 제거한다. | AC-E2 (2026-11-16 신설). 현재 검증은 단위 테스트 `data-plane/cmd/agent/claude_approvals_test.go` 의 `TestClaudeToolApprovalPermissionBoundary` 와 `TestClaudeTurnWithoutApprovalsHasNoRelay`. |
+| `lifecycle.md#시나리오 7` | **전용 spec 미저작.** 기능은 착지했고 예외 사유도 없다 — 기대 결과의 핵심은 등급별 파드 request/limit 과 고메모리 노드 선택자·toleration 부착이고, 그것은 kube 관측이라 브라우저로도 control-plane HTTP API 로도 보이지 않는다. e2e 하네스에는 그 배치를 세울 길이 없다. | `control-plane/internal/api/memory_test.go` · `control-plane/internal/session/memory_test.go` · `control-plane/cmd/control-plane/memory_placement_test.go` · `control-plane/test/client_orchestrator_test.go` | 이 모델 | `web/e2e/` 최상위 전용 spec 이 이 시나리오를 선언하며 착지하면 이 행을 같은 PR 에서 제거한다. | control-plane HTTP API 만으로 등급 선택·422·기본값은 읽히지만, 배치(노드 선택자·toleration)는 파드 스펙 관측이라 배치까지 말하려면 전용 spec 이 필요하다. |
 <!-- scenario-deferred:end -->
 
 > **이 표가 비는 날 완전 1:1이다.** 현재 잔여는 두 갈래다 — 이관 26(매칭 공간 축소가 만든 부채, 검증은
@@ -617,9 +618,9 @@ e2e 자동 검증이 곤란해 전용 파일을 두지 않는 시나리오. 등�
 ## 집계
 
 <!-- scenario-summary:begin -->
-- 시나리오 총계: 93
+- 시나리오 총계: 94
 - 예외: 13
-- 유예: 74
+- 유예: 75
 - 시나리오 매칭 파일: 6
 - 공백: 0
 <!-- scenario-summary:end -->
