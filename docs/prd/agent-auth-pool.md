@@ -63,6 +63,12 @@
 - **검증 방법**: 에이전트 단위 테스트로 턴 전·중·후 동기화(슬롯 없음 → HOME 삭제, HOME 갱신 → 슬롯 갱신, HOME 삭제 → 슬롯 삭제)와 아카이브에 로그인 파일이 없음을 확인한다. `GET /auth-slot`이 슬롯 상태를 돌려주고 반납이 Lease 주석에 적음을 확인한다.
 
 ### AC-N6: `codex-manager` 슬롯 = 로그인 + 매니저 작업 DB, 컨테이너마다 제 몫만 마운트
+> 📌 **보완 (2026-12-13) — 기본 도구 표면과 세션 밖 읽기는 원장의 것이 아니다.** 아래 설명의 「원장 네 도구(`ledger_get/list/put/delete`)」와
+> `/session-db/ledger/tasks` 읽기 뷰는 스키마 버전 3에서 원장과 함께 제거됐다(AC-N10 — [매니저 작업 체계 계약](../manager-work-system-contract.md)
+> 「The ledger, and the move that is over」). 지금 매니저 작업 DB MCP 가 기본으로 내놓는 것은 **작업 기록**(`task_*`·`turn_*`)과 작업 기장
+> (`task_book_get`/`task_book_put`), 모니터 행(`monitor_*`)이고, 레인마다 쓸 수 있는 것이 다르다([`manager-work-system.md`](manager-work-system.md) AC-N11·AC-N17).
+> 세션 밖 읽기는 control plane `/api/v1/sessions/{id}/work/...` 이고 사이드카 경로는 `/manager-work-db/work/...` 다. raw 도구 둘이 디버그
+> 전용이고 부모 레인의 것이라는 규칙, 마운트·권한·슬롯 유지 규칙은 그대로다. 아래 본문은 그 시점의 기록으로 남긴다.
 - **설명**: 이 타입의 풀 이름은 `codex-manager` 가 아니라 **`codex-chat`** 이다 — 2026-11-17 타입 이름 변경에서 풀만 옛 이름으로 남겼다. 이미 provision 된 Lease `codex-chat-auth-<i>`·PVC `<네임스페이스>-codex-chat-auth-<i>` 와 환경 변수 `CODEX_CHAT_AUTH_SLOTS` 를 그대로 쓰기 위한 것이고, 풀 이름을 바꾸면 돌고 있는 세션이 슬롯을 잃는다. `codex-chat` 풀(`CODEX_CHAT_AUTH_SLOTS`·`_STORAGE_CLASS`·`_STORAGE_SIZE` 기본 `1Gi`)의 슬롯은 두 디렉터리로 나뉜다 — `auth/`(로그인 파일 `auth.json`)와 `db/`(매니저 작업 DB `manager-work.db`). DB 디렉터리는 세션이 아니라 **슬롯**의 것이다 — 채팅 세션을 지우고 새로 만들어도 같은 슬롯을 받으면 같은 DB를 이어 쓴다. 같은 PVC를 subPath로 나눠 마운트한다:
   1. 주 컨테이너는 `auth/`만 `/var/run/session-platform/auth-slot`에 받는다. 로그인 동기화·아카이브 제외는 AC-N4 그대로다.
   2. `k3s-mcp-proxy` 사이드카는 `db/`만 `/var/run/session-platform/manager-work-db`에 받고(`MANAGER_WORK_DB_DIR`), 같은 포트의 `/manager-work-db/mcp`에서 **매니저 작업 DB MCP**를 서빙한다. 주 컨테이너는 그 주소만 받는다(`MANAGER_WORK_DB_MCP_URL`). 사이드카는 로그인 파일에, 주 컨테이너는 DB 파일에 닿지 않는다 — 그래서 AC-N4의 「사이드카에 슬롯을 마운트하지 않는다」는 「사이드카에 로그인을 마운트하지 않는다」로 읽는다.

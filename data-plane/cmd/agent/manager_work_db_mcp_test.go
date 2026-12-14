@@ -92,7 +92,7 @@ func managerWorkDBLaneHandler(db *managerWorkDB, caller workCaller) http.Handler
 // cancelled status onto tasks whose cancellation only that bookkeeping
 // recorded (session_work_cancel.go, AC-N12).
 const workToolNames = "task_get,task_list,task_put,task_delete," +
-	"turn_append,turn_patch,turn_list,turn_dispatch," +
+	"turn_append,turn_patch,turn_list,turn_dispatch,turn_collect," +
 	"task_book_get,task_book_put," +
 	"monitor_get,monitor_list,monitor_put,monitor_delete," +
 	"task_review_open,task_review_resume,task_review_complete," +

@@ -13,24 +13,24 @@
     - 상태 전이: `readTaskBook`
     - 모니터 회차: `readWorkLegacy`, `workTableExists`
     - 작업·턴 기록: `taskBookPutTool` 이름
-- **입력**: `task_book_put`은 `expected_book_version`과 기장 전체(stage·owner·sessions·details, 선택 `completion_check`)를 받는다. 부분 갱신은 없다.
+- **입력**: `task_book_put`은 `expected_book_version`과 기장 전체(stage·owner·sessions·details, 선택 `completion_verdict`)를 받는다. 부분 갱신은 없다.
 - **출력**: `workLegacyRecord` — 기장, `book_version`, 그 작업에 걸린 회차 실행 의도(`action_intents`, [roundEffects](monitor.md#roundeffects))
 - **지켜야 할 조건**:
     - 기장 쓰기는 `book_version`만 올리고 작업 `version`은 그대로 둔다.
     - 기장을 통째로 바꿔도 열린 검토는 지켜진다([preserveOpenDecision](transitions.md#검토-기록-읽기)).
-    - `completion_check`가 있으면 같은 트랜잭션에서 [완료 확인](transitions.md#완료-확인)을 기록한다.
-    - `readTaskBook`은 기장 테이블과, 이관이 남긴 사본(`sp_work_task_legacy`가 있는 슬롯만) 중 있는 곳에서 읽는다.
+    - `completion_verdict`가 있으면 같은 트랜잭션에서 [완료 판정](transitions.md#완료-판정)을 기록한다.
+    - `readTaskBook`은 기장 테이블(`sp_work_task_book`)만 읽는다. 작업을 지워도 기장은 남고, 그 기장은 읽히지만 더 쓰이지 않는다(`task_book_put`은 conflict).
 - **사용 용어**: [부모 기장](../glossary.md#부모-기장-task-book)
 
 ## 턴 출처
 
 - **방식**: 함수 호출 (공유 데이터 `sp_work_turn_origin`, `sp_work_task_origin`)
-- **코드 위치**: `session_work_parent.go` `turnOrigin`, `recordTurnOrigin`, `turnOriginOf`, `turnOfOriginSource`, `turnSourceTaken`, `taskCameFromLedger`, `adminAuthor`, 상수 `workTurnOriginAppRequest`·`workTurnOriginUserRequest`·`workTurnOriginExported`
+- **코드 위치**: `session_work_parent.go` `turnOrigin`, `recordTurnOrigin`, `turnOriginOf`, `turnOfOriginSource`, `turnSourceTaken`, `taskCameFromLedger`, `adminAuthor`, 상수 `workTurnOriginReviewAnswer`·`workTurnOriginUserRequest`·`workTurnOriginExported`
 - **소비 하위 영역**:
-    - 세션 밖 경로: 요청 저장이 `recordTurnOrigin(app_request, id, author)`을 쓰고, 재시도를 `turnOfOriginSource`로 찾는다. 작업 보기의 `migrated`는 `taskCameFromLedger`에서 온다.
-    - 상태 전이: 최신 사람 요청을 출처로 찾는다([요청 결정 읽기](transitions.md#요청-결정-읽기)).
+    - 세션 밖 경로: 검토 답변 저장이 `recordTurnOrigin(review_answer, id, author)`을 쓰고, 재시도를 `turnOfOriginSource`로 찾는다(옛 `app_request` 출처도 찾는다). 작업 보기의 `migrated`는 `taskCameFromLedger`에서 온다.
+    - 상태 전이: 최신 검토 답변을 출처로 찾는다([요청 결정 읽기](transitions.md#요청-결정-읽기)).
 - **지켜야 할 조건**: `(origin, source_id)`가 유니크라서 같은 요청 id의 재시도는 둘째 턴이 되지 않는다. 행이 없는 턴은 세션이 쓴 턴이다. `author`는 기장일 뿐 권한을 주지 않는다.
-- **사용 용어**: [사람 요청](../glossary.md#사람-요청-work-request)
+- **사용 용어**: [검토 답변](../glossary.md#검토-답변-review-answer)
 
 ## checkDirectWrite
 
@@ -43,7 +43,7 @@
     - 부모가 쥔 작업에 옮겨지지 않는 쓰기: `task_direct_release`를 안내
     - 모니터가 부모가 쥔 작업을 씀
 - **지켜야 할 조건**:
-    - 옮겨 가는 쓰기는 다섯뿐이다: `task_put`, `turn_append`, `turn_patch`, `turn_dispatch`, `task_book_put`.
+    - 옮겨 가는 쓰기는 여섯뿐이다: `task_put`, `turn_append`, `turn_patch`, `turn_dispatch`, `turn_collect`, `task_book_put`.
     - 판정은 쓰기 자신의 트랜잭션 안에서 한다. 직접 진행 행이 읽기와 쓰기 사이에 바뀔 수 있어서다.
     - 레인 하나인 매니저(`caller.lane == ""`)와 작업을 대지 않는 호출은 검사하지 않는다.
 - **사용 용어**: [직접 진행](../glossary.md#직접-진행-direct-hold)

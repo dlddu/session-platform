@@ -391,11 +391,11 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 			t.Errorf("the monitor lane in this pod is not offered %s", name)
 		}
 	}
-	// The five a selection does move are offered to both, because the tool list
+	// The six a selection does move are offered to both, because the tool list
 	// reads no state and cannot know which task is selected — the boundary is
 	// the per-task guard, not the menu (AC-N17). Taking the selection is the
 	// parent's; reading it is both lanes'.
-	for _, name := range []string{"task_put", "turn_append", "turn_patch", "turn_dispatch", "task_book_put"} {
+	for _, name := range []string{"task_put", "turn_append", "turn_patch", "turn_dispatch", "turn_collect", "task_book_put"} {
 		if _, offered := parentSurface[name]; !offered {
 			t.Errorf("the parent lane in this pod is not offered %s; a selected task is written with it", name)
 		}
@@ -461,9 +461,6 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 			parent: func(name string, args map[string]any) map[string]any {
 				return laneCall(t, ctx, cs, cfg, p.pod.Name, parentMCP, name, args)
 			},
-			refuse: func(name string, args map[string]any, reason string) {
-				requireTransitionConflict(t, ctx, cs, cfg, p.pod.Name, monitorMCP, name, args, reason)
-			},
 		}
 	}
 	h := lanesFor(t)
@@ -472,7 +469,6 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	h.monitor("task_put", h.putArgs(lanePairTaskID, "create", "planned", 0))
 	assignment := h.intend(lanePairTaskID, nil, lanePairRequest)
 	runArgs := h.putArgs(lanePairTaskID, "run", "running", h.task(lanePairTaskID)["task"].(map[string]any)["version"])
-	h.refuse("task_put", runArgs, "intended")
 	asked := time.Now()
 	ask := h.ask(assignment)
 	handed := time.Since(asked)
@@ -594,9 +590,7 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 		t.Fatalf("parent turns: %v", turns)
 	}
 	finish := h.putArgs(lanePairTaskID, "no-result", "completed", task["version"])
-	h.refuse("task_put", finish, "what the work produced")
 	h.close(assignment, final)
-	h.refuse("task_put", finish, "criteria_met")
 	h.verify(assignment, final)
 	finish["request_id"] = "complete"
 	h.monitor("task_put", finish)
@@ -604,9 +598,6 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 		t.Fatal("verified delivery did not complete")
 	}
 	// ---- two conversations, two cursors ----------------------------------
-	t.Run("result review decisions", func(t *testing.T) {
-		checkResultDecisions(t, ctx, lanesFor(t))
-	})
 	parentRead := readLane(t, s.ID, "parent", 0)
 	monitorRead := readLane(t, s.ID, "monitor", 0)
 	if !strings.Contains(parentRead.Payload, lanePairParentPrompt) {

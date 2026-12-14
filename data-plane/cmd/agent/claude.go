@@ -1754,11 +1754,10 @@ func loadClaudeManagedSettings(homeDir string) (claudeManagedSettings, error) {
 func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkload) http.Handler {
 	mux := http.NewServeMux()
 
-	// Which conversations this pod runs. It is the pod's answer rather than a
-	// lane's, and it is passive: asking changes nothing and wakes nothing.
-	mux.HandleFunc("GET "+agentLanesPath, func(w http.ResponseWriter, _ *http.Request) {
-		serveManagerLanes(w, c, monitor)
-	})
+	// Everything the manager work system serves from an agent — the pod's
+	// lanes, the schedule count, the work views — goes on through its one seam
+	// (session_work_agent.go), so this server names none of those handlers.
+	mountManagerWorkRoutes(mux, c, monitor)
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -1781,11 +1780,10 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 		serveAuthSlot(w, c.authSlot)
 	})
 
+	// Whether this lane would start a prompt right away, for a sidecar in the
+	// same pod (agent_loopback.go). Loopback-only.
 	mux.HandleFunc("GET "+agentQueuePath, func(w http.ResponseWriter, r *http.Request) {
 		serveAgentQueue(w, r, c)
-	})
-	mux.HandleFunc("GET "+agentSchedulerPath, func(w http.ResponseWriter, r *http.Request) {
-		serveAgentScheduler(w, r, c)
 	})
 
 	// What came of one prompt this lane was given, by the receipt its write
@@ -1800,30 +1798,6 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 	// receipt route beside it.
 	mux.HandleFunc("GET "+agentTurnsPath, func(w http.ResponseWriter, r *http.Request) {
 		serveAgentTurns(w, r, c)
-	})
-
-	// AC-N9/AC-N10: the agreed work records, relayed from the sidecar that
-	// mounts the slot's database. Read-only and passive — a read starts no turn,
-	// counts as no access and restores no snapshot.
-	mux.HandleFunc("GET "+agentWorkTasksPath, func(w http.ResponseWriter, r *http.Request) {
-		serveAgentWorkTasks(w, r, c)
-	})
-	mux.HandleFunc("GET "+agentWorkTurnsPath, func(w http.ResponseWriter, r *http.Request) {
-		serveAgentWorkTurns(w, r, c)
-	})
-
-	// AC-N16: where the monitor lane stands — what it is working on, what is
-	// still owed to it, and what became of each request. Read-only and passive
-	// like the two above, and it starts, cancels and re-sends nothing.
-	mux.HandleFunc("GET "+agentWorkMonitorPath, func(w http.ResponseWriter, r *http.Request) {
-		serveAgentWorkMonitor(w, r, c)
-	})
-
-	// The one write: a person's request becomes the next turn of a task. It
-	// starts no turn of the session's own — the parent picks it up when it next
-	// reads the task's open turns.
-	mux.HandleFunc("POST "+agentWorkRequestsPath, func(w http.ResponseWriter, r *http.Request) {
-		serveAgentWorkRequests(w, r, c)
 	})
 
 	mux.HandleFunc("GET /attach", func(w http.ResponseWriter, r *http.Request) {

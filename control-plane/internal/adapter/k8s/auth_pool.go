@@ -477,14 +477,8 @@ func WithClaudeCodeAuthMode(mode ClaudeCodeAuthMode) Option {
 // "codex-chat"). claude-code takes none in either auth mode — a subscription
 // signs in with the platform's OAuth token (AC-E7).
 func AuthPoolFor(workload session.WorkloadType) (string, bool) {
-	switch workload {
-	case session.WorkloadTypeCodexTask:
-		return AuthPoolCodexTask, true
-	case session.WorkloadTypeCodexManager:
-		return AuthPoolCodexChat, true
-	default:
-		return "", false
-	}
+	pool := podProfile(workload).authPool
+	return pool, pool != ""
 }
 
 // The codex-manager slot layout (AC-N6): the slot is split into a login
@@ -602,7 +596,7 @@ func (o *ClientOrchestrator) attachAuthSlot(container *corev1.Container, workloa
 // slot next. The workload container only learns the MCP's address. Other
 // types get nothing.
 func attachManagerWorkDB(container *corev1.Container, sidecars []corev1.Container, workloadType session.WorkloadType, image, configMap string, agentPort int) ([]corev1.Container, error) {
-	if workloadType != session.WorkloadTypeCodexManager {
+	if !podProfile(workloadType).managerWorkDB {
 		return nil, nil
 	}
 	proxy := -1
@@ -622,7 +616,7 @@ func attachManagerWorkDB(container *corev1.Container, sidecars []corev1.Containe
 		optionalConfigMapEnv(ManagerWorkDBRawSQLEnvVar, configMap, CodexManagerWorkDBRawSQLConfigKey),
 		// The sidecar does not need to be told which lane is calling it — the
 		// address a call arrives on says that. What it does need is the lane to
-		// wake when a handover commits, and the same opt-in the workload reads,
+		// notify when a review answer commits, and the same opt-in the workload reads,
 		// so the pair cannot be half on (AC-N11).
 		optionalConfigMapEnv(ManagerMonitorLaneEnvVar, configMap, CodexManagerMonitorLaneConfigKey),
 		managerMonitorWriteEnv(agentPort))

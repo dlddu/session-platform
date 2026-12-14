@@ -19,6 +19,10 @@
 > 사람의 브라우저와 실 ChatGPT 계정이 필요하다. 그래서 로그인 뒤의 대화 왕복·복원 후 로그인 유지·하위 에이전트 왕복(시나리오 3·5·8)은
 > `e2e.md`의 예외이고, 그 부분의 현재 검증은 data plane 단위 테스트(러너 투영·킬 스위치·하위 에이전트 대기·아카이브 대상 트리·슬롯 동기화)다.
 
+## 검증 대상 제약
+
+- C3: 플랫폼 자격 증명은 에이전트가 도는 컨테이너와 출력에 나타나지 않는다 ([제약 문서](../constraints.md))
+
 ## 테스트 시나리오
 
 ### 시나리오 1: `codex-manager` 타입을 골라 세션을 만들면 에이전트 작업 화면이 열린다
@@ -32,6 +36,7 @@
 - **실행 단계**: `codex` 세션을 만들고 그 워크로드 파드를 조회한다
 - **기대 결과**: 세션의 보조 파드가 없다. 파드에 컨테이너가 둘(주 컨테이너, `k3s-mcp-proxy`)이고 `automountServiceAccountToken`이 false다. 주 컨테이너의 `K3S_MCP_PROXY_URL`은 `http://127.0.0.1:8093`이고, Secret 참조는 같은 `codex-credentials`의 선택 `otel-token`(`CODEX_OTEL_TOKEN`, 2026-11-30 AC-J6 텔레메트리 예외) 하나뿐이다. `k3s-mcp-proxy`만 `codex-credentials`의 선택 `k3s-mcp-token`을 읽고, `K3S_MCP_TOOL_POLICY=allow-all`을 받는다(거부 목록 없음). *2026-11-09*: 파드의 PVC는 `codex-chat` 풀의 슬롯 하나이고, 주 컨테이너는 그 `auth`만, 사이드카는 `db`만 마운트한다(`agent-auth-pool.md` AC-N6 — 상세는 `agent-auth-pool.md#시나리오 5`) `memoryMultiplier`를 생략하고 만든 세션은 주 컨테이너가 request 1Gi / limit 2Gi(등급 2)이고 응답의 `memoryMultiplier`가 2이며, 배포가 고메모리 배치를 설정했으면 파드에 그 노드 선택자·toleration이 붙는다(2026-12-06). `memoryMultiplier: 1`을 명시하면 512Mi / 1Gi다.
 - **검증 AC**: AC-J1, AC-J6
+- **검증 제약**: C3
 
 ### 시나리오 3: 첫 프롬프트가 device code 로그인을 띄우고, 승인하면 턴이 이어진다
 - **사전 조건**: 로그인하지 않은 `codex` 세션, ChatGPT 구독 계정(보안 설정에서 device code 로그인 허용)

@@ -62,6 +62,9 @@ func (p *lanePod) handler() http.Handler {
 			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"payload": payload, "nextOffset": len(buf)})
+		case strings.HasSuffix(r.URL.Path, "/steer"), r.URL.Path == "/steer":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"status":"applied","turnId":"t1"}`))
 		case strings.HasSuffix(r.URL.Path, "/stream"), r.URL.Path == "/stream":
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = w.Write([]byte(": idle\n\n"))
@@ -222,4 +225,49 @@ func containsPath(paths []string, want string) bool {
 		}
 	}
 	return false
+}
+
+// AC-J9 + AC-N11: the relay reaches the named lane's own /steer, which the
+// agent already serves under the lane prefix. The parent lane keeps the bare
+// path, so a message that names no lane is byte-for-byte the request the
+// control plane has always sent.
+func TestSteerReachesTheNamedLanesPath(t *testing.T) {
+	client, pod := laneHarness(t, "pod-lane-steer")
+
+	if _, err := client.Steer(context.Background(), "pod-lane-steer", session.SteerRequest{
+		Text: "이건 그만해 주세요", Ticket: "e7-9", Seq: 9, Lane: session.LaneMonitor,
+	}); err != nil {
+		t.Fatalf("steer the monitor lane: %v", err)
+	}
+	if !containsPath(pod.paths, "POST /monitor/steer") {
+		t.Fatalf("want POST /monitor/steer, got %v", pod.paths)
+	}
+	if containsPath(pod.paths, "POST /steer") {
+		t.Fatalf("the monitor's message must not reach the parent's path: %v", pod.paths)
+	}
+
+	pod.paths = nil
+	if _, err := client.Steer(context.Background(), "pod-lane-steer", session.SteerRequest{Text: "그대로"}); err != nil {
+		t.Fatalf("steer the default lane: %v", err)
+	}
+	if !containsPath(pod.paths, "POST /steer") {
+		t.Fatalf("a message with no lane must take the bare path, got %v", pod.paths)
+	}
+	if containsPath(pod.paths, "POST /monitor/steer") {
+		t.Fatalf("the default lane must not reach the monitor: %v", pod.paths)
+	}
+}
+
+// A lane this deployment has no name for is refused before anything is sent.
+func TestSteerRefusesAnUnknownLaneBeforeSending(t *testing.T) {
+	client, pod := laneHarness(t, "pod-lane-bad")
+
+	if _, err := client.Steer(context.Background(), "pod-lane-bad", session.SteerRequest{
+		Text: "x", Lane: session.Lane("moniter"),
+	}); err == nil {
+		t.Fatal("want a refusal for an unknown lane")
+	}
+	if len(pod.paths) != 0 {
+		t.Fatalf("nothing should have been sent, got %v", pod.paths)
+	}
 }

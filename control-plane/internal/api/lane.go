@@ -18,6 +18,7 @@ import (
 	"strings"
 
 	"github.com/dlddu/session-platform/control-plane/internal/session"
+	"github.com/dlddu/session-platform/control-plane/internal/tenancy"
 )
 
 // laneParam is the lane a request names. It is a query parameter on stream and
@@ -38,10 +39,7 @@ func requestLane(r *http.Request) (session.Lane, error) {
 // not count as an access. A frozen session answers 422 rather than being woken
 // to be asked, because a reader checking the pair's shape must not be the thing
 // that starts a pod.
-func (a *API) listSessionLanes(w http.ResponseWriter, r *http.Request) {
-	if !a.authorizeSession(w, r) {
-		return
-	}
+func (a *API) listSessionLanes(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
 	page, err := a.mgr.SessionLanes(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, err)

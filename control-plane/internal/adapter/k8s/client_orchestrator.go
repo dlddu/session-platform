@@ -567,7 +567,7 @@ func (o *ClientOrchestrator) imageFor(workload session.WorkloadType) (string, er
 	if img, ok := o.workloadImages[workload]; ok {
 		return img, nil
 	}
-	if workload == session.WorkloadTypeShell {
+	if podProfile(workload).defaultImage {
 		return o.image, nil
 	}
 	return "", fmt.Errorf("no data plane image configured for workload type %q", workload)
@@ -627,85 +627,21 @@ func (o *ClientOrchestrator) buildPod(sessionID, checkpointRef, suffix string, w
 	container.Env = append(container.Env, corev1.EnvVar{Name: workloadEnvVar, Value: string(workloadType)})
 	var sidecars []corev1.Container
 	var volumes []corev1.Volume
-	switch workloadType {
-	case session.WorkloadTypeShell:
-		if o.shell != "" {
-			container.Env = append(container.Env, corev1.EnvVar{Name: shellEnvVar, Value: o.shell})
-		}
-		container.Env = append(container.Env,
-			corev1.EnvVar{Name: shellStateDirEnvVar, Value: workloadStateDir})
-		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
-			Name: shellStateVolumeName, MountPath: workloadStateVolumePath,
+	profile := podProfile(workloadType)
+	if profile.assemble != nil {
+		sidecars, volumes = profile.assemble(o, &container, podInputs{
+			sessionID:    sessionID,
+			suffix:       suffix,
+			image:        image,
+			model:        model,
+			plugins:      plugins,
+			workload:     workload,
+			workloadType: workloadType,
+			helper:       helper,
 		})
-		volumes = append(volumes, corev1.Volume{
-			Name:         shellStateVolumeName,
-			VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
-		})
+	}
+	if profile.hardened {
 		container.SecurityContext = shellSecurityContext()
-	case session.WorkloadTypeClaudeCode:
-		modelEnv := corev1.EnvVar{Name: ClaudeCodeModelEnvVar, Value: model}
-		if model == session.PlatformDefaultModel {
-			// platform-default resolves at pod start from the optional key (AC-E6);
-			// a subscription reads its own key, since the gateway's model ids are
-			// not subscription models (AC-E7).
-			key := ClaudeCodeModelConfigKey
-			if o.claudeAuthMode == ClaudeCodeAuthSubscription {
-				key = ClaudeCodeSubscriptionModelConfigKey
-			}
-			modelEnv = optionalConfigMapEnv(ClaudeCodeModelEnvVar, o.claudeConfigConfigMap, key)
-		}
-		// The K3s MCP token stays in the loopback k3s-mcp-proxy sidecar, which
-		// also seeds the selected plugins; the CLI container gets its address
-		// (AC-E6). K3S_MCP_URL is not a credential: the agent reads its path and
-		// recognises the K3s server in a plugin by it.
-		container.Env = append(container.Env,
-			modelEnv,
-			optionalConfigMapEnv(K3SMCPURLEnvVar, o.claudeConfigConfigMap, ClaudeCodeK3SMCPURLConfigKey),
-			corev1.EnvVar{Name: K3SMCPProxyURLEnvVar, Value: K3SMCPProxyLoopbackURL},
-			corev1.EnvVar{Name: claudeCodeStateDirEnvVar, Value: workloadStateDir},
-		)
-		// Only a session that chose its plugins carries the variable; without it
-		// the agent enables none (AC-L1).
-		if plugins != nil {
-			container.Env = append(container.Env,
-				corev1.EnvVar{Name: ClaudeCodePluginsEnvVar, Value: strings.Join(plugins, ",")})
-		}
-		if workload.ReasoningEffort != "" {
-			container.Env = append(container.Env, corev1.EnvVar{Name: ClaudeCodeEffortEnvVar, Value: workload.ReasoningEffort})
-		}
-		container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
-			Name: claudeCodeStateVolumeName, MountPath: workloadStateVolumePath,
-		})
-		volumes = append(volumes, corev1.Volume{
-			Name:         claudeCodeStateVolumeName,
-			VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
-		})
-		if o.claudeAuthMode == ClaudeCodeAuthSubscription {
-			// AC-E7: the CLI reaches the provider itself with the platform's
-			// subscription OAuth token, so there is no proxy to point it at and
-			// no gateway token to hold.
-			container.Env = append(container.Env,
-				corev1.EnvVar{Name: ClaudeCodeAuthModeEnvVar, Value: string(ClaudeCodeAuthSubscription)},
-				secretEnv(ClaudeCodeOAuthTokenEnvVar, o.claudeCredentialsSecret, ClaudeCodeOAuthTokenSecretKey),
-				optionalConfigMapEnv(ClaudeCodeOTelEndpointEnvVar, o.claudeConfigConfigMap, CodexOTelEndpointConfigKey),
-				optionalConfigMapEnv(ClaudeCodeOTelUsernameEnvVar, o.claudeConfigConfigMap, CodexOTelUsernameConfigKey),
-				optionalSecretEnv(ClaudeCodeOTelTokenEnvVar, o.claudeCredentialsSecret, CodexOTelTokenSecretKey),
-				corev1.EnvVar{Name: SessionIDEnvVar, Value: sessionID},
-			)
-		} else {
-			container.Env = append(container.Env,
-				corev1.EnvVar{Name: AnthropicBaseURLEnvVar, Value: ClaudeCredentialProxyURL},
-				corev1.EnvVar{Name: AnthropicAuthTokenEnvVar, Value: credentialProxyPlaceholderToken},
-			)
-			sidecars = append(sidecars, o.claudeCredentialProxy(image))
-		}
-		sidecars = append(sidecars, o.loopbackK3SMCPProxy(sessionID, image,
-			o.claudeCredentialsSecret, o.claudeConfigConfigMap, strings.Join(plugins, ",")))
-		volumes = append(volumes, pluginSeedMarketplaceEmptyDir())
-	case session.WorkloadTypeMiniMaxCode:
-		sidecars, volumes = o.miniMaxCodePod(&container, model, helper, helperPodNameFor(sessionID, suffix))
-	case session.WorkloadTypeCodexManager, session.WorkloadTypeCodexTask:
-		sidecars, volumes = o.codexPod(&container, sessionID, workload, workloadType, model, image)
 	}
 	slotVolumes, err := o.attachAuthSlot(&container, workloadType, workload.AuthSlot)
 	if err != nil {
@@ -717,7 +653,7 @@ func (o *ClientOrchestrator) buildPod(sessionID, checkpointRef, suffix string, w
 	if err != nil {
 		return nil, err
 	}
-	if workloadType == session.WorkloadTypeCodexManager && workload.AuthSlot != nil && o.repoAccessURL != "" {
+	if profile.managerWorkDB && workload.AuthSlot != nil && o.repoAccessURL != "" {
 		volumes = append(volumes, monitorReclaimVolumes(&container, sidecars, o.repoAccessURL)...)
 	}
 	name := podName(sessionID)
@@ -735,9 +671,9 @@ func (o *ClientOrchestrator) buildPod(sessionID, checkpointRef, suffix string, w
 	// inspect cluster resources. Its ClusterRoleBinding uses the built-in `view`
 	// role rather than a wildcard rule because RBAC cannot subtract Secrets from
 	// an otherwise-wildcard grant.
-	// codex-manager alone has no shell to use one with (AC-J6); codex-task runs at
-	// claude-code's level and gets it (AC-M1).
-	automountServiceAccountToken := workloadType != session.WorkloadTypeCodexManager
+	// A type without a shell has nothing to use one with (AC-J6, codex-manager);
+	// codex-task runs at claude-code's level and gets it (AC-M1).
+	automountServiceAccountToken := profile.hasShell
 
 	pod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
@@ -755,7 +691,7 @@ func (o *ClientOrchestrator) buildPod(sessionID, checkpointRef, suffix string, w
 			RestartPolicy:                corev1.RestartPolicyAlways,
 			ServiceAccountName:           DataPlaneServiceAccountName,
 			AutomountServiceAccountToken: &automountServiceAccountToken,
-			SecurityContext:              workloadPodSecurityContext(workloadType),
+			SecurityContext:              workloadPodSecurityContext(profile.hardened),
 			InitContainers:               initContainers,
 			Containers:                   containers,
 			Volumes:                      volumes,
@@ -1154,4 +1090,102 @@ func podReady(pod *corev1.Pod) bool {
 		}
 	}
 	return false
+}
+
+// shellContainer fills in a shell pod's workload container: the PTY's shell
+// and its state directory (AC-D1, AC-D4).
+func (o *ClientOrchestrator) shellContainer(container *corev1.Container, in podInputs) ([]corev1.Container, []corev1.Volume) {
+	var sidecars []corev1.Container
+	var volumes []corev1.Volume
+	if o.shell != "" {
+		container.Env = append(container.Env, corev1.EnvVar{Name: shellEnvVar, Value: o.shell})
+	}
+	container.Env = append(container.Env,
+		corev1.EnvVar{Name: shellStateDirEnvVar, Value: workloadStateDir})
+	container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
+		Name: shellStateVolumeName, MountPath: workloadStateVolumePath,
+	})
+	volumes = append(volumes, corev1.Volume{
+		Name:         shellStateVolumeName,
+		VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+	})
+	return sidecars, volumes
+}
+
+// claudeCodeContainer fills in a claude-code pod's workload container and
+// returns its credential and K3s MCP sidecars (AC-E6, AC-E7, AC-L1).
+func (o *ClientOrchestrator) claudeCodeContainer(container *corev1.Container, in podInputs) ([]corev1.Container, []corev1.Volume) {
+	var sidecars []corev1.Container
+	var volumes []corev1.Volume
+	modelEnv := corev1.EnvVar{Name: ClaudeCodeModelEnvVar, Value: in.model}
+	if in.model == session.PlatformDefaultModel {
+		// platform-default resolves at pod start from the optional key (AC-E6);
+		// a subscription reads its own key, since the gateway's in.model ids are
+		// not subscription models (AC-E7).
+		key := ClaudeCodeModelConfigKey
+		if o.claudeAuthMode == ClaudeCodeAuthSubscription {
+			key = ClaudeCodeSubscriptionModelConfigKey
+		}
+		modelEnv = optionalConfigMapEnv(ClaudeCodeModelEnvVar, o.claudeConfigConfigMap, key)
+	}
+	// The K3s MCP token stays in the loopback k3s-mcp-proxy sidecar, which
+	// also seeds the selected in.plugins; the CLI container gets its address
+	// (AC-E6). K3S_MCP_URL is not a credential: the agent reads its path and
+	// recognises the K3s server in a plugin by it.
+	container.Env = append(container.Env,
+		modelEnv,
+		optionalConfigMapEnv(K3SMCPURLEnvVar, o.claudeConfigConfigMap, ClaudeCodeK3SMCPURLConfigKey),
+		corev1.EnvVar{Name: K3SMCPProxyURLEnvVar, Value: K3SMCPProxyLoopbackURL},
+		corev1.EnvVar{Name: claudeCodeStateDirEnvVar, Value: workloadStateDir},
+	)
+	// Only a session that chose its in.plugins carries the variable; without it
+	// the agent enables none (AC-L1).
+	if in.plugins != nil {
+		container.Env = append(container.Env,
+			corev1.EnvVar{Name: ClaudeCodePluginsEnvVar, Value: strings.Join(in.plugins, ",")})
+	}
+	if in.workload.ReasoningEffort != "" {
+		container.Env = append(container.Env, corev1.EnvVar{Name: ClaudeCodeEffortEnvVar, Value: in.workload.ReasoningEffort})
+	}
+	container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
+		Name: claudeCodeStateVolumeName, MountPath: workloadStateVolumePath,
+	})
+	volumes = append(volumes, corev1.Volume{
+		Name:         claudeCodeStateVolumeName,
+		VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+	})
+	if o.claudeAuthMode == ClaudeCodeAuthSubscription {
+		// AC-E7: the CLI reaches the provider itself with the platform's
+		// subscription OAuth token, so there is no proxy to point it at and
+		// no gateway token to hold.
+		container.Env = append(container.Env,
+			corev1.EnvVar{Name: ClaudeCodeAuthModeEnvVar, Value: string(ClaudeCodeAuthSubscription)},
+			secretEnv(ClaudeCodeOAuthTokenEnvVar, o.claudeCredentialsSecret, ClaudeCodeOAuthTokenSecretKey),
+			optionalConfigMapEnv(ClaudeCodeOTelEndpointEnvVar, o.claudeConfigConfigMap, CodexOTelEndpointConfigKey),
+			optionalConfigMapEnv(ClaudeCodeOTelUsernameEnvVar, o.claudeConfigConfigMap, CodexOTelUsernameConfigKey),
+			optionalSecretEnv(ClaudeCodeOTelTokenEnvVar, o.claudeCredentialsSecret, CodexOTelTokenSecretKey),
+			corev1.EnvVar{Name: SessionIDEnvVar, Value: in.sessionID},
+		)
+	} else {
+		container.Env = append(container.Env,
+			corev1.EnvVar{Name: AnthropicBaseURLEnvVar, Value: ClaudeCredentialProxyURL},
+			corev1.EnvVar{Name: AnthropicAuthTokenEnvVar, Value: credentialProxyPlaceholderToken},
+		)
+		sidecars = append(sidecars, o.claudeCredentialProxy(in.image))
+	}
+	sidecars = append(sidecars, o.loopbackK3SMCPProxy(in.sessionID, in.image,
+		o.claudeCredentialsSecret, o.claudeConfigConfigMap, strings.Join(in.plugins, ",")))
+	volumes = append(volumes, pluginSeedMarketplaceEmptyDir())
+	return sidecars, volumes
+}
+
+// miniMaxCodeContainer fills in a minimax-code pod's workload container (AC-G2).
+func (o *ClientOrchestrator) miniMaxCodeContainer(container *corev1.Container, in podInputs) ([]corev1.Container, []corev1.Volume) {
+	return o.miniMaxCodePod(container, in.model, in.helper, helperPodNameFor(in.sessionID, in.suffix))
+}
+
+// codexContainer fills in a codex-manager or codex-task pod's workload
+// container (AC-J1, AC-M1).
+func (o *ClientOrchestrator) codexContainer(container *corev1.Container, in podInputs) ([]corev1.Container, []corev1.Volume) {
+	return o.codexPod(container, in.sessionID, in.workload, in.workloadType, in.model, in.image)
 }

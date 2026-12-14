@@ -84,7 +84,7 @@ type managerWorkDB struct {
 	// nil is not a degraded mode — it is a sidecar with no second lane to hand
 	// anything to, which is what every unpaired manager is.
 	monitorLane *monitorLaneClient
-	parentAgent *httpSchedulerAgent
+	parentAgent *agentLoopbackClient
 
 	mu sync.Mutex
 	db *sql.DB
@@ -449,10 +449,6 @@ func (s *managerWorkDB) callTool(ctx context.Context, caller workCaller, params 
 	if call.Name == parentReplyTool && s.parentAgent != nil {
 		return s.directReplyContext(ctx, caller, call.Arguments)
 	}
-	if call.Name == "turn_patch" {
-		ctx = s.parentEvidence(ctx, call.Arguments)
-		ctx = s.remoteEvidence(ctx, caller, call.Arguments)
-	}
 	if isWorkTool(call.Name) {
 		return s.callWork(ctx, caller, call.Name, call.Arguments)
 	}
@@ -618,8 +614,8 @@ func withManagerWorkDBMCP(proxy http.Handler, db *managerWorkDB) http.Handler {
 			// surface: there is no other lane for the records to belong to, so
 			// narrowing it would take writes away from the only caller there is.
 			db.serveMCP(w, r, workCaller{})
-		case managerWorkDBWorkRequestsPath:
-			db.serveWorkRequests(w, r)
+		case managerWorkDBReviewAnswersPath:
+			db.serveReviewAnswers(w, r)
 		case managerWorkDBWorkTasksPath:
 			db.serveWorkTasks(w, r)
 		case managerWorkDBWorkTurnsPath:
