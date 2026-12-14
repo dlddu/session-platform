@@ -40,7 +40,6 @@ CREATE INDEX IF NOT EXISTS sp_work_round_order ON sp_work_round_item(monitor,gen
 
 // A left join emits one registration item for a task without open requests.
 // One transaction captures the entire set (including tasks beyond an API page).
-// Position interleaves tasks before serving their second and later requests.
 const roundSource = ` FROM sp_work_tasks t LEFT JOIN sp_work_turns u
  ON u.task_id=t.id AND u.request IS NOT NULL AND u.ended_at IS NULL`
 const roundWhere = "monitor=? AND generation=? AND run=?"
@@ -102,8 +101,7 @@ func validateRound(name string, a workArgs) error {
 	if a.Limit < 0 || a.Limit > workListLimitMax || (name == roundNext && a.Limit > roundBatchMax) {
 		return workFail("invalid_argument", "invalid batch size")
 	}
-	// next and inspect page the same inventory with the same cursor: the two
-	// ids of the item the previous page ended on.
+	// next and inspect page the same inventory with the same cursor.
 	if (a.AfterID != "" && !workID.MatchString(a.AfterID)) || (a.AfterTurnID != nil && *a.AfterTurnID < 0) {
 		return workFail("invalid_argument", "invalid page cursor")
 	}

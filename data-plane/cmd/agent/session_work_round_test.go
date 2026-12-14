@@ -209,8 +209,7 @@ func TestRoundSettlementIsNeitherOfferedNorCallable(t *testing.T) {
 	}
 }
 
-// roundInventory is the whole stored inventory of one round, read straight from
-// the table so a test can say the round's own pages changed nothing.
+// Read straight from the table so a test can say the round's own pages changed nothing.
 func roundInventory(t *testing.T, s *managerWorkDB) []string {
 	t.Helper()
 	db, err := s.handle(context.Background())
@@ -239,8 +238,7 @@ func roundInventory(t *testing.T, s *managerWorkDB) []string {
 
 // Walking every page of a round writes nothing: the pages run out on their own,
 // the inventory is byte-for-byte what preparation committed, and the counts and
-// the audit page carry no per-item verdict for a later round to inherit. An
-// interrupted walk is simply read again from the first page.
+// the audit page carry no per-item verdict for a later round to inherit.
 func TestRoundNextWalksEveryPageAndWritesNothing(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	createRoundMonitor(t, s)
@@ -672,8 +670,6 @@ func TestRoundPartialInventoryAndFairBatches(t *testing.T) {
 		t.Fatal(got)
 	}
 	mustWork(t, s, "task_delete", map[string]any{"id": "b", "request_id": "retire-b", "expected_version": 1})
-	// Position is what interleaves the inventory, so the first page of three is
-	// one item per task: the busy task's later requests wait behind them.
 	first := callTestRound(t, s, roundNext, map[string]any{"limit": 3})
 	batch := first["items"].([]any)
 	if len(batch) != 3 {
