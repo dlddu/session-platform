@@ -1,14 +1,14 @@
 # 19차 판정 패스 — 세션 작업(work) 뷰·기록·HTTP 표면 (2026-12-14 재계획)
 
-이 패스가 판정한 범위는 **11개 행 · 354줄**이다 — `data-plane/cmd/agent/`의 세션 작업(work) 기록이
+이 패스가 판정한 범위는 **5개 행 · 310줄**이다 — `data-plane/cmd/agent/`의 세션 작업(work) 기록이
 **세션 밖 독자에게 보이는 면**(뷰·페이지·HTTP 표면)과 그 기록이 **쓰이는 데 쓰이는 기본형**(records)이다.
 원장 L 표의 판정 칸이 `—`이었던 행들 가운데 **열린 PR 116건이 건드리지 않는 행**만 골랐다.
 
-> **재계획 (2026-12-14).** 이 패스는 2026-12-12에 같은 12행(394줄)으로 계획되었다가 리뷰에서
+> **재계획 (2026-12-14).** 이 패스는 2026-12-12에 같은 축의 12행(394줄)으로 계획되었다가 리뷰에서
 > 「머지 가능한 상태가 아니다」로 거부되었다. 그 사이 대상 레포 `main`이 `6a5dad5`까지 앞서 갔고,
-> 그 main 위에서 이 범위를 다시 재측정했다 — 12행의 합계가 401줄(400줄 예산 +1줄)이 되어, 원장 순서로
-> 채우다가 **`session_work_views_test.go` 47줄이 예산을 넘기므로** 그 행은 이 패스에서 빠지고 다음 패스가
-> 원장 순서대로 가져간다. 그 행의 판정 칸은 `—`로 그대로 남는다.
+> 그 main 위에서 이 범위를 다시 재측정·재판정했다. 이번 판정 범위는 **5행 310줄**이고
+> (제거 3 · 유지 307 · 반영 308줄) — 함께 잡으려던 6행은 **열린 형제 PR이 이미 잡고 있어** 이 패스에서
+> 뺐다(아래 「열린 형제 PR에 넘긴 행」).
 
 ## 판정 절차
 
@@ -16,8 +16,10 @@
 하거나 그 판단에 필요한 사실을 확인하는 데 상당한 비용을 치르는가?」를 묻고, 예라면 그 결과를 한
 문장으로 적어 이 패스의 유지 목록에 남겼다. **사유를 못 대면 지웠다.**
 
-사전 제외는 한 가지뿐이었다 — 열린 PR이 같은 파일을 고치는 행. 파일이 실제로 겹치는 경우만 뺐고,
-판단이 어려운 주석·원장 충돌은 좁히는 사유가 아니다. 뺀 행은 원장 판정 칸이 `—`로 그대로 남는다.
+사전 제외는 두 가지였다 — 열린 PR이 같은 파일을 고치는 행, 그리고 **같은 원장 행을 열린 형제 task의
+PR이 이미 `완료`로 올리려 든 행**. 파일이 실제로 겹치는 경우와 형제 PR이 실제로 그 행을 들고 있는
+경우만 뺐고, 판단이 어려운 주석·원장 충돌은 좁히는 사유가 아니다. 뺀 행은 원장 판정 칸이 `—`로
+그대로 남는다.
 
 ## 걷은 것 — 2건, 순 제거 3줄
 
@@ -26,7 +28,7 @@
 | `session_work_views.go` 의 `checkReviewAnswerChoiceTurn` doc 1줄 | 같은 파일의 선택지 블록 — 「a pick here is from a screen the task has moved past … the stale class so the app keeps what the person typed」 | 제거 — 같은 파일이 이미 그 규칙을 말한다(사본) |
 | `session_work_choice_schema_test.go` 의 「A turn write carries the same shape only to clear it …」 2줄 | `session_work_choices.go` 의 `workChoicesSchemaDescribed` doc — 「Turn writes carry it only to clear; task_review_open is the writer」 | 제거 — 사본을 지우고 정본을 가리키는 포인터 1줄만 남김 |
 
-## 유지 — 같은 사유를 공유하는 묶음마다 한 문장
+## 유지 — 같은 사유를 공유하는 묶음마다 한 문장 (307줄)
 
 | 자리 | 왜 유지인가 |
 | --- | --- |
@@ -64,10 +66,18 @@
 | `session_work_records.go` `staleChoiceMessage`·`newClaimToken` | 뒤처진 화면의 선택지가 자기 코드(stale_choice)로 말해 사람에게 입력값을 남겨 주는 이유와, 소유권이 시각이 아니라 제시해야 하는 토큰인 이유를 말한다 |
 | `session_work_records.go` `workViewCall`·`maxWorkViewBytes`·`workReporter`·`workViewLimit`·`workViewStatus` | 한 홉의 상한과 넘긴 페이지의 상한이 다른 자리라야 되는 이유, 관리자 작업 DB가 없는 워크로드가 무엇을 답하는지, 한도가 범위를 벗어나면 잘라내지 않고 거절하는 이유, 거절 분류가 한 곳에 모이는 이유를 말한다 |
 | `session_work_open_decision.go` 4블록 | 제안 식별이 최신 턴에서만 되고 검토 밖에서는 아무것도 걸리지 않으며, 옛 이미지가 만든 트리거 본문이 `blocked` 행도 검토로 보는 이유를 말한다 |
-| `session_work_open_decision_test.go` · `session_work_choices.go` | 승격 전 스키마를 다시 만들어야 하는 전제와, 입력 와이어에서 생략과 null·빈 문자열이 다른 의미라는 점, 이 배열을 붙일 수 있는 주체가 하나뿐이라는 점을 말한다 |
-| `session_work_completion.go` 5블록 | 모니터의 완료 판정이 무엇을 근거로 내렸는지(모은 결과·기준·읽은 것)와, 어떤 수집 결과가 기준에 맞는지 판단은 모니터의 몫이며 플랫폼은 사람이 고른 것으로 좁히지 않는다는 점을 말한다 |
-| `session_work_parent_reply.go` · `session_work_remote_receipt.go` · `session_work_remote_receipt_test.go` | 최종 응답과 요청의 결속이 러너의 완료된 플랫폼 DB 호출로만 일어나며 한 발화의 두 맥락이 모호하다는 점, 이 인덱스를 쓰는 주체가 러너의 메인 스레드 도구 이벤트뿐이라는 점, 외부 K3s 게이트웨이가 두 JSON-RPC 호출로 표현되고 되돌아온 것을 쓰는 쪽이 아무것도 쓰지 않는다는 점을 말한다 |
 | `session_work_choice_schema_test.go` 포인터 1줄 | 사본을 지우고 정본(`workChoicesSchemaDescribed`)을 가리키는 포인터만 남긴다 — 운영 규칙 「포인터는 남기고 포인터가 가리키는 내용의 사본은 지운다」의 형태 |
+
+## 열린 형제 PR에 넘긴 행 (이 패스에서 닫지 않음)
+
+| 행 | 잡고 있는 열린 형제 | 근거 |
+| --- | --- | --- |
+| `session_work_choices.go` · `session_work_parent_reply.go` · `session_work_remote_receipt.go` · `session_work_remote_receipt_test.go` | PR #449 (rct_20261210-0001) | 그 PR의 원장 diff가 네 행을 `완료`로 올리고 값이 현재 main과 일치한다 |
+| `session_work_completion.go` | PR #444 (rct_20261209-0002) · PR #393 (rct_20261129-0001) | 두 PR의 원장 diff가 20줄 `ff6d92c980b4` `완료`로 올리고 값이 현재 main과 일치한다 |
+| `session_work_open_decision_test.go` | PR #374 (rct_20261124-0002) | 그 PR의 원장 diff가 6줄 `3908fd3fa6d6` `완료`로 올리고 값이 현재 main과 일치한다 |
+| `session_work_views_test.go` | PR #362 (rct_20261118-0001) · PR #414 (rct_20261203-0003) | 두 PR의 원장 diff가 47줄 `fc45c06f4267` `완료`로 올리고 값이 현재 main과 일치한다 |
+
+이 행들은 원장 판정 칸이 `—`로 그대로 남고, 그 PR이 `완료`로 올린다.
 
 ## 코드 동작은 변하지 않는다
 
@@ -78,7 +88,5 @@
 
 - **D·E 표면은 이번 패스에서 닫지 않았다.** D 5행 179줄 · E 47행 137줄이 그대로 `—`로 남는다 —
   이 패스의 예산 400줄을 L 표면의 한 덩어리가 다 썼고, 원장 순서대로 다음 패스가 가져간다.
-- **L 표면의 미판정도 그대로 남는다.** `session_work_views_test.go` 47줄은 이 패스의 예산(400줄)을
-  넘겨 원장 순서대로 다음 패스가 가져간다 — 원장 판정 칸은 `—`로 남았다.
-- **열린 PR이 겹치는 행**은 이 패스에서 뺐다. 그 행들은 열린 PR이 `완료`로 올리고, 그 PR이
-  머지된 뒤에야 다음 패스가 그 행을 본다.
+- **L 표면의 미판정도 그대로 남는다.** 원장 순서대로 다음 패스가 가져간다 — 미판정 잔여의 행 단위 수치는
+  게이트가 실측해 출력한다.
