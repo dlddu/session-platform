@@ -1,10 +1,8 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"strings"
 )
 
@@ -92,66 +90,4 @@ func workDecisionTail(ctx context.Context, tx *sql.Tx, task workTaskAnswer) (int
 		return total, &withoutOffer, nil
 	}
 	return total, candidate, nil
-}
-
-func preserveOpenDecision(ctx context.Context, tx *sql.Tx, id string, next *map[string]any) error {
-	task, err := loadWorkTask(ctx, tx, id)
-	if err != nil {
-		return err
-	}
-	shown, err := resolveWorkTaskAnswer(ctx, tx, task)
-	if err != nil || shown.Status != workStatusReview {
-		return err
-	}
-	previous, err := readReviewDetails(ctx, tx, id)
-	if err != nil {
-		return err
-	}
-	if _, explicit := previous[workReviewKey]; !explicit && previous["lifecycle"] != nil {
-		_, offer, err := workDecisionTail(ctx, tx, shown)
-		if err != nil {
-			return err
-		}
-		if offer != nil && offer.Question != nil {
-			incoming, supplied := (*next)["lifecycle"]
-			if !supplied {
-				if *next == nil {
-					*next = make(map[string]any)
-				}
-				(*next)["lifecycle"] = previous["lifecycle"]
-			} else {
-				lifecycle, _ := incoming.(map[string]any)
-				resume, _ := lifecycle["resume_condition"].(map[string]any)
-				action, _ := lifecycle["next_action"].(map[string]any)
-				if resume["kind"] != "user_response" || resume["turn_id"] != float64(offer.ID) || action["condition"] != *offer.Question {
-					return workFail("conflict", "preserve the outstanding lifecycle question until submission")
-				}
-			}
-		}
-	}
-	for _, key := range []string{workReviewKey, workReviewHistoryKey} {
-		original, existing := previous[key]
-		incoming, specified := (*next)[key]
-		if !specified {
-			if existing {
-				if *next == nil {
-					*next = make(map[string]any)
-				}
-				(*next)[key] = original
-			}
-			continue
-		}
-		oldJSON, err := json.Marshal(original)
-		if err != nil {
-			return err
-		}
-		newJSON, err := json.Marshal(incoming)
-		if err != nil {
-			return err
-		}
-		if !existing || !bytes.Equal(oldJSON, newJSON) {
-			return workFail("conflict", "preserve the open review and its history in bookkeeping")
-		}
-	}
-	return nil
 }

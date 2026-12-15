@@ -53,7 +53,10 @@ func TestTaskBookPreflightNamesEveryBlockingRow(t *testing.T) {
 		t.Fatalf("rows = %v", report["rows"])
 	}
 	counts := report["blocker_counts"].(map[string]int)
-	if counts[workBookBlockerSession] != 1 || counts[workBookBlockerApproval] != 2 || counts[workBookBlockerUnparseable] != 1 {
+	// One skill-owned key blocks, not two: the preservation duty on this
+	// fixture is about a session the official records name, so it can be read
+	// from there. The approval cannot — nobody asked for anything on that task.
+	if counts[workBookBlockerSession] != 1 || counts[workBookBlockerApproval] != 1 || counts[workBookBlockerUnparseable] != 1 {
 		t.Fatalf("counts = %v", counts)
 	}
 	seen := map[string]string{}
@@ -66,8 +69,20 @@ func TestTaskBookPreflightNamesEveryBlockingRow(t *testing.T) {
 	if seen[workBookBlockerSession+"/orphan"] != "worker-gone" {
 		t.Fatalf("the orphan relation is not named: %v", seen)
 	}
-	if seen[workBookBlockerApproval+"/approved"] != "approval" || seen[workBookBlockerApproval+"/kept"] != "preservation" {
-		t.Fatalf("skill-owned keys are not named: %v", seen)
+	if seen[workBookBlockerApproval+"/approved"] != "approval" {
+		t.Fatalf("the unaccountable approval is not named: %v", seen)
+	}
+	// The preservation duty on `kept` is about a session the official records
+	// name, so it reads from there and does not hold the slot. Blocking on the
+	// presence of the key is what would stop a conversion forever.
+	if _, held := seen[workBookBlockerApproval+"/kept"]; held {
+		t.Fatalf("a preservation duty the official records account for was reported as a blocker: %v", seen)
+	}
+	// Every blocker carries the grounds and the question the owner answers.
+	for _, b := range report["blockers"].([]workBookBlocker) {
+		if b.Kind == workBookBlockerApproval && (b.Grounds == "" || b.Question == "") {
+			t.Fatalf("a blocking key was reported with nothing to act on: %+v", b)
+		}
 	}
 	if _, ok := seen[workBookBlockerSession+"/keeps"]; ok {
 		t.Fatal("a relation the official records repeat was reported as a blocker")

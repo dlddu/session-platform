@@ -173,6 +173,73 @@ func taskGuardsOf(t *testing.T, s *managerWorkDB, id string) (float64, float64) 
 	return got["turn_version"].(float64), got["book_version"].(float64)
 }
 
+// reviewDetailsOf projects this task's review relation into the shape these
+// regressions were written against, so they keep asserting the behaviour — one
+// open decision at a time, settled entries kept in order — rather than the
+// storage that used to hold it.
+func reviewDetailsOf(t *testing.T, s *managerWorkDB, id string) map[string]any {
+	t.Helper()
+	out := map[string]any{}
+	if open := workRows(t, s, `SELECT target,scope,route,question,basis,turn_id,opened_at
+ FROM sp_work_review_subject WHERE task_id=? AND closed_at IS NULL`, id); len(open) == 1 {
+		record := open[0]
+		record["applied"] = false
+		out[workReviewKey] = record
+	}
+	var history []any
+	for _, row := range workRows(t, s, `SELECT m.seq,m.from_status,m.to_status,m.settled_at,m.evidence,
+ m.remaining,m.accepted,m.accepted_turn_id,m.accepted_request,
+ r.target,r.scope,r.route,r.question,r.basis,r.turn_id,r.opened_at
+ FROM sp_work_task_settlement m
+ LEFT JOIN sp_work_review_subject r ON r.task_id=m.task_id AND r.settlement_seq=m.seq
+ WHERE m.task_id=? ORDER BY m.seq`, id) {
+		entry := map[string]any{
+			"closed_at": row["settled_at"], "to_status": row["to_status"],
+			"from_status": row["from_status"], "evidence": row["evidence"], "applied": true,
+		}
+		for _, key := range []string{"remaining", "accepted_request", "accepted_turn_id"} {
+			if row[key] != nil {
+				entry[key] = row[key]
+			}
+		}
+		if row["accepted"] != nil {
+			entry["accepted"] = row["accepted"].(int64) != 0
+		}
+		if row["target"] == nil {
+			entry["review"] = map[string]any{"from_status": row["from_status"]}
+		} else {
+			record := map[string]any{"applied": true}
+			for _, key := range []string{"target", "scope", "route", "question", "basis", "turn_id", "opened_at"} {
+				record[key] = row[key]
+			}
+			entry["review"] = record
+		}
+		history = append(history, entry)
+	}
+	if history != nil {
+		out[workReviewHistoryKey] = history
+	}
+	return out
+
+}
+
+// seedOpenReview puts one open decision on a task directly, for the slots these
+// tests build before any current writer has opened them.
+func seedOpenReview(t *testing.T, s *managerWorkDB, id, target string) {
+	t.Helper()
+	workExec(t, s, workReviewSubjectCreate)
+	workExec(t, s, `INSERT INTO sp_work_review_subject
+ (task_id,seq,turn_id,target,scope,route,question,basis,opened_at)
+ VALUES (?,1,0,?,'','','','','2026-11-28T00:00:00Z')`, id, target)
+}
+
+// workReviewKey and workReviewHistoryKey named the two halves of the retired
+// blob. They survive here as the names these assertions read by.
+const (
+	workReviewKey        = "review"
+	workReviewHistoryKey = "review_history"
+)
+
 func taskBookDetails(t *testing.T, s *managerWorkDB, id string) map[string]any {
 	t.Helper()
 	record := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id})
@@ -522,9 +589,7 @@ func TestWorkLegacyBlockedResolvesFromEvidenceAndIsNeverLost(t *testing.T) {
 	seedStoredStatus(t, s, "task-b-silent", legacyBlockedWord)
 	// (2) a recorded, unsettled decision
 	seedStoredStatus(t, s, "task-c-review", legacyBlockedWord)
-	seedTaskBook(t, s, "task-c-review", map[string]any{
-		workReviewKey: map[string]any{"target": "dlddu/session-platform", "applied": false},
-	})
+	seedOpenReview(t, s, "task-c-review", "dlddu/session-platform")
 	// (3)-(6) the retired technical_wait key, in the shapes an earlier image
 	// told apart. None of them states anything this image reads.
 	// (3) a technical wait that states all three facts
@@ -542,8 +607,8 @@ func TestWorkLegacyBlockedResolvesFromEvidenceAndIsNeverLost(t *testing.T) {
 	})
 	// (5) beside an open review, which is what decides
 	seedStoredStatus(t, s, "task-f-disagree", legacyBlockedWord)
+	seedOpenReview(t, s, "task-f-disagree", "t")
 	seedTaskBook(t, s, "task-f-disagree", map[string]any{
-		workReviewKey: map[string]any{"target": "t", "applied": false},
 		"technical_wait": map[string]any{
 			"owner": "ci", "due": "2026-11-28T10:00:00Z", "retry": true,
 		},
@@ -850,7 +915,7 @@ func TestWorkReviewIsOneApprovalFromPermissionToCompletion(t *testing.T) {
 	if got := taskStatusOf(t, s, "task-a"); got == workStatusRunning || got == workStatusCompleted {
 		t.Fatalf("a refused resume counted as execution: %v", got)
 	}
-	if _, open := taskBookDetails(t, s, "task-a")[workReviewKey]; !open {
+	if _, open := reviewDetailsOf(t, s, "task-a")[workReviewKey]; !open {
 		t.Fatalf("a refused resume closed the review")
 	}
 	// So is one that says nothing is left: that is a completion, not a resume.
@@ -876,7 +941,7 @@ func TestWorkReviewIsOneApprovalFromPermissionToCompletion(t *testing.T) {
 	// What the review was about is kept, with the confirmation beside it, and
 	// the open record is gone so the next ask is not a duplicate of a settled
 	// one.
-	details := taskBookDetails(t, s, "task-a")
+	details := reviewDetailsOf(t, s, "task-a")
 	if _, open := details[workReviewKey]; open {
 		t.Fatalf("the settled review is still open: %v", details)
 	}
@@ -1018,9 +1083,15 @@ func TestWorkReviewCompletionChecksTheCriteriaAndTheOpenWork(t *testing.T) {
 	if entry["to_status"] != workStatusCompleted || entry["accepted"] != true {
 		t.Fatalf("closed = %v", entry)
 	}
-	history := taskBookDetails(t, s, "task-a")[workReviewHistoryKey].([]any)
+	// Three settlements, in order. The third closed no decision — by then the
+	// task was running with their answer already read — so it carries the
+	// settlement without a review beside it rather than a question nobody asked.
+	history := reviewDetailsOf(t, s, "task-a")[workReviewHistoryKey].([]any)
 	if len(history) != 3 || history[0].(map[string]any)["to_status"] != workStatusRunning || history[1].(map[string]any)["to_status"] != workStatusRunning || history[2].(map[string]any)["to_status"] != workStatusCompleted {
 		t.Fatalf("history = %v", history)
+	}
+	if verdict := workRow(t, s, "SELECT count(*) AS n FROM sp_work_completion_verdict WHERE task_id=?", "task-a"); verdict["n"].(int64) != 1 {
+		t.Fatalf("the completion left no verdict to read: %v", verdict)
 	}
 }
 
@@ -1087,7 +1158,7 @@ func TestWorkPreApprovedPathNeedsNoJudgement(t *testing.T) {
 		t.Fatalf("pre-approved path = %v", got)
 	}
 	// No review was opened anywhere on the way: the point of this path.
-	if _, open := openReviewOf(taskBookDetails(t, s, "task-a")); open {
+	if _, open := reviewDetailsOf(t, s, "task-a")[workReviewKey]; open {
 		t.Fatalf("the pre-approved path opened a review: %v", taskBookDetails(t, s, "task-a"))
 	}
 }
@@ -1160,7 +1231,7 @@ func TestWorkReviewOpenHasOneWinnerAndTheLoserDoesNotDuplicate(t *testing.T) {
 	if turns := mustWork(t, s, "turn_list", map[string]any{"task_id": "task-a"})["turns"].([]any); int64(len(turns)) != turnsAtOpen {
 		t.Fatalf("turns = %d, want the one the question was asked on", len(turns))
 	}
-	history, named := taskBookDetails(t, s, "task-a")[workReviewHistoryKey]
+	history, named := reviewDetailsOf(t, s, "task-a")[workReviewHistoryKey]
 	if named {
 		t.Fatalf("an open review was closed by a retry: %v", history)
 	}
@@ -1197,7 +1268,7 @@ func TestWorkLegacyBlockedSurvivesReopeningTheSlot(t *testing.T) {
 	})
 	before := mustWork(t, first, "task_list", map[string]any{"limit": 100})
 	versionBefore := workRow(t, first, "SELECT version AS v FROM sp_work_meta")["v"]
-	if versionBefore != int64(workSchemaVersionAnswerNotice) {
+	if versionBefore != int64(workSchemaVersionReviewSubject) {
 		t.Fatalf("after v3 migration: schema %v", versionBefore)
 	}
 	first.Close()
@@ -1370,7 +1441,7 @@ func submitPermissionRequest(t *testing.T, s *managerWorkDB, h http.Handler, id,
 	if got := taskStatusOf(t, s, id); got != workStatusPlanned {
 		t.Fatalf("receipt state = %q, want planned", got)
 	}
-	if _, open := taskBookDetails(t, s, id)[workReviewKey]; !open {
+	if _, open := reviewDetailsOf(t, s, id)[workReviewKey]; !open {
 		t.Fatalf("the receipt state lost the open review")
 	}
 }
@@ -1397,7 +1468,7 @@ func TestWorkReviewIsSettledFromTheReceiptStatus(t *testing.T) {
 	if got := taskStatusOf(t, s, "task-a"); got != workStatusPlanned {
 		t.Fatalf("a refused resume moved the receipt to %q", got)
 	}
-	if _, open := taskBookDetails(t, s, "task-a")[workReviewKey]; !open {
+	if _, open := reviewDetailsOf(t, s, "task-a")[workReviewKey]; !open {
 		t.Fatalf("a refused resume closed the review")
 	}
 	// A deferral is the same: the person left words, the permission is not in
@@ -1418,7 +1489,7 @@ func TestWorkReviewIsSettledFromTheReceiptStatus(t *testing.T) {
 	if resumed["task"].(map[string]any)["status"] != workStatusRunning {
 		t.Fatalf("resume from the receipt = %v", resumed["task"])
 	}
-	details := taskBookDetails(t, s, "task-a")
+	details := reviewDetailsOf(t, s, "task-a")
 	if _, open := details[workReviewKey]; open {
 		t.Fatalf("the settled review is still open: %v", details)
 	}
@@ -1469,7 +1540,7 @@ func TestWorkReviewCompletesFromTheReceiptStatus(t *testing.T) {
 	if code != "" || done["task"].(map[string]any)["status"] != workStatusCompleted {
 		t.Fatalf("complete from the receipt = %q %v", code, done)
 	}
-	details := taskBookDetails(t, s, "task-b")
+	details := reviewDetailsOf(t, s, "task-b")
 	if _, open := details[workReviewKey]; open {
 		t.Fatalf("completion left the review open: %v", details)
 	}
@@ -1506,7 +1577,7 @@ func TestWorkReviewCompletesFromTheReceiptStatus(t *testing.T) {
 	if got := taskStatusOf(t, s, "task-c"); got != workStatusPlanned {
 		t.Fatalf("a refused completion moved the task to %q", got)
 	}
-	if _, kept := taskBookDetails(t, s, "task-c")[workReviewHistoryKey]; kept {
+	if _, kept := reviewDetailsOf(t, s, "task-c")[workReviewHistoryKey]; kept {
 		t.Fatalf("a refused completion wrote history")
 	}
 }
@@ -1597,7 +1668,10 @@ func TestWorkStatusWriteWillNotOrphanAnOpenReview(t *testing.T) {
 			t.Fatalf("task_put → %s over an open review = %q %v", status, code, decoded)
 		}
 		message := decoded["error"].(string)
-		for _, name := range []string{taskReviewResumeTool, taskReviewCompleteTool, taskBookPutTool} {
+		// The two review tools are the whole answer now. There is no third way
+		// out that replaces the record by hand: the decision is a row, so
+		// "settle it or leave it open" is the only choice there is.
+		for _, name := range []string{taskReviewResumeTool, taskReviewCompleteTool} {
 			if !strings.Contains(message, name) {
 				t.Fatalf("the refusal does not name %s: %s", name, message)
 			}
@@ -1619,8 +1693,11 @@ func TestWorkStatusWriteWillNotOrphanAnOpenReview(t *testing.T) {
 		t.Fatalf("completion after settlement: %s", code)
 	}
 
-	// The other way past it: a task whose bookkeeping says there is nothing to
-	// settle. Replacing the record is the parent's own lane and always was.
+	// There is no other way past it. Replacing the parent's own bookkeeping
+	// used to be one: a record that said there was nothing to settle cleared
+	// the open review, because the review lived inside that record. It is a row
+	// of its own now, so the generic writer cannot reach it — and a task_put
+	// that would leave the question behind is still refused afterwards.
 	newWorkTask(t, s, "task-b", "c2", map[string]any{"status": workStatusRunning})
 	receiveReviewAnswerState(t, s, h, "task-b", "b", repoApproval())
 	_, bookVersion := taskGuardsOf(t, s, "task-b")
@@ -1631,6 +1708,9 @@ func TestWorkStatusWriteWillNotOrphanAnOpenReview(t *testing.T) {
 			"details": map[string]any{"note": "물어볼 것이 없어진 것을 확인했다"},
 		},
 	})
+	if _, open := reviewDetailsOf(t, s, "task-b")[workReviewKey]; !open {
+		t.Fatal("a generic bookkeeping write cleared the open decision")
+	}
 	requestB := mustWork(t, s, "task_get", map[string]any{"id": "task-b"})["latest_turn"].(map[string]any)
 	takeTaskTurn(t, s, "task-b", "assign-b", int64(requestB["id"].(float64)), "기록을 확인한다")
 	moved, code := workCall(t, s, "task_put", map[string]any{
@@ -1640,8 +1720,8 @@ func TestWorkStatusWriteWillNotOrphanAnOpenReview(t *testing.T) {
 			"completion_criteria": "PR 이 머지되면 끝", "status": workStatusRunning,
 		},
 	})
-	if code != "" || moved["task"].(map[string]any)["status"] != workStatusRunning {
-		t.Fatalf("task_put after the record was replaced = %q %v", code, moved)
+	if code != "conflict" {
+		t.Fatalf("task_put after a generic write = %q %v, want it still refused", code, moved)
 	}
 
 	// And the ordinary path is untouched: a task that never had a review moves
@@ -1692,7 +1772,7 @@ func TestWorkReviewFromTheReceiptIsExclusiveAndRoleBound(t *testing.T) {
 	if _, code := resume("monitor-2", version, bookVersion); code != "conflict" {
 		t.Fatalf("a stale resume = %q, want conflict", code)
 	}
-	history := taskBookDetails(t, s, "task-a")[workReviewHistoryKey].([]any)
+	history := reviewDetailsOf(t, s, "task-a")[workReviewHistoryKey].([]any)
 	if len(history) != 1 {
 		t.Fatalf("history = %v, want exactly one entry", history)
 	}
@@ -1769,10 +1849,10 @@ func TestWorkNoWriterLeavesReviewWithoutTheRequest(t *testing.T) {
 		}, "conflict")
 
 		// Nothing above left review, and nothing above settled the record.
-		if _, open := taskBookDetails(t, s, id)[workReviewKey]; id == "task-formal" && !open {
+		if _, open := reviewDetailsOf(t, s, id)[workReviewKey]; id == "task-formal" && !open {
 			t.Fatalf("%s: a refused exit closed the review", id)
 		}
-		if _, kept := taskBookDetails(t, s, id)[workReviewHistoryKey]; kept {
+		if _, kept := reviewDetailsOf(t, s, id)[workReviewHistoryKey]; kept {
 			t.Fatalf("%s: a refused exit wrote history", id)
 		}
 	}

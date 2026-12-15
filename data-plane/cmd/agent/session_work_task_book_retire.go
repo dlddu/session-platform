@@ -24,9 +24,16 @@ import (
 // person's words — because a preflight is evidence about shape, not a second
 // copy of the work.
 type workBookBlocker struct {
-	Kind  string `json:"kind"`
-	Task  string `json:"task_id,omitempty"`
+	Kind string `json:"kind"`
+	Task string `json:"task_id,omitempty"`
+	// Value is the key name or the session id — the identifier, never a
+	// person's words.
 	Value string `json:"value,omitempty"`
+	// Grounds says what was looked for and not found, and Question is what the
+	// owner has to answer before this row can move. A blocker without those two
+	// is a number on a dashboard; with them it is a thing somebody can close.
+	Grounds  string `json:"grounds,omitempty"`
+	Question string `json:"question,omitempty"`
 }
 
 // Blocker kinds. Each one names a fact whose last home is the retired table.
@@ -44,10 +51,40 @@ const (
 	workBookBlockerUnparseable = "details_not_json"
 )
 
-// workBookSkillKeys are the detail keys this platform does not read and whose
-// business meaning belongs to the skill. They are listed so the preflight can
-// say which one it found rather than "something unknown".
-var workBookSkillKeys = []string{"approval", "preservation"}
+// workBookUnaccountedKeys are the keys whose business meaning belongs to the
+// skill, each paired with the official evidence that would account for it and
+// the question the owner answers when that evidence is not there.
+//
+// The presence of the key is not the problem and never was. An approval whose
+// request is on the task as a real turn can be read from that turn and the
+// decision recorded against it; what cannot be read is an approval on a task
+// where nobody ever asked for anything, because there is no act, no asker and
+// no target to recover — and a permission recovered from nothing is a new
+// permission, which is the one thing a conversion must not create.
+//
+// Likewise a preservation duty on a task with a session relation the official
+// records repeat can be read from that relation. One with no official relation
+// at all states a duty about a target this slot cannot name.
+var workBookUnaccountedKeys = []struct {
+	Key, Accounted, Grounds, Question string
+}{
+	{
+		Key: "approval",
+		Accounted: `EXISTS(SELECT 1 FROM sp_work_turns t JOIN sp_work_turn_origin o ON o.turn_id=t.id
+ WHERE t.task_id=b.task_id AND o.origin IN ` + workPersonOriginsSQL + `
+ AND length(trim(coalesce(t.request,'')))>0)`,
+		Grounds:  "this task carries an approval but no non-empty request from a person anywhere in its ledger, so there is no act, asker or target to read it from",
+		Question: "is this permission still needed, and if so which request and which target does it come from? An approval whose term has ended grants nothing.",
+	},
+	{
+		Key: "preservation",
+		Accounted: `EXISTS(SELECT 1 FROM sp_work_tasks k WHERE k.id=b.task_id AND coalesce(k.session_id,'')!='')
+ OR EXISTS(SELECT 1 FROM sp_work_turns t JOIN sp_work_turn_admin a ON a.turn_id=t.id
+ WHERE t.task_id=b.task_id AND coalesce(a.operation_target,'')!='')`,
+		Grounds:  "this task states a preservation duty but no official record names a session it is about",
+		Question: "which target is being preserved, and on whose decision? A preservation link alone permits no deletion either way.",
+	},
+}
 
 // workBookPreflight reports what one slot still carries. A slot with no
 // blockers and no rows is ready; a slot with blockers is not, and the blockers
@@ -101,16 +138,22 @@ func workBookPreflight(ctx context.Context, db *sql.DB) (map[string]any, error) 
 		blockers = append(blockers, workBookBlocker{Kind: workBookBlockerSession, Task: pair[0], Value: pair[1]})
 	}
 
-	// (3) keys whose meaning is the skill's. The key name is reported, never
-	// its value.
-	for _, key := range workBookSkillKeys {
+	// (3) keys whose meaning is the skill's, and only where the official
+	// records cannot account for them. The key name is reported, never its
+	// value.
+	for _, carried := range workBookUnaccountedKeys {
 		held, err := workBookScanOne(ctx, db,
-			"SELECT task_id FROM sp_work_task_book WHERE json_valid(details) AND json_type(details,'$.'||?) IS NOT NULL", key)
+			`SELECT b.task_id FROM sp_work_task_book b
+ WHERE json_valid(b.details) AND json_type(b.details,'$.'||?) IS NOT NULL
+ AND NOT (`+carried.Accounted+`)`, carried.Key)
 		if err != nil {
 			return nil, err
 		}
 		for _, task := range held {
-			blockers = append(blockers, workBookBlocker{Kind: workBookBlockerApproval, Task: task, Value: key})
+			blockers = append(blockers, workBookBlocker{
+				Kind: workBookBlockerApproval, Task: task, Value: carried.Key,
+				Grounds: carried.Grounds, Question: carried.Question,
+			})
 		}
 	}
 
