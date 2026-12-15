@@ -376,8 +376,9 @@
 | 2026-12-12 | `control-plane/test/e2e_lane_result_helpers_test.go` | 8 | `4bce0cbafd60` | — | 등재 — 2026-12-12 AC-N15 퇴역으로 `e2e_auth_pool_13_transitions_test.go` 를 지우며 레인 짝 왕복이 쓰는 결과 수거 도우미(`resultLanes`)만 옮겨 둔 파일. 필요성 판정 대기. *2026-12-12 재측정(결과 관측을 걷고 수거로 — `turn_collect` 가 작업자 결과·부모 답을 턴에 직접 쓰고, 관측 묶음 테이블·기준 복사 트리거 제거, 스키마 버전 8): 이 범위의 주석이 바뀌었다 — 4→8줄. 판정하지 않았다 — 판정 칸 `—`.* |
 | 2026-12-13 | `data-plane/cmd/agent/session_work_write_replies_test.go` | 10 | `b76d55445343` | — | 등록 — 2026-12-13 신규 파일(매니저 작업 DB 쓰기 멱등성 — 버전 9 슬롯의 `sp_work_receipts` 분리와 처음 답 재생, `request_id`가 DB 전체에서 하나인 것을 고정). 정책의 판정 패스를 거치지 않았으므로 판정 칸은 `—` 다. *2026-12-13 재측정(「깨우기」→「검토 답변 통지」 — 식별자·주석 용어·응답 필드 notice·스키마 버전 11).* |
 | 2026-12-15 | `data-plane/cmd/agent/session_work_review_subject.go` | 41 | `2c2f0c4e56a0` | — | 신규 파일 — 검토 결정을 고정 칸의 관계로 둔다(열림은 closed_at IS NULL, 한 작업에 열린 결정은 부분 유일 색인으로 표현 불가). 필요성 판정 대기. |
-| 2026-12-15 | `data-plane/cmd/agent/session_work_review_carry.go` | 29 | `ac7bcaa3c87c` | — | 신규 파일 — 슬롯별 1회 이관(열린 결정·정산만, 블롭 비복제, 재실행 무중복). 필요성 판정 대기. |
-| 2026-12-15 | `data-plane/cmd/agent/session_work_task_book_slot_test.go` | 41 | `1e0e12339af7` | — | 신규 파일 — 실측 슬롯 형상(옛 관계 27·현행 8·근거 없는 approval 5)의 분류·이관·양 레인 거절 회귀. 필요성 판정 대기. |
+| 2026-12-15 | `data-plane/cmd/agent/session_work_review_carry.go` | 32 | `270dc9167549` | — | 신규 파일 — 슬롯별 1회 이관(열린 결정·정산만, 블롭 비복제, 재실행 무중복). 필요성 판정 대기. · *2026-12-15 재측정(과거 승인을 권리가 아닌 제한으로 보존 — sp_work_task_restriction, 사전 점검의 동등성 비교를 행위·대상·출처·철회 일치로 정정, 관계 27건 전부 book-only 로 fixture 정정): 29→32줄. 판정하지 않았다 — 판정 칸 `—`.* |
+| 2026-12-15 | `data-plane/cmd/agent/session_work_task_book_slot_test.go` | 72 | `08c50c8c1d8b` | — | 신규 파일 — 실측 슬롯 형상(옛 관계 27·현행 8·근거 없는 approval 5)의 분류·이관·양 레인 거절 회귀. 필요성 판정 대기. · *2026-12-15 재측정(과거 승인을 권리가 아닌 제한으로 보존 — sp_work_task_restriction, 사전 점검의 동등성 비교를 행위·대상·출처·철회 일치로 정정, 관계 27건 전부 book-only 로 fixture 정정): 41→72줄. 판정하지 않았다 — 판정 칸 `—`.* |
+| 2026-12-15 | `data-plane/cmd/agent/session_work_task_restriction.go` | 59 | `4d7213a25067` | — | 신규 파일 — 과거 승인을 권리가 아닌 제한으로 보존한다(행위·대상·제한·출처·철회가 각자의 칸, provenance 는 인용/참조로만, 권한 부여 없음). 필요성 판정 대기. |
 
 <!-- /판정-원장 -->
 

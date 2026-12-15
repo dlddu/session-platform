@@ -32,6 +32,12 @@ func carryReviewSubjects(ctx context.Context, tx *sql.Tx) error {
 	if err != nil || !present {
 		return err
 	}
+	// What past approvals still restrict is preserved first, and on its own
+	// idempotence: a slot can have carried its decisions already and still be
+	// carrying restrictions for the first time.
+	if err := carryTaskRestrictions(ctx, tx); err != nil {
+		return err
+	}
 	// Idempotent: a slot already carried is left alone rather than doubled. The
 	// whole step is in one transaction, so a crash leaves it un-run, not half.
 	var carried int

@@ -69,12 +69,10 @@ var workBookUnaccountedKeys = []struct {
 	Key, Accounted, Grounds, Question string
 }{
 	{
-		Key: "approval",
-		Accounted: `EXISTS(SELECT 1 FROM sp_work_turns t JOIN sp_work_turn_origin o ON o.turn_id=t.id
- WHERE t.task_id=b.task_id AND o.origin IN ` + workPersonOriginsSQL + `
- AND length(trim(coalesce(t.request,'')))>0)`,
-		Grounds:  "this task carries an approval but no non-empty request from a person anywhere in its ledger, so there is no act, asker or target to read it from",
-		Question: "is this permission still needed, and if so which request and which target does it come from? An approval whose term has ended grants nothing.",
+		Key:       "approval",
+		Accounted: workRestrictionAccountedSQL,
+		Grounds:   "this task carries an approval that states no action at all, so there is nothing to preserve as a limit and nothing to compare against an official record",
+		Question:  "what was this allowing, against which target, and is any part of it still required? Nothing is granted either way — an answer here only decides what stays recorded as a restriction.",
 	},
 	{
 		Key: "preservation",
