@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 )
@@ -47,6 +48,9 @@ func directReceipts(ctx context.Context, tx *sql.Tx) ([]directReceipt, error) {
 	if err != nil {
 		return nil, err
 	}
+	return scanDirectReceipts(rows)
+}
+func scanDirectReceipts(rows *sql.Rows) ([]directReceipt, error) {
 	defer rows.Close()
 	waits := []directReceipt{}
 	for rows.Next() {
@@ -58,6 +62,8 @@ func directReceipts(ctx context.Context, tx *sql.Tx) ([]directReceipt, error) {
 	}
 	return waits, rows.Err()
 }
+
+var errDirectReceiptUnavailable = errors.New("session gateway cannot provide this worker ticket")
 
 func readDirectTicket(ctx context.Context, endpoint string, w directReceipt) (turnTicketAnswer, error) {
 	ctx, cancel := context.WithTimeout(ctx, agentLoopbackCall)
@@ -91,7 +97,14 @@ func readDirectTicket(ctx context.Context, endpoint string, w directReceipt) (tu
 	}
 	var rpc struct{ Result json.RawMessage }
 	var page workerToolPage
-	if json.Unmarshal(raw, &rpc) != nil || !decodeToolResult(codexStreamItem{Status: json.RawMessage(`"completed"`), Result: rpc.Result}, &page) || page.Session.ID != w.Worker || page.Turn == nil || page.Turn.Ticket != w.Ticket {
+	if err := json.Unmarshal(raw, &rpc); err != nil {
+		return turnTicketAnswer{}, err
+	}
+	var status struct{ IsError bool }
+	if json.Unmarshal(rpc.Result, &status) == nil && status.IsError {
+		return turnTicketAnswer{}, errDirectReceiptUnavailable
+	}
+	if !decodeToolResult(codexStreamItem{Status: json.RawMessage(`"completed"`), Result: rpc.Result}, &page) || page.Session.ID != w.Worker || page.Turn == nil || page.Turn.Ticket != w.Ticket {
 		return turnTicketAnswer{}, errors.New("worker read did not return the named receipt")
 	}
 	return *page.Turn, nil
@@ -136,6 +149,8 @@ func observeDirect(ctx context.Context, tx *sql.Tx, w directReceipt, answer turn
 		return nil
 	}
 	switch answer.State {
+	case "gateway_refused":
+		return insertDirectEvent(ctx, tx, w.Task, w.Generation, w.Turn, "receipt_unavailable", "session_read refused")
 	case turnTicketUnknownRun, turnTicketExpired, turnTicketAbsent:
 		return insertDirectEvent(ctx, tx, w.Task, w.Generation, w.Turn, "worker_end", answer.State)
 	case turnTicketRunning:
@@ -170,23 +185,58 @@ func observeDirect(ctx context.Context, tx *sql.Tx, w directReceipt, answer turn
 }
 
 func (s *managerWorkDB) directCycle(ctx context.Context, endpoint string) error {
+	// A dormant watcher must not create a slot DB or migrate unrelated records.
+	if _, err := os.Stat(s.path); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
 	db, err := s.handle(ctx)
 	if err != nil {
+		return err
+	}
+	var present bool
+	if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='sp_work_direct')").Scan(&present); err != nil || !present {
+		return err
+	}
+	if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sp_work_direct WHERE state='held')").Scan(&present); err != nil || !present {
 		return err
 	}
 	if err := s.registerDirectReceipts(ctx, db); err != nil {
 		return err
 	}
 	var waits []directReceipt
-	if err = s.workTx(ctx, db, func(tx *sql.Tx) error { var e error; waits, e = directReceipts(ctx, tx); return e }); err != nil {
+	if err = s.workTx(ctx, db, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx, directReceiptQuery+" AND a.worker_ended_at IS NOT NULL AND t.response IS NOT NULL")
+		if err != nil {
+			return err
+		}
+		saved, err := scanDirectReceipts(rows)
+		if err != nil {
+			return err
+		}
+		for _, w := range saved {
+			if err := insertDirectEvent(ctx, tx, w.Task, w.Generation, w.Turn, "worker_end", "ok"); err != nil {
+				return err
+			}
+		}
+		waits, err = directReceipts(ctx, tx)
+		return err
+	}); err != nil {
 		return err
 	}
 	for _, w := range waits {
-		call, cancel := context.WithTimeout(ctx, agentLoopbackCall)
-		answer, err := readDirectTicket(call, endpoint, w)
-		cancel()
+		answer, err := readDirectTicket(ctx, endpoint, w)
 		if err != nil {
-			s.logger.Warn("direct worker receipt unavailable", "task", w.Task, "turn", w.Turn, "err", err)
+			if errors.Is(err, errDirectReceiptUnavailable) {
+				if err := s.workTx(ctx, db, func(tx *sql.Tx) error {
+					return observeDirect(ctx, tx, w, turnTicketAnswer{Ticket: w.Ticket, State: "gateway_refused"})
+				}); err != nil {
+					return err
+				}
+			} else {
+				s.logger.Warn("direct worker receipt unavailable", "task", w.Task, "turn", w.Turn, "err", err)
+			}
 			continue
 		}
 		if err = s.workTx(ctx, db, func(tx *sql.Tx) error { return observeDirect(ctx, tx, w, answer) }); err != nil {

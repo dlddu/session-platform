@@ -333,3 +333,13 @@ func TestDirectSidecarProcess(t *testing.T) {
 		main()
 	}
 }
+
+func TestDirectIdleWatcherLeavesNewSlotUntouched(t *testing.T) {
+	db, _, _ := newLaneTestDB(t)
+	if err := db.directCycle(context.Background(), ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(db.path); !os.IsNotExist(err) {
+		t.Fatal("idle watcher created a work database", err)
+	}
+}

@@ -403,7 +403,7 @@
 | 2026-12-15 | `data-plane/cmd/agent/session_work_qualifier_completion_test.go` | 43 | `de91e9eeb703` | — | 신규 파일 — #478 출시 표 모양에서 업그레이드로 생긴 기본값 qualifiers 행의 중첩 repository 회수, 의미 분기 대조쌍, 철회 무부활 회귀. 필요성 판정 대기. |
 | 2026-12-15 | `data-plane/cmd/agent/session_work_decision_keys_test.go` | 37 | `f7d8297cdcd1` | — | 신규 파일 — 제외 8·제약 2·게시 범위 1·단복수 repo 좁힘·행위별 귀속·이전 경계 3의 정상 판독 회귀와 미지의 키 단일 거절 금지 대조군. 필요성 판정 대기. |
 
-| 2026-12-15 | `data-plane/cmd/agent/session_work_direct_events.go` | 14 | `84f585d59c5e` | — | 직접 작업의 접수·재개와 매니저 복원 경계. 필요성 판정 대기. |
+| 2026-12-15 | `data-plane/cmd/agent/session_work_direct_events.go` | 15 | `e9c91865f3dd` | — | 직접 작업의 접수·재개와 매니저 복원 경계. 필요성 판정 대기. |
 | 2026-12-15 | `data-plane/cmd/agent/session_work_direct_events_test.go` | 6 | `d808c3f57b82` | — | 직접 작업의 접수·재개와 매니저 복원 경계. 필요성 판정 대기. |
 <!-- /판정-원장 -->
 

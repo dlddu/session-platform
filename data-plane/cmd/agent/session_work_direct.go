@@ -434,6 +434,11 @@ func readDirect(ctx context.Context, tx *sql.Tx, a workArgs) (any, error) {
 			return nil, err
 		}
 		reply["waiting_for_worker"] = waits
+		inflight, err := openDirectTurns(ctx, tx, current.TaskID)
+		if err != nil {
+			return nil, err
+		}
+		reply["inflight"] = inflight
 		var kind, detail string
 		var turn int64
 		err = tx.QueryRowContext(ctx, "SELECT turn_id,kind,detail FROM sp_work_direct_event WHERE task_id=? AND generation=? ORDER BY rowid DESC LIMIT 1", current.TaskID, current.Generation).Scan(&turn, &kind, &detail)
