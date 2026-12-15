@@ -351,8 +351,12 @@ func workBookConvert(ctx context.Context, db *sql.DB, slot, copyPath string, ver
 
 	// (2) Carry what is recoverable. Each of these is idempotent, so an apply
 	// retried after a crash carries nothing twice.
+	// carryReviewSubjects and carrySessionHolds are idempotent and keep what is
+	// already there; the restrictions are re-derived from the record this run
+	// verified, because an earlier carry is not evidence about a newer original
+	// (reconcileTaskRestrictions).
 	for _, carry := range []func(context.Context, *sql.Tx) error{
-		carryReviewSubjects, carryTaskRestrictions, carrySessionHolds,
+		carryReviewSubjects, reconcileTaskRestrictions, carrySessionHolds,
 	} {
 		if err := carry(ctx, tx); err != nil {
 			return nil, err
