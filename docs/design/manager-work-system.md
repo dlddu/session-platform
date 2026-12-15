@@ -279,7 +279,7 @@ sequenceDiagram
     participant M as 모니터 레인
     Note over M,DB: 정기 회차 (통지를 놓친 답도 여기서)
     M->>SC: task_list(status=planned), task_list(status=running)
-    SC->>DB: 열린 턴 목록, 시작 안 한 검토 답변 턴(출처 review_answer)을 앞에
+    SC->>DB: 열린 턴 목록 (작업 id·턴 id 순 · 우선순위 칸 없음)
     M->>SC: 그 턴을 좁게 읽고 가져감 (started_at)
     M->>SC: turn_list(open=true, after_turn_id) → 작업마다 마지막 페이지까지, 쓰기 없음
     U->>CP: GET /api/v1/sessions/{id}/work/monitor

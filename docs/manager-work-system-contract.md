@@ -1008,8 +1008,9 @@ reading is the reassuring one:
 
 There is no queue of owed notices (2026-12-13). A review answer notice is one
 hop to the monitor lane that is not recorded; an answer whose notice was refused
-or lost with a restart is an open turn the monitor's standing round finds, and
-the round takes an unstarted review answer turn ahead of other open turns. The
+or lost with a restart is an open turn the monitor's standing round finds. The
+round reads the open turns of the planned and the running work in task id and
+turn id order; it has no priority slot, and the answer notice is the fast path. The
 earlier shape carried the notice rows (`queue.notices`, with `waiting`,
 `lost_with_lane_restart` and `unobserved`); they went with the rows.
 
