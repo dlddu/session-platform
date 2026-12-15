@@ -386,6 +386,7 @@
 | 2026-12-15 | `data-plane/cmd/agent/session_work_book_maintenance.go` | 82 | `ce9c9c81b2f2` | — | 신규 파일 — 슬롯 소유자용 book 전용 전환 경로(preflight/backup/apply/runs, 한 트랜잭션의 fence·carry·트리거 교체·재점검·DROP). 필요성 판정 대기. |
 | 2026-12-15 | `data-plane/cmd/agent/session_work_book_maintenance_test.go` | 34 | `7764d6631ca4` | — | 신규 파일 — 2개 격리 슬롯의 전환 종단·거절·drift 재시도·재시작·타 슬롯 보존 회귀. 필요성 판정 대기. |
 | 2026-12-15 | `data-plane/cmd/agent/session_work_session_hold.go` | 39 | `656b045f8911` | — | 신규 파일 — 공식 기록이 설명하지 않는 (작업,세션) 관계를 보존(영수증·권한 아님, 표기는 표기로). 필요성 판정 대기. |
+| 2026-12-15 | `data-plane/cmd/agent/session_work_book_converted_test.go` | 44 | `50689f0c54dd` | — | 신규 파일 — 전환 슬롯의 이름 해석 tripwire(양성 대조 포함)와 양 레인 tools/list·거절·본문·검토·보존 사실, 두 슬롯의 구영수증 재생/신규 쓰기 거절 회귀. 필요성 판정 대기. |
 
 <!-- /판정-원장 -->
 
