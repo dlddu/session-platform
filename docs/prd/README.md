@@ -61,7 +61,6 @@
 | [세션 스케줄러 — 나중에·반복해서 도는 프롬프트](session-scheduler.md) | 2026-12-15 | [history/session-scheduler.md](history/session-scheduler.md) |
 | [drop 파일 전달](drop-file-share.md) | 2026-12-15 | [history/drop-file-share.md](history/drop-file-share.md) |
 
-이 표에 오른 PRD 는 CI 의 `scripts/check-prd-shape.py` 가 이 문서의 모양을 검사한다 — AC 칸(설명·달성 가치·구체화 대상),
-보완·퇴역 표시와 미결정 문장의 부재, AC 하나의 길이 상한, 짝 테스트 문서의 「AC 별 완료 조건」. PRD 를 정리하면 이 표에 한 줄을 더한다.
-
-표에 없는 PRD 는 아직 정리 전이라 본문에 📌 보완·개정 단락이 남아 있을 수 있다. 그 PRD 에서는 보완 단락이 옛 조항보다 우선한다.
+2026-12-15 에 모든 PRD 가 이 모양이 됐다. CI 의 `scripts/check-prd-shape.py` 가 `docs/prd/` 의 모든 PRD 에 대해 이 문서의 모양을
+검사한다 — AC 칸(설명·달성 가치·구체화 대상), 보완·퇴역 표시와 미결정 문장의 부재, AC 하나의 길이 상한, 짝 테스트 문서의
+「AC 별 완료 조건」. 새 PRD 는 처음부터 이 모양으로 쓰고 짝 테스트 문서를 함께 둔다. 이 표는 이력 파일이 있는 PRD 의 목록이다.
