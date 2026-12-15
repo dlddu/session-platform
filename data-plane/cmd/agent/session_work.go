@@ -617,6 +617,14 @@ type workArgs struct {
 	// Close asks turn_collect to end the turn with the end of the result it
 	// collected (session_work_collect.go).
 	Close *bool `json:"close,omitempty"`
+	// The completion verdict's own arguments (session_work_completion_record.go).
+	// They are flat because they are the whole call: which collected result was
+	// judged, the task's criteria quoted back, and what it was judged on. The
+	// generic bookkeeping write still carries the same three inside Legacy while
+	// both paths exist.
+	ResultTurnID       *int64 `json:"result_turn_id,omitempty"`
+	CompletionCriteria string `json:"completion_criteria,omitempty"`
+	Evidence           string `json:"evidence,omitempty"`
 }
 
 func (a workArgs) closes() bool { return a.Close != nil && *a.Close }
@@ -631,6 +639,10 @@ var workTools = []string{
 	// The parent's own bookkeeping beside a task, which is not part of the
 	// agreed model and has a record of its own (session_work_parent.go).
 	taskBookGetTool, taskBookPutTool,
+	// The monitor's judgement that one collected result meets the task's
+	// completion criteria, which is the one condition every way into
+	// `completed` shares (session_work_completion_record.go).
+	taskCompletionVerdictTool,
 	// The parent's monitoring loops, which are not a person's work and never
 	// became tasks. They used to be rows in the ledger; they are a record of
 	// their own now (session_work_monitor.go).
@@ -671,7 +683,7 @@ var workTools = []string{
 func isWorkLedgerWrite(name string) bool {
 	switch name {
 	case "task_put", "task_delete", "turn_append", "turn_patch", "turn_dispatch", turnCollectTool,
-		taskBookPutTool, monitorPutTool, monitorDeleteTool, taskCancelBackfillTool:
+		taskBookPutTool, taskCompletionVerdictTool, monitorPutTool, monitorDeleteTool, taskCancelBackfillTool:
 		return true
 	}
 	// The review moves write a task's status and the question on its turn,
@@ -796,7 +808,7 @@ func isWorkTool(name string) bool {
 func isWorkMutation(name string) bool {
 	switch name {
 	case "task_put", "task_delete", "turn_append", "turn_patch", "turn_dispatch",
-		taskBookPutTool, monitorPutTool, monitorDeleteTool, taskCancelBackfillTool:
+		taskBookPutTool, taskCompletionVerdictTool, monitorPutTool, monitorDeleteTool, taskCancelBackfillTool:
 		return true
 	}
 	// Taking and handing back a selection are writes, and they are replayed for
@@ -1205,6 +1217,8 @@ func (s *managerWorkDB) work(ctx context.Context, caller workCaller, name string
 		result, err = putWorkLegacy(ctx, tx, a, now)
 	case monitorGetTool, monitorListTool, monitorPutTool, monitorDeleteTool:
 		result, err = runMonitorTool(ctx, tx, name, a, now)
+	case taskCompletionVerdictTool:
+		result, err = putCompletionVerdict(ctx, tx, a)
 	case taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool:
 		result, err = runReviewTool(ctx, tx, name, a, now)
 	case taskCancelBackfillTool:

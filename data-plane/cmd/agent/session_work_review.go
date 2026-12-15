@@ -166,7 +166,7 @@ func reviewToolDefinitions() []map[string]any {
 			"name": taskReviewResumeTool,
 			"description": "Moves a task to running once the person you were waiting on has submitted their request and you have read what came back: the decision is actually in force and there is more for the work to do. " +
 				"It does not take a task out of review, and calling it on a task still shown at review is a conflict — the one thing that leaves review is that person's own submitted request, which receives the task as " + workStatusPlanned + " in the transaction that stores their words. This call is what you do next, on a task that already left review that way and still carries the open record. " +
-				"So: pressing a choice fills a draft, submitting it becomes the next turn and moves the task to " + workStatusPlanned + ", and this is the separate third step where you say you have read it. A draft, a deferral, an approval granted somewhere else and a result somebody accepted are none of them that submission — record those beside the open question with " + taskBookPutTool + " or turn_patch and wait for it. " +
+				"So: pressing a choice fills a draft, submitting it becomes the next turn and moves the task to " + workStatusPlanned + ", and this is the separate third step where you say you have read it. A draft, a deferral, an approval granted somewhere else and a result somebody accepted are none of them that submission — record those beside the open question with turn_patch and wait for it. " +
 				"outcome.evidence names what confirmed the decision is in force — the status that appeared, the permission that now answers, the run that went green — and a resume that names nothing is refused: this platform cannot see out there, so the confirmation has to come from whoever did. " +
 				"outcome.remaining says what is left; a task with nothing left is finished rather than resumed, so that is " + taskReviewCompleteTool + ". " +
 				"The turns are left exactly as they are: the question stays asked and the exchanges stay as they happened. What this review was about is kept as the settled decision, with the confirmation beside it.",
@@ -185,7 +185,7 @@ func reviewToolDefinitions() []map[string]any {
 			"name": taskReviewCompleteTool,
 			"description": "Completes a task once the person you were waiting on has submitted their request, you have read it, and your completion verdict says the result meets the task's criteria with nothing left. " +
 				"It is not a way out of review: calling it on a task still shown at review is a conflict, because the one thing that leaves review is that person's own submitted request, which receives the task as " + workStatusPlanned + " in the transaction that stores their words. It runs on a task that already left review that way and still carries the open record, or on running work whose review " + taskReviewResumeTool + " already took on — and it cannot follow the submission directly, since the request turn their words arrived on has to be closed first (turn_patch). " +
-				"Every one of these has to hold: a completion verdict is recorded (" + taskBookPutTool + " record.completion_verdict) quoting the task's current criteria, outcome.completion_criteria repeats the task's own criteria verbatim (a mismatch is refused), outcome.remaining is empty, and no request is still open on any turn. " +
+				"Every one of these has to hold: a completion verdict is recorded (" + taskCompletionVerdictTool + ") quoting the task's current criteria, outcome.completion_criteria repeats the task's own criteria verbatim (a mismatch is refused), outcome.remaining is empty, and no request is still open on any turn. " +
 				"The person's answer is what you judge from, not the verdict: the platform does not read which choice they picked. It closes the open review rather than requiring one to have been closed already, and outcome.evidence says what their answer told you, for whoever reads the closed review. " +
 				"A task that records no completion criteria cannot be completed this way: write them with task_put first, because there is otherwise nothing to have met. " +
 				"A task that never needed anybody's judgement goes planned → running → completed with task_put, which requires the same completion verdict.",
@@ -515,7 +515,7 @@ func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time,
 			"their pick or their own words, stored on the task, which receives it as "+
 			workStatusPlanned+". "+to+" here would settle their question for them. "+
 			"A draft, a deferral, an approval granted elsewhere and a result somebody accepted are none of them that request: "+
-			"record those beside the question with "+taskBookPutTool+" or turn_patch and wait for it")
+			"record those beside the question with turn_patch and wait for it")
 	}
 	// Completing running work whose review was already resumed is the one
 	// case that needs no open record: the person's request was read when it
