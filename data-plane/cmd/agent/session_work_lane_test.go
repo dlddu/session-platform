@@ -64,7 +64,6 @@ func TestLaneSurfaceSplitsReadsFromWrites(t *testing.T) {
 	// These are the ones no selection moves, so the lane alone settles them and
 	// the parent is not even offered them (isLaneOnlyLedgerWrite).
 	writes := []string{"task_delete", monitorPutTool, monitorDeleteTool,
-		taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool,
 		taskCancelBackfillTool}
 	for _, name := range writes {
 		if containsString(parentTools, name) {

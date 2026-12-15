@@ -71,6 +71,8 @@ const (
 // a directory that was not ready when the sidecar started costs a tool error,
 // not the sidecar (which also carries the K3s MCP).
 type managerWorkDB struct {
+	directChanged    chan struct{}
+	directEndpoint   string
 	reclaimURL       string
 	reclaimTokenFile string
 	path             string

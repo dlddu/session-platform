@@ -104,17 +104,18 @@ func (s *managerWorkDB) readCollectEvidence(ctx context.Context, caller workCall
 		target, sessionID sql.NullString
 		request, ticket   sql.NullString
 		ended, response   sql.NullString
+		seq               sql.NullInt64
 		taskVersion       int64
 		assigned, unbound bool
 	)
 	err = s.workTx(ctx, db, func(tx *sql.Tx) error {
 		row := tx.QueryRowContext(ctx, `SELECT k.version,k.session_id,t.request,t.instruction,a.operation_target,a.operation_key,
-		 c.claim_token,a.turn_id IS NOT NULL,a.ticket,a.worker_ended_at,t.response
+		 c.claim_token,a.turn_id IS NOT NULL,a.ticket,a.worker_ended_at,t.response,t.session_seq
 		 FROM sp_work_turns t JOIN sp_work_tasks k ON k.id=t.task_id
 		 LEFT JOIN sp_work_turn_admin a ON a.turn_id=t.id LEFT JOIN sp_work_turn_claim c ON c.turn_id=t.id
 		 WHERE t.task_id=? AND t.id=?`, args.TaskID, args.TurnID)
 		var instruction, key, token sql.NullString
-		if err := row.Scan(&taskVersion, &sessionID, &request, &instruction, &target, &key, &token, &assigned, &ticket, &ended, &response); err != nil {
+		if err := row.Scan(&taskVersion, &sessionID, &request, &instruction, &target, &key, &token, &assigned, &ticket, &ended, &response, &seq); err != nil {
 			return err
 		}
 		a = workAssignment{TaskID: args.TaskID, TurnID: args.TurnID, Version: taskVersion, SessionID: sessionID.String,
@@ -160,6 +161,19 @@ func (s *managerWorkDB) readCollectEvidence(ctx context.Context, caller workCall
 		if !sessionID.Valid || (target.String != sessionID.String && target.String != "session/"+sessionID.String) {
 			return collectRefusal(ctx, "this turn was dispatched to "+target.String+", which is not the task's session — "+
 				"only a worker session's receipt can be collected")
+		}
+		if s.directEndpoint != "" && ticket.Valid && seq.Valid {
+			// A saved acceptance survives claim-token rotation and lane handoff.
+			r := remoteReceipt{Target: a.SessionID, Ticket: ticket.String, AcceptedSeq: int(seq.Int64)}
+			answer, err := readDirectTicket(ctx, s.directEndpoint, directReceipt{Worker: r.Target, Ticket: r.Ticket, Seq: r.AcceptedSeq})
+			if err != nil {
+				return collectRefusal(ctx, "worker ticket unavailable: "+err.Error())
+			}
+			if answer.Seq == r.AcceptedSeq {
+				r.Turn = &answer
+			}
+			proof := collectedRemote{a, r}
+			return context.WithValue(ctx, collectEvidenceKey{}, collectEvidence{worker: &proof})
 		}
 		proof, reason := s.readWorkerReceipt(ctx, caller, a)
 		if reason != "" {

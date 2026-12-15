@@ -345,6 +345,12 @@ func main() {
 			}
 			if paired {
 				db.monitorLane = newMonitorLaneClient(writeURL)
+				if db.parentAgent != nil {
+					path, _ := k3sMCPPath(os.Getenv(k3sMCPURLEnv))
+					db.directChanged = make(chan struct{}, 1)
+					db.directEndpoint = loopbackAgentURL(addr) + path
+					go db.runDirectEvents(context.Background(), db.directEndpoint)
+				}
 				db.reclaimURL = os.Getenv("MONITOR_RECLAIM_URL")
 				db.reclaimTokenFile = "/run/session-monitor-control/token"
 				logger.Info("manager lane handover enabled", "write_url", writeURL)

@@ -41,15 +41,6 @@
 //     hold's own version, it bumps the generation, and the released row stays
 //     — so "who held this, from when, until when, and why they let go"
 //     survives the next claim instead of being overwritten by it.
-//
-// What this deliberately does not do. It unlocks six calls and no more
-// (directUnlockedWrites): deleting a task retires its id for good, the
-// monitoring rows and the cancellation one-off are not one task's, and the
-// three review calls are where a person's judgement is recorded, which
-// belongs to the monitor. A parent that needs one of those releases the
-// direct hold and hands the task back. And a direct hold grants nothing
-// outside this database: no approval, no tool, no merge, no session command.
-// It decides which lane may write one task's records with those six calls.
 package main
 
 import (
@@ -125,7 +116,7 @@ const (
 // a worker inside its own turn is the lane that can prove what came back.
 var directUnlockedWrites = []string{
 	"task_put", "turn_append", "turn_patch", "turn_dispatch", turnCollectTool, taskBookPutTool,
-	taskCompletionVerdictTool,
+	taskCompletionVerdictTool, taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool,
 }
 
 func isDirectUnlockedWrite(name string) bool { return containsString(directUnlockedWrites, name) }
@@ -170,6 +161,7 @@ type workDirect struct {
 // the time it was taken over.
 type directInflightTurn struct {
 	TurnID          int64   `json:"turn_id"`
+	Ticket          *string `json:"ticket"`
 	SessionSeq      *int64  `json:"session_seq"`
 	StartedAt       *string `json:"started_at"`
 	HadClaim        bool    `json:"had_claim"`
@@ -212,12 +204,13 @@ func directToolDefinitions(lane string) []map[string]any {
 				"While you hold it, " + fmt.Sprintf("%v", directUnlockedWrites) + " are yours for this task and refused for the monitor; every other task is unchanged — still the monitor's to write and not yours. " +
 				"The answer is what is already in flight, so you continue that work instead of starting it again: each open turn comes back with a reissued claim_token (the monitor's stops working) " +
 				"and with whatever its dispatch record already says left, so an assignment that has gone out is not sent twice. " +
-				"expected_version is the task version you read, selection_id names this selection in your own bookkeeping, and basis is why the person chose it. " +
+				"expected_version is the task version you read (zero plus a planned task payload creates and selects it atomically), selection_id names this selection in your own bookkeeping, and basis is why the person chose it. " +
 				"request_id replays the original answer, so a lost reply costs a repeated call and never a second generation. " +
-				"One direct hold is in place at a time: claiming while another task is held is a conflict naming it. This grants no approval, no tool and no merge — it decides which lane writes one task's records with six calls (task_put, turn_append, turn_patch, turn_dispatch, turn_collect, task_book_put).",
+				"One direct hold is in place at a time: claiming while another task is held is a conflict naming it. This grants no approval, no tool and no merge — it decides which lane writes one task's records.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 				"task_id": str(), "request_id": str(), "selection_id": str(),
-				"expected_version": map[string]any{"type": "integer", "minimum": 1},
+				"expected_version": map[string]any{"type": "integer", "minimum": 0},
+				"task":             directNewTaskSchema(),
 				"basis": map[string]any{"type": "string",
 					"description": fmt.Sprintf("Why this task is being carried here, in the person's words where they gave them (1..%d characters).", directBasisMax)},
 			}, "required": []string{"task_id", "request_id", "selection_id", "expected_version", "basis"},
@@ -227,7 +220,7 @@ func directToolDefinitions(lane string) []map[string]any {
 			"name": directReleaseTool,
 			"description": "Hands the writer role for the directly held task back to the monitor lane, which picks it up on its own round. " +
 				"Call it when the person's request is done, when they switch to something else, and when what is left needs a call a direct hold does not unlock — deleting the task, " +
-				"or recording a decision only they can make (the three review calls). expected_direct_version is the version task_direct_claim or " + directGetTool + " returned, so of two calls holding the same value one succeeds. " +
+				"or handing off on their explicit request. expected_direct_version is the version task_direct_claim or " + directGetTool + " returned, so of two calls holding the same value one succeeds. " +
 				"reason and next_action are recorded on the row, which stays readable after the release: the next claim raises the generation rather than overwriting who held it before. " +
 				"The answer carries open_turns — the turns still unfinished, with the seq and dispatch record of each — which is the handover note to put in your final report. " +
 				"Releasing ends nothing else — an open turn stays open, a dispatch that went out stays recorded, and no request is cancelled by it.",
@@ -368,8 +361,18 @@ func validateDirect(name string, a workArgs) error {
 		if !workID.MatchString(a.SelectionID) {
 			return bad("selection_id must be 1..128 letters, digits, _ or -")
 		}
-		if a.ExpectedVersion == nil || *a.ExpectedVersion < 1 {
+		if a.ExpectedVersion == nil || *a.ExpectedVersion < 0 {
 			return bad("expected_version must be the task version you read")
+		}
+		if *a.ExpectedVersion == 0 {
+			if err := validateWorkTaskInput(a.Task); err != nil {
+				return err
+			}
+			if *a.Task.Status != workStatusPlanned {
+				return bad("a new direct task starts planned")
+			}
+		} else if a.Task != nil {
+			return bad("task is only accepted when creating")
 		}
 		if l := len(a.Basis); l == 0 || l > directBasisMax {
 			return bad(fmt.Sprintf("basis must be 1..%d characters", directBasisMax))
@@ -425,7 +428,15 @@ func readDirect(ctx context.Context, tx *sql.Tx, a workArgs) (any, error) {
 	if len(history) > 0 {
 		current = &history[len(history)-1]
 	}
-	return map[string]any{"direct": current, "history": history, "unlocks": directUnlockedWrites}, nil
+	reply := map[string]any{"direct": current, "history": history, "unlocks": directUnlockedWrites}
+	if current != nil && current.State == directStateHeld {
+		waits, err := directReceipts(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		reply["waiting_for_worker"] = waits
+	}
+	return reply, nil
 }
 
 // claimDirect takes the writer role for one task and answers with what is
@@ -435,7 +446,12 @@ func claimDirect(ctx context.Context, tx *sql.Tx, caller workCaller, a workArgs,
 	if err != nil {
 		return nil, err
 	}
-	if !owned {
+	if !owned && *a.ExpectedVersion == 0 {
+		a.ID = a.TaskID
+		if _, err := putWorkTask(ctx, tx, a, now); err != nil {
+			return nil, err
+		}
+	} else if !owned {
 		return nil, workFail("not_found", "this slot has no work task with that id")
 	}
 	if version != *a.ExpectedVersion {
@@ -556,7 +572,7 @@ func inheritDirectTurns(ctx context.Context, tx *sql.Tx, taskID string, now time
 // say which turns are still open without taking them.
 func openDirectTurns(ctx context.Context, tx *sql.Tx, taskID string) ([]directInflightTurn, error) {
 	rows, err := tx.QueryContext(ctx,
-		`SELECT t.id,t.session_seq,t.started_at,c.turn_id IS NOT NULL,
+		`SELECT t.id,a.ticket,t.session_seq,t.started_at,c.turn_id IS NOT NULL,
 		        a.operation_key,a.operation_target,a.dispatch_state
 		 FROM sp_work_turns t
 		 LEFT JOIN sp_work_turn_claim c ON c.turn_id=t.id
@@ -569,7 +585,7 @@ func openDirectTurns(ctx context.Context, tx *sql.Tx, taskID string) ([]directIn
 	open := []directInflightTurn{}
 	for rows.Next() {
 		var turn directInflightTurn
-		if err := rows.Scan(&turn.TurnID, &turn.SessionSeq, &turn.StartedAt, &turn.HadClaim,
+		if err := rows.Scan(&turn.TurnID, &turn.Ticket, &turn.SessionSeq, &turn.StartedAt, &turn.HadClaim,
 			&turn.OperationKey, &turn.OperationTarget, &turn.DispatchState); err != nil {
 			return nil, err
 		}

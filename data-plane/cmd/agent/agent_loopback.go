@@ -122,9 +122,22 @@ func (a *agentLoopbackClient) queueState(ctx context.Context, lane string) (agen
 }
 
 func (a *agentLoopbackClient) write(ctx context.Context, lane, prompt string) (string, error) {
+	return a.writePrompt(ctx, lane, "", prompt)
+}
+func (a *agentLoopbackClient) writeDirect(ctx context.Context, key, prompt string) (string, error) {
+	receipt, err := a.writePrompt(ctx, laneParent, key, prompt)
+	if err == nil && receipt == "" {
+		return "", errors.New("direct event missing queue receipt")
+	}
+	return receipt, err
+}
+func (a *agentLoopbackClient) writePrompt(ctx context.Context, lane, key, prompt string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.laneBase(lane)+"/write", strings.NewReader(prompt))
 	if err != nil {
 		return "", err
+	}
+	if key != "" {
+		req.Header.Set("X-Direct-Event", key)
 	}
 	resp, err := a.client.Do(req)
 	if err != nil {
