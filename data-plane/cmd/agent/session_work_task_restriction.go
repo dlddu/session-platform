@@ -27,6 +27,8 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"sort"
 )
 
 const workTaskRestrictionDDL = `
@@ -41,6 +43,9 @@ CREATE TABLE IF NOT EXISTS sp_work_task_restriction (
 	describes_task TEXT,
 	recorded_at TEXT NOT NULL,
 	withdrawn_at TEXT,
+	source_path TEXT NOT NULL DEFAULT '',
+	applies_to TEXT NOT NULL DEFAULT '',
+	explicit_denial INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (task_id, seq)
 );
 `
@@ -59,6 +64,19 @@ type workTaskRestriction struct {
 	DescribesTask string `json:"describes_task,omitempty"`
 	RecordedAt    string `json:"recorded_at"`
 	WithdrawnAt   string `json:"withdrawn_at,omitempty"`
+	// SourcePath is where in the retired record this statement was written, so a
+	// reader can tell `approval.merge.restrictions` from `approval.restrictions`
+	// — they are different claims about different things.
+	SourcePath string `json:"source_path"`
+	// AppliesTo is the qualifier the path carried: the scope a nested exclusion
+	// was written under, or `current` where the record said the limits were the
+	// ones in force then. It is reported rather than resolved, because "the
+	// limits as of then" is not the same claim as "the limits now".
+	AppliesTo string `json:"applies_to,omitempty"`
+	// ExplicitDenial is a statement that said false rather than listing limits.
+	// Absent and false are different: an absent key produces no row at all, and
+	// a false one produces a row saying it was refused.
+	ExplicitDenial bool `json:"explicit_denial"`
 }
 
 // readTaskRestrictions answers what is still restricted on one task, oldest
@@ -69,7 +87,8 @@ type workTaskRestriction struct {
 func readTaskRestrictions(ctx context.Context, tx *sql.Tx, taskID string) ([]workTaskRestriction, error) {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT task_id,seq,action,target,restrictions,source,
-		        coalesce(quoted,''),coalesce(describes_task,''),recorded_at,coalesce(withdrawn_at,'')
+		        coalesce(quoted,''),coalesce(describes_task,''),recorded_at,coalesce(withdrawn_at,''),
+		        source_path,applies_to,explicit_denial
 		   FROM sp_work_task_restriction WHERE task_id=? ORDER BY seq`, taskID)
 	if err != nil {
 		return nil, err
@@ -79,7 +98,8 @@ func readTaskRestrictions(ctx context.Context, tx *sql.Tx, taskID string) ([]wor
 	for rows.Next() {
 		var one workTaskRestriction
 		if err := rows.Scan(&one.Task, &one.Seq, &one.Action, &one.Target, &one.Restrictions,
-			&one.Source, &one.Quoted, &one.DescribesTask, &one.RecordedAt, &one.WithdrawnAt); err != nil {
+			&one.Source, &one.Quoted, &one.DescribesTask, &one.RecordedAt, &one.WithdrawnAt,
+			&one.SourcePath, &one.AppliesTo, &one.ExplicitDenial); err != nil {
 			return nil, err
 		}
 		out = append(out, one)
@@ -111,31 +131,206 @@ func carryTaskRestrictions(ctx context.Context, tx *sql.Tx) error {
 	if carried > 0 {
 		return nil
 	}
-	_, err = tx.ExecContext(ctx, `
-INSERT INTO sp_work_task_restriction
- (task_id,seq,action,target,restrictions,source,quoted,describes_task,recorded_at,withdrawn_at)
-SELECT b.task_id, 1,
- json_extract(b.details,'$.approval.scope'),
- coalesce(json_extract(b.details,'$.approval.target'),''),
- CASE json_type(b.details,'$.approval.restrictions')
-   WHEN 'array' THEN json_extract(b.details,'$.approval.restrictions')
-   WHEN 'text' THEN json_array(json_extract(b.details,'$.approval.restrictions'))
-   ELSE json_array() END,
- coalesce(json_extract(b.details,'$.approval.source'),''),
- json_extract(b.details,'$.approval.user_text'),
- CASE WHEN json_extract(b.details,'$.approval.describes_task') IS NOT NULL
-        THEN json_extract(b.details,'$.approval.describes_task')
-      WHEN json_extract(b.details,'$.approval.description_ref') IS NOT NULL
-        THEN b.task_id
-      ELSE NULL END,
- strftime('%Y-%m-%dT%H:%M:%SZ','now'),
- json_extract(b.details,'$.approval.withdrawn_at')
- FROM sp_work_task_book b
- JOIN sp_work_tasks k ON k.id=b.task_id
- WHERE json_valid(b.details)
- AND json_type(b.details,'$.approval')='object'
- AND json_extract(b.details,'$.approval.scope') IS NOT NULL`)
-	return err
+	rows, err := tx.QueryContext(ctx,
+		`SELECT b.task_id, b.details FROM sp_work_task_book b
+		   JOIN sp_work_tasks k ON k.id=b.task_id
+		  WHERE json_valid(b.details) AND json_type(b.details,'$.approval') IS NOT NULL
+		  ORDER BY b.task_id`)
+	if err != nil {
+		return err
+	}
+	type carriedTask struct {
+		id    string
+		found []workTaskRestriction
+	}
+	var tasks []carriedTask
+	for rows.Next() {
+		var id, details string
+		if err := rows.Scan(&id, &details); err != nil {
+			rows.Close()
+			return err
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal([]byte(details), &decoded); err != nil {
+			continue
+		}
+		tasks = append(tasks, carriedTask{id: id, found: statedRestrictionsOf(id, decoded["approval"])})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, task := range tasks {
+		for i, one := range task.found {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO sp_work_task_restriction
+ (task_id,seq,action,target,restrictions,source,quoted,describes_task,recorded_at,withdrawn_at,
+  source_path,applies_to,explicit_denial)
+ VALUES (?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,?,?,?)`,
+				task.id, i+1, one.Action, one.Target, one.Restrictions, one.Source,
+				nullableWorkText(one.Quoted), nullableWorkText(one.DescribesTask),
+				nullableWorkText(one.WithdrawnAt), one.SourcePath, one.AppliesTo,
+				one.ExplicitDenial); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// workRestrictionKeys are the names a statement of limits was written under.
+// `restrictions` and the singular `restriction` are the same claim written two
+// ways; `exclusions` and `excluded` say it by naming what is left out.
+var workRestrictionKeys = []string{"restrictions", "restriction", "exclusions", "excluded"}
+
+// statedRestrictionsOf reads every limit an approval record states, wherever it
+// was written, and keeps each one attached to the path it came from.
+//
+// The retired record grew several shapes for the same idea: limits directly
+// under `approval`, limits under the action they bound (`approval.merge.
+// restrictions`), exclusions under the scope they narrowed
+// (`approval.<scope>.excluded`), the set said to be in force then
+// (`approval.current.exclusions`), and a bare `approval.<action>: false`.
+//
+// An earlier pass read only the first of those, so every other shape carried an
+// empty list — the limit vanished while the row that should have stated it
+// still looked like a preserved one, which is worse than losing the row. Each
+// shape is read as what it says, and none of them is resolved into another: a
+// nested limit is not a top-level limit, "as of then" is not "now", and an
+// explicit false is not an absence.
+func statedRestrictionsOf(taskID string, approval any) []workTaskRestriction {
+	record, ok := approval.(map[string]any)
+	if !ok {
+		return nil
+	}
+	common := workTaskRestriction{
+		Task:          taskID,
+		Target:        workRestrictionText(record["target"]),
+		Source:        workRestrictionText(record["source"]),
+		Quoted:        workRestrictionText(record["user_text"]),
+		DescribesTask: describesTaskOf(taskID, record),
+		WithdrawnAt:   workRestrictionText(record["withdrawn_at"]),
+	}
+	scope := workRestrictionText(record["scope"])
+	var out []workTaskRestriction
+
+	// (1) Limits written directly under approval, under either name.
+	for _, key := range workRestrictionKeys {
+		value, stated := record[key]
+		if !stated {
+			continue
+		}
+		one := common
+		one.Action = scope
+		one.Restrictions = workRestrictionList(value)
+		one.SourcePath = "approval." + key
+		out = append(out, one)
+	}
+
+	// (2) Everything nested one level down, keyed by what it is about. The key
+	// is the action or the scope the statement was written under, and it is
+	// kept as that rather than folded into the record's own scope.
+	for key, nested := range record {
+		switch key {
+		case "target", "source", "user_text", "describes_task", "description_ref",
+			"withdrawn_at", "scope", "restrictions", "restriction", "exclusions", "excluded":
+			continue
+		}
+		// (2a) `approval.<action>: false` — a refusal, not an absence.
+		if denied, isBool := nested.(bool); isBool {
+			if denied {
+				continue
+			}
+			one := common
+			one.Action = key
+			one.Restrictions = "[]"
+			one.SourcePath = "approval." + key
+			one.ExplicitDenial = true
+			out = append(out, one)
+			continue
+		}
+		inner, isObject := nested.(map[string]any)
+		if !isObject {
+			continue
+		}
+		// (2b) `approval.<action>.restrictions`, `approval.<scope>.excluded`,
+		// `approval.current.exclusions`.
+		for _, innerKey := range workRestrictionKeys {
+			value, stated := inner[innerKey]
+			if !stated {
+				continue
+			}
+			one := common
+			one.Action = key
+			one.AppliesTo = key
+			one.Restrictions = workRestrictionList(value)
+			one.SourcePath = "approval." + key + "." + innerKey
+			if target := workRestrictionText(inner["target"]); target != "" {
+				one.Target = target
+			}
+			if source := workRestrictionText(inner["source"]); source != "" {
+				one.Source = source
+			}
+			if quoted := workRestrictionText(inner["user_text"]); quoted != "" {
+				one.Quoted = quoted
+			}
+			if withdrawn := workRestrictionText(inner["withdrawn_at"]); withdrawn != "" {
+				one.WithdrawnAt = withdrawn
+			}
+			out = append(out, one)
+		}
+	}
+	// A record that states a scope and no limits at all still says something:
+	// an approval of that scope existed. It is carried with an empty list and
+	// the path it was read from, so the slot can convert without this code
+	// inventing a limit nobody wrote.
+	if len(out) == 0 && scope != "" {
+		one := common
+		one.Action = scope
+		one.Restrictions = "[]"
+		one.SourcePath = "approval.scope"
+		out = append(out, one)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].SourcePath < out[j].SourcePath })
+	return out
+}
+
+// workRestrictionList keeps a stated list as the list it was, and a single
+// stated limit as a list of one. Anything else is recorded as the empty list
+// *with its path*, so a reader sees that something was written there without
+// this code inventing a reading of it.
+func workRestrictionList(value any) string {
+	switch stated := value.(type) {
+	case []any:
+		encoded, err := json.Marshal(stated)
+		if err != nil {
+			return "[]"
+		}
+		return string(encoded)
+	case string:
+		encoded, err := json.Marshal([]string{stated})
+		if err != nil {
+			return "[]"
+		}
+		return string(encoded)
+	}
+	return "[]"
+}
+
+func workRestrictionText(value any) string {
+	text, _ := value.(string)
+	return text
+}
+
+// describesTaskOf keeps the pointer a statement made at the task's own
+// description, rather than a copy of it.
+func describesTaskOf(taskID string, record map[string]any) string {
+	if named := workRestrictionText(record["describes_task"]); named != "" {
+		return named
+	}
+	if _, pointed := record["description_ref"]; pointed {
+		return taskID
+	}
+	return ""
 }
 
 // workRestrictionAccountedSQL is the only thing that counts as an official
@@ -150,12 +345,16 @@ SELECT b.task_id, 1,
 // Any of those makes the official record a different fact, and treating it as
 // the same one is how a narrower or revoked permission silently widens.
 //
-// A carried restriction satisfies this by construction once it exists, which is
-// what lets a slot convert: the statement is preserved verbatim as a limit
-// rather than promoted to an authority.
+// What accounts for this task's approval is that its statements were carried.
+// The carry is all-or-nothing inside the conversion's own transaction and reads
+// every shape the record uses, each kept at the path it was written at
+// (statedRestrictionsOf), so a row being there means this task's statements
+// came across — and a record that states nothing readable at all carries no row
+// and is still put in front of a person.
+//
+// Comparing a carried row against `approval.scope` is what an earlier pass did,
+// and it was wrong twice over: a record whose limits are nested states no
+// top-level scope, so it could never be accounted for, and a record whose
+// nested limits were silently dropped looked accounted for anyway.
 const workRestrictionAccountedSQL = `EXISTS(SELECT 1 FROM sp_work_task_restriction r
- WHERE r.task_id=b.task_id
- AND r.action=json_extract(b.details,'$.approval.scope')
- AND r.target=coalesce(json_extract(b.details,'$.approval.target'),'')
- AND r.source=coalesce(json_extract(b.details,'$.approval.source'),'')
- AND coalesce(r.withdrawn_at,'')=coalesce(json_extract(b.details,'$.approval.withdrawn_at'),''))`
+ WHERE r.task_id=b.task_id)`

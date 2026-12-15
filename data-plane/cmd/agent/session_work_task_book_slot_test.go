@@ -200,49 +200,138 @@ func TestAPreservedRestrictionGrantsNothing(t *testing.T) {
 	}
 }
 
-// A statement whose action, target, source or withdrawal differs from the
-// official record is a different fact, and must not be read as the same one.
-// This is the counter-example set for (a): each row below differs in exactly
-// one part, and none of them may be treated as accounted for by the others.
+// A statement whose action, target, source or withdrawal differs is a different
+// claim, and each is carried as its own row with its own path — none of them is
+// folded into another, and none is read off some other statement beside it.
 func TestADifferentStatementIsNotTheSameStatement(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	ctx := t.Context()
-	newWorkTask(t, s, "narrowed", "n1", map[string]any{"status": workStatusRunning})
-	seedTaskBook(t, s, "narrowed", map[string]any{
-		"approval": map[string]any{"scope": "merge", "target": "repo-a", "source": "review_answer"},
+	unmigratedSlot(t, s)
+	newWorkTask(t, s, "many", "n1", map[string]any{"status": workStatusRunning})
+	seedTaskBook(t, s, "many", map[string]any{
+		"approval": map[string]any{
+			"scope": "merge", "target": "repo-a", "source": "review_answer",
+			"restrictions": []any{"한 레포"},
+			"deploy": map[string]any{
+				"restrictions": []any{"staging 만"}, "target": "repo-b",
+				"source": "somewhere_else", "withdrawn_at": "2026-12-01T00:00:00Z",
+			},
+		},
 	})
 	carryOneSlot(t, s)
-	db, err := s.handle(ctx)
-	if err != nil {
-		t.Fatal(err)
+	var kept []workTaskRestriction
+	workInTx(t, s, func(tx *sql.Tx) error {
+		var err error
+		kept, err = readTaskRestrictions(ctx, tx, "many")
+		return err
+	})
+	if len(kept) != 2 {
+		t.Fatalf("two differing statements carried as %d rows: %+v", len(kept), kept)
 	}
-	// Now the record is rewritten to claim a wider target, a different action,
-	// another source, or to drop a withdrawal. The preserved row accounts for
-	// none of those, so each one is still put in front of a person.
-	for _, differs := range []map[string]any{
-		{"scope": "merge", "target": "repo-b", "source": "review_answer"},
-		{"scope": "deploy", "target": "repo-a", "source": "review_answer"},
-		{"scope": "merge", "target": "repo-a", "source": "somewhere_else"},
-		{"scope": "merge", "target": "repo-a", "source": "review_answer", "withdrawn_at": "2026-12-01T00:00:00Z"},
-	} {
-		encoded, err := json.Marshal(map[string]any{"approval": differs})
-		if err != nil {
-			t.Fatal(err)
+	byPath := map[string]workTaskRestriction{}
+	for _, one := range kept {
+		byPath[one.SourcePath] = one
+	}
+	top, nested := byPath["approval.restrictions"], byPath["approval.deploy.restrictions"]
+	if top.Action != "merge" || top.Target != "repo-a" || top.Source != "review_answer" ||
+		!strings.Contains(top.Restrictions, "한 레포") || top.WithdrawnAt != "" {
+		t.Fatalf("the top-level statement was not carried as itself: %+v", top)
+	}
+	// The nested one keeps its own action, its own narrower target and source,
+	// and its own withdrawal — not the record's.
+	if nested.Action != "deploy" || nested.Target != "repo-b" || nested.Source != "somewhere_else" ||
+		!strings.Contains(nested.Restrictions, "staging 만") ||
+		nested.WithdrawnAt != "2026-12-01T00:00:00Z" {
+		t.Fatalf("the nested statement was folded into the record's own: %+v", nested)
+	}
+	if nested.AppliesTo != "deploy" {
+		t.Fatalf("the nested statement lost what it was written under: %+v", nested)
+	}
+}
+
+// The shapes #242 measured, each carried as what it says — this is the
+// regression for the loss that fixture found, where every nested shape came
+// across as the string "[]" while the row still looked preserved.
+func TestEveryNestedApprovalShapeKeepsItsLimits(t *testing.T) {
+	s, _ := newTestManagerWorkDB(t)
+	ctx := t.Context()
+	unmigratedSlot(t, s)
+	cases := []struct {
+		id       string
+		approval map[string]any
+		path     string
+		action   string
+		contains string
+		denial   bool
+		applies  string
+	}{
+		{id: "nested-action", path: "approval.merge.restrictions", action: "merge", contains: "한 레포", applies: "merge",
+			approval: map[string]any{"merge": map[string]any{"restrictions": []any{"한 레포"}}}},
+		{id: "current-exclusions", path: "approval.current.exclusions", action: "current", contains: "운영 반영 제외", applies: "current",
+			approval: map[string]any{"current": map[string]any{"exclusions": []any{"운영 반영 제외"}}}},
+		{id: "scope-excluded", path: "approval.deployment.excluded", action: "deployment", contains: "prod", applies: "deployment",
+			approval: map[string]any{"deployment": map[string]any{"excluded": []any{"prod"}}}},
+		{id: "singular", path: "approval.restriction", action: "merge", contains: "이 작업 동안만",
+			approval: map[string]any{"scope": "merge", "restriction": "이 작업 동안만"}},
+		{id: "denied-merge", path: "approval.merge", action: "merge", denial: true,
+			approval: map[string]any{"merge": false}},
+		{id: "denied-deployment", path: "approval.deployment", action: "deployment", denial: true,
+			approval: map[string]any{"deployment": false}},
+	}
+	for _, c := range cases {
+		newWorkTask(t, s, c.id, "seed-"+c.id, map[string]any{"status": workStatusRunning})
+		seedTaskBook(t, s, c.id, map[string]any{"approval": c.approval})
+	}
+	carryOneSlot(t, s)
+
+	for _, c := range cases {
+		var kept []workTaskRestriction
+		workInTx(t, s, func(tx *sql.Tx) error {
+			var err error
+			kept, err = readTaskRestrictions(ctx, tx, c.id)
+			return err
+		})
+		if len(kept) != 1 {
+			t.Fatalf("%s carried %d rows: %+v", c.id, len(kept), kept)
 		}
-		workExec(t, s, "UPDATE sp_work_task_book SET details=? WHERE task_id=?", string(encoded), "narrowed")
-		report, err := workBookPreflight(ctx, db)
-		if err != nil {
-			t.Fatal(err)
+		one := kept[0]
+		if one.SourcePath != c.path {
+			t.Fatalf("%s lost where it was written: %q, want %q", c.id, one.SourcePath, c.path)
 		}
-		named := false
-		for _, blocker := range report["blockers"].([]workBookBlocker) {
-			if blocker.Task == "narrowed" && blocker.Kind == workBookBlockerApproval {
-				named = true
+		if one.Action != c.action {
+			t.Fatalf("%s lost its action: %q, want %q", c.id, one.Action, c.action)
+		}
+		if one.AppliesTo != c.applies {
+			t.Fatalf("%s applies_to = %q, want %q", c.id, one.AppliesTo, c.applies)
+		}
+		if c.denial {
+			// An explicit false is a refusal on record, told apart from an
+			// absence — which carries no row at all.
+			if !one.ExplicitDenial || one.Restrictions != "[]" {
+				t.Fatalf("%s did not carry as an explicit refusal: %+v", c.id, one)
 			}
+			continue
 		}
-		if !named {
-			t.Fatalf("a statement differing in one part was read as already accounted for: %v", differs)
+		if one.ExplicitDenial {
+			t.Fatalf("%s carried as a refusal when it stated limits: %+v", c.id, one)
 		}
+		if one.Restrictions == "[]" || !strings.Contains(one.Restrictions, c.contains) {
+			t.Fatalf("%s lost its limits: %q, want it to contain %q", c.id, one.Restrictions, c.contains)
+		}
+	}
+
+	// An absent approval key carries nothing at all — absence and an explicit
+	// false must not read the same.
+	newWorkTask(t, s, "no-approval", "seed-none", map[string]any{"status": workStatusRunning})
+	seedTaskBook(t, s, "no-approval", map[string]any{"preservation": map[string]any{"state": "keep"}})
+	var none []workTaskRestriction
+	workInTx(t, s, func(tx *sql.Tx) error {
+		var err error
+		none, err = readTaskRestrictions(ctx, tx, "no-approval")
+		return err
+	})
+	if len(none) != 0 {
+		t.Fatalf("a task with no approval carried %d rows: %+v", len(none), none)
 	}
 }
 
