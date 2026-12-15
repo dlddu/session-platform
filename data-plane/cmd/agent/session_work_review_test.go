@@ -134,8 +134,12 @@ func seedStoredStatusRaw(t *testing.T, s *managerWorkDB, id, status string) {
 
 // seedTaskBook writes the parent's own bookkeeping beside a task, the way an
 // older image left it.
+// seedTaskBook makes this slot an unmigrated one and puts a record on it. The
+// live schema does not build the retired table any more, so a slot that is
+// supposed to still carry it says so here.
 func seedTaskBook(t *testing.T, s *managerWorkDB, id string, details map[string]any) {
 	t.Helper()
+	workExec(t, s, workRetiredBookDDL)
 	encoded, err := json.Marshal(details)
 	if err != nil {
 		t.Fatal(err)
@@ -466,6 +470,9 @@ func TestWorkStatusDomainRefusesTheRetiredBlockedWord(t *testing.T) {
 // that.
 func TestWorkRegistrationSynthesizesNoExecutionGate(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	newWorkTask(t, s, "task-feature", "reg-1", map[string]any{"status": workStatusPlanned})
 
 	// Exactly two rows exist: the task and its write reply. Every other record in
@@ -542,6 +549,9 @@ func TestWorkRegistrationSynthesizesNoExecutionGate(t *testing.T) {
 // is new work.
 func TestWorkCompletedTaskIsNotReopened(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	startAndCollectFixtureWork(t, s, "task-a", "c1")
 	delivered, answer := takeWorkTurn(t, s, "task-a", "investigation")
 	target := fmt.Sprintf("task-a/turn/%d", delivered)
@@ -982,6 +992,9 @@ func TestWorkReviewIsOneApprovalFromPermissionToCompletion(t *testing.T) {
 // an unapplied decision outranks all of it.
 func TestWorkReviewCompletionChecksTheCriteriaAndTheOpenWork(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	h := workViewHandler(t, s)
 	startAndCollectFixtureWork(t, s, "task-a", "c1")
 	openOneReview(t, s, "task-a", "a", repoApproval())
@@ -1100,6 +1113,9 @@ func TestWorkReviewCompletionChecksTheCriteriaAndTheOpenWork(t *testing.T) {
 // send.
 func TestWorkACIWaitStaysRunning(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	newWorkTask(t, s, "task-ci", "c1", map[string]any{"status": workStatusRunning})
 	version := taskVersionOf(t, s, "task-ci")
 	_, bookVersion := taskGuardsOf(t, s, "task-ci")
@@ -1144,6 +1160,9 @@ func TestWorkACIWaitStaysRunning(t *testing.T) {
 // task_put alone carries it from planned to completed.
 func TestWorkPreApprovedPathNeedsNoJudgement(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	// The path still needs nobody's judgement — but each move needs its own
 	// event's evidence (AC-N15): the work taken on, then what it produced.
@@ -1520,6 +1539,9 @@ func TestWorkReviewIsSettledFromTheReceiptStatus(t *testing.T) {
 // status in one transaction.
 func TestWorkReviewCompletesFromTheReceiptStatus(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 
 	startAndCollectFixtureWork(t, s, "task-b", "c1")
 	offered, original := openCollectedResultReview(t, s, "task-b", "terminal-b")
@@ -1588,6 +1610,9 @@ func TestWorkReviewCompletesFromTheReceiptStatus(t *testing.T) {
 // at all (AC-N19).
 func TestWorkReviewCompletesOnTheMonitorsVerdictWhateverTheAnswer(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	const id = "task-free"
 	startAndCollectFixtureWork(t, s, id, "c1")
 	offered, original := openCollectedResultReview(t, s, id, "terminal-free")
@@ -1616,6 +1641,9 @@ func TestWorkReviewCompletesOnTheMonitorsVerdictWhateverTheAnswer(t *testing.T) 
 // takes the completion away again.
 func TestWorkReviewCompletionNeedsTheVerdict(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	const id = "task-unjudged"
 	startAndCollectFixtureWork(t, s, id, "c1")
 	offered, original := openCollectedResultReview(t, s, id, "terminal-unjudged")
@@ -1646,6 +1674,9 @@ func TestWorkReviewCompletionNeedsTheVerdict(t *testing.T) {
 // record.
 func TestWorkStatusWriteWillNotOrphanAnOpenReview(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	h := workViewHandler(t, s)
 	startAndCollectFixtureWork(t, s, "task-a", "c1")
 	openOneReview(t, s, "task-a", "a", repoApproval())

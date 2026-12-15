@@ -247,7 +247,7 @@ func (m *workRoundMaintenance) apply(w http.ResponseWriter, r *http.Request) {
 	run.Phase, run.Error = workRoundPhaseApplied, ""
 	run.AppliedAt = workClock().UTC().Format(time.RFC3339Nano)
 	run.Dropped = append([]string{workRoundDroppedTable}, indexesBefore...)
-	run.Preserved = append([]string{}, workRoundCoreTables...)
+	run.Preserved = append(append([]string{}, workRoundCoreTables...), workRoundOptionalTables...)
 	if err := m.writeRun(run); err != nil {
 		m.db.logger.Error("the roster was dropped but the run could not be recorded", "run", run.ID, "err", err)
 	}

@@ -37,9 +37,16 @@ import (
 // is preserved, so a copy that lost it is a copy that cannot restore the slot.
 var workRoundCoreTables = []string{
 	"sp_work_meta", "sp_work_tasks", "sp_work_turns", "sp_work_turn_admin",
-	"sp_work_turn_claim", "sp_work_task_book", "sp_work_round_effect", "sp_work_round_permit",
+	"sp_work_turn_claim", "sp_work_round_effect", "sp_work_round_permit",
 	workRoundPreservedHeader,
 }
+
+// workRoundOptionalTables are counted and compared between the slot and its
+// copy whenever the slot has them, but their absence is not a fault. The
+// retired bookkeeping is one: it is no longer part of the live schema, so a
+// converted slot — and every slot created after the retirement — simply does
+// not have it, and requiring it here would make those slots unbackupable.
+var workRoundOptionalTables = []string{"sp_work_task_book"}
 
 // workRoundBackupReport is what a verified copy leaves behind: where it is,
 // when it was taken, what the copy's own integrity check said, the row counts
@@ -125,7 +132,8 @@ func workRoundBackup(ctx context.Context, db *sql.DB, source, dest string, now t
 	// Every core table and the roster are counted on both sides. A table the
 	// live slot does not have is skipped on both, which is how a slot that
 	// never carried the settlement era passes the same check.
-	for _, table := range append(append([]string{}, workRoundCoreTables...), workRoundDroppedTable) {
+	counted := append(append([]string{}, workRoundCoreTables...), workRoundDroppedTable)
+	for _, table := range append(counted, workRoundOptionalTables...) {
 		live, present, err := workTableRowCount(ctx, db, table)
 		if err != nil {
 			return report, err

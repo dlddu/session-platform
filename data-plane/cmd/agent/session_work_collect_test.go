@@ -135,6 +135,9 @@ func TestACollectedReceiptCannotBeDeclaredNotAccepted(t *testing.T) {
 // when its result came back is refused once the task says something else.
 func TestACompletionVerdictQuotesTheTasksCriteriaAsTheyAreNow(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	const id = "criteria-now"
 	newWorkTask(t, s, id, "seed", nil)
 	answer := claimAndDispatch(t, s, id)
@@ -144,8 +147,8 @@ func TestACompletionVerdictQuotesTheTasksCriteriaAsTheyAreNow(t *testing.T) {
 	mustWork(t, s, "task_put", map[string]any{"id": id, "request_id": "reword", "expected_version": taskVersionOf(t, s, id),
 		"task": map[string]any{"session_id": "worker-1", "title": "작업 '하나'", "description": "목적과 요구",
 			"completion_criteria": "PR 이 머지되고 배포되면 끝", "status": workStatusPlanned}})
-	wantWorkCode(t, s, taskBookPutTool, stale, "conflict")
-	mustWork(t, s, taskBookPutTool, resultVerdictArgs(t, s, id, turn, "current"))
+	wantWorkCode(t, s, taskCompletionVerdictTool, stale, "conflict")
+	mustWork(t, s, taskCompletionVerdictTool, resultVerdictArgs(t, s, id, turn, "current"))
 	if got := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id})["completion_verdict"].(map[string]any); got["completion_criteria"] != "PR 이 머지되고 배포되면 끝" {
 		t.Fatalf("recorded verdict: %v", got)
 	}
@@ -157,12 +160,15 @@ func TestACompletionVerdictQuotesTheTasksCriteriaAsTheyAreNow(t *testing.T) {
 // a slot holding both tables is refused with nothing changed.
 func TestAVersionEightSlotRenamesItsCompletionChecks(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	const id = "version-eight"
 	newWorkTask(t, s, id, "seed", nil)
 	answer := claimAndDispatch(t, s, id)
 	turn := int64(mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)["id"].(float64))
 	closeCollected(t, s, id, turn, answer)
-	mustWork(t, s, taskBookPutTool, resultVerdictArgs(t, s, id, turn, "judge"))
+	mustWork(t, s, taskCompletionVerdictTool, resultVerdictArgs(t, s, id, turn, "judge"))
 	workExec(t, s, "ALTER TABLE sp_work_completion_verdict RENAME TO sp_work_completion_check")
 	workExec(t, s, "UPDATE sp_work_meta SET version=?", workSchemaVersionCollected)
 

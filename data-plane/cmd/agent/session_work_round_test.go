@@ -181,6 +181,9 @@ func TestRoundWorkerWaitAndAdmission(t *testing.T) {
 	for _, mode := range []string{"legacy", "platform"} {
 		t.Run(mode, func(t *testing.T) {
 			s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 			createRoundMonitor(t, s)
 			ids := []string{"task-a", "task-b"}
 			for _, id := range ids {
@@ -267,6 +270,9 @@ func TestRoundWorkerWaitAndAdmission(t *testing.T) {
 
 func TestRoundRollbackRefusesAnAmbiguousSend(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	createRoundMonitor(t, s)
 	newWorkTask(t, s, "a", "create-a", nil)
 	appendResult := mustWork(t, s, "turn_append", map[string]any{"task_id": "a", "turn": map[string]any{"request": "original request"}, "request_id": "submit"})

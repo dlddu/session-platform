@@ -105,6 +105,13 @@ func taskBookToolDefinitions() []map[string]any {
 // such task" about one that is right there would send a parent looking for a
 // bug.
 func readWorkLegacy(ctx context.Context, tx *sql.Tx, taskID string) (any, error) {
+	retired, err := workBookRetiredOnThisSlot(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if retired {
+		return nil, refuseRetiredBookRead()
+	}
 	version, owned, err := workTaskVersionOf(ctx, tx, taskID)
 	if err != nil {
 		return nil, err
@@ -160,6 +167,13 @@ func readWorkLegacy(ctx context.Context, tx *sql.Tx, taskID string) (any, error)
 // putWorkLegacy replaces one task's preserved bookkeeping under the work task's
 // version.
 func putWorkLegacy(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (any, error) {
+	retired, err := workBookRetiredOnThisSlot(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if retired {
+		return nil, refuseRetiredBookWrite()
+	}
 	_, owned, err := workTaskVersionOf(ctx, tx, a.TaskID)
 	if err != nil {
 		return nil, err

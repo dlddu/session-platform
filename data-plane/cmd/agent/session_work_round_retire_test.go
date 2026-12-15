@@ -124,6 +124,9 @@ func TestTheRosterTripwireActuallyTrips(t *testing.T) {
 // touched the roster the call would fail rather than quietly succeed.
 func TestARoundTouchesNothingOfTheRetiredRoster(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	createRoundMonitor(t, s)
 	newWorkTask(t, s, "plan", "make-plan", nil)
 	newWorkTask(t, s, "run", "make-run", map[string]any{"status": workStatusRunning})
@@ -304,6 +307,9 @@ func TestRetiredRosterCallsAreAnsweredWithTheWalk(t *testing.T) {
 // refuses and the slot keeps its tables.
 func TestWorkRoundBackupGatesTheDrop(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	newWorkTask(t, s, "kept", "make-kept", nil)
 	workExec(t, s, `CREATE TABLE sp_work_round_item(
 	 monitor TEXT NOT NULL, generation INTEGER NOT NULL, run TEXT NOT NULL, task TEXT NOT NULL,

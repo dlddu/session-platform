@@ -251,6 +251,9 @@ func TestTheWriterInThisImageRefusesTheBlockedWord(t *testing.T) {
 // submitted request. The two rules compose into one route, and this walks it.
 func TestCancellingATaskAPersonIsWaitingOnGoesThroughTheirRequest(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	h := workViewHandler(t, s)
 	newWorkTask(t, s, "asked", "seed-asked", map[string]any{"status": "running"})
 	openOneReview(t, s, "asked", "asked", repoApproval())

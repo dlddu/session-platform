@@ -74,6 +74,9 @@ func awaitRun(t *testing.T, h http.Handler, id string) map[string]any {
 // and items — including one settlement-era column and index.
 func populateRetiredSlot(t *testing.T, s *managerWorkDB) {
 	t.Helper()
+	// A slot of the era this maintenance path is for still carries the retired
+	// bookkeeping, so the backup is exercised with it present.
+	unmigratedSlot(t, s)
 	createRoundMonitor(t, s)
 	for i := 0; i < 4; i++ {
 		id := fmt.Sprintf("task-%d", i)
