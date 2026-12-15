@@ -390,11 +390,13 @@
 | 2026-12-15 | `data-plane/cmd/agent/session_work_book_converted_test.go` | 44 | `50689f0c54dd` | — | 신규 파일 — 전환 슬롯의 이름 해석 tripwire(양성 대조 포함)와 양 레인 tools/list·거절·본문·검토·보존 사실, 두 슬롯의 구영수증 재생/신규 쓰기 거절 회귀. 필요성 판정 대기. |
 | 2026-12-15 | `data-plane/cmd/agent/session_work_book_tamper_test.go` | 20 | `0710e21909ff` | — | 신규 파일 — 사본 검증 후 동일 바이트 값 변경·동일 크기 사본 교체에서 409·무이관·무DROP·원본 보존·새 run 적용 회귀(#242 operator fixture). 필요성 판정 대기. |
 | 2026-12-15 | `data-plane/cmd/agent/session_work_book_upgrade_test.go` | 32 | `81bb41c6ca95` | — | 신규 파일 — 출시본 모양의 제한 표 재개방·열 추가·전환, 검증된 원본 기준 재도출, 잔여 원본 없는 작업의 무조작 회귀(#242 재현). 필요성 판정 대기. |
-| 2026-12-15 | `data-plane/cmd/agent/session_work_preserved_record.go` | 58 | `452d4a6f8074` | — | 신규 파일 — 보존 기록이 말한 사실(상태·대상·출처·근거·결과 본문)을 각자의 칸으로 보존하고, 배정 유무가 아니라 이관 여부로 설명됨을 판정한다. 필요성 판정 대기. · *2026-12-15 재측정(보존 기록의 미배치 키 거절·이름 붙은 조사결과 회수, 중첩 qualifier 보존): 35→56줄. 판정하지 않았다 — 판정 칸 `—`.* · *2026-12-15 재측정(독립 기록 제한을 전체 삭제하지 않도록 원천 구분): 56→58줄. 판정하지 않았다 — 판정 칸 `—`.* |
+| 2026-12-15 | `data-plane/cmd/agent/session_work_preserved_record.go` | 64 | `754d8b6a822e` | — | 신규 파일 — 보존 기록이 말한 사실(상태·대상·출처·근거·결과 본문)을 각자의 칸으로 보존하고, 배정 유무가 아니라 이관 여부로 설명됨을 판정한다. 필요성 판정 대기. · *2026-12-15 재측정(보존 기록의 미배치 키 거절·이름 붙은 조사결과 회수, 중첩 qualifier 보존): 35→56줄. 판정하지 않았다 — 판정 칸 `—`.* · *2026-12-15 재측정(독립 기록 제한을 전체 삭제하지 않도록 원천 구분): 56→58줄. 판정하지 않았다 — 판정 칸 `—`.* · *2026-12-15 재측정(관측 키를 네 범주의 이름 있는 구조로 이관): 58→64줄. 판정하지 않았다 — 판정 칸 `—`.* |
 | 2026-12-15 | `data-plane/cmd/agent/session_work_scope_list_test.go` | 37 | `ead2796bc056` | — | 신규 파일 — 목록으로 쓰인 허용 범위·limits·중첩 scope 가 순서·중복까지 살아남고 허용과 한도가 구별되는지의 회귀. 필요성 판정 대기. |
 | 2026-12-15 | `data-plane/cmd/agent/session_work_preservation_fixture_test.go` | 25 | `9df1067b4169` | — | 신규 파일 — 보존 11건과 오직 거기에만 있는 결과 본문 5개의 재시작 후 양 레인 회수, 아무것도 말하지 않는 기록의 변경 전 거절 회귀. 필요성 판정 대기. |
-| 2026-12-15 | `data-plane/cmd/agent/session_work_preservation_report_test.go` | 26 | `dc7c38216a14` | — | 신규 파일 — 종합 보고서와 이름 붙은 조사결과 다섯의 개별 회수, 알려진 state + 미배치 키의 변경 전 거절, 중첩 qualifier 보존 회귀. 필요성 판정 대기. |
+| 2026-12-15 | `data-plane/cmd/agent/session_work_preservation_report_test.go` | 29 | `b78b909bc45b` | — | 신규 파일 — 종합 보고서와 이름 붙은 조사결과 다섯의 개별 회수, 알려진 state + 미배치 키의 변경 전 거절, 중첩 qualifier 보존 회귀. 필요성 판정 대기. · *2026-12-15 재측정(관측 키를 네 범주의 이름 있는 구조로 이관): 26→29줄. 판정하지 않았다 — 판정 칸 `—`.* |
 | 2026-12-15 | `data-plane/cmd/agent/session_work_independent_restriction_test.go` | 30 | `86819e350b4d` | — | 신규 파일 — 독립 기록 제한 52/52·62/62 존속과 scope 322/322·343/343 회수, 원천별 재도출 분리 회귀(723 반례). 필요성 판정 대기. |
+| 2026-12-15 | `data-plane/cmd/agent/session_work_preserved_observation.go` | 58 | `63b1326e8d11` | — | 신규 파일 — 당시 관측을 remote/local/artifact/closing 네 범주의 이름 있는 구조로 이관하고 false·0·부재를 구별하며 자격 필드는 관측 사실만 정규화한다. 필요성 판정 대기. |
+| 2026-12-15 | `data-plane/cmd/agent/session_work_preserved_fields_test.go` | 28 | `7bc0fd92608a` | — | 신규 파일 — 무연결 종료 11건 전 필드의 양 레인 회수, state+단일 false 최소 반례, 자리 못 찾는 사실의 변경 전 거절 회귀. 필요성 판정 대기. |
 
 <!-- /판정-원장 -->
 
@@ -483,4 +485,5 @@ as-is 지문과 달랐다 — 포함 목록(`control-plane`·`data-plane`·`web/
 | 2026-11-04 | `scripts/e2e/check-scenario-mapping.sh` | 6 | `63ce16ba328e` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. |
 | 2026-11-04 | `tools/journey-prototype.test.mjs` | 4 | `df6104375466` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. *2026-11-04 main 반영 재측정(44b1128 #195·07e2b1c #196 반영): `tools/journey-prototype.test.mjs` 3→4줄. 판정하지 않았다 — 판정 칸 `—` 유지.* |
 | 2026-11-15 | `control-plane/internal/service/auto_archive_test.go` | 1 | `5f0540ab8a15` | — | 등록 — 2026-11-15 신규 파일(파드 종료 시 자동 아카이브, AC-B5). 필요성 기준 판정 대기. |
+| 2026-12-15 | `data-plane/cmd/agent/session_work_preserved_fields_test.go` | 2 | `425bc0af2a33` | — | 등록 — 신규 파일의 줄 끝 주석(합성 fixture 의 역할 표시). 필요성 판정 대기. |
 <!-- /판정-원장-E -->

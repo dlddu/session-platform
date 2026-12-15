@@ -82,7 +82,7 @@ var workBookUnaccountedKeys = []struct {
 	{
 		Key:       "preservation",
 		Accounted: workPreservationAccountedSQL,
-		Grounds:   "this task states a preservation duty but no official record names a session it is about",
+		Grounds:   "this task states a preservation duty whose facts have not been carried yet; the conversion carries them in its own transaction and re-checks before it drops anything",
 		Question:  "what is being preserved, on whose decision, and on what grounds? A preservation record permits no deletion either way — an answer only decides what stays on record.",
 	},
 }

@@ -279,7 +279,7 @@ func workBookBackupVerified(report workRoundBackupReport, source string) error {
 // reported so the run is evidence of scope and not only of success.
 var workBookCarriedRelations = []string{
 	"sp_work_review_subject", "sp_work_task_settlement",
-	"sp_work_task_restriction", "sp_work_session_hold", "sp_work_preserved_record",
+	"sp_work_task_restriction", "sp_work_session_hold", "sp_work_preserved_record", "sp_work_preserved_observation",
 }
 
 // workBookConvert is the whole conversion, in one transaction.

@@ -159,13 +159,13 @@ func statedPreservationOf(taskID string, preservation any) ([]workPreservedRecor
 	// Whatever is left is something this code cannot place. Naming it is the
 	// whole point: the owner is told which key, on which task, before anything
 	// is converted.
-	var unaccounted []string
-	for key := range record {
-		if containsString(workPreservationFactKeys, key) || containsString(workPreservationSentenceKeys, key) {
-			continue
-		}
-		unaccounted = append(unaccounted, key)
-	}
+	// Everything that is not one of this record's own facts or a sentence it
+	// filed is an observation of the time, and the observation reader places
+	// it. Only what *it* cannot place stays unaccounted for.
+	_, unaccounted := statedObservationsOf(taskID, preservation, func(field string) bool {
+		return containsString(workPreservationFactKeys, field) ||
+			containsString(workPreservationSentenceKeys, field)
+	})
 	sort.Strings(unaccounted)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].SourcePath < out[j].SourcePath })
 	return out, unaccounted
@@ -264,6 +264,9 @@ func writePreservedRecords(ctx context.Context, tx *sql.Tx, replace bool) error 
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	if err := writePreservedObservations(ctx, tx, replace); err != nil {
+		return err
+	}
 	for _, task := range tasks {
 		if replace {
 			// Only the rows this code derived, for the reason the restrictions
@@ -297,3 +300,68 @@ func writePreservedRecords(ctx context.Context, tx *sql.Tx, replace bool) error 
 // the apply dropped the table and took them with it.
 const workPreservationAccountedSQL = `EXISTS(SELECT 1 FROM sp_work_preserved_record p
  WHERE p.task_id=b.task_id)`
+
+// writePreservedObservations carries the observations beside the record's own
+// facts. It replaces only the rows it derived, for the reason every other carry
+// does: a row recorded independently is not this code's to remove.
+func writePreservedObservations(ctx context.Context, tx *sql.Tx, replace bool) error {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT b.task_id, b.details FROM sp_work_task_book b
+		   JOIN sp_work_tasks k ON k.id=b.task_id
+		  WHERE json_valid(b.details) AND json_type(b.details,'$.preservation') IS NOT NULL
+		  ORDER BY b.task_id`)
+	if err != nil {
+		return err
+	}
+	type carriedTask struct {
+		id    string
+		found []workPreservedObservation
+	}
+	var tasks []carriedTask
+	for rows.Next() {
+		var id, details string
+		if err := rows.Scan(&id, &details); err != nil {
+			rows.Close()
+			return err
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal([]byte(details), &decoded); err != nil {
+			continue
+		}
+		found, _ := statedObservationsOf(id, decoded["preservation"], func(field string) bool {
+			return containsString(workPreservationFactKeys, field) ||
+				containsString(workPreservationSentenceKeys, field)
+		})
+		tasks = append(tasks, carriedTask{id: id, found: found})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, task := range tasks {
+		if replace {
+			if _, err := tx.ExecContext(ctx,
+				"DELETE FROM sp_work_preserved_observation WHERE task_id=? AND derived_from=?",
+				task.id, workDerivedFromBook); err != nil {
+				return err
+			}
+		}
+		var next int64
+		if err := tx.QueryRowContext(ctx,
+			"SELECT coalesce(max(seq),0) FROM sp_work_preserved_observation WHERE task_id=?",
+			task.id).Scan(&next); err != nil {
+			return err
+		}
+		for _, one := range task.found {
+			next++
+			if _, err := tx.ExecContext(ctx, `INSERT INTO sp_work_preserved_observation
+ (task_id,seq,category,field,source_path,value_kind,text_value,bool_value,int_value,derived_from,recorded_at)
+ VALUES (?,?,?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))`,
+				task.id, next, one.Category, one.Field, one.SourcePath, one.ValueKind,
+				nullableWorkText(one.Text), one.Bool, one.Int, workDerivedFromBook); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

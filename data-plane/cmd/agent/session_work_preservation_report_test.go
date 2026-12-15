@@ -158,10 +158,14 @@ func TestAKnownStatePlusAnUnplaceableKeyIsRefused(t *testing.T) {
 			}
 		}
 	}
-	for _, key := range []string{"do_not_archive_or_delete", "unpushed_commits"} {
-		if !named[key] {
-			t.Fatalf("the preflight did not name %q: %v", key, report["blockers"])
-		}
+	// `unpushed_commits` is an observation of the time and is carried under the
+	// local category. What still blocks is the obligation: a present duty whose
+	// target this image cannot name is not an observation and is not carried.
+	if !named["do_not_archive_or_delete"] {
+		t.Fatalf("the preflight did not name the obligation: %v", report["blockers"])
+	}
+	if named["unpushed_commits"] {
+		t.Fatalf("a placeable observation was reported unplaceable: %v", report["blockers"])
 	}
 
 	before := workRow(t, s, "SELECT details AS d FROM sp_work_task_book WHERE task_id=?", id)["d"]
