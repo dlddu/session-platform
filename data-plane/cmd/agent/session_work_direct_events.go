@@ -157,6 +157,20 @@ func observeDirect(ctx context.Context, tx *sql.Tx, w directReceipt, answer turn
 		if answer.Seq != w.Seq {
 			return nil
 		}
+		pending, err := json.Marshal(answer.PendingApprovalIDs)
+		if err != nil {
+			return err
+		}
+		if len(answer.PendingApprovalIDs) == 0 {
+			pending = []byte("[]")
+		}
+		// Steering may outlast an approval. Drop its undelivered notice when
+		// the worker no longer reports that call on this ticket.
+		if _, err := tx.ExecContext(ctx, `UPDATE sp_work_direct_event SET settled=1
+          WHERE task_id=? AND generation=? AND turn_id=? AND kind='approval' AND settled=0 AND delivery=''
+          AND detail NOT IN (SELECT value FROM json_each(?))`, w.Task, w.Generation, w.Turn, string(pending)); err != nil {
+			return err
+		}
 		for _, id := range answer.PendingApprovalIDs {
 			if id != "" {
 				if err := insertDirectEvent(ctx, tx, w.Task, w.Generation, w.Turn, "approval", id); err != nil {
@@ -257,7 +271,7 @@ func (s *managerWorkDB) deliverDirect(ctx context.Context, db *sql.DB) error {
  e.result_turn,e.user_turn,coalesce(a.operation_target,''),coalesce(a.ticket,''),coalesce(result.session_seq,0)
  FROM sp_work_direct_event e JOIN sp_work_direct d USING(task_id,generation) JOIN sp_work_tasks k ON k.id=e.task_id
  JOIN sp_work_turns t ON t.id=e.turn_id LEFT JOIN sp_work_turns result ON result.id=e.result_turn LEFT JOIN sp_work_turn_admin a ON a.turn_id=result.id
- WHERE d.state='held' AND e.delivery='' AND (t.ended_at IS NULL OR e.kind='review_reply_collected')
+ WHERE d.state='held' AND k.status IN ('planned','running','review') AND e.delivery='' AND e.settled=0 AND (t.ended_at IS NULL OR e.kind='review_reply_collected')
  AND (e.kind!='approval' OR NOT EXISTS (SELECT 1 FROM sp_work_direct_event z WHERE z.task_id=e.task_id AND z.turn_id=e.turn_id AND z.generation=e.generation AND z.kind='worker_end'))
  ORDER BY e.rowid LIMIT 1`).Scan(&task, &generation, &turn, &kind, &detail, &selection, &resultTurn, &userTurn, &worker, &ticket, &seq)
 		if errors.Is(err, sql.ErrNoRows) {

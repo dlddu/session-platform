@@ -21,7 +21,7 @@ import (
 // SQLite reopen, parent admission queue and commandRunner.Run boundary.
 // The external gateway and model commands are isolated test doubles.
 func TestDirectWorkerResumption(t *testing.T) {
-	for _, mode := range []string{"running", "finished-before-registration", "handoff", "abnormal", "approval", "steering", "review", "sidecar-restore", "registration-race", "automatic-registration", "handoff-before-collect"} {
+	for _, mode := range []string{"running", "finished-before-registration", "handoff", "abnormal", "approval", "steering", "review", "sidecar-restore", "registration-race", "automatic-registration", "handoff-before-collect", "stop"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := context.Background()
 			workerRunner := newFakeClaudeRunner()
@@ -44,7 +44,7 @@ func TestDirectWorkerResumption(t *testing.T) {
 			steered := make(chan struct{})
 			var restored *managerWorkDB
 			call, finish, runner := remoteLaneFixture(t, s, proxy, parent, func(index int, opts runnerOptions) {
-				if mode == "steering" && index == 1 {
+				if (mode == "steering" || mode == "stop") && index == 1 {
 					close(steered)
 					<-steering
 					return
@@ -199,9 +199,13 @@ func TestDirectWorkerResumption(t *testing.T) {
 					extra++
 					checks(extra)
 				}
-				if mode == "steering" {
+				if mode == "steering" || mode == "stop" {
 					// User input arrives before the worker end. Both travel through the same serial queue.
-					if _, err := parentClient.write(ctx, laneParent, "Change the result format to plain text."); err != nil {
+					input := "Change the result format to plain text."
+					if mode == "stop" {
+						input = "Stop this task."
+					}
+					if _, err := parentClient.write(ctx, laneParent, input); err != nil {
 						t.Fatal(err)
 					}
 					extra++
@@ -212,6 +216,20 @@ func TestDirectWorkerResumption(t *testing.T) {
 				}
 				close(workerRunner.release)
 				waitForIdleLane(t, worker)
+			}
+			if mode == "stop" {
+				cycle()
+				checks(1)
+				snap := mustDirectWork(t, restored, parent, "task_get", map[string]any{"id": "task"})
+				args := putStatusArgs(snap["task"].(map[string]any), "task", "stop", "Direct")
+				args["task"].(map[string]any)["status"] = workStatusCancelled
+				mustDirectWork(t, restored, parent, "task_put", args)
+				close(steering)
+				for i := 0; i < 3; i++ {
+					cycle()
+				}
+				checks(1)
+				return
 			}
 			if mode == "steering" {
 				cycle()
