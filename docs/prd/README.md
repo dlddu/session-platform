@@ -46,6 +46,7 @@
 |-----|--------------------------|------|
 | [매니저 작업 체계](manager-work-system.md) | 2026-12-13 | [history/manager-work-system.md](history/manager-work-system.md) |
 | [세션 워크로드 — 클로드 코드 CLI](claude-code-workload.md) | 2026-12-15 | [history/claude-code-workload.md](history/claude-code-workload.md) |
+| [세션 워크로드 — Codex 매니저용](codex-workload.md) | 2026-12-15 | [history/codex-workload.md](history/codex-workload.md) |
 
 이 표에 오른 PRD 는 CI 의 `scripts/check-prd-shape.py` 가 이 문서의 모양을 검사한다 — AC 칸(설명·달성 가치·구체화 대상),
 보완·퇴역 표시와 미결정 문장의 부재, AC 하나의 길이 상한, 짝 테스트 문서의 「AC 별 완료 조건」. PRD 를 정리하면 이 표에 한 줄을 더한다.
