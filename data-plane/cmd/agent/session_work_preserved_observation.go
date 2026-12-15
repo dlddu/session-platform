@@ -440,12 +440,63 @@ func workObservationSecretShaped(field string) bool {
 	return false
 }
 
+// Read all three sources from the same snapshot. A later assignment cannot
+// identify which worker an earlier targetless preservation decision concerned.
+const workDutyInputsSQL = `SELECT b.task_id,b.details,b.sessions,coalesce(k.session_id,''),
+ EXISTS (SELECT 1 FROM sp_work_turns t JOIN sp_work_turn_admin a ON a.turn_id=t.id
+         WHERE t.task_id=k.id AND a.operation_target IN (k.session_id,'session/'||k.session_id)
+         AND a.dispatch_state='dispatched' AND length(trim(a.ticket))>0)
+ AND NOT EXISTS (SELECT 1 FROM sp_work_turns t JOIN sp_work_turn_admin a ON a.turn_id=t.id
+         WHERE t.task_id=k.id AND coalesce(a.operation_target,'') NOT IN (k.session_id,'session/'||k.session_id))
+ FROM sp_work_task_book b JOIN sp_work_tasks k ON k.id=b.task_id
+ WHERE json_valid(b.details) AND json_type(b.details,'$.preservation') IS NOT NULL
+ ORDER BY b.task_id`
+
+type preservationInput struct {
+	id              string
+	record          any
+	worker, grounds string
+}
+
+func readPreservationInput(rows *sql.Rows) (preservationInput, error) {
+	var in preservationInput
+	var details, sessions, sid string
+	var assigned bool
+	if err := rows.Scan(&in.id, &details, &sessions, &sid, &assigned); err != nil {
+		return in, err
+	}
+	var book map[string]any
+	if err := json.Unmarshal([]byte(details), &book); err != nil {
+		return in, err
+	}
+	in.record = book["preservation"]
+	var relations []workBookSession
+	if !assigned || sid == "" || json.Unmarshal([]byte(sessions), &relations) != nil {
+		return in, nil
+	}
+	for _, rel := range relations {
+		if rel.ID != sid && rel.ID != "" && rel.Ownership == "reused" {
+			continue
+		}
+		if rel.ID != sid || rel.Ownership != "owned" || in.worker != "" {
+			in.worker, in.grounds = "", ""
+			return in, nil
+		}
+		in.worker = sid
+		in.grounds = "task.session_id, dispatched worker receipt, book.sessions.ownership=owned"
+		if rel.Reason != "" {
+			in.grounds += "; book.sessions.reason: " + rel.Reason
+		}
+	}
+	return in, nil
+}
+
 // statedObligationsOf reads the present duties one record states. A duty is
 // carried only when the record says it plainly — `true` — and it keeps the
 // target it was written against. A duty whose target this image cannot name is
 // not guessed at: the caller refuses the slot instead.
-func statedObligationsOf(taskID string, preservation any) ([]workPreservedObligation, []string) {
-	record, ok := preservation.(map[string]any)
+func (in preservationInput) obligations() ([]workPreservedObligation, []string) {
+	record, ok := in.record.(map[string]any)
 	if !ok {
 		return nil, nil
 	}
@@ -471,14 +522,26 @@ func statedObligationsOf(taskID string, preservation any) ([]workPreservedObliga
 			// Anything other than a plain yes is not a duty this code acts on.
 			continue
 		}
-		if target == "" && basis == "" {
+		if target == "" && in.worker == "" {
 			// A duty with nothing naming what it is about or why. Refused by
 			// path rather than attached to a target somebody guessed.
 			ambiguous = append(ambiguous, "preservation."+field)
 			continue
 		}
+		if target == "" {
+			target = in.worker
+			if basis != "" {
+				basis += "; "
+			}
+			basis += in.grounds
+			for _, key := range []string{"unpushed_branch", "unpushed_commit", "commit", "path", "snapshot_observation"} {
+				if _, stated := record[key]; stated {
+					basis += ", preservation." + key
+				}
+			}
+		}
 		out = append(out, workPreservedObligation{
-			Task: taskID, Forbids: forbids, Field: field,
+			Task: in.id, Forbids: forbids, Field: field,
 			Target: target, Basis: basis, SourcePath: "preservation." + field,
 		})
 	}
@@ -512,11 +575,7 @@ func reconcilePreservedObligations(ctx context.Context, tx *sql.Tx) error {
 }
 
 func writePreservedObligations(ctx context.Context, tx *sql.Tx, replace bool) error {
-	rows, err := tx.QueryContext(ctx,
-		`SELECT b.task_id, b.details FROM sp_work_task_book b
-		   JOIN sp_work_tasks k ON k.id=b.task_id
-		  WHERE json_valid(b.details) AND json_type(b.details,'$.preservation') IS NOT NULL
-		  ORDER BY b.task_id`)
+	rows, err := tx.QueryContext(ctx, workDutyInputsSQL)
 	if err != nil {
 		return err
 	}
@@ -526,17 +585,17 @@ func writePreservedObligations(ctx context.Context, tx *sql.Tx, replace bool) er
 	}
 	var tasks []carriedTask
 	for rows.Next() {
-		var id, details string
-		if err := rows.Scan(&id, &details); err != nil {
+		in, err := readPreservationInput(rows)
+		if err != nil {
 			rows.Close()
 			return err
 		}
-		var decoded map[string]any
-		if err := json.Unmarshal([]byte(details), &decoded); err != nil {
-			continue
-		}
-		found, ambiguous := statedObligationsOf(id, decoded["preservation"])
+		id := in.id
+		found, ambiguous := in.obligations()
 		if len(ambiguous) > 0 {
+			if !replace {
+				continue
+			} // Leave unresolved duties in the book for the owner preflight.
 			rows.Close()
 			return fmt.Errorf("%w: task %s states a duty with nothing naming its target (%v)",
 				errBookNotReady, id, ambiguous)
@@ -578,7 +637,7 @@ func writePreservedObligations(ctx context.Context, tx *sql.Tx, replace bool) er
 // workReclaimForbidden reports the duty standing against reclaiming this task's
 // work, if any. Reclaim archives and deletes, so a duty forbidding either one
 // forbids it.
-func workReclaimForbidden(ctx context.Context, tx *sql.Tx, taskID string) (workPreservedObligation, bool, error) {
+func workReclaimForbidden(ctx context.Context, tx *sql.Tx, taskID, sid string) (workPreservedObligation, bool, error) {
 	present, err := workTableExists(ctx, tx, "sp_work_preserved_obligation")
 	if err != nil || !present {
 		return workPreservedObligation{}, false, err
@@ -588,7 +647,7 @@ func workReclaimForbidden(ctx context.Context, tx *sql.Tx, taskID string) (workP
 		return workPreservedObligation{}, false, err
 	}
 	for _, one := range duties {
-		if one.Forbids == "archive_or_delete" || one.Forbids == "delete" {
+		if (one.Target == sid || one.Target == "session/"+sid || one.Target == "") && (one.Forbids == "archive_or_delete" || one.Forbids == "delete") {
 			return one, true, nil
 		}
 	}

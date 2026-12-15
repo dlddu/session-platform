@@ -195,7 +195,7 @@ func verifyWorkerResults(ctx context.Context, tx *sql.Tx, sid string) error {
 		// work, and says so by name. It is checked before the receipts because
 		// a refusal on the duty is the answer whatever the receipts say — and a
 		// task with no duty is unaffected.
-		if duty, forbidden, err := workReclaimForbidden(ctx, tx, id); err != nil {
+		if duty, forbidden, err := workReclaimForbidden(ctx, tx, id, sid); err != nil {
 			return err
 		} else if forbidden {
 			return fmt.Errorf("task %s is under a preservation duty (%s at %s) that forbids %s; "+

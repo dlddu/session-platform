@@ -2,8 +2,12 @@ package main
 
 import (
 	"context"
-	"database/sql"
+	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -13,141 +17,200 @@ import (
 // beside an unpushed branch and commit; the control is the same kind of task
 // with no duty at all. Every value is invented for this fixture.
 const (
-	holdFixtureSeven = `{"preservation":{"state":"remote_preserved","target":"보존 대상 칠",` +
+	holdFixtureSeven = `{"preservation":{"state":"remote_preserved",` +
 		`"commit":"7777777777777777777777777777777777777777","path":"보관 경로 칠",` +
 		`"workspace_copy":"작업 사본 칠","do_not_archive_or_delete":true,` +
 		`"uncommitted":false,"unpushed":false,` +
 		`"snapshot_observation":{"at":"2026-12-07T00:00:00Z","evidence":"그때의 관측 메모 칠",` +
 		`"initiated_by_parent":false,"local_tmp_commit_preserved":false,"state":"관측 상태 칠"}}}`
-	holdFixtureTwentyFour = `{"preservation":{"state":"remote_preserved","target":"보존 대상 이십사",` +
+	holdFixtureTwentyFour = `{"preservation":{` +
 		`"preserve":true,"unpushed_branch":"가상 가지 이십사",` +
 		`"unpushed_commit":"2424242424242424242424242424242424242424"}}`
-	holdFixtureControl = `{"preservation":{"state":"remote_preserved","target":"대조 대상",` +
-		`"uncommitted":false,"unpushed":false}}`
 )
 
-// seedHoldSlot writes the two duties and the control onto completed tasks whose
-// worker has finished, so reclaim has everything it needs except permission.
-func seedHoldSlot(t *testing.T, s *managerWorkDB) (seven, twentyFour, control string) {
+// Issue the assignment and collect the SID's actual loopback worker receipt.
+func collectHoldWorker(t *testing.T, s *managerWorkDB, id, sid string) {
 	t.Helper()
-	for id, payload := range map[string]string{
-		"h-seven":   holdFixtureSeven,
-		"h-twenty4": holdFixtureTwentyFour,
-		"h-control": holdFixtureControl,
-	} {
-		collectedWork(t, s, id, "w-"+id)
-		// Terminal by record, which is what these fixtures stand for; the
-		// completion route has its own tests.
-		workExec(t, s, "UPDATE sp_work_tasks SET status=?, session_id=? WHERE id=?", workStatusCompleted, "worker-"+id, id)
-		seedTaskBook(t, s, id, map[string]any{})
-		workExec(t, s, "UPDATE sp_work_task_book SET sessions='[]', details=? WHERE task_id=?", payload, id)
+	cli := newCodexTestCLI(t, codexSidecar{}, nil)
+	cli.task = true
+	runner := newFakeClaudeRunner()
+	runner.output = func(_ int, opts runnerOptions) {
+		_ = json.NewEncoder(opts.Stdout).Encode(map[string]any{"type": "item.completed", "item": map[string]string{"type": "agent_message", "phase": "final_answer", "text": "synthetic result"}})
 	}
-	return "h-seven", "h-twenty4", "h-control"
+	worker, server := newCodexTestServer(t, runner, platformDefaultModel, false, t.TempDir(), cli)
+	call := remoteFixtureCalls(t, s, workerGateway(t, map[string]string{sid: server.URL}))
+	key := id + "-" + sid
+	turn := mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": key + "-turn", "turn": map[string]any{"instruction": key}})["turn"].(map[string]any)
+	taken := mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "request_id": key + "-claim", "turn_id": turn["id"], "turn": map[string]any{"started_at": "2026-11-30T00:00:00Z"}})
+	dispatch := func(state string) {
+		args := map[string]any{"task_id": id, "turn_id": turn["id"], "request_id": key + state, "dispatch_state": state, "operation_target": sid, "operation_key": key, "claim_token": taken["claim_token"]}
+		fillWorkCASArgs(t, s, "turn_dispatch", args)
+		if out := call("db", "turn_dispatch", args); out["dispatch_state"] != state {
+			t.Fatal(out)
+		}
+	}
+	dispatch(dispatchIntended)
+	receipt := call("k3s", "session_write", map[string]any{"id": sid, "payload": key})
+	dispatch(dispatchDispatched)
+	waitForIdleLane(t, worker)
+	call("k3s", "session_read", map[string]any{"id": sid, "offset": 0})
+	out, code := laneTool(t, s, workCaller{}, turnCollectTool, map[string]any{"task_id": id, "turn_id": turn["id"], "close": true})
+	if code != "" || receipt["ticket"] == nil || out["collected"] != collectedClosed || out["ticket"] != receipt["ticket"] {
+		t.Fatalf("collect %s: %v %v", sid, code, out)
+	}
 }
 
-// Both duties are carried as present obligations bound to their target, their
-// companion observations survive, and reclaim refuses exactly the two held
-// tasks for exactly that reason while the control is allowed.
 func TestAPreservationDutyIsCarriedAndEnforcedAtReclaim(t *testing.T) {
-	s := aSlotOnDisk(t, t.TempDir())
-	ctx := context.Background()
-	seven, twentyFour, control := seedHoldSlot(t, s)
-
-	o := newBookOperator(t, s)
-	code, run := o.backup()
-	if code != http.StatusOK {
-		t.Fatalf("backup = %d %v", code, run)
-	}
-	code, applied := o.apply(run["run_id"].(string))
-	if code != http.StatusOK || applied["phase"] != workRoundPhaseApplied {
-		t.Fatalf("apply = %d %v", code, applied)
-	}
-
-	s.Close()
-	again, err := newManagerWorkDB(slotDirOf(s), false, testLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer again.Close()
-	if _, err := again.work(ctx, workCaller{}, "task_list", workArgs{}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Both lanes read the duty and the observations beside it.
-	for _, lane := range []workCaller{{lane: laneParent, incarnation: "p"}, {lane: laneMonitor, incarnation: "m"}} {
-		for id, want := range map[string]struct{ field, target string }{
-			seven:      {"do_not_archive_or_delete", "보존 대상 칠"},
-			twentyFour: {"preserve", "보존 대상 이십사"},
-		} {
-			answer, err := again.work(ctx, lane, "task_get", workArgs{ID: id})
+	for _, tc := range []struct{ name, record, field string }{
+		{"branch", holdFixtureTwentyFour, "preserve"}, {"snapshot", holdFixtureSeven, "do_not_archive_or_delete"},
+		{"explicit", strings.Replace(holdFixtureSeven, `"state":`, `"target":"worker-held","state":`, 1), "do_not_archive_or_delete"},
+		{"ambiguous", holdFixtureTwentyFour, "preserve"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const id = "held-task"
+			const sid = "worker-held"
+			const other = "worker-research"
+			ctx := context.Background()
+			dir := t.TempDir()
+			s := aSlotOnDisk(t, dir)
+			newWorkTask(t, s, id, "seed", map[string]any{"session_id": sid})
+			collectHoldWorker(t, s, id, sid)
+			sessions := []workBookSession{{ID: sid, Ownership: "owned", Purpose: "dedicated", Cleanup: "retained", Reason: "original branch", NextAction: "retain"}}
+			if tc.name != "branch" {
+				sessions[0].Reason = "original snapshot"
+				sessions = append(sessions, workBookSession{ID: other, Ownership: "reused", Purpose: "prior research"})
+			}
+			if tc.name == "ambiguous" || tc.name == "explicit" {
+				task := workTaskFieldsOf(t, s, id, workStatusPlanned)
+				task["session_id"] = other
+				mustWork(t, s, "task_put", map[string]any{"id": id, "request_id": "reassign", "expected_version": taskVersionOf(t, s, id), "task": task})
+				collectHoldWorker(t, s, id, other)
+			} else {
+				newWorkTask(t, s, "research", "other-task", map[string]any{"session_id": other})
+				collectHoldWorker(t, s, "research", other)
+			}
+			workExec(t, s, "UPDATE sp_work_tasks SET status='completed'")
+			seedTaskBook(t, s, id, nil)
+			raw, _ := json.Marshal(sessions)
+			workExec(t, s, "UPDATE sp_work_task_book SET sessions=?,details=? WHERE task_id=?", string(raw), tc.record, id)
+			o := newBookOperator(t, s)
+			code, pre := o.preflight()
+			if code != 200 {
+				t.Fatal(pre)
+			}
+			code, run := o.backup()
+			if code != 200 || run["backup"].(map[string]any)["integrity_check"] != "ok" {
+				t.Fatal(run)
+			}
+			code, applied := o.apply(run["run_id"].(string))
+			if tc.name == "ambiguous" {
+				if pre["ready"] != false || code != 409 || !strings.Contains(applied["error"].(string), "preservation.preserve") {
+					t.Fatalf("%v %v", pre, applied)
+				}
+				if workRow(t, s, "SELECT details AS d FROM sp_work_task_book WHERE task_id=?", id)["d"] != tc.record {
+					t.Fatal("source changed")
+				}
+				for _, table := range []string{"sp_work_preserved_obligation", "sp_work_preserved_observation", "sp_work_session_hold"} {
+					if workRow(t, s, "SELECT count(*) AS n FROM "+table)["n"] != int64(0) {
+						t.Fatal(table)
+					}
+				}
+				return
+			}
+			if code != 200 || applied["phase"] != workRoundPhaseApplied {
+				t.Fatal(applied)
+			}
+			s.Close()
+			again, err := newManagerWorkDB(dir, false, testLogger())
 			if err != nil {
-				t.Fatalf("%s task_get(%s): %v", lane.lane, id, err)
+				t.Fatal(err)
 			}
-			detail := answer.(map[string]any)
-			duties, _ := detail["preserved_obligations"].([]workPreservedObligation)
-			if len(duties) != 1 {
-				t.Fatalf("%s %s duties = %+v", lane.lane, id, duties)
+			defer again.Close()
+			for _, lane := range []workCaller{{lane: laneParent, incarnation: "p"}, {lane: laneMonitor, incarnation: "m"}} {
+				ans, err := again.work(ctx, lane, "task_get", workArgs{ID: id})
+				if err != nil {
+					t.Fatal(err)
+				}
+				detail := ans.(map[string]any)
+				duties := detail["preserved_obligations"].([]workPreservedObligation)
+				if len(duties) != 1 || duties[0].Target != sid || duties[0].Forbids != "archive_or_delete" || duties[0].Field != tc.field || duties[0].SourcePath != "preservation."+tc.field {
+					t.Fatal(duties)
+				}
+				switch tc.name {
+				case "branch":
+					if !strings.Contains(duties[0].Basis, "original branch") || !strings.Contains(duties[0].Basis, "preservation.unpushed_commit") {
+						t.Fatal(duties)
+					}
+				case "snapshot":
+					if !strings.Contains(duties[0].Basis, "original snapshot") || !strings.Contains(duties[0].Basis, "preservation.snapshot_observation") {
+						t.Fatal(duties)
+					}
+				}
+				obs := map[string]workPreservedObservation{}
+				for _, v := range detail["preserved_observations"].([]workPreservedObservation) {
+					obs[v.SourcePath] = v
+				}
+				wants := map[string]string{"unpushed_branch": "가상 가지 이십사", "unpushed_commit": "2424242424242424242424242424242424242424"}
+				if tc.name != "branch" {
+					wants = map[string]string{"commit": "7777777777777777777777777777777777777777", "path": "보관 경로 칠", "workspace_copy": "작업 사본 칠", "snapshot_observation.evidence": "그때의 관측 메모 칠"}
+					for _, path := range []string{"unpushed", "uncommitted", "snapshot_observation.initiated_by_parent", "snapshot_observation.local_tmp_commit_preserved"} {
+						if flag := obs["preservation."+path].Bool; flag == nil || *flag {
+							t.Fatal(path)
+						}
+					}
+				}
+				for key, want := range wants {
+					if obs["preservation."+key].Text != want {
+						t.Fatal(key, obs)
+					}
+				}
 			}
-			if duties[0].Field != want.field || duties[0].Target != want.target {
-				t.Fatalf("%s %s duty lost its subject: %+v", lane.lane, id, duties[0])
+			calls := 0
+			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if r.URL.Path != "/api/v1/internal/monitor/sessions/"+other+"/reclaim-workload-pod" {
+					t.Error(r.URL.Path)
+				}
+				json.NewEncoder(w).Encode(map[string]any{"sessionId": other, "outcome": "accepted", "target": map[string]string{"name": "pod", "uid": other, "node": "node", "namespace": "synthetic"}})
+			}))
+			defer backend.Close()
+			again.reclaimURL = backend.URL
+			again.reclaimTokenFile = filepath.Join(t.TempDir(), "proof")
+			if err := os.WriteFile(again.reclaimTokenFile, []byte("synthetic"), 0600); err != nil {
+				t.Fatal(err)
 			}
-			if duties[0].Forbids == "" {
-				t.Fatalf("%s %s duty forbids nothing: %+v", lane.lane, id, duties[0])
+			proofPath := filepath.Join(t.TempDir(), "monitor")
+			t.Setenv("MONITOR_LANE_PROOF_FILE", proofPath)
+			proof, err := newMonitorProof(proofPath)
+			if err != nil {
+				t.Fatal(err)
 			}
-			observed, _ := detail["preserved_observations"].([]workPreservedObservation)
-			if len(observed) == 0 {
-				t.Fatalf("%s %s lost the observations beside its duty", lane.lane, id)
+			again.monitorLane = &monitorLaneClient{}
+			call := func(target string) map[string]any {
+				t.Helper()
+				args, _ := json.Marshal(monitorPodTarget{target, "pod", target, "node"})
+				result, rpcErr := again.callMonitorReclaim(context.WithValue(ctx, monitorProofKey{}, "Bearer "+proof), workCaller{lane: laneMonitor, incarnation: "m"}, args)
+				if rpcErr != nil {
+					t.Fatal(rpcErr)
+				}
+				var payload map[string]any
+				item := result.(map[string]any)["content"].([]map[string]any)[0]
+				if err := json.Unmarshal([]byte(item["text"].(string)), &payload); err != nil {
+					t.Fatal(err)
+				}
+				return payload
 			}
-		}
-		// The control carries no duty at all.
-		answer, err := again.work(ctx, lane, "task_get", workArgs{ID: control})
-		if err != nil {
-			t.Fatalf("%s task_get(%s): %v", lane.lane, control, err)
-		}
-		if duties, stated := answer.(map[string]any)["preserved_obligations"]; stated {
-			t.Fatalf("%s invented a duty for the control: %v", lane.lane, duties)
-		}
-	}
+			if got := call(sid); !strings.Contains(fmt.Sprint(got["error"]), "preservation duty") || calls != 0 {
+				t.Fatalf("held: %v, calls %d", got, calls)
+			}
+			if got := call(other); got["outcome"] != "accepted" || calls != 1 {
+				t.Fatalf("other: %v, calls %d", got, calls)
+			}
+			if n := workRow(t, again, "SELECT count(*) AS n FROM sp_work_turns WHERE task_id=? AND response IS NOT NULL", id)["n"].(int64); n == 0 {
+				t.Fatal("lost the held result")
+			}
 
-	// Reclaim: only the held tasks are refused, and for the duty.
-	handle, err := again.handle(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []string{seven, twentyFour} {
-		tx, err := handle.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		err = verifyWorkerResults(ctx, tx, "worker-"+id)
-		tx.Rollback()
-		if err == nil {
-			t.Fatalf("%s was reclaimable despite its duty", id)
-		}
-		if !strings.Contains(err.Error(), "preservation duty") {
-			t.Fatalf("%s was refused for the wrong reason: %v", id, err)
-		}
-	}
-	// The control, same conditions, is not refused for a duty.
-	tx, err := handle.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = verifyWorkerResults(ctx, tx, "worker-"+control)
-	tx.Rollback()
-	if err != nil && strings.Contains(err.Error(), "preservation duty") {
-		t.Fatalf("the control was refused for a duty it does not have: %v", err)
-	}
-
-	// The held tasks and their material are still there.
-	for _, id := range []string{seven, twentyFour} {
-		if n := workRow(t, again, "SELECT count(*) AS n FROM sp_work_tasks WHERE id=?", id)["n"].(int64); n != 1 {
-			t.Fatalf("%s was removed", id)
-		}
-		if n := workRow(t, again,
-			"SELECT count(*) AS n FROM sp_work_preserved_obligation WHERE task_id=?", id)["n"].(int64); n != 1 {
-			t.Fatalf("%s lost its duty", id)
-		}
+		})
 	}
 }
 
@@ -161,7 +224,7 @@ func TestNestedExplicitFalsesAreCarriedIndividually(t *testing.T) {
 	newWorkTask(t, s, id, "seed-"+id, map[string]any{"status": workStatusCompleted})
 	seedTaskBook(t, s, id, map[string]any{})
 	workExec(t, s, "UPDATE sp_work_task_book SET sessions='[]', details=? WHERE task_id=?",
-		holdFixtureSeven, id)
+		strings.Replace(holdFixtureSeven, `"state":`, `"target":"nested-worker","state":`, 1), id)
 	o := newBookOperator(t, s)
 	code, run := o.backup()
 	if code != http.StatusOK {
@@ -309,5 +372,4 @@ func TestACredentialValueIsNeverCopiedAnywhere(t *testing.T) {
 			}
 		}
 	}
-	_ = sql.ErrNoRows
 }

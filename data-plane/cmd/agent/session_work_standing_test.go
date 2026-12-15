@@ -123,7 +123,7 @@ func convertStandingSlot(t *testing.T, s *managerWorkDB, dir string, record map[
 
 // An old-generator row at the same decision stops being current once the
 // verified record amends, removes or withdraws it — and it is still readable
-// as a past observation of undetermined source on both lanes.
+// as an attributable past observation on both lanes.
 //
 // 731 measured, at c6d005d1, that on amendment both the first and the newer
 // limit read as current; on removal the first limit stayed; on withdrawal a row
@@ -152,8 +152,16 @@ func TestAnOldRowStopsBeingCurrentWhenTheRecordNoLongerBearsItOut(t *testing.T) 
 					t.Fatalf("%s task_get: %v", lane.lane, err)
 				}
 				kept, _ := answer.(map[string]any)["restrictions"].([]workTaskRestriction)
+				scopes := 0
 				var current, past []workTaskRestriction
 				for _, one := range kept {
+					if shape.name == "removed" && one.StatementKind == workStatementScope {
+						if one.SourcePath != "approval.scope" || one.Action != standingAction || one.Source != standingSource || one.Target != standingTarget || one.Quoted != "" || one.Restrictions != "[]" || one.Standing != workStandingCurrent {
+							t.Fatalf("%s scope = %+v", lane.lane, one)
+						}
+						scopes++
+						continue
+					}
 					if one.Standing == workStandingCurrent {
 						current = append(current, one)
 					} else {
@@ -166,6 +174,9 @@ func TestAnOldRowStopsBeingCurrentWhenTheRecordNoLongerBearsItOut(t *testing.T) 
 						t.Fatalf("%s %s: the superseded first limit still reads as current: %+v",
 							lane.lane, shape.name, one)
 					}
+				}
+				if shape.name == "removed" && scopes != 1 {
+					t.Fatalf("%s scopes = %d", lane.lane, scopes)
 				}
 				if len(current) != len(shape.wantCurrent) {
 					t.Fatalf("%s %s: %d current statements, want %d: %+v",
@@ -191,17 +202,17 @@ func TestAnOldRowStopsBeingCurrentWhenTheRecordNoLongerBearsItOut(t *testing.T) 
 				}
 				// The old text is kept and readable as past.
 				if shape.name != "withdrawn" {
-					found := false
+					found := 0
 					for _, one := range past {
 						if one.Restrictions == `["`+standingFirstLimit+`"]` {
-							found = true
-							if one.Standing != workStandingPast {
+							found++
+							if one.Standing != workStandingSuperseded || one.StatementKind != workStatementLimit || one.SourcePath != standingPath || one.Source != standingSource || one.Target != standingTarget || one.Quoted != "" {
 								t.Fatalf("%s %s: past row is not marked: %+v", lane.lane, shape.name, one)
 							}
 						}
 					}
-					if !found {
-						t.Fatalf("%s %s: the old text was lost entirely: %+v", lane.lane, shape.name, kept)
+					if found != 1 {
+						t.Fatalf("%s %s: want one copy of the old text: %+v", lane.lane, shape.name, kept)
 					}
 				}
 			}
@@ -254,7 +265,7 @@ func TestADifferentSourceKeepsItsOwnEffectAtTheSamePath(t *testing.T) {
 		if undetermined.Standing != workStandingPast {
 			t.Fatalf("%s treated an unattributable row as current: %+v", lane.lane, *undetermined)
 		}
-		if superseded == nil || superseded.Standing != workStandingPast {
+		if superseded == nil || superseded.Standing != workStandingSuperseded {
 			t.Fatalf("%s did not demote the amended first limit: %+v", lane.lane, kept)
 		}
 	}

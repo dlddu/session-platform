@@ -174,27 +174,23 @@ func statedPreservationOf(taskID string, preservation any) ([]workPreservedRecor
 // preservationUnaccountedKeys lists, per task, the preservation keys this slot
 // cannot place. It is the preflight's own read and writes nothing.
 func preservationUnaccountedKeys(ctx context.Context, db workBookQuerier) (map[string][]string, error) {
-	rows, err := db.QueryContext(ctx,
-		`SELECT b.task_id, b.details FROM sp_work_task_book b
-		   JOIN sp_work_tasks k ON k.id=b.task_id
-		  WHERE json_valid(b.details) AND json_type(b.details,'$.preservation') IS NOT NULL
-		  ORDER BY b.task_id`)
+	rows, err := db.QueryContext(ctx, workDutyInputsSQL)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := map[string][]string{}
 	for rows.Next() {
-		var id, details string
-		if err := rows.Scan(&id, &details); err != nil {
+		in, err := readPreservationInput(rows)
+		if err != nil {
 			return nil, err
 		}
-		var decoded map[string]any
-		if err := json.Unmarshal([]byte(details), &decoded); err != nil {
-			continue
+		id := in.id
+		if _, ambiguous := in.obligations(); len(ambiguous) > 0 {
+			out[id] = ambiguous
 		}
-		if _, unaccounted := statedPreservationOf(id, decoded["preservation"]); len(unaccounted) > 0 {
-			out[id] = unaccounted
+		if _, unaccounted := statedPreservationOf(id, in.record); len(unaccounted) > 0 {
+			out[id] = append(out[id], unaccounted...)
 		}
 	}
 	return out, rows.Err()
@@ -299,7 +295,9 @@ func writePreservedRecords(ctx context.Context, tx *sql.Tx, replace bool) error 
 // result sentences existed only here pass the preflight as ready — after which
 // the apply dropped the table and took them with it.
 const workPreservationAccountedSQL = `EXISTS(SELECT 1 FROM sp_work_preserved_record p
- WHERE p.task_id=b.task_id)`
+ WHERE p.task_id=b.task_id)
+ OR EXISTS(SELECT 1 FROM sp_work_preserved_observation o WHERE o.task_id=b.task_id)
+ OR EXISTS(SELECT 1 FROM sp_work_preserved_obligation d WHERE d.task_id=b.task_id)`
 
 // writePreservedObservations carries the observations beside the record's own
 // facts. It replaces only the rows it derived, for the reason every other carry

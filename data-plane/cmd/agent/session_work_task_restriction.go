@@ -100,7 +100,8 @@ const (
 	// the verified record no longer bears out. It is not deleted — the text and
 	// the grounds somebody recorded are kept — but it is not an allowance or a
 	// prohibition anybody may act on today.
-	workStandingPast = "past_source_undetermined"
+	workStandingSuperseded = "past"
+	workStandingPast       = "past_source_undetermined"
 )
 
 // There is deliberately no backfill by path. An earlier revision marked every
@@ -287,9 +288,9 @@ func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error 
 		return err
 	}
 	type carriedTask struct {
-		id           string
-		recordSource string
-		found        []workTaskRestriction
+		id       string
+		approval map[string]any
+		found    []workTaskRestriction
 	}
 	var tasks []carriedTask
 	for rows.Next() {
@@ -303,8 +304,7 @@ func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error 
 			continue
 		}
 		approval, _ := decoded["approval"].(map[string]any)
-		recordSource, _ := approval["source"].(string)
-		tasks = append(tasks, carriedTask{id: id, recordSource: recordSource,
+		tasks = append(tasks, carriedTask{id: id, approval: approval,
 			found: statedRestrictionsOf(id, decoded["approval"])})
 	}
 	rows.Close()
@@ -372,13 +372,16 @@ func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error 
 			if carried[identity] {
 				continue
 			}
-			if workRestrictionAttributable(match.row, task.recordSource) ||
-				match.row.Source == "" {
-				if _, err := tx.ExecContext(ctx,
-					"UPDATE sp_work_task_restriction SET standing=? WHERE task_id=? AND seq=?",
-					workStandingPast, task.id, match.seq); err != nil {
-					return err
-				}
+			standing := workStandingPast
+			if workRestrictionAttributable(match.row, task.approval) {
+				standing = workStandingSuperseded
+			} else if match.row.Source != "" {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx,
+				"UPDATE sp_work_task_restriction SET standing=? WHERE task_id=? AND seq=?",
+				standing, task.id, match.seq); err != nil {
+				return err
 			}
 		}
 		for _, one := range task.found {
@@ -776,21 +779,26 @@ func workRestrictionCompletion(old, fresh workTaskRestriction) (workTaskRestrict
 // workRestrictionAttributable reports whether an existing row can be attributed
 // to the decision this record states.
 //
-// Source agreement is the discriminator, not the path. A path prefix, an
-// identical sentence, an empty path, the eight identity fields or a null
-// withdrawal each say nothing about who wrote a row — the official old
-// generator wrote the record's own source onto what it carried, so a row
-// bearing that same source is speaking for this record's decision, and a row
-// bearing some other source is not.
-//
-// A row with no source at all cannot be attributed either way. That is the
-// genuinely indeterminable case, and it is marked past rather than guessed in
-// either direction.
-func workRestrictionAttributable(row workTaskRestriction, recordSource string) bool {
-	if row.Source == "" {
+// Match the released generator's decision coordinates. An independent row
+// can share a sentence, an action or a path with that generator.
+func workRestrictionAttributable(row workTaskRestriction, approval map[string]any) bool {
+	if row.Source == "" || row.StatementKind != workStatementLimit {
 		return false
 	}
-	return recordSource != "" && row.Source == recordSource
+	origin := workTaskRestriction{Source: workRestrictionText(approval["source"]), Target: workRestrictionText(approval["target"])}
+	prefix := "approval."
+	if row.AppliesTo != "" {
+		if row.AppliesTo != row.Action {
+			return false
+		}
+		inner, _ := approval[row.Action].(map[string]any)
+		origin = workRestrictionInherit(origin, inner)
+		prefix += row.Action + "."
+	} else if row.Action != workRestrictionText(approval["scope"]) {
+		return false
+	}
+	field, ok := strings.CutPrefix(row.SourcePath, prefix)
+	return ok && containsString(workRestrictionKeys, field) && row.Source == origin.Source && row.Target == origin.Target
 }
 
 // workRestrictionQualifiers keeps the column non-null without inventing a
