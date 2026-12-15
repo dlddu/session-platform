@@ -58,7 +58,7 @@ func workToolDefinitions(lane string) []map[string]any {
 					"title":               str(),
 					"description":         map[string]any{"type": "string", "description": "What the task is for and what it requires."},
 					"completion_criteria": map[string]any{"type": "string", "description": "How this task will be known to be done."},
-					"status":              map[string]any{"type": "string", "description": "planned, running, review, completed, cancelled or unknown. completed means the completion criteria were met, and writing it needs your completion verdict on record (" + taskBookPutTool + " record.completion_verdict) quoting the criteria this write leaves on the task; cancelled means the task was called off and will not be finished. Both are terminal, and they are not interchangeable — a reader that cannot tell them apart counts abandoned work as delivered. review is the one status a person's judgement puts a task in. Writing it here lands, but it is a task whose decision nobody recorded — " + taskReviewOpenTool + " is what moves a task there with the question, the route and the basis in the same transaction. Taking a task *off* review is what this call will not do: every other status is refused while a task is shown as review, planned and unknown included, because the one thing that leaves review is the person it is waiting on submitting their review answer, which receives the task as planned in the transaction that stores their words. " + taskReviewResumeTool + "/" + taskReviewCompleteTool + " then run on the task from there; they are not an exit either. A task that is off review but still carries an open review record is also not moved to running or completed here, so the record is not left behind. cancelled is reached the same way as any other status once they have answered, and the backfill never writes it over live work."},
+					"status":              map[string]any{"type": "string", "description": "planned, running, review, completed, cancelled or unknown. completed means the completion criteria were met, and writing it needs your completion verdict on record (" + taskCompletionVerdictTool + ") quoting the criteria this write leaves on the task; cancelled means the task was called off and will not be finished. Both are terminal, and they are not interchangeable — a reader that cannot tell them apart counts abandoned work as delivered. review is the one status a person's judgement puts a task in. Writing it here lands, but it is a task whose decision nobody recorded — " + taskReviewOpenTool + " is what moves a task there with the question, the route and the basis in the same transaction. Taking a task *off* review is what this call will not do: every other status is refused while a task is shown as review, planned and unknown included, because the one thing that leaves review is the person it is waiting on submitting their review answer, which receives the task as planned in the transaction that stores their words. " + taskReviewResumeTool + "/" + taskReviewCompleteTool + " then run on the task from there; they are not an exit either. A task that is off review but still carries an open review record is also not moved to running or completed here, so the record is not left behind. cancelled is reached the same way as any other status once they have answered, and the backfill never writes it over live work."},
 				}, "required": []string{"session_id", "title", "description", "completion_criteria", "status"}, "additionalProperties": false},
 			}, "required": []string{"id", "request_id", "expected_version", "task"}, "additionalProperties": false},
 		},
@@ -121,7 +121,8 @@ func workToolDefinitions(lane string) []map[string]any {
 // not the state report, which is not re-offered under another name either
 // (session_work.go, workRemovedTools).
 func workSurfaceTail(lane string) []map[string]any {
-	tail := append(taskBookToolDefinitions(), monitorToolDefinitions()...)
+	tail := append(taskBookToolDefinitions(), taskCompletionVerdictDefinition())
+	tail = append(tail, monitorToolDefinitions()...)
 	if lane == laneMonitor {
 		tail = append(tail, roundDefinitions()...)
 	}
@@ -161,7 +162,7 @@ func validateWork(name string, a workArgs) error {
 			return bad("id must be 1..128 letters, digits, _ or -")
 		}
 	case "turn_append", "turn_patch", "turn_list", "turn_dispatch", turnCollectTool,
-		taskBookGetTool, taskBookPutTool:
+		taskBookGetTool, taskBookPutTool, taskCompletionVerdictTool:
 		if !workID.MatchString(a.TaskID) {
 			return bad("task_id must be 1..128 letters, digits, _ or -")
 		}
@@ -232,7 +233,7 @@ func validateWork(name string, a workArgs) error {
 	}
 	// The bookkeeping lane has its own counter and does not take the task
 	// version at all: its notes are about the task, not a new state of it.
-	if name != taskBookPutTool {
+	if name != taskBookPutTool && name != taskCompletionVerdictTool {
 		if a.ExpectedVersion == nil || *a.ExpectedVersion < 0 || *a.ExpectedVersion > requestSafeInt {
 			return bad("a safe nonnegative expected_version is required")
 		}
@@ -248,6 +249,16 @@ func validateWork(name string, a workArgs) error {
 	case taskBookPutTool:
 		if a.ExpectedBookVersion == nil || *a.ExpectedBookVersion < 1 || *a.ExpectedBookVersion > requestSafeInt {
 			return bad("expected_book_version must be the book_version " + taskBookGetTool + " returned")
+		}
+	case taskCompletionVerdictTool:
+		if a.ExpectedBookVersion == nil || *a.ExpectedBookVersion < 1 || *a.ExpectedBookVersion > requestSafeInt {
+			return bad("expected_book_version must be the book_version task_get returned beside the task")
+		}
+		if a.ResultTurnID == nil || *a.ResultTurnID < 1 || *a.ResultTurnID > requestSafeInt {
+			return bad("result_turn_id must name the collected result turn you judged")
+		}
+		if strings.TrimSpace(a.CompletionCriteria) == "" || strings.TrimSpace(a.Evidence) == "" {
+			return bad("completion_criteria and evidence are required")
 		}
 	}
 	if name == "turn_patch" || name == "turn_dispatch" {

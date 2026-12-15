@@ -96,13 +96,6 @@ CREATE TABLE IF NOT EXISTS sp_work_task_guard (
 	turn_version INTEGER NOT NULL,
 	book_version INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS sp_work_task_book (
-	task_id TEXT PRIMARY KEY,
-	stage TEXT NOT NULL,
-	owner TEXT NOT NULL,
-	sessions TEXT NOT NULL,
-	details TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS sp_work_task_origin (task_id TEXT PRIMARY KEY, origin TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sp_work_task_title_original (
 	task_id TEXT PRIMARY KEY,
@@ -132,7 +125,7 @@ CREATE TABLE IF NOT EXISTS sp_work_monitor (
 	version INTEGER NOT NULL,
 	updated_at TEXT NOT NULL
 );
-` + workCompletionVerdictDDL + workReviewDecisionDDL + workDirectDDL
+` + workCompletionVerdictDDL + workReviewDecisionDDL + workReviewSubjectDDL + workTaskRestrictionDDL + workSessionHoldDDL + workDirectDDL
 
 // The records that existed only to manage the move onto the work records, and
 // that this image removes once a slot is past it: the step logs of the
@@ -281,6 +274,19 @@ const (
 	// without another bump (workAnswerNoticeDrops). The version still marks the
 	// step from 10, which is all that is left of the rename.
 	workSchemaVersionAnswerNotice = 11
+	// workSchemaVersionReviewSubject is the version this image writes and reads:
+	// a review decision and the settlement that closed it are each their own
+	// relation (sp_work_review_subject, sp_work_task_settlement) instead of two
+	// free keys inside the parent's generic bookkeeping. The step up from 11
+	// carries whatever those keys hold on this slot — an open decision and the
+	// settlements before it — so a question somebody is waiting on stays
+	// visible to the status writers across the upgrade.
+	//
+	// The bump is fail-closed again: an image that knows version 11 would read
+	// the carried decision from a key that no longer holds it and let a task be
+	// written straight past an open question, so it is stopped at the schema
+	// gate on its first call instead.
+	workSchemaVersionReviewSubject = 12
 )
 
 // workReclaimKeyPrefix is how a reclaim claim was keyed while it shared the
@@ -604,6 +610,14 @@ type workArgs struct {
 	// Close asks turn_collect to end the turn with the end of the result it
 	// collected (session_work_collect.go).
 	Close *bool `json:"close,omitempty"`
+	// The completion verdict's own arguments (session_work_completion_record.go).
+	// They are flat because they are the whole call: which collected result was
+	// judged, the task's criteria quoted back, and what it was judged on. The
+	// generic bookkeeping write still carries the same three inside Legacy while
+	// both paths exist.
+	ResultTurnID       *int64 `json:"result_turn_id,omitempty"`
+	CompletionCriteria string `json:"completion_criteria,omitempty"`
+	Evidence           string `json:"evidence,omitempty"`
 }
 
 func (a workArgs) closes() bool { return a.Close != nil && *a.Close }
@@ -618,6 +632,10 @@ var workTools = []string{
 	// The parent's own bookkeeping beside a task, which is not part of the
 	// agreed model and has a record of its own (session_work_parent.go).
 	taskBookGetTool, taskBookPutTool,
+	// The monitor's judgement that one collected result meets the task's
+	// completion criteria, which is the one condition every way into
+	// `completed` shares (session_work_completion_record.go).
+	taskCompletionVerdictTool,
 	// The parent's monitoring loops, which are not a person's work and never
 	// became tasks. They used to be rows in the ledger; they are a record of
 	// their own now (session_work_monitor.go).
@@ -658,7 +676,7 @@ var workTools = []string{
 func isWorkLedgerWrite(name string) bool {
 	switch name {
 	case "task_put", "task_delete", "turn_append", "turn_patch", "turn_dispatch", turnCollectTool,
-		taskBookPutTool, monitorPutTool, monitorDeleteTool, taskCancelBackfillTool:
+		taskBookPutTool, taskCompletionVerdictTool, monitorPutTool, monitorDeleteTool, taskCancelBackfillTool:
 		return true
 	}
 	// The review moves write a task's status and the question on its turn,
@@ -783,7 +801,7 @@ func isWorkTool(name string) bool {
 func isWorkMutation(name string) bool {
 	switch name {
 	case "task_put", "task_delete", "turn_append", "turn_patch", "turn_dispatch",
-		taskBookPutTool, monitorPutTool, monitorDeleteTool, taskCancelBackfillTool:
+		taskBookPutTool, taskCompletionVerdictTool, monitorPutTool, monitorDeleteTool, taskCancelBackfillTool:
 		return true
 	}
 	// Taking and handing back a selection are writes, and they are replayed for
@@ -834,7 +852,7 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionAnswerNotice)
+		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionReviewSubject)
 		return err
 	}
 	var version int
@@ -845,7 +863,7 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	// any it still carries, so nothing in this image reads around them. Only a
 	// version this image serves is touched: a newer one is refused below before
 	// anything changes.
-	if version >= workSchemaVersionFinal && version <= workSchemaVersionAnswerNotice {
+	if version >= workSchemaVersionFinal && version <= workSchemaVersionReviewSubject {
 		if err := dropWorkTransitionLeftovers(ctx, tx); err != nil {
 			return err
 		}
@@ -859,7 +877,7 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 		}
 	}
 	// The notice rows are gone under whichever name this slot gave them.
-	if version >= workSchemaVersionRetired && version <= workSchemaVersionAnswerNotice {
+	if version >= workSchemaVersionRetired && version <= workSchemaVersionReviewSubject {
 		for _, statement := range workAnswerNoticeDrops {
 			if _, err := tx.ExecContext(ctx, statement); err != nil {
 				return err
@@ -872,14 +890,17 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	// are never in this statement, so the step below cannot be undone by the
 	// next open recreating them as empty ones.
 	switch version {
-	case workSchemaVersionAnswerNotice:
+	case workSchemaVersionReviewSubject:
 		_, err := tx.ExecContext(ctx, workSchemaLive)
 		return err
-	case workSchemaVersionWriteReplies, workSchemaVersionVerdict:
+	case workSchemaVersionAnswerNotice, workSchemaVersionWriteReplies, workSchemaVersionVerdict:
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionAnswerNotice)
+		if err := carryReviewSubjects(ctx, tx); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionReviewSubject)
 		return err
 	case workSchemaVersionCollected:
 		return upgradeToVerdict(ctx, tx)
@@ -1189,6 +1210,8 @@ func (s *managerWorkDB) work(ctx context.Context, caller workCaller, name string
 		result, err = putWorkLegacy(ctx, tx, a, now)
 	case monitorGetTool, monitorListTool, monitorPutTool, monitorDeleteTool:
 		result, err = runMonitorTool(ctx, tx, name, a, now)
+	case taskCompletionVerdictTool:
+		result, err = putCompletionVerdict(ctx, tx, a)
 	case taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool:
 		result, err = runReviewTool(ctx, tx, name, a, now)
 	case taskCancelBackfillTool:

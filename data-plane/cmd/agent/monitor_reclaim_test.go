@@ -103,6 +103,9 @@ func TestMonitorReclaimPreservesReceipts(t *testing.T) {
 	for _, mode := range []string{"success", "lost response", "unpreserved", "foreign worker", "open preserved", "open assignment", "refused"} {
 		t.Run(mode, func(t *testing.T) {
 			s, _ := newTestManagerWorkDB(t)
+			// An existing slot still carries the retired bookkeeping until its
+			// owner converts it; the live schema does not build it any more.
+			unmigratedSlot(t, s)
 			ctx := context.Background()
 			terminalFixture(t, s, workViewHandler(t, s), "task")
 			db, err := s.handle(ctx)

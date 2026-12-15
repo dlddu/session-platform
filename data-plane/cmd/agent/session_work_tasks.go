@@ -75,6 +75,27 @@ func readWorkTask(ctx context.Context, tx *sql.Tx, id string) (any, error) {
 		"task": answer, "turns_total": total,
 		"turn_version": turnVersion, "book_version": bookVersion,
 	}
+	// What a past approval still restricts, and what a session relation this
+	// slot could not attribute still holds. Both are read here because this is
+	// the call an authorized lane already makes before it assigns, redispatches,
+	// collects or deletes — and neither is a permission: a restriction states a
+	// limit and its provenance, and a held relation states that nothing
+	// official accounts for it. A reader that cannot see them would act as
+	// though the limit were never set.
+	restrictions, err := readTaskRestrictions(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(restrictions) > 0 {
+		result["restrictions"] = restrictions
+	}
+	holds, err := readSessionHolds(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(holds) > 0 {
+		result["session_holds"] = holds
+	}
 	effects, err := roundEffects(ctx, tx, id)
 	if err != nil {
 		return nil, err
@@ -453,26 +474,17 @@ func refuseToLeaveReviewWithoutTheAnswer(
 	if workStatusKeepsAQuestionOpen(status) {
 		return nil
 	}
-	details, err := readReviewDetails(ctx, tx, current.ID)
-	if errors.Is(err, errUnparseableBook) {
-		// Bookkeeping this image cannot read says nothing either way, and it is
-		// left exactly as it is elsewhere for the same reason. Refusing an
-		// ordinary status write on the strength of bytes nobody can parse would
-		// strand the task.
-		return nil
-	}
+	open, hasOpen, err := readOpenReviewSubject(ctx, tx, current.ID)
 	if err != nil {
 		return err
 	}
-	open, hasOpen := openReviewOf(details)
 	if !hasOpen {
 		return nil
 	}
 	return workFail("conflict", "this task carries an open review ("+reviewSubjectLine(open)+
 		") and task_put would leave it behind at "+status+" — a task that reads as moved on while "+
 		"somebody is still waiting hides the question from every reader. Settle it with "+
-		taskReviewResumeTool+" (naming what confirmed the decision) or "+taskReviewCompleteTool+
-		", or — if there is nothing to settle — replace the bookkeeping with "+taskBookPutTool)
+		taskReviewResumeTool+" (naming what confirmed the decision) or "+taskReviewCompleteTool)
 }
 
 // workStatusKeepsAQuestionOpen reports whether a task written at this status can
@@ -494,7 +506,7 @@ func workStatusKeepsAQuestionOpen(status string) bool {
 }
 
 // deleteWorkTask removes a task with its turns and retires the id. The parent's
-// own bookkeeping (sp_work_task_book) is left: it outlives the task row.
+// own decision records are left: they outlive the task row.
 func deleteWorkTask(ctx context.Context, tx *sql.Tx, a workArgs) (any, error) {
 	current, err := loadWorkTask(ctx, tx, a.ID)
 	if err != nil {

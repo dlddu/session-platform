@@ -619,6 +619,10 @@ func withManagerWorkDBMCP(proxy http.Handler, db *managerWorkDB) http.Handler {
 		// under it. A model cannot reach it — it is on no tools/list — and it
 		// is on the loopback listener only, so the way in is an exec into this
 		// pod (session_work_round_maintenance.go).
+		if strings.HasPrefix(r.URL.Path, managerWorkDBBookMaintenancePath) {
+			newWorkBookMaintenance(db).serve(w, r)
+			return
+		}
 		if strings.HasPrefix(r.URL.Path, managerWorkDBMaintenancePath) {
 			if db.maintenance == nil {
 				http.Error(w, "this slot serves no maintenance path", http.StatusNotFound)

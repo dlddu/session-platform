@@ -144,13 +144,18 @@ func TestDirectMovesOneTasksWritesAndLeavesEveryOtherAlone(t *testing.T) {
 // TestDirectUnlocksSixWritesAndNoMore pins the set. A selection is not a lane
 // promotion: the calls where a person's judgement is recorded, and the ones
 // that are not about one task at all, stay the monitor's whatever is selected.
-func TestDirectUnlocksSixWritesAndNoMore(t *testing.T) {
+// The completion verdict is not one of those — it is the monitor's judgement
+// about a result, made on one named task, which is exactly the shape a
+// selection moves.
+func TestDirectUnlocksSevenWritesAndNoMore(t *testing.T) {
 	db, parent, monitor := newLaneTestDB(t)
 	task := seedDirectTask(t, db, monitor, "task-a")
 	mustDirectWork(t, db, parent, directClaimTool, claimArgs("task-a", "claim-1", "sel-1", taskVersion(t, task)))
 
-	if len(directUnlockedWrites) != 6 {
-		t.Fatalf("a selection unlocks %d calls, want the six it is documented to", len(directUnlockedWrites))
+	// Seven since the completion verdict became its own call: it is a write
+	// about one named task, so a selection moves it with the rest.
+	if len(directUnlockedWrites) != 7 {
+		t.Fatalf("a selection unlocks %d calls, want the seven it is documented to", len(directUnlockedWrites))
 	}
 	for _, name := range directUnlockedWrites {
 		if !isWorkLedgerWrite(name) {

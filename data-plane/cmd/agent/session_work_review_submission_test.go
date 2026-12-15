@@ -137,7 +137,7 @@ func TestNoWriterLeavesShownReviewWithoutASubmission(t *testing.T) {
 			if now := taskVersionOf(t, s, fixture.id); now != version {
 				t.Fatalf("after 3/3 refusals the version is %v, was %v", now, version)
 			}
-			if _, kept := taskBookDetails(t, s, fixture.id)[workReviewHistoryKey]; kept {
+			if _, kept := reviewDetailsOf(t, s, fixture.id)[workReviewHistoryKey]; kept {
 				t.Fatalf("a refused exit wrote history")
 			}
 		})
@@ -173,7 +173,7 @@ func TestShownReviewMetaUpdatesAreNotRefused(t *testing.T) {
 		if on := storedStatusOf(t, s, "task-a"); on != workStatusReview {
 			t.Fatalf("[%d] a meta update wrote the byte %q", i, on)
 		}
-		if _, open := taskBookDetails(t, s, "task-a")[workReviewKey]; !open {
+		if _, open := reviewDetailsOf(t, s, "task-a")[workReviewKey]; !open {
 			t.Fatalf("[%d] a meta update closed the review", i)
 		}
 	}
@@ -196,7 +196,7 @@ func TestASubmittedReviewAnswerIsTheOneExitFromReview(t *testing.T) {
 			if taskOpenRequests(t, s, "task-a") != 0 {
 				t.Fatal("a request is already stored")
 			}
-			if _, kept := taskBookDetails(t, s, "task-a")[workReviewHistoryKey]; kept {
+			if _, kept := reviewDetailsOf(t, s, "task-a")[workReviewHistoryKey]; kept {
 				t.Fatal("history exists before anything was settled")
 			}
 

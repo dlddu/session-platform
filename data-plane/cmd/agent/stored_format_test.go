@@ -223,8 +223,8 @@ func TestStoredManagerWorkDatabaseV10StillServes(t *testing.T) {
 		t.Error("the recorded UID was claimed again under other coordinates")
 	}
 
-	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"]; v != int64(workSchemaVersionAnswerNotice) {
-		t.Errorf("schema version = %v, want %d", v, workSchemaVersionAnswerNotice)
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"]; v != int64(workSchemaVersionReviewSubject) {
+		t.Errorf("schema version = %v, want %d", v, workSchemaVersionReviewSubject)
 	}
 	// This file still carries the wake record, which later images stopped
 	// keeping under any name (2026-12-13). Serving it drops the table.
