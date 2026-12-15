@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS sp_work_task_restriction (
 	qualifiers TEXT NOT NULL DEFAULT '{}',
 	derived_from TEXT NOT NULL DEFAULT '',
 	superseded INTEGER NOT NULL DEFAULT 0,
+	standing TEXT NOT NULL DEFAULT 'current',
 	supersedes TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (task_id, seq)
 );
@@ -69,6 +70,7 @@ var workTaskRestrictionColumns = []struct{ Name, Type string }{
 	{"qualifiers", "TEXT NOT NULL DEFAULT '{}'"},
 	{"derived_from", "TEXT NOT NULL DEFAULT ''"},
 	{"superseded", "INTEGER NOT NULL DEFAULT 0"},
+	{"standing", "TEXT NOT NULL DEFAULT 'current'"},
 	{"supersedes", "TEXT NOT NULL DEFAULT ''"},
 }
 
@@ -90,6 +92,16 @@ const (
 // exactly those, while the carried sentences made the conversion look complete.
 // So a replacement now reaches only what it can prove it wrote.
 const workDerivedFromBook = "legacy_book"
+
+// How a row stands for ordinary judgement.
+const (
+	workStandingCurrent = "current"
+	// workStandingPast is a row the old image left without provenance, which
+	// the verified record no longer bears out. It is not deleted — the text and
+	// the grounds somebody recorded are kept — but it is not an allowance or a
+	// prohibition anybody may act on today.
+	workStandingPast = "past_source_undetermined"
+)
 
 // There is deliberately no backfill by path. An earlier revision marked every
 // row whose source path began `approval.` — or was empty — as this code's own,
@@ -176,6 +188,16 @@ type workTaskRestriction struct {
 	// allowed". Supersedes names what it was replaced by, where the record says.
 	Superseded bool   `json:"superseded,omitempty"`
 	Supersedes string `json:"supersedes,omitempty"`
+	// Standing says whether a row may be used in ordinary judgement.
+	//
+	// `current` is a statement the verified record still makes. `past` is a row
+	// whose provenance the old image never recorded and which the record no
+	// longer bears out — its text and known grounds are kept, it reads as a
+	// past observation of undetermined source, and it is excluded from
+	// approval, present-prohibition and release decisions. It is still checked
+	// against the original decision immediately before the one action it
+	// touches, and it holds nothing else.
+	Standing string `json:"standing"`
 }
 
 // readTaskRestrictions answers what is still restricted on one task, oldest
@@ -187,7 +209,7 @@ func readTaskRestrictions(ctx context.Context, tx *sql.Tx, taskID string) ([]wor
 	rows, err := tx.QueryContext(ctx,
 		`SELECT task_id,seq,action,target,restrictions,source,
 		        coalesce(quoted,''),coalesce(describes_task,''),recorded_at,coalesce(withdrawn_at,''),
-		        source_path,applies_to,explicit_denial,statement_kind,qualifiers,superseded,supersedes
+		        source_path,applies_to,explicit_denial,statement_kind,qualifiers,superseded,supersedes,standing
 		   FROM sp_work_task_restriction WHERE task_id=? ORDER BY seq`, taskID)
 	if err != nil {
 		return nil, err
@@ -199,7 +221,7 @@ func readTaskRestrictions(ctx context.Context, tx *sql.Tx, taskID string) ([]wor
 		if err := rows.Scan(&one.Task, &one.Seq, &one.Action, &one.Target, &one.Restrictions,
 			&one.Source, &one.Quoted, &one.DescribesTask, &one.RecordedAt, &one.WithdrawnAt,
 			&one.SourcePath, &one.AppliesTo, &one.ExplicitDenial, &one.StatementKind, &one.Qualifiers,
-			&one.Superseded, &one.Supersedes); err != nil {
+			&one.Superseded, &one.Supersedes, &one.Standing); err != nil {
 			return nil, err
 		}
 		out = append(out, one)
@@ -265,8 +287,9 @@ func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error 
 		return err
 	}
 	type carriedTask struct {
-		id    string
-		found []workTaskRestriction
+		id           string
+		recordSource string
+		found        []workTaskRestriction
 	}
 	var tasks []carriedTask
 	for rows.Next() {
@@ -279,7 +302,10 @@ func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error 
 		if err := json.Unmarshal([]byte(details), &decoded); err != nil {
 			continue
 		}
-		tasks = append(tasks, carriedTask{id: id, found: statedRestrictionsOf(id, decoded["approval"])})
+		approval, _ := decoded["approval"].(map[string]any)
+		recordSource, _ := approval["source"].(string)
+		tasks = append(tasks, carriedTask{id: id, recordSource: recordSource,
+			found: statedRestrictionsOf(id, decoded["approval"])})
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -335,6 +361,26 @@ func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error 
 			task.id).Scan(&next); err != nil {
 			return err
 		}
+		// Rows this code cannot prove it wrote, which the record either speaks
+		// for and disagrees with, or cannot attribute at all, stop counting as
+		// current. Their text and grounds stay exactly as they are.
+		carried := map[string]bool{}
+		for _, one := range task.found {
+			carried[workRestrictionIdentity(one)] = true
+		}
+		for identity, match := range existing {
+			if carried[identity] {
+				continue
+			}
+			if workRestrictionAttributable(match.row, task.recordSource) ||
+				match.row.Source == "" {
+				if _, err := tx.ExecContext(ctx,
+					"UPDATE sp_work_task_restriction SET standing=? WHERE task_id=? AND seq=?",
+					workStandingPast, task.id, match.seq); err != nil {
+					return err
+				}
+			}
+		}
 		for _, one := range task.found {
 			if match, candidateFound := existing[workRestrictionIdentity(one)]; candidateFound {
 				completion, sameStatement := workRestrictionCompletion(match.row, one)
@@ -344,7 +390,8 @@ func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error 
 					// blank and never overwrites a value somebody stated.
 					if _, err := tx.ExecContext(ctx,
 						`UPDATE sp_work_task_restriction
-						    SET derived_from=?,quoted=?,describes_task=?,explicit_denial=?,qualifiers=?
+						    SET derived_from=?,quoted=?,describes_task=?,explicit_denial=?,qualifiers=?,
+						        standing='current'
 						  WHERE task_id=? AND seq=?`,
 						workDerivedFromBook, nullableWorkText(completion.Quoted),
 						nullableWorkText(completion.DescribesTask), completion.ExplicitDenial,
@@ -360,13 +407,13 @@ func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error 
 			next++
 			if _, err := tx.ExecContext(ctx, `INSERT INTO sp_work_task_restriction
  (task_id,seq,action,target,restrictions,source,quoted,describes_task,recorded_at,withdrawn_at,
-  source_path,applies_to,explicit_denial,statement_kind,qualifiers,derived_from,superseded,supersedes)
- VALUES (?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,?,?,?,?,?,?,?,?)`,
+  source_path,applies_to,explicit_denial,statement_kind,qualifiers,derived_from,superseded,supersedes,standing)
+ VALUES (?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,?,?,?,?,?,?,?,?,?)`,
 				task.id, next, one.Action, one.Target, one.Restrictions, one.Source,
 				nullableWorkText(one.Quoted), nullableWorkText(one.DescribesTask),
 				nullableWorkText(one.WithdrawnAt), one.SourcePath, one.AppliesTo,
 				one.ExplicitDenial, one.StatementKind, workRestrictionQualifiers(one.Qualifiers),
-				workDerivedFromBook, one.Superseded, one.Supersedes); err != nil {
+				workDerivedFromBook, one.Superseded, one.Supersedes, workStandingCurrent); err != nil {
 				return err
 			}
 		}
@@ -724,6 +771,26 @@ func workRestrictionCompletion(old, fresh workTaskRestriction) (workTaskRestrict
 		return workTaskRestriction{}, false
 	}
 	return complete, true
+}
+
+// workRestrictionAttributable reports whether an existing row can be attributed
+// to the decision this record states.
+//
+// Source agreement is the discriminator, not the path. A path prefix, an
+// identical sentence, an empty path, the eight identity fields or a null
+// withdrawal each say nothing about who wrote a row — the official old
+// generator wrote the record's own source onto what it carried, so a row
+// bearing that same source is speaking for this record's decision, and a row
+// bearing some other source is not.
+//
+// A row with no source at all cannot be attributed either way. That is the
+// genuinely indeterminable case, and it is marked past rather than guessed in
+// either direction.
+func workRestrictionAttributable(row workTaskRestriction, recordSource string) bool {
+	if row.Source == "" {
+		return false
+	}
+	return recordSource != "" && row.Source == recordSource
 }
 
 // workRestrictionQualifiers keeps the column non-null without inventing a
