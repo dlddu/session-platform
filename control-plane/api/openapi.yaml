@@ -426,6 +426,12 @@ paths:
         is what became of the message, `target` is where the request stands.
         This neither cancels a turn, kills a session, nor drops a queued
         request.
+
+        `lane` names the conversation of a manager pod the message is for
+        (AC-N11): `parent` is the person's chat, `monitor` the one that moves
+        the work. Omitted is `parent`. That lane's receipts are its own, so a
+        message that names `monitor` names the request it is for in `ticket`
+        too.
       parameters:
         - $ref: "#/components/parameters/SessionId"
       requestBody:
@@ -440,7 +446,10 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Steered" }
         "400":
-          description: Missing text, malformed body, or unknown field
+          description: >
+            Missing text, malformed body, unknown field, a lane that is not
+            `parent` or `monitor`, or a monitor lane without the receipt the
+            message is for
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -1670,7 +1679,9 @@ components:
             in flight — without it the message goes to whichever turn is
             running, which may be a different request's. A receipt whose turn
             is not running is a 409 naming its state (queued, done, expired,
-            absent, unknown_run) and never reaches the session.
+            absent, unknown_run) and never reaches the session. A message that
+            names the monitor `lane` must name the receipt too — that lane's
+            receipts are its own, so without one it is a 400.
         seq:
           type: integer
           minimum: 1
@@ -1678,6 +1689,8 @@ components:
             Optional: that receipt's turn number, if you kept it. A number
             that disagrees with the receipt is a 409, not a guess. Needs
             `ticket`.
+        lane:
+          $ref: "#/components/schemas/Lane"
     Steered:
       type: object
       required: [status]
