@@ -96,13 +96,6 @@ CREATE TABLE IF NOT EXISTS sp_work_task_guard (
 	turn_version INTEGER NOT NULL,
 	book_version INTEGER NOT NULL
 );
-CREATE TABLE IF NOT EXISTS sp_work_task_book (
-	task_id TEXT PRIMARY KEY,
-	stage TEXT NOT NULL,
-	owner TEXT NOT NULL,
-	sessions TEXT NOT NULL,
-	details TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS sp_work_task_origin (task_id TEXT PRIMARY KEY, origin TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS sp_work_task_title_original (
 	task_id TEXT PRIMARY KEY,

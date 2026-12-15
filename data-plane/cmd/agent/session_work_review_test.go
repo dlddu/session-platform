@@ -134,8 +134,12 @@ func seedStoredStatusRaw(t *testing.T, s *managerWorkDB, id, status string) {
 
 // seedTaskBook writes the parent's own bookkeeping beside a task, the way an
 // older image left it.
+// seedTaskBook makes this slot an unmigrated one and puts a record on it. The
+// live schema does not build the retired table any more, so a slot that is
+// supposed to still carry it says so here.
 func seedTaskBook(t *testing.T, s *managerWorkDB, id string, details map[string]any) {
 	t.Helper()
+	workExec(t, s, workRetiredBookDDL)
 	encoded, err := json.Marshal(details)
 	if err != nil {
 		t.Fatal(err)

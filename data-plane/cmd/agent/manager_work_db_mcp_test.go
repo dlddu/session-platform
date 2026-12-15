@@ -67,6 +67,13 @@ func newTestManagerWorkDBWithRawSQL(t *testing.T, rawSQL bool) (*managerWorkDB, 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	// Most of these tests are about a slot that already exists, and an existing
+	// slot still carries the retired bookkeeping until its owner converts it.
+	// The live schema does not build that table any more, so it is built here —
+	// which also means a test for a converted slot says so by dropping it, and
+	// the production path's own behaviour is pinned separately
+	// (TestAFreshSlotNeverBuildsTheRetiredBookkeeping).
+	unmigratedSlot(t, db)
 	return db, managerWorkDBLaneHandler(db, workCaller{})
 }
 
