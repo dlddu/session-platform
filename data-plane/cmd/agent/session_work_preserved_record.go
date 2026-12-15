@@ -173,27 +173,31 @@ func statedPreservationOf(taskID string, preservation any) ([]workPreservedRecor
 
 // preservationUnaccountedKeys lists, per task, the preservation keys this slot
 // cannot place. It is the preflight's own read and writes nothing.
-func preservationUnaccountedKeys(ctx context.Context, db workBookQuerier) (map[string][]string, error) {
+func preservationUnaccountedKeys(ctx context.Context, db workBookQuerier) (map[string][]string, map[string]bool, error) {
 	rows, err := db.QueryContext(ctx, workDutyInputsSQL)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 	out := map[string][]string{}
+	ready := map[string]bool{}
 	for rows.Next() {
 		in, err := readPreservationInput(rows)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		id := in.id
-		if _, ambiguous := in.obligations(); len(ambiguous) > 0 {
+		duties, ambiguous := in.obligations()
+		if len(ambiguous) > 0 {
 			out[id] = ambiguous
+		} else if in.historicalField != "" && len(duties) > 0 {
+			ready[id] = true
 		}
 		if _, unaccounted := statedPreservationOf(id, in.record); len(unaccounted) > 0 {
 			out[id] = append(out[id], unaccounted...)
 		}
 	}
-	return out, rows.Err()
+	return out, ready, rows.Err()
 }
 
 // carryPreservedRecords preserves what the records state. Idempotent, like the

@@ -298,3 +298,37 @@ func standingJSON(t *testing.T, value map[string]any) string {
 	}
 	return string(encoded)
 }
+
+func TestStandingOfDifferentQuotesAtOneIdentity(t *testing.T) {
+	for _, withdrawn := range []string{"", standingWithdrawn} {
+		t.Run("withdrawn="+withdrawn, func(t *testing.T) {
+			dir := t.TempDir()
+			const id = "quote-case"
+			s := seedStandingSlot(t, dir, id, false)
+			workExec(t, s, "UPDATE sp_work_task_restriction SET quoted='old quotation',withdrawn_at=nullif(?,'') WHERE task_id=?", withdrawn, id)
+			workExec(t, s, `INSERT INTO sp_work_task_restriction (task_id,seq,action,target,restrictions,source,quoted,recorded_at,withdrawn_at,source_path,applies_to,explicit_denial)
+              SELECT task_id,2,action,target,restrictions,source,'earlier quotation',recorded_at,withdrawn_at,source_path,applies_to,explicit_denial FROM sp_work_task_restriction WHERE task_id=? AND seq=1`, id)
+			record := standingRecord([]string{standingFirstLimit}, withdrawn)
+			record["approval"].(map[string]any)["user_text"] = "verified quotation"
+			again := convertStandingSlot(t, s, dir, record, id)
+			for _, lane := range []workCaller{{lane: laneParent, incarnation: "p"}, {lane: laneMonitor, incarnation: "m"}} {
+				ans, err := again.work(context.Background(), lane, "task_get", workArgs{ID: id})
+				if err != nil {
+					t.Fatal(err)
+				}
+				states := map[string][]string{}
+				for _, r := range ans.(map[string]any)["restrictions"].([]workTaskRestriction) {
+					if r.SourcePath == standingPath {
+						states[r.Quoted] = append(states[r.Quoted], r.Standing)
+						if r.WithdrawnAt != withdrawn {
+							t.Fatal(r)
+						}
+					}
+				}
+				if fmt.Sprint(states["earlier quotation"]) != "[past]" || fmt.Sprint(states["old quotation"]) != "[past]" || fmt.Sprint(states["verified quotation"]) != "[current]" {
+					t.Fatalf("%s: %v", lane.lane, states)
+				}
+			}
+		})
+	}
+}

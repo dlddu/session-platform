@@ -330,12 +330,12 @@ func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error 
 			seq int64
 			row workTaskRestriction
 		}
-		existing := map[string]candidate{}
+		existing := map[string][]candidate{}
 		rows, err := tx.QueryContext(ctx,
 			`SELECT seq,source_path,action,applies_to,target,source,restrictions,
 			        coalesce(withdrawn_at,''),statement_kind,
 			        coalesce(quoted,''),coalesce(describes_task,''),explicit_denial,qualifiers
-			   FROM sp_work_task_restriction WHERE task_id=? AND derived_from=''`, task.id)
+			   FROM sp_work_task_restriction WHERE task_id=? AND derived_from='' ORDER BY seq`, task.id)
 		if err != nil {
 			return err
 		}
@@ -349,7 +349,8 @@ func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error 
 				rows.Close()
 				return err
 			}
-			existing[workRestrictionIdentity(one)] = candidate{seq: seq, row: one}
+			key := workRestrictionIdentity(one)
+			existing[key] = append(existing[key], candidate{seq: seq, row: one})
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
@@ -364,48 +365,51 @@ func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error 
 		// Rows this code cannot prove it wrote, which the record either speaks
 		// for and disagrees with, or cannot attribute at all, stop counting as
 		// current. Their text and grounds stay exactly as they are.
-		carried := map[string]bool{}
-		for _, one := range task.found {
-			carried[workRestrictionIdentity(one)] = true
-		}
-		for identity, match := range existing {
-			if carried[identity] {
-				continue
-			}
-			standing := workStandingPast
-			if workRestrictionAttributable(match.row, task.approval) {
-				standing = workStandingSuperseded
-			} else if match.row.Source != "" {
-				continue
-			}
-			if _, err := tx.ExecContext(ctx,
-				"UPDATE sp_work_task_restriction SET standing=? WHERE task_id=? AND seq=?",
-				standing, task.id, match.seq); err != nil {
-				return err
+		adopt := map[string]candidate{}
+		for _, fresh := range task.found {
+			key := workRestrictionIdentity(fresh)
+			for _, old := range existing[key] {
+				if complete, ok := workRestrictionCompletion(old.row, fresh); ok {
+					adopt[key] = candidate{seq: old.seq, row: complete}
+					break
+				}
 			}
 		}
+		for key, matches := range existing {
+			for _, match := range matches {
+				if chosen, ok := adopt[key]; ok && chosen.seq == match.seq {
+					continue
+				}
+				standing := workStandingPast
+				if workRestrictionAttributable(match.row, task.approval) {
+					standing = workStandingSuperseded
+				} else if match.row.Source != "" {
+					continue
+				}
+				if _, err := tx.ExecContext(ctx,
+					"UPDATE sp_work_task_restriction SET standing=? WHERE task_id=? AND seq=?",
+					standing, task.id, match.seq); err != nil {
+					return err
+				}
+			}
+		}
 		for _, one := range task.found {
-			if match, candidateFound := existing[workRestrictionIdentity(one)]; candidateFound {
-				completion, sameStatement := workRestrictionCompletion(match.row, one)
-				if sameStatement {
-					// The same statement, recorded by an image that had no
-					// column for part of it. Completing it fills only what was
-					// blank and never overwrites a value somebody stated.
-					if _, err := tx.ExecContext(ctx,
-						`UPDATE sp_work_task_restriction
+			if match, ok := adopt[workRestrictionIdentity(one)]; ok {
+				completion := match.row
+				// The same statement, recorded by an image that had no
+				// column for part of it. Completing it fills only what was
+				// blank and never overwrites a value somebody stated.
+				if _, err := tx.ExecContext(ctx,
+					`UPDATE sp_work_task_restriction
 						    SET derived_from=?,quoted=?,describes_task=?,explicit_denial=?,qualifiers=?,
 						        standing='current'
 						  WHERE task_id=? AND seq=?`,
-						workDerivedFromBook, nullableWorkText(completion.Quoted),
-						nullableWorkText(completion.DescribesTask), completion.ExplicitDenial,
-						workRestrictionQualifiers(completion.Qualifiers), task.id, match.seq); err != nil {
-						return err
-					}
-					continue
+					workDerivedFromBook, nullableWorkText(completion.Quoted),
+					nullableWorkText(completion.DescribesTask), completion.ExplicitDenial,
+					workRestrictionQualifiers(completion.Qualifiers), task.id, match.seq); err != nil {
+					return err
 				}
-				// Agreeing on those eight fields and differing in meaning makes
-				// it a different statement. The old row is left exactly as it
-				// is and the complete one is recorded beside it.
+				continue
 			}
 			next++
 			if _, err := tx.ExecContext(ctx, `INSERT INTO sp_work_task_restriction

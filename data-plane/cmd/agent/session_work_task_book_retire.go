@@ -97,11 +97,11 @@ var workBookUnaccountedKeys = []struct {
 // conversion's own last check: the apply has to ask on the state it is about to
 // commit, not on the state before it started carrying.
 func workBookPreflightTx(ctx context.Context, tx *sql.Tx) (map[string]any, error) {
-	return workBookPreflightOn(ctx, tx)
+	return workBookPreflightOn(ctx, tx, true)
 }
 
 func workBookPreflight(ctx context.Context, db *sql.DB) (map[string]any, error) {
-	return workBookPreflightOn(ctx, db)
+	return workBookPreflightOn(ctx, db, false)
 }
 
 // workBookQuerier is a handle or a transaction: the preflight reads the same
@@ -111,7 +111,7 @@ type workBookQuerier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-func workBookPreflightOn(ctx context.Context, db workBookQuerier) (map[string]any, error) {
+func workBookPreflightOn(ctx context.Context, db workBookQuerier, requireCarry bool) (map[string]any, error) {
 	out := map[string]any{"table": "sp_work_task_book", "blockers": []workBookBlocker{}}
 	present, err := workBookTableExists(ctx, db)
 	if err != nil {
@@ -158,6 +158,10 @@ func workBookPreflightOn(ctx context.Context, db workBookQuerier) (map[string]an
 		blockers = append(blockers, workBookBlocker{Kind: workBookBlockerSession, Task: pair[0], Value: pair[1]})
 	}
 
+	unplaceable, recoverable, err := preservationUnaccountedKeys(ctx, db)
+	if err != nil {
+		return nil, err
+	}
 	// (3) keys whose meaning is the skill's, and only where the official
 	// records cannot account for them. The key name is reported, never its
 	// value.
@@ -170,6 +174,9 @@ func workBookPreflightOn(ctx context.Context, db workBookQuerier) (map[string]an
 			return nil, err
 		}
 		for _, task := range held {
+			if carried.Key == "preservation" && !requireCarry && recoverable[task] {
+				continue
+			}
 			blockers = append(blockers, workBookBlocker{
 				Kind: workBookBlockerApproval, Task: task, Value: carried.Key,
 				Grounds: carried.Grounds, Question: carried.Question,
@@ -178,10 +185,6 @@ func workBookPreflightOn(ctx context.Context, db workBookQuerier) (map[string]an
 	}
 
 	// (4) preservation keys nothing can place, one row and one key at a time.
-	unplaceable, err := preservationUnaccountedKeys(ctx, db)
-	if err != nil {
-		return nil, err
-	}
 	for task, keys := range unplaceable {
 		for _, key := range keys {
 			blockers = append(blockers, workBookBlocker{

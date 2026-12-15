@@ -37,6 +37,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 )
@@ -442,13 +443,44 @@ func workObservationSecretShaped(field string) bool {
 
 // Read all three sources from the same snapshot. A later assignment cannot
 // identify which worker an earlier targetless preservation decision concerned.
-const workDutyInputsSQL = `SELECT b.task_id,b.details,b.sessions,coalesce(k.session_id,''),
- EXISTS (SELECT 1 FROM sp_work_turns t JOIN sp_work_turn_admin a ON a.turn_id=t.id
-         WHERE t.task_id=k.id AND a.operation_target IN (k.session_id,'session/'||k.session_id)
-         AND a.dispatch_state='dispatched' AND length(trim(a.ticket))>0)
- AND NOT EXISTS (SELECT 1 FROM sp_work_turns t JOIN sp_work_turn_admin a ON a.turn_id=t.id
-         WHERE t.task_id=k.id AND coalesce(a.operation_target,'') NOT IN (k.session_id,'session/'||k.session_id))
+const workDutyInputsSQL = `WITH commit_values AS (
+ SELECT DISTINCT lower(j.atom) AS hash FROM sp_work_task_book books,
+ json_tree(CASE WHEN json_valid(books.details) THEN books.details END,'$.preservation') j
+ WHERE j.type='text' AND length(j.atom) IN (40,64) AND lower(j.atom) NOT GLOB '*[^0-9a-f]*'
+ UNION
+ SELECT lower(text_value) FROM sp_work_preserved_observation
+ WHERE length(text_value) IN (40,64) AND lower(text_value) NOT GLOB '*[^0-9a-f]*'
+ ), history AS (
+ SELECT t.task_id,count(a.turn_id) AS assignments,
+        count(*) FILTER (WHERE length(trim(t.ended_at))>0) AS ended,
+        count(t.session_seq) AS sequenced,
+        count(*) FILTER (WHERE a.operation_target IN (k.session_id,'session/'||k.session_id)
+                         AND a.dispatch_state='dispatched' AND t.session_seq>0) AS bound_seq,
+        count(*) FILTER (WHERE a.operation_target IN (k.session_id,'session/'||k.session_id)
+                         AND a.dispatch_state='dispatched' AND length(trim(a.ticket))>0) AS receipts,
+        count(*) FILTER (WHERE a.turn_id IS NOT NULL AND
+                         a.operation_target NOT IN (k.session_id,'session/'||k.session_id)) AS foreign_targets
+ FROM sp_work_turns t JOIN sp_work_tasks k ON k.id=t.task_id
+ LEFT JOIN sp_work_turn_admin a ON a.turn_id=t.id GROUP BY t.task_id
+ )
+ SELECT b.task_id,b.details,b.sessions,coalesce(k.session_id,''),k.status,
+        coalesce(h.assignments,0),coalesce(h.ended,0),coalesce(h.sequenced,0),
+        coalesce(h.bound_seq,0),coalesce(h.receipts,0),coalesce(h.foreign_targets,0),
+        EXISTS(SELECT 1 FROM sp_work_preserved_obligation d WHERE d.task_id=k.id
+          AND d.derived_from<>'legacy_book' AND d.source_path='preservation.'||d.field
+          AND json_extract(b.details,'$.preservation.'||d.field)=1
+          AND d.target NOT IN ('',k.session_id,'session/'||k.session_id))
+        OR EXISTS(SELECT 1 FROM sp_work_preserved_observation o WHERE o.task_id=k.id
+          AND o.derived_from<>'legacy_book' AND o.source_path='preservation.'||o.field
+          AND o.field IN ('unpushed_branch','unpushed_commit','path','commit')
+          AND json_type(b.details,'$.preservation.'||o.field)='text'
+          AND o.text_value IS NOT json_extract(b.details,'$.preservation.'||o.field)),
+        CASE WHEN json_type(b.details,'$.preservation.unpushed_commit')='text' THEN
+          (SELECT group_concat(hash) FROM commit_values
+           WHERE substr(hash,1,4)=lower(substr(b.details->>'$.preservation.unpushed_commit',1,4))
+           AND hash<>lower(b.details->>'$.preservation.unpushed_commit')) END
  FROM sp_work_task_book b JOIN sp_work_tasks k ON k.id=b.task_id
+ LEFT JOIN history h ON h.task_id=k.id
  WHERE json_valid(b.details) AND json_type(b.details,'$.preservation') IS NOT NULL
  ORDER BY b.task_id`
 
@@ -456,13 +488,16 @@ type preservationInput struct {
 	id              string
 	record          any
 	worker, grounds string
+	historicalField string
 }
 
 func readPreservationInput(rows *sql.Rows) (preservationInput, error) {
 	var in preservationInput
-	var details, sessions, sid string
-	var assigned bool
-	if err := rows.Scan(&in.id, &details, &sessions, &sid, &assigned); err != nil {
+	var details, sessions, sid, status string
+	var assignments, ended, sequenced, boundSeq, receipts, foreign int
+	var conflict bool
+	var competing sql.NullString
+	if err := rows.Scan(&in.id, &details, &sessions, &sid, &status, &assignments, &ended, &sequenced, &boundSeq, &receipts, &foreign, &conflict, &competing); err != nil {
 		return in, err
 	}
 	var book map[string]any
@@ -471,24 +506,143 @@ func readPreservationInput(rows *sql.Rows) (preservationInput, error) {
 	}
 	in.record = book["preservation"]
 	var relations []workBookSession
-	if !assigned || sid == "" || json.Unmarshal([]byte(sessions), &relations) != nil {
+	if sid == "" || conflict || foreign != 0 || json.Unmarshal([]byte(sessions), &relations) != nil {
 		return in, nil
 	}
-	for _, rel := range relations {
+	record, _ := in.record.(map[string]any)
+	var owner *workBookSession
+	for i := range relations {
+		rel := &relations[i]
 		if rel.ID != sid && rel.ID != "" && rel.Ownership == "reused" {
+			// A reused worker can have unrelated retained work of its own.
+			// A second claim on this very artifact leaves the subject unresolved.
+			if rel.Cleanup == "retained" || rel.Cleanup == "snapshot" {
+				for _, key := range []string{"commit", "unpushed_commit", "path", "unpushed_branch"} {
+					artifact := workRestrictionText(record[key])
+					if artifact != "" && containsString(preservationRefs.FindAllString(rel.Reason, -1), artifact) {
+						return in, nil
+					}
+				}
+			}
 			continue
 		}
-		if rel.ID != sid || rel.Ownership != "owned" || in.worker != "" {
-			in.worker, in.grounds = "", ""
+		if rel.ID != sid || rel.Ownership != "owned" || owner != nil {
 			return in, nil
 		}
+		owner = rel
+	}
+	if owner == nil {
+		return in, nil
+	}
+	if receipts > 0 {
 		in.worker = sid
 		in.grounds = "task.session_id, dispatched worker receipt, book.sessions.ownership=owned"
-		if rel.Reason != "" {
-			in.grounds += "; book.sessions.reason: " + rel.Reason
+		if owner.Reason != "" {
+			in.grounds += "; book.sessions.reason: " + owner.Reason
 		}
+		return in, nil
+	}
+	if status != workStatusCompleted || owner.Seq == nil || owner.EndSeq == nil || *owner.Seq <= 0 || *owner.Seq != *owner.EndSeq || owner.NextOffset <= 0 {
+		return in, nil
+	}
+	switch {
+	case assignments > 0 && boundSeq == assignments && boundSeq == sequenced && owner.Cleanup == "snapshot" && branchPreservationMatches(record, owner.Reason, competing.String):
+		in.historicalField = "preserve"
+		in.grounds = "task.session_id, turn_admin.operation_target/dispatched, turns.session_seq"
+	case assignments == 0 && sequenced == 0 && ended > 0 && owner.Cleanup == "retained" && snapshotPreservationMatches(record, *owner):
+		in.historicalField = "do_not_archive_or_delete"
+		in.grounds = "task.session_id, turns.ended_at"
+	default:
+		return in, nil
+	}
+	in.worker = sid
+	in.grounds += fmt.Sprintf("; book.sessions.ownership=owned, cleanup=%s, seq=end_seq=%d, nextOffset=%d; book.sessions.reason: %s", owner.Cleanup, *owner.Seq, owner.NextOffset, owner.Reason)
+	if owner.NextAction != "" {
+		in.grounds += "; book.sessions.next_action: " + owner.NextAction
 	}
 	return in, nil
+}
+
+var preservationRefs = regexp.MustCompile(`[\pL\pN_./+-]+`)
+var preservationHex = regexp.MustCompile(`^[0-9a-fA-F]{4,64}$`)
+
+func branchPreservationMatches(record map[string]any, reason, competing string) bool {
+	branch := workRestrictionText(record["unpushed_branch"])
+	commit := strings.ToLower(workRestrictionText(record["unpushed_commit"]))
+	if record["preserve"] != true || branch == "" || !preservationHex.MatchString(commit) {
+		return false
+	}
+	exactOnly := false
+	if len(commit) != 40 && len(commit) != 64 {
+		recorded := commit
+		exactOnly = true
+		for _, hash := range strings.Split(competing, ",") {
+			if strings.HasPrefix(hash, recorded) {
+				if !exactOnly {
+					return false
+				}
+				commit = hash
+				exactOnly = false
+			}
+		}
+	}
+	branchSeen, commitSeen := false, false
+	for _, word := range preservationRefs.FindAllString(reason, -1) {
+		word = strings.TrimRight(word, ".")
+		if word == branch || word == "refs/heads/"+branch {
+			branchSeen = true
+			continue
+		}
+		if preservationHex.MatchString(word) {
+			if !strings.HasPrefix(commit, strings.ToLower(word)) {
+				if len(word) < 7 {
+					continue
+				}
+				return false
+			}
+			unique := true
+			for _, other := range strings.Split(competing, ",") {
+				if other != commit && strings.HasPrefix(other, strings.ToLower(word)) {
+					unique = false
+					break
+				}
+			}
+			commitSeen = commitSeen || unique && (!exactOnly || strings.EqualFold(word, commit))
+		}
+	}
+	return branchSeen && commitSeen
+}
+
+func snapshotPreservationMatches(record map[string]any, owner workBookSession) bool {
+	observation, _ := record["snapshot_observation"].(map[string]any)
+	if record["do_not_archive_or_delete"] != true || workRestrictionText(record["state"]) == "" || workRestrictionText(record["path"]) == "" || workRestrictionText(record["commit"]) == "" || workRestrictionText(observation["evidence"]) == "" || workRestrictionText(observation["state"]) == "" {
+		return false
+	}
+	mentionsSnapshot := func(text string) bool {
+		return strings.Contains(text, "snapshot") || strings.Contains(text, "스냅샷") || strings.Contains(text, "스냅숏")
+	}
+	reason, next := strings.ToLower(owner.Reason), strings.ToLower(owner.NextAction)
+	if !mentionsSnapshot(reason) {
+		return false
+	}
+	for _, text := range []string{reason, next} {
+		for _, word := range preservationRefs.FindAllString(text, -1) {
+			if len(word) >= 7 && preservationHex.MatchString(word) && !strings.HasPrefix(strings.ToLower(workRestrictionText(record["commit"])), strings.ToLower(word)) {
+				return false
+			}
+		}
+		for _, negative := range []string{"do not keep", "do not retain", "do not preserve", "not preserved", "not retained", "discard", "another snapshot", "different snapshot", "다른 스냅", "폐기", "보존하지", "유지하지"} {
+			if strings.Contains(text, negative) {
+				return false
+			}
+		}
+	}
+	for _, keep := range []string{"keep", "retain", "preserve", "maintain", "유지", "보존", "보관"} {
+		if next == keep || mentionsSnapshot(next) && strings.Contains(next, keep) {
+			return true
+		}
+	}
+	return false
 }
 
 // statedObligationsOf reads the present duties one record states. A duty is
@@ -500,10 +654,10 @@ func (in preservationInput) obligations() ([]workPreservedObligation, []string) 
 	if !ok {
 		return nil, nil
 	}
-	target, _ := record["target"].(string)
-	basis, _ := record["basis"].(string)
-	if basis == "" {
-		basis, _ = record["state"].(string)
+	statedTarget, _ := record["target"].(string)
+	statedBasis, _ := record["basis"].(string)
+	if statedBasis == "" {
+		statedBasis, _ = record["state"].(string)
 	}
 	names := make([]string, 0, len(record))
 	for name := range record {
@@ -513,6 +667,7 @@ func (in preservationInput) obligations() ([]workPreservedObligation, []string) 
 	var out []workPreservedObligation
 	var ambiguous []string
 	for _, field := range names {
+		target, basis := statedTarget, statedBasis
 		forbids, duty := workPreservationObligations[field]
 		if !duty {
 			continue
@@ -522,7 +677,7 @@ func (in preservationInput) obligations() ([]workPreservedObligation, []string) 
 			// Anything other than a plain yes is not a duty this code acts on.
 			continue
 		}
-		if target == "" && in.worker == "" {
+		if target == "" && (in.worker == "" || in.historicalField != "" && field != in.historicalField) {
 			// A duty with nothing naming what it is about or why. Refused by
 			// path rather than attached to a target somebody guessed.
 			ambiguous = append(ambiguous, "preservation."+field)
