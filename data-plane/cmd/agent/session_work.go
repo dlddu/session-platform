@@ -8,8 +8,8 @@
 // token and the outside action it recorded — sits in records of its own beside
 // them, each named for what it is: sp_work_task_book
 // (session_work_parent.go), sp_work_monitor (session_work_monitor.go),
-// sp_work_review_answer_wake (session_work_relay_wake.go), sp_work_turn_claim and
-// sp_work_turn_admin. sp_work_task_title_original is there for the same
+// sp_work_turn_claim and sp_work_turn_admin. sp_work_task_title_original is
+// there for the same
 // reason: the title a task had before a one-off took a management prefix off
 // it is a record of that cleanup, not a second title column
 // (session_work_cancel.go).
@@ -131,16 +131,6 @@ CREATE TABLE IF NOT EXISTS sp_work_monitor (
 	note TEXT NOT NULL,
 	version INTEGER NOT NULL,
 	updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS sp_work_review_answer_wake (
-	turn_id INTEGER PRIMARY KEY,
-	task_id TEXT NOT NULL,
-	source_id TEXT NOT NULL,
-	state TEXT NOT NULL,
-	attempts INTEGER NOT NULL,
-	ticket TEXT NOT NULL,
-	recorded_at TEXT NOT NULL,
-	claimed_at TEXT NOT NULL
 );
 ` + workCompletionVerdictDDL + workReviewDecisionDDL + workDirectDDL
 
@@ -274,6 +264,23 @@ const (
 	// an empty sp_work_receipts and replay nothing, so it is stopped at the
 	// schema gate on its first call instead.
 	workSchemaVersionWriteReplies = 10
+	// workSchemaVersionAnswerNotice is the version this image writes and reads:
+	// the row that tells the monitor lane a review answer has arrived is kept
+	// under the name of what it is, a review answer notice
+	// (sp_work_review_answer_notice), where it used to be called a wake
+	// (2026-12-13). The step up from any of 7 to 10 is renameAnswerNotices,
+	// ahead of workSchemaLive so that statement does not create an empty table
+	// beside the old one; older slots rename sp_work_request_wake straight onto
+	// the new name (workReviewAnswerRenames).
+	//
+	// The bump is fail-closed again: an image that knows version 10 would
+	// recreate an empty sp_work_review_answer_wake and tell the monitor about
+	// nothing, so it is stopped at the schema gate on its first call instead.
+	//
+	// The same day the notice stopped being recorded at all, and the table went
+	// without another bump (workAnswerNoticeDrops). The version still marks the
+	// step from 10, which is all that is left of the rename.
+	workSchemaVersionAnswerNotice = 11
 )
 
 // workReclaimKeyPrefix is how a reclaim claim was keyed while it shared the
@@ -299,7 +306,17 @@ var workObservationDrops = []string{
 // the names images before workSchemaVersionReviewAnswer gave them.
 var workReviewAnswerRenames = [][2]string{
 	{"sp_work_request_decision", "sp_work_review_answer_decision"},
-	{"sp_work_request_wake", "sp_work_review_answer_wake"},
+}
+
+// workAnswerNoticeDrops removes the durable record of review answer notices,
+// under every name it has had (2026-12-13). A notice is now one hop that is not
+// recorded (session_work_answer_notice.go), and its rows were a queue of hops a
+// standing round covers anyway, so nothing is carried over. No version bump: an
+// image that knows version 11 recreates the table empty and serves on.
+var workAnswerNoticeDrops = []string{
+	"DROP TABLE IF EXISTS sp_work_request_wake",
+	"DROP TABLE IF EXISTS sp_work_review_answer_wake",
+	"DROP TABLE IF EXISTS sp_work_review_answer_notice",
 }
 
 // workTransitionFenceDrops removes what AC-N15 added to a slot: the two
@@ -514,12 +531,11 @@ type workTurnInput struct {
 }
 
 type workArgs struct {
-	ProofID     string           `json:"proof_id,omitempty"`
-	Action      string           `json:"action,omitempty"`
-	TaskVersion int64            `json:"task_version,omitempty"`
-	RunID       string           `json:"run_id,omitempty"`
-	Generation  int64            `json:"generation,omitempty"`
-	Settlement  *roundSettlement `json:"settlement,omitempty"`
+	ProofID     string `json:"proof_id,omitempty"`
+	Action      string `json:"action,omitempty"`
+	TaskVersion int64  `json:"task_version,omitempty"`
+	RunID       string `json:"run_id,omitempty"`
+	Generation  int64  `json:"generation,omitempty"`
 
 	ID              string `json:"id,omitempty"`
 	TaskID          string `json:"task_id,omitempty"`
@@ -593,7 +609,7 @@ type workArgs struct {
 func (a workArgs) closes() bool { return a.Close != nil && *a.Close }
 
 var workTools = []string{
-	roundPrepare, roundNext, roundSettle, roundInspect, roundIntent,
+	roundInspect, roundIntent,
 	"task_get", "task_list", "task_put", "task_delete",
 	"turn_append", "turn_patch", "turn_list", "turn_dispatch",
 	// The platform writing a collected result on its turn: the worker's
@@ -701,7 +717,42 @@ var workRemovedTools = map[string]string{
 		"a refusal with code schema_version means it cannot, and says why",
 	workBackupsTool:      "nothing — the snapshots the move left are no longer this image's to report",
 	workBackupsPruneTool: "nothing — the snapshots the move left are no longer this image's to delete",
+	// A round settled nothing a reader could not already see: the task's own
+	// status, its turns and the worker receipt on them are what say where the
+	// work stands. Recording the monitor's own reading of them beside the
+	// inventory only added a second answer that could be left behind, so the
+	// call is gone and nothing takes its name.
+	roundSettleTool: "nothing — a round reads its inventory and records no observation of its own. " +
+		"Where a task stands is its own status and turns (task_get, turn_list); " +
+		"what the monitor reserved outside this database is still " + roundIntent + " and turn_dispatch",
+	// The roster and the call that paged it. A round takes no roster now: the
+	// monitor reads the live records with the calls everybody else uses, which
+	// is why these two are answered with those calls rather than with a new
+	// name. Nothing is re-offered — there is no second way to list the work.
+	roundPrepareTool: roundWalkAnswer,
+	roundNextTool:    roundWalkAnswer,
 }
+
+// roundWalkAnswer is what a monitor still holding the older list is told. It
+// names the two walks that replace the roster, in the order a round does them,
+// because "the roster is gone" without them would leave the lane with no way to
+// find its work (2026-12-14).
+const roundWalkAnswer = "nothing — a round keeps no roster. Walk the live records instead: " +
+	"task_list with status=planned and again with status=running, paging each on its own next_cursor as after_id, " +
+	"then turn_list with open=true on each task it returned, paging that on its own next_cursor as after_turn_id. " +
+	"A task with no open turn is the registration case. An interrupted walk starts again from the first page"
+
+// roundPrepareTool and roundNextTool are the retired roster calls, kept only so
+// a monitor that calls one is told what to do instead of "unknown tool".
+const (
+	roundPrepareTool = "monitor_round_prepare"
+	roundNextTool    = "monitor_round_next"
+)
+
+// roundSettleTool is the per-item observation call a round used to end on. It
+// is only here so a monitor holding an older tools/list is told that, rather
+// than "unknown tool"; nothing in this image offers it (2026-12-14).
+const roundSettleTool = "monitor_round_settle"
 
 const (
 	// The names the transition offered, kept only so a call to one is answered
@@ -783,7 +834,7 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionWriteReplies)
+		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionAnswerNotice)
 		return err
 	}
 	var version int
@@ -794,7 +845,7 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	// any it still carries, so nothing in this image reads around them. Only a
 	// version this image serves is touched: a newer one is refused below before
 	// anything changes.
-	if version >= workSchemaVersionFinal && version <= workSchemaVersionWriteReplies {
+	if version >= workSchemaVersionFinal && version <= workSchemaVersionAnswerNotice {
 		if err := dropWorkTransitionLeftovers(ctx, tx); err != nil {
 			return err
 		}
@@ -807,20 +858,28 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 	}
+	// The notice rows are gone under whichever name this slot gave them.
+	if version >= workSchemaVersionRetired && version <= workSchemaVersionAnswerNotice {
+		for _, statement := range workAnswerNoticeDrops {
+			if _, err := tx.ExecContext(ctx, statement); err != nil {
+				return err
+			}
+		}
+	}
 	// Additive on purpose: a database created by an earlier version still gets
 	// the tables a later additive change introduces, and CREATE TABLE IF NOT
 	// EXISTS leaves the ones already there alone. The transition's own tables
 	// are never in this statement, so the step below cannot be undone by the
 	// next open recreating them as empty ones.
 	switch version {
-	case workSchemaVersionWriteReplies:
+	case workSchemaVersionAnswerNotice:
 		_, err := tx.ExecContext(ctx, workSchemaLive)
 		return err
-	case workSchemaVersionVerdict:
+	case workSchemaVersionWriteReplies, workSchemaVersionVerdict:
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionWriteReplies)
+		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionAnswerNotice)
 		return err
 	case workSchemaVersionCollected:
 		return upgradeToVerdict(ctx, tx)
@@ -1104,7 +1163,7 @@ func (s *managerWorkDB) work(ctx context.Context, caller workCaller, name string
 	now := workClock()
 	var result any
 	switch name {
-	case roundPrepare, roundNext, roundSettle, roundInspect, roundIntent:
+	case roundInspect, roundIntent:
 		result, err = runRound(ctx, tx, caller, name, a, now)
 	case "task_get":
 		result, err = readWorkTask(ctx, tx, a.ID)

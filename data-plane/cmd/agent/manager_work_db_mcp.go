@@ -85,6 +85,11 @@ type managerWorkDB struct {
 	// anything to, which is what every unpaired manager is.
 	monitorLane *monitorLaneClient
 	parentAgent *agentLoopbackClient
+	// maintenance is the operator's roster-retirement path. It is built with
+	// the handler rather than on demand so one slot has exactly one of it, and
+	// it is reachable only over loopback and never as an MCP tool
+	// (session_work_round_maintenance.go).
+	maintenance *workRoundMaintenance
 
 	mu sync.Mutex
 	db *sql.DB
@@ -98,11 +103,13 @@ func newManagerWorkDB(dir string, rawSQL bool, logger *slog.Logger) (*managerWor
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &managerWorkDB{
+	db := &managerWorkDB{
 		path:   filepath.Join(filepath.Clean(dir), managerWorkDBFileName),
 		rawSQL: rawSQL,
 		logger: logger,
-	}, nil
+	}
+	db.maintenance = newWorkRoundMaintenance(db)
+	return db, nil
 }
 
 // handle returns the open database. journal_mode stays DELETE: the slot lives
@@ -606,6 +613,18 @@ func withManagerWorkDBMCP(proxy http.Handler, db *managerWorkDB) http.Handler {
 				return
 			}
 			db.serveMCP(w, r, caller)
+			return
+		}
+		// The operator's maintenance path, by prefix: it has verbs and a run id
+		// under it. A model cannot reach it — it is on no tools/list — and it
+		// is on the loopback listener only, so the way in is an exec into this
+		// pod (session_work_round_maintenance.go).
+		if strings.HasPrefix(r.URL.Path, managerWorkDBMaintenancePath) {
+			if db.maintenance == nil {
+				http.Error(w, "this slot serves no maintenance path", http.StatusNotFound)
+				return
+			}
+			db.maintenance.serve(w, r)
 			return
 		}
 		switch r.URL.Path {

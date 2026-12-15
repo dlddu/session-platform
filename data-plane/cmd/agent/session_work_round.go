@@ -1,27 +1,30 @@
-// A regular round has one durable inventory in the manager slot. Taking a
-// batch reads instructions; only the existing turn claim and dispatch ledger
-// can authorize a worker handover. A lost batch reply can therefore be read
-// again even after the monitor process changes.
+// A regular round keeps no inventory of its own. The monitor walks the live
+// records with the calls a reader already has — task_list for the planned and
+// the running work, then turn_list(open) on each of them — and each walk ends
+// on its own keyset cursor. Only the existing turn claim and dispatch ledger
+// can authorize a worker handover, so a lost reply can be read again even after
+// the monitor process changes: the round re-reads from the first page rather
+// than resuming a stored one (2026-12-14, sp_work_round_item retired).
+//
+// What is durable here is the reservation ledger, not a roster: the operation
+// keys this slot handed out (sp_work_round_effect), the permission each was
+// issued under (sp_work_round_permit) and the receipt the receiving turn
+// recorded. That is what monitor_round_inspect reads back, and it is the only
+// thing a restart needs to reconcile.
 package main
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 )
 
 const (
-	roundPrepare  = "monitor_round_prepare"
-	roundNext     = "monitor_round_next"
-	roundSettle   = "monitor_round_settle"
-	roundInspect  = "monitor_round_inspect"
-	roundIntent   = "monitor_round_intent"
-	roundBatchMax = 6
+	roundInspect = "monitor_round_inspect"
+	roundIntent  = "monitor_round_intent"
 )
 const workRoundDDL = `
 CREATE TABLE IF NOT EXISTS sp_work_round_scope(id INTEGER PRIMARY KEY CHECK(id=1), scope TEXT NOT NULL);
@@ -29,46 +32,55 @@ CREATE TABLE IF NOT EXISTS sp_work_round_effect(task TEXT NOT NULL, turn INTEGER
 CREATE TABLE IF NOT EXISTS sp_work_round_permit (
  operation_key TEXT PRIMARY KEY, monitor TEXT NOT NULL,generation INTEGER NOT NULL,run TEXT NOT NULL,
  monitor_version INTEGER NOT NULL,task_version INTEGER NOT NULL,book_version INTEGER NOT NULL,linked_turn INTEGER);
-CREATE TABLE IF NOT EXISTS sp_work_round_retry(operation_key TEXT NOT NULL,proof_id TEXT NOT NULL,book_version INTEGER NOT NULL,PRIMARY KEY(operation_key,proof_id));
-CREATE TABLE IF NOT EXISTS sp_work_round (
- monitor TEXT NOT NULL, generation INTEGER NOT NULL, run TEXT NOT NULL, version INTEGER NOT NULL,
- prepared TEXT NOT NULL, PRIMARY KEY(monitor,generation,run));
-CREATE TABLE IF NOT EXISTS sp_work_round_item (
- monitor TEXT NOT NULL, generation INTEGER NOT NULL, run TEXT NOT NULL, task TEXT NOT NULL,
- turn INTEGER NOT NULL, position INTEGER NOT NULL, priority INTEGER NOT NULL,
- settlement TEXT, settled TEXT, PRIMARY KEY(monitor,generation,run,task,turn));
-CREATE INDEX IF NOT EXISTS sp_work_round_pending ON sp_work_round_item(monitor,generation,run,position,priority,task) WHERE settled IS NULL;
-CREATE INDEX IF NOT EXISTS sp_work_round_waiting ON sp_work_round_item(monitor,task,turn) WHERE settled IS NULL;
-CREATE INDEX IF NOT EXISTS sp_work_round_history ON sp_work_round_item(task,settled DESC) WHERE settled IS NOT NULL;`
+CREATE TABLE IF NOT EXISTS sp_work_round_retry(operation_key TEXT NOT NULL,proof_id TEXT NOT NULL,book_version INTEGER NOT NULL,PRIMARY KEY(operation_key,proof_id));`
 
-// A left join emits one registration item for a task without open requests.
-// One transaction captures the entire set (including tasks beyond an API page).
-// Position interleaves tasks before serving their second and later requests.
-const roundSource = ` FROM sp_work_tasks t LEFT JOIN sp_work_turns u
- ON u.task_id=t.id AND u.request IS NOT NULL AND u.ended_at IS NULL`
-const roundWhere = "monitor=? AND generation=? AND run=?"
+// workRoundUntouchedTables are the round's own roster and the header that said
+// a roster had been taken. Nothing in this image creates, reads or writes
+// either: the round walks the live records instead (see the file comment), so a
+// slot that still carries them carries them untouched and a database created or
+// reopened by this image never gets them back.
+//
+// "Untouched" and "deleted" are deliberately not the same list. Not reading a
+// table is this image's own business and costs a person nothing; deleting one
+// is irreversible, so only the roster is ever deleted and only through the
+// gated maintenance path (session_work_round_retire.go). The header keeps its
+// schema, its rows and their values — it is small, it is what an operator reads
+// to see which runs a slot once prepared, and nothing is gained by taking it.
+var workRoundUntouchedTables = []string{"sp_work_round_item", "sp_work_round"}
 
-type roundSettlement struct {
-	ReceiptTurnID int64  `json:"receipt_turn_id,omitempty"`
-	State         string `json:"state"`
-	Owner         string `json:"owner"`
-	Evidence      string `json:"evidence"`
-	Next          string `json:"next"`
+// workRoundDroppedTable is the one table the maintenance path removes, and
+// workRoundDroppedIndexes are the indexes that table alone carried, under every
+// name this slot could have given them: sp_work_round_order is this image's,
+// and the three partial ones are from the settlement era. An index belonging to
+// any other table is never in this list, and the drop also asks sqlite_master
+// which indexes actually hang off the roster so a name this image never knew
+// cannot be left pointing at a table that is gone.
+const workRoundDroppedTable = "sp_work_round_item"
+
+var workRoundDroppedIndexes = []string{
+	"sp_work_round_order", "sp_work_round_pending", "sp_work_round_waiting", "sp_work_round_history",
 }
 
+// workRoundPreservedHeader is the header the drop must leave behind. It is
+// named here so the drop can assert its survival rather than trusting that it
+// simply was not mentioned.
+const workRoundPreservedHeader = "sp_work_round"
+
+// roundWhere scopes the permission rows to one monitor run. The reservation
+// ledger beside them is deliberately not scoped that way — an operation key
+// handed out by an older generation is exactly what a restart has to find.
+const roundWhere = "monitor=? AND generation=? AND run=?"
+
 func isRoundTool(name string) bool {
-	return name == roundPrepare || name == roundNext || name == roundSettle || name == roundInspect || name == roundIntent
+	return name == roundInspect || name == roundIntent
 }
 func roundDefinitions() []map[string]any {
 	str := map[string]any{"type": "string"}
 	integer := map[string]any{"type": "integer", "minimum": 0}
 	var out []map[string]any
 	for _, tool := range []struct{ name, description string }{
-		{roundPrepare, "Snapshot every task and open request under the current monitor run. dry_run counts without creating instructions."},
-		{roundIntent, "Reserve a stable external action after checking the live monitor, task, direct owner and booking counters. Only a newly recorded intent may be attempted. Reconcile prior intents."},
-		{roundNext, "Read a bounded batch with current ownership, turn and bookkeeping. A returned item has no authority to send."},
-		{roundSettle, "Record the observed outcome of exactly one inventoried item. Replaying the same observation is safe."},
-		{roundInspect, "Read durable counts and a page of individual observations, including old generations during recovery."},
+		{roundIntent, "Reserve a stable external action after checking the live monitor, task, direct owner and booking counters. Only a newly recorded intent may be attempted. Reconcile prior intents. The task is read as it is now: no round has to be prepared first, and only planned or running work admits an action."},
+		{roundInspect, "Read back the reservations this slot has handed out and what became of each: the operation key, the permission it was issued under, and whether the receiving turn recorded a receipt. Spans generations on purpose, which is what a restart reconciles against. Page with after_id and after_turn_id; no next_cursor means the last page."},
 	} {
 		props := map[string]any{"id": str, "run_id": str, "generation": integer}
 		req := []string{"id", "generation", "run_id"}
@@ -77,9 +89,6 @@ func roundDefinitions() []map[string]any {
 			req = append(req, "expected_version")
 		}
 		switch tool.name {
-		case roundPrepare:
-			props["dry_run"] = map[string]any{"type": "boolean"}
-			req = append(req, "dry_run")
 		case roundIntent:
 			props["task_id"] = str
 			props["turn_id"] = integer
@@ -91,17 +100,10 @@ func roundDefinitions() []map[string]any {
 			props["expected_turn_version"] = integer
 			props["expected_book_version"] = integer
 			req = append(req, "task_id", "turn_id", "action", "operation_target", "task_version", "expected_turn_version", "expected_book_version")
-		case roundNext:
-			props["limit"] = map[string]any{"type": "integer", "minimum": 1, "maximum": roundBatchMax}
 		case roundInspect:
 			props["limit"] = integer
 			props["after_id"] = str
 			props["after_turn_id"] = integer
-		case roundSettle:
-			props["task_id"] = str
-			props["turn_id"] = integer
-			props["settlement"] = map[string]any{"type": "object", "properties": map[string]any{"receipt_turn_id": integer, "state": str, "owner": str, "evidence": str, "next": str}, "required": []string{"state", "owner", "evidence", "next"}, "additionalProperties": false}
-			req = append(req, "task_id", "turn_id", "settlement")
 		}
 		out = append(out, map[string]any{"name": tool.name, "description": tool.description, "inputSchema": map[string]any{"type": "object", "properties": props, "required": req, "additionalProperties": false}})
 	}
@@ -114,42 +116,31 @@ func validateRound(name string, a workArgs) error {
 	if name != roundInspect && (a.ExpectedVersion == nil || *a.ExpectedVersion < 1) {
 		return workFail("invalid_argument", "current monitor version required")
 	}
-	if a.Limit < 0 || a.Limit > workListLimitMax || (name == roundNext && a.Limit > roundBatchMax) {
+	if a.Limit < 0 || a.Limit > workListLimitMax {
 		return workFail("invalid_argument", "invalid batch size")
 	}
-	if name == roundPrepare && a.DryRun == nil {
-		return workFail("invalid_argument", "dry_run required")
+	// inspect pages the reservation ledger by the two ids of the row the
+	// previous page ended on — the same cursor shape the record calls use.
+	if (a.AfterID != "" && !workID.MatchString(a.AfterID)) || (a.AfterTurnID != nil && *a.AfterTurnID < 0) {
+		return workFail("invalid_argument", "invalid page cursor")
 	}
 	if name == roundIntent {
 		if !workID.MatchString(a.TaskID) || a.TurnID == nil || *a.TurnID < 0 || a.ExpectedTurnVersion == nil || a.ExpectedBookVersion == nil || a.TaskVersion <= 0 || strings.TrimSpace(a.OperationTarget) == "" || len(a.OperationTarget) > 512 || (a.Action != "assign" && a.Action != "cancel") {
 			return workFail("invalid_argument", "action, target and current counters required")
 		}
 	}
-	if name == roundSettle {
-		s := a.Settlement
-		if !workID.MatchString(a.TaskID) || a.TurnID == nil || *a.TurnID < 0 || s == nil {
-			return workFail("invalid_argument", "existing inventory item required")
-		}
-		switch s.State {
-		case "accepted", "observing", "review", "direct", "terminal", "unknown":
-		default:
-			return workFail("invalid_argument", "invalid observation state")
-		}
-		for _, v := range []string{s.Owner, s.Evidence, s.Next} {
-			if strings.TrimSpace(v) == "" || len(v) > 2048 {
-				return workFail("invalid_argument", "owner, evidence and next condition required (max 2048 bytes each)")
-			}
-		}
-	}
 	return nil
 }
+
+// runRound serves the two calls a round still has. Neither consults a roster:
+// inspect reads the reservation ledger, and intent checks the live monitor row,
+// the live task and turn, and the permission counters the caller carried.
 func runRound(ctx context.Context, tx *sql.Tx, caller workCaller, name string, a workArgs, now time.Time) (any, error) {
 	if caller.lane != laneMonitor {
 		return nil, workFail("conflict", "requires the monitor lane")
 	}
-	key := []any{a.ID, a.Generation, a.RunID}
 	if name == roundInspect {
-		return inspectRound(ctx, tx, a, key)
+		return inspectRound(ctx, tx, a)
 	}
 	monitor, err := readMonitor(ctx, tx, a.ID)
 	if err != nil {
@@ -158,227 +149,45 @@ func runRound(ctx context.Context, tx *sql.Tx, caller workCaller, name string, a
 	if monitor.State != monitorStateRunning || monitor.Version != *a.ExpectedVersion {
 		return nil, workFail("conflict", "monitor stopped or version changed; reconcile the run")
 	}
-	if name != roundPrepare || !*a.DryRun {
-		var claim struct {
-			Mode       string `json:"dispatch_mode"`
-			Generation int64  `json:"generation"`
-			Run        struct {
-				ID string `json:"id"`
-			} `json:"run"`
-		}
-		if json.Unmarshal([]byte(monitor.Note), &claim) != nil || claim.Mode != "platform" || claim.Generation != a.Generation || claim.Run.ID != a.RunID {
-			return nil, workFail("conflict", "monitor note does not select this platform run")
-		}
+	// The run this call names has to be the run the monitor row selects. That
+	// is what makes an operation key belong to a generation, and it is now the
+	// whole of "is this round mine" — there is no prepared header to agree with.
+	var claim struct {
+		Mode       string `json:"dispatch_mode"`
+		Generation int64  `json:"generation"`
+		Run        struct {
+			ID string `json:"id"`
+		} `json:"run"`
 	}
-	var saved int64
-	err = tx.QueryRowContext(ctx, "SELECT version FROM sp_work_round WHERE "+roundWhere, key...).Scan(&saved)
-	exists := err == nil
-	if !exists && !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
+	if json.Unmarshal([]byte(monitor.Note), &claim) != nil || claim.Mode != "platform" || claim.Generation != a.Generation || claim.Run.ID != a.RunID {
+		return nil, workFail("conflict", "monitor note does not select this platform run")
 	}
-	if exists && saved != monitor.Version {
-		return nil, workFail("conflict", "round was superseded; inspect its receipts")
-	}
-	stamp := now.UTC().Format(time.RFC3339Nano)
-	if name == roundPrepare {
-		if *a.DryRun {
-			return previewRound(ctx, tx)
-		}
-		if !exists {
-			if _, err = tx.ExecContext(ctx, "INSERT INTO sp_work_round VALUES(?,?,?,?,?)", a.ID, a.Generation, a.RunID, monitor.Version, stamp); err != nil {
-				return nil, err
-			}
-			_, err = tx.ExecContext(ctx, `INSERT INTO sp_work_round_item(monitor,generation,run,task,turn,position,priority)
-    SELECT ?,?,?,t.id,coalesce(u.id,0),row_number() OVER(PARTITION BY t.id ORDER BY u.id),
-    CASE WHEN EXISTS(SELECT 1 FROM sp_work_round_item old WHERE old.monitor=? AND old.task=t.id AND old.turn=coalesce(u.id,0) AND old.settled IS NULL) THEN 0
-     WHEN EXISTS(SELECT 1 FROM sp_work_review_answer_wake w WHERE w.turn_id=u.id) THEN 1 ELSE 2 END`+roundSource, append(key, a.ID)...)
-			if err != nil {
-				return nil, err
-			}
-		}
-		return roundCounts(ctx, tx, key)
-	}
-	if !exists {
-		return nil, workFail("not_found", "round not prepared")
-	}
-	if name == roundIntent {
-		return reserveRoundEffect(ctx, tx, a, key)
-	}
-	if name == roundSettle {
-		data, err := json.Marshal(a.Settlement)
-		if err != nil {
-			return nil, err
-		}
-		var prior sql.NullString
-		err = tx.QueryRowContext(ctx, "SELECT settlement FROM sp_work_round_item WHERE "+roundWhere+" AND task=? AND turn=?", append(key, a.TaskID, *a.TurnID)...).Scan(&prior)
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, workFail("not_found", "item not inventoried")
-		}
-		if err != nil {
-			return nil, err
-		}
-		if !prior.Valid {
-			if err = checkSettlement(ctx, tx, a); err != nil {
-				return nil, err
-			}
-		}
-
-		params := append([]any{string(data), stamp}, key...)
-		params = append(params, a.TaskID, *a.TurnID, string(data))
-		res, err := tx.ExecContext(ctx, "UPDATE sp_work_round_item SET settlement=?,settled=coalesce(settled,?) WHERE "+roundWhere+" AND task=? AND turn=? AND (settlement IS NULL OR settlement=?)", params...)
-		if err != nil {
-			return nil, err
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return nil, err
-		}
-		if n != 1 {
-			return nil, workFail("conflict", "unknown item or differing settlement; inspect the stored observation")
-		}
-		return map[string]any{"recorded": true}, nil
-	}
-	return nextRoundBatch(ctx, tx, a, key)
-}
-func roundCounts(ctx context.Context, tx *sql.Tx, key []any) (map[string]any, error) {
-	var tasks, items, pending, unknown int64
-	err := tx.QueryRowContext(ctx, `SELECT count(DISTINCT task),count(*),count(*) FILTER(WHERE settled IS NULL),
- count(*) FILTER(WHERE json_extract(settlement,'$.state')='unknown') FROM sp_work_round_item WHERE `+roundWhere, key...).Scan(&tasks, &items, &pending, &unknown)
-	return map[string]any{"tasks": tasks, "items": items, "pending": pending, "unknown": unknown}, err
+	_ = now
+	return reserveRoundEffect(ctx, tx, a, []any{a.ID, a.Generation, a.RunID})
 }
 
+// roundItem is the two ids that name a reservation's place in the ledger, and
+// the cursor inspect pages with. It is the same pair the record calls use.
 type roundItem struct {
 	Task string `json:"task_id"`
 	Turn int64  `json:"turn_id"`
 }
 
-func nextRoundBatch(ctx context.Context, tx *sql.Tx, a workArgs, key []any) (any, error) {
-	limit := a.Limit
-	if limit == 0 {
-		limit = 2
-	}
-	// Take at most one turn per task per batch. A busy task cannot fill the queue.
-	rows, err := tx.QueryContext(ctx, `SELECT task,turn FROM (SELECT task,turn,position,priority,
- row_number() OVER(PARTITION BY task ORDER BY position) AS head FROM sp_work_round_item WHERE `+roundWhere+` AND settled IS NULL)
- WHERE head=1 ORDER BY position,priority,task LIMIT ?`, append(key, limit)...)
-	if err != nil {
-		return nil, err
-	}
-	var ids []roundItem
-	for rows.Next() {
-		var item roundItem
-		if err := rows.Scan(&item.Task, &item.Turn); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, item)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	batch := make([]map[string]any, 0, len(ids))
-	for _, id := range ids {
-		data, err := roundInstruction(ctx, tx, id)
-		if err != nil {
-			var known workError
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			if !errors.As(err, &known) {
-				known = workError{"storage_error", "could not read this item; reconcile at its task and turn"}
-			}
-			data = map[string]any{"action": "reconcile", "error": known}
-		}
-		data["task_id"] = id.Task
-		data["turn_id"] = id.Turn
-		batch = append(batch, data)
-	}
-	return map[string]any{"items": batch}, nil
-}
-func roundInstruction(ctx context.Context, tx *sql.Tx, item roundItem) (map[string]any, error) {
-	task, err := loadWorkTask(ctx, tx, item.Task)
-	if err != nil {
-		return nil, err
-	}
-	answer, err := resolveWorkTaskAnswer(ctx, tx, task)
-	if err != nil {
-		return nil, err
-	}
-	book, err := readWorkLegacy(ctx, tx, item.Task)
-	if err != nil {
-		return nil, err
-	}
-	turnVersion, _, err := workGuards(ctx, tx, item.Task)
-	if err != nil {
-		return nil, err
-	}
-	result := map[string]any{"task": answer, "book": book, "turn_version": turnVersion}
-	action := "reconcile"
-	switch answer.Status {
-	case "planned":
-		action = "assess_assignment"
-	case "running":
-		action = "observe"
-	case "review":
-		action = "await_submission"
-	case "completed", "cancelled":
-		action = "record_terminal"
-	}
-	if item.Turn != 0 {
-		turn, err := loadWorkTurn(ctx, tx, item.Task, item.Turn)
-		if err != nil {
-			return nil, err
-		}
-		result["turn"] = turn
-		var op, target, state string
-		err = tx.QueryRowContext(ctx, "SELECT operation_key,operation_target,dispatch_state FROM sp_work_turn_admin WHERE turn_id=?", item.Turn).Scan(&op, &target, &state)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
-		}
-		if err == nil {
-			result["dispatch"] = map[string]string{"operation_key": op, "operation_target": target, "state": state}
-		}
-		if answer.Status == "running" && turn.StartedAt == nil && turn.EndedAt == nil && op == "" {
-			action = "assess_assignment"
-		}
-		if turn.StartedAt != nil || turn.EndedAt != nil || op != "" {
-			action = "observe"
-		}
-	}
-	direct, err := roundDirectOwner(ctx, tx, item.Task)
-	if err != nil {
-		return nil, err
-	}
-	if direct != "" {
-		action = "direct"
-		result["direct"] = direct
-	}
-	if item.Turn == 0 && action == "assess_assignment" {
-		booking := book.(workLegacyRecord)
-		if booking.Details["review"] != nil || len(booking.ActionIntents) > 0 {
-			action = "reconcile"
-		}
-	}
-	result["action"] = action
-	return result, nil
-}
-func inspectRound(ctx context.Context, tx *sql.Tx, a workArgs, key []any) (any, error) {
-	var prepared string
-	err := tx.QueryRowContext(ctx, "SELECT prepared FROM sp_work_round WHERE "+roundWhere, key...).Scan(&prepared)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, workFail("not_found", "unknown round")
-	}
-	if err != nil {
-		return nil, err
-	}
-	counts, err := roundCounts(ctx, tx, key)
-	if err != nil {
-		return nil, err
-	}
+// inspectRound reads the reservation ledger: for every task and turn this slot
+// has handed an operation key out for, the keys, the permission each was issued
+// under and whether the receiving turn has a worker receipt on it. A key whose
+// turn carries no receipt is the one a restart has to chase, so it is counted
+// separately rather than left for the reader to spot.
+//
+// It is not scoped to the calling run on purpose. The whole point of reading it
+// after a restart is to find what an *earlier* generation reserved and never
+// collected, so filtering by this run would hide exactly the rows it exists to
+// surface. The run in the arguments names the caller, not the page.
+//
+// Rows are grouped by (task, turn) so one row carries every action reserved
+// there — which keeps the cursor on the same two ids a page boundary can split
+// cleanly, and keeps the field name the readers of task_book already know.
+func inspectRound(ctx context.Context, tx *sql.Tx, a workArgs) (any, error) {
 	limit := a.Limit
 	if limit == 0 {
 		limit = workListLimitDefault
@@ -387,47 +196,60 @@ func inspectRound(ctx context.Context, tx *sql.Tx, a workArgs, key []any) (any, 
 	if a.AfterTurnID != nil {
 		after = *a.AfterTurnID
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT task,turn,settlement,settled,(SELECT json_group_array(json_object('action',e.action,'target',e.target,'operation_key',e.operation_key)) FROM sp_work_round_effect e WHERE e.task=i.task AND e.turn=i.turn) FROM sp_work_round_item i WHERE `+roundWhere+" AND (task,turn)>(?,?) ORDER BY task,turn LIMIT ?", append(key, a.AfterID, after, limit+1)...)
+	var reserved, uncollected int64
+	err := tx.QueryRowContext(ctx, `SELECT count(*),count(*) FILTER(WHERE coalesce(adm.ticket,'')='')
+ FROM sp_work_round_effect e
+ LEFT JOIN sp_work_round_permit p ON p.operation_key=e.operation_key
+ LEFT JOIN sp_work_turn_admin adm ON adm.turn_id=coalesce(p.linked_turn,nullif(e.turn,0))`).Scan(&reserved, &uncollected)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT g.task,g.turn,(
+   SELECT json_group_array(json_object(
+     'action',e.action,'target',e.target,'operation_key',e.operation_key,
+     'permitted',p.operation_key IS NOT NULL,'generation',p.generation,'run',p.run,
+     'monitor_version',p.monitor_version,'task_version',p.task_version,
+     'book_version',p.book_version,'linked_turn',p.linked_turn,
+     'dispatch_state',adm.dispatch_state,'collected',coalesce(adm.ticket,'')!=''))
+   FROM sp_work_round_effect e
+   LEFT JOIN sp_work_round_permit p ON p.operation_key=e.operation_key
+   LEFT JOIN sp_work_turn_admin adm ON adm.turn_id=coalesce(p.linked_turn,nullif(e.turn,0))
+   WHERE e.task=g.task AND e.turn=g.turn)
+ FROM (SELECT DISTINCT task,turn FROM sp_work_round_effect) g
+ WHERE (g.task,g.turn)>(?,?) ORDER BY g.task,g.turn LIMIT ?`, a.AfterID, after, limit+1)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []map[string]any{}
+	counts := map[string]any{"reserved": reserved, "uncollected": uncollected}
 	var last roundItem
 	for rows.Next() {
 		if len(out) == limit {
 			counts["next_cursor"] = last
 			break
 		}
-		var data, stamp sql.NullString
 		var effects string
-		if err = rows.Scan(&last.Task, &last.Turn, &data, &stamp, &effects); err != nil {
+		if err = rows.Scan(&last.Task, &last.Turn, &effects); err != nil {
 			return nil, err
 		}
-		row := map[string]any{"task_id": last.Task, "turn_id": last.Turn, "action_intents": json.RawMessage(effects)}
-		if data.Valid {
-			row["settlement"] = json.RawMessage(data.String)
-			row["settled_at"] = stamp.String
-		}
-		out = append(out, row)
+		out = append(out, map[string]any{"task_id": last.Task, "turn_id": last.Turn, "action_intents": json.RawMessage(effects)})
 	}
-	counts["observations"] = out
-	counts["prepared_at"] = prepared
+	counts["reservations"] = out
 	return counts, rows.Err()
 }
 
 // The guard records an attempt before the network hop. Losing its reply can
 // suppress a send, but can never grant another one. Both a held direct task
 // and a change to the approval bookkeeping invalidate the read that chose it.
+//
+// Nothing here asks whether some roster listed this task. What bounds the call
+// is the live record: the task's own status has to admit the action (below),
+// the three version counters the caller carried have to still be current, a
+// real turn needs its live claim, and the operation key is the slot's own
+// idempotency key either way. A roster could only have repeated what those
+// already say, one read earlier and therefore staler.
 func reserveRoundEffect(ctx context.Context, tx *sql.Tx, a workArgs, key []any) (any, error) {
-	var pending int
-	err := tx.QueryRowContext(ctx, "SELECT count(*) FROM sp_work_round_item WHERE "+roundWhere+" AND task=? AND turn=? AND settled IS NULL", append(key, a.TaskID, *a.TurnID)...).Scan(&pending)
-	if err != nil {
-		return nil, err
-	}
-	if pending != 1 {
-		return nil, workFail("conflict", "item no longer pending")
-	}
 	owner, err := roundDirectOwner(ctx, tx, a.TaskID)
 	if owner != "" {
 		return nil, workFail("conflict", "observe the task held for direct execution")
@@ -513,29 +335,6 @@ func reserveRoundEffect(ctx context.Context, tx *sql.Tx, a workArgs, key []any) 
 	return recordRoundPermit(ctx, tx, a, op, n)
 }
 
-type roundTaskView struct {
-	roundSettlement
-	Turn      int64   `json:"turn_id,omitempty"`
-	At        string  `json:"observed_at"`
-	Requested *string `json:"requested_at,omitempty"`
-}
-
-func latestRoundObservation(ctx context.Context, tx *sql.Tx, id string) (*roundTaskView, error) {
-	var view roundTaskView
-	var payload string
-	err := tx.QueryRowContext(ctx, `SELECT i.turn,i.settled,i.settlement,u.requested_at
- FROM sp_work_round_item i LEFT JOIN sp_work_turns u ON u.id=i.turn AND u.task_id=i.task
- WHERE i.task=? AND i.settled IS NOT NULL ORDER BY i.settled DESC,i.rowid DESC LIMIT 1`, id).Scan(&view.Turn, &view.At, &payload, &view.Requested)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	err = json.Unmarshal([]byte(payload), &view.roundSettlement)
-	return &view, err
-}
-
 type roundEffect struct {
 	Turn   int64  `json:"turn_id"`
 	Action string `json:"action"`
@@ -561,76 +360,6 @@ func roundEffects(ctx context.Context, tx *sql.Tx, task string) ([]roundEffect, 
 		out = append(out, e)
 	}
 	return out, rows.Err()
-}
-
-func checkSettlement(ctx context.Context, tx *sql.Tx, a workArgs) error {
-	switch a.Settlement.State {
-	case "accepted":
-		id := *a.TurnID
-		if id == 0 {
-			id = a.Settlement.ReceiptTurnID
-		}
-		if a.Settlement.ReceiptTurnID != 0 && a.Settlement.ReceiptTurnID != id {
-			return workFail("conflict", "acceptance belongs to a different turn")
-		}
-		var ok bool
-		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sp_work_turns t JOIN sp_work_turn_admin a ON a.turn_id=t.id
-		 WHERE t.task_id=? AND t.id=? AND coalesce(a.ticket,'')!='' AND t.session_seq IS NOT NULL)`, a.TaskID, id).Scan(&ok)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return workFail("conflict", "collect the worker receipt on its actual turn first ("+turnCollectTool+")")
-		}
-	case "direct":
-		held, err := roundDirectOwner(ctx, tx, a.TaskID)
-		if err != nil {
-			return err
-		}
-		if held == "" {
-			return workFail("conflict", "direct owner changed")
-		}
-	case "review", "terminal":
-		task, err := loadWorkTask(ctx, tx, a.TaskID)
-		if err != nil {
-			return err
-		}
-		answer, err := resolveWorkTaskAnswer(ctx, tx, task)
-		if err != nil {
-			return err
-		}
-		if (a.Settlement.State == "review" && answer.Status != "review") || (a.Settlement.State == "terminal" && !isTerminalWorkStatus(answer.Status)) {
-			return workFail("conflict", "record the canonical task transition before settlement")
-		}
-	}
-	return nil
-}
-
-// The ordered digest lets an operator compare every key with a paged legacy
-// walk without copying an unbounded inventory into a single model response.
-func previewRound(ctx context.Context, tx *sql.Tx) (any, error) {
-	rows, err := tx.QueryContext(ctx, "SELECT t.id,coalesce(u.id,0)"+roundSource+" ORDER BY t.id,u.id")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	digest := sha256.New()
-	var tasks, items int
-	var previous string
-	for rows.Next() {
-		var id string
-		var turn int64
-		if err := rows.Scan(&id, &turn); err != nil {
-			return nil, err
-		}
-		if id != previous {
-			tasks++
-			previous = id
-		}
-		items++
-		fmt.Fprintf(digest, "%s/%d\n", id, turn)
-	}
-	return map[string]any{"tasks": tasks, "items": items, "dry_run": true, "sha256": fmt.Sprintf("%x", digest.Sum(nil))}, rows.Err()
 }
 
 // A refused hop can be retried once per independently recorded receiver

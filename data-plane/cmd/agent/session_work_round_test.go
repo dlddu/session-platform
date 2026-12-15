@@ -1,147 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
-	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
-
-func TestRoundDiscoveryParity(t *testing.T) {
-	s, _ := newTestManagerWorkDB(t)
-	for i := 0; i < 27; i++ {
-		id := fmt.Sprintf("item-%02d", i)
-		newWorkTask(t, s, id, "create-"+id, nil)
-		count := i % 3
-		if i == 0 {
-			count = 23
-		}
-		for j := 0; j < count; j++ {
-			mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": fmt.Sprintf("request-%s-%d", id, j), "turn": map[string]any{"request": "fixture"}})
-		}
-	}
-	calls := 0
-	var ids []string
-	cursor := ""
-	for {
-		page := mustWork(t, s, "task_list", map[string]any{"after_id": cursor})
-		calls++
-		for _, v := range page["tasks"].([]any) {
-			ids = append(ids, v.(map[string]any)["id"].(string))
-		}
-		cursor = page["next_cursor"].(string)
-		if cursor == "" {
-			break
-		}
-	}
-	start := time.Now()
-	var first time.Duration
-	want := map[string]bool{}
-	digest := sha256.New()
-	for _, id := range ids {
-		mustWork(t, s, "task_get", map[string]any{"id": id})
-		mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id})
-		calls += 2
-		var after int64
-		anyTurn := false
-		for {
-			page := mustWork(t, s, "turn_list", map[string]any{"task_id": id, "open": true, "after_turn_id": after})
-			calls++
-			for _, v := range page["turns"].([]any) {
-				turn := int64(v.(map[string]any)["id"].(float64))
-				want[fmt.Sprintf("%s/%d", id, turn)] = true
-				fmt.Fprintf(digest, "%s/%d\n", id, turn)
-				anyTurn = true
-			}
-			next, ok := page["next_cursor"].(float64)
-			if !ok {
-				break
-			}
-			after = int64(next)
-		}
-		if !anyTurn {
-			want[id+"/0"] = true
-			fmt.Fprintf(digest, "%s/0\n", id)
-		}
-		if first == 0 {
-			first = time.Since(start)
-		}
-	}
-	t.Logf("local SQLite fixture: tasks=%d entries=%d legacy read calls=%d after discovery first=%v last=%v", len(ids), len(want), calls, first, time.Since(start))
-	db, err := s.handle(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	shadowStart := time.Now()
-	rows, err := db.Query("SELECT t.id,coalesce(u.id,0) FROM sp_work_tasks t LEFT JOIN sp_work_turns u ON u.task_id=t.id AND u.request IS NOT NULL AND u.ended_at IS NULL")
-	if err != nil {
-		t.Fatal(err)
-	}
-	seen := map[string]bool{}
-	for rows.Next() {
-		var id string
-		var turn int64
-		if err := rows.Scan(&id, &turn); err != nil {
-			t.Fatal(err)
-		}
-		key := fmt.Sprintf("%s/%d", id, turn)
-		if !want[key] || seen[key] {
-			t.Fatal(key)
-		}
-		seen[key] = true
-	}
-	if err := rows.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if len(want) != len(seen) {
-		t.Fatal("missing keys")
-	}
-	t.Logf("read-only SQL shadow %d keys, no missing or duplicate, elapsed %v", len(seen), time.Since(shadowStart))
-	createRoundMonitor(t, s)
-	shadow := callTestRound(t, s, roundPrepare, map[string]any{"dry_run": true})
-	if shadow["items"] != float64(len(want)) || shadow["sha256"] != fmt.Sprintf("%x", digest.Sum(nil)) {
-		t.Fatal(shadow)
-	}
-	if got := callTestRound(t, s, roundInspect, nil); got["code"] != "not_found" {
-		t.Fatal("shadow created round", got)
-	}
-	now := time.Now()
-	prepared := callTestRound(t, s, roundPrepare, map[string]any{"dry_run": false})
-	elapsed := time.Since(now)
-	if prepared["items"] != float64(len(want)) || prepared["tasks"] != float64(len(ids)) {
-		t.Fatal(prepared)
-	}
-	staged := map[string]bool{}
-	pages := 0
-	var lastTask string
-	var lastTurn int64
-	for {
-		page := callTestRound(t, s, roundInspect, map[string]any{"limit": 7, "after_id": lastTask, "after_turn_id": lastTurn})
-		pages++
-		for _, v := range page["observations"].([]any) {
-			row := v.(map[string]any)
-			key := fmt.Sprintf("%s/%.0f", row["task_id"], row["turn_id"])
-			if staged[key] || !want[key] {
-				t.Fatal(key)
-			}
-			staged[key] = true
-		}
-		c, ok := page["next_cursor"].(map[string]any)
-		if !ok {
-			break
-		}
-		lastTask = c["task_id"].(string)
-		lastTurn = int64(c["turn_id"].(float64))
-	}
-	if len(staged) != len(want) {
-		t.Fatal("missing durable items", len(staged))
-	}
-	t.Logf("new preparation 1 tool call, atomic first/last %v, %d keys audited in %d pages, no missing or duplicate", elapsed, len(staged), pages)
-
-}
 
 func callTestRound(t *testing.T, s *managerWorkDB, name string, params map[string]any) map[string]any {
 	t.Helper()
@@ -170,11 +37,47 @@ func callTestRound(t *testing.T, s *managerWorkDB, name string, params map[strin
 func createRoundMonitor(t *testing.T, s *managerWorkDB) {
 	mustWork(t, s, monitorPutTool, map[string]any{"id": "monitor", "request_id": "monitor-create", "expected_version": 0, "monitor": map[string]any{"title": "fixture", "state": "running", "note": `{"dispatch_mode":"platform","generation":1,"run":{"id":"one"}}`}})
 }
+
+// A round ends on its last page, not on a per-item write. The call that
+// recorded one is not on any lane's list, no listed tool sends a monitor to it,
+// nothing dispatches it, and a monitor still holding the older list is told
+// what is true rather than "unknown tool".
+func TestRoundSettlementIsNeitherOfferedNorCallable(t *testing.T) {
+	db, h := newTestManagerWorkDB(t)
+	for _, caller := range []workCaller{{lane: laneMonitor, incarnation: "m1"}, {lane: laneParent, incarnation: "p1"}, {}} {
+		for _, definition := range managerWorkDBToolDefinitions(true, caller) {
+			name, _ := definition["name"].(string)
+			text, _ := definition["description"].(string)
+			if name == roundSettleTool {
+				t.Fatalf("the %q lane is still offered %s", caller.lane, roundSettleTool)
+			}
+			if strings.Contains(text, roundSettleTool) {
+				t.Fatalf("%s's description still sends a monitor to %s", name, roundSettleTool)
+			}
+		}
+	}
+	if isWorkTool(roundSettleTool) || isRoundTool(roundSettleTool) {
+		t.Fatalf("%s is still dispatched", roundSettleTool)
+	}
+	if !containsString(laneNames(t, db, workCaller{lane: laneMonitor, incarnation: "m1"}), roundIntent) {
+		t.Fatal("the monitor lane lost its reservation call along with the settlement call")
+	}
+	resp := managerWorkDBCall(t, h, "tools/call", map[string]any{"name": roundSettleTool, "arguments": map[string]any{}})
+	if resp.Error == nil {
+		t.Fatalf("%s = %+v, want a refusal", roundSettleTool, resp.Result)
+	}
+	if strings.Contains(resp.Error.Message, "unknown tool") {
+		t.Fatalf("%s = %q, want the real answer rather than \"unknown tool\"", roundSettleTool, resp.Error.Message)
+	}
+	if !strings.Contains(resp.Error.Message, workRemovedToolSuccessor(roundSettleTool)) {
+		t.Fatalf("%s = %q, want it to carry the answer", roundSettleTool, resp.Error.Message)
+	}
+}
+
 func TestRoundEffectRecoveryAndAuthority(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "a", "create-a", nil)
 	createRoundMonitor(t, s)
-	callTestRound(t, s, roundPrepare, map[string]any{"dry_run": false})
 	args := map[string]any{"task_id": "a", "turn_id": 0, "action": "assign", "operation_target": "worker-1", "task_version": 1, "expected_turn_version": 1, "expected_book_version": 1}
 	ctx := context.Background()
 	parent := workCaller{lane: laneParent, incarnation: "direct-parent"}
@@ -187,9 +90,10 @@ func TestRoundEffectRecoveryAndAuthority(t *testing.T) {
 	if blocked["code"] != "conflict" {
 		t.Fatal(blocked)
 	}
-	batch := callTestRound(t, s, roundNext, nil)
-	if batch["items"].([]any)[0].(map[string]any)["action"] != "direct" {
-		t.Fatal(batch)
+	// The held task is still walked — it is planned work — and what the hold
+	// stops is the reservation, which is the refusal above.
+	if got := roundWalk(t, s, 20); len(got) != 1 || got[0] != "a/0" {
+		t.Fatalf("walk = %v", got)
 	}
 	setDirect(2, "released")
 	args["expected_book_version"] = 2
@@ -231,21 +135,17 @@ func TestRoundEffectRecoveryAndAuthority(t *testing.T) {
 			t.Fatal(r)
 		}
 	}
-	evidence := map[string]any{"task_id": "a", "turn_id": 0, "settlement": map[string]any{"state": "unknown", "owner": "monitor", "evidence": "acknowledgement unavailable", "next": "read worker receipt"}}
-	for i := 0; i < 2; i++ {
-		if result := callTestRound(t, resumed, roundSettle, evidence); result["recorded"] != true {
-			t.Fatal(result)
-		}
-	}
+	// The reservation is what the audit page carries — the round records no
+	// reading of its own beside it.
 	observed := callTestRound(t, resumed, roundInspect, nil)
-	if observed["unknown"] != float64(1) || observed["pending"] != float64(0) {
-		t.Fatal(observed)
-	}
-	item := observed["observations"].([]any)[0].(map[string]any)
+	item := observed["reservations"].([]any)[0].(map[string]any)
 	if item["action_intents"].([]any)[0].(map[string]any)["operation_key"] != got["operation_key"] {
 		t.Fatal(item)
 	}
-	// Neither the inventory nor its observation creates a user turn.
+	if observed["reserved"] != float64(1) || observed["uncollected"] != float64(1) {
+		t.Fatalf("the audit lost the uncollected reservation: %v", observed)
+	}
+	// Reserving creates no user turn.
 	if task := mustWork(t, resumed, "task_get", map[string]any{"id": "a"}); task["turns_total"] != float64(0) {
 		t.Fatal(task)
 	}
@@ -253,21 +153,28 @@ func TestRoundEffectRecoveryAndAuthority(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	view := page.(map[string]any)["tasks"].([]workTaskView)[0].Observation
-	if view == nil || view.Owner != "monitor" || view.Evidence != "acknowledgement unavailable" || view.Next != "read worker receipt" || view.Requested != nil {
-		t.Fatal(view)
+	// The work view is the task's own record. A round adds no second answer to
+	// it, so a reader of the task cannot find a stale verdict beside it.
+	raw, err := json.Marshal(page.(map[string]any)["tasks"].([]workTaskView)[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("monitor_observation")) {
+		t.Fatalf("the work view still carries a round's own observation: %s", raw)
 	}
 	version := int64(1)
-	dry := false
-	if _, err = resumed.work(ctx, parent, roundPrepare, workArgs{ID: "monitor", RunID: "one", Generation: 1, ExpectedVersion: &version, DryRun: &dry}); err == nil {
-		t.Fatal("parent prepared monitor work")
+	zero := int64(0)
+	if _, err = resumed.work(ctx, parent, roundIntent, workArgs{ID: "monitor", RunID: "one", Generation: 1,
+		ExpectedVersion: &version, TaskID: "a", TurnID: &zero, Action: "assign", OperationTarget: "worker-1",
+		TaskVersion: 1, ExpectedTurnVersion: &version, ExpectedBookVersion: &version}); err == nil {
+		t.Fatal("the parent lane reserved monitor work")
 	}
 }
 
 // Both arms use a real slot, loopback worker admission and matching final/end.
 // The runner alone is local and synthetic, so these timings include neither
 // remote queue pressure nor model inference.
-func TestRoundWorkerWaitAndSettlement(t *testing.T) {
+func TestRoundWorkerWaitAndAdmission(t *testing.T) {
 	for _, mode := range []string{"legacy", "platform"} {
 		t.Run(mode, func(t *testing.T) {
 			s, _ := newTestManagerWorkDB(t)
@@ -281,9 +188,8 @@ func TestRoundWorkerWaitAndSettlement(t *testing.T) {
 			var first, last time.Duration
 			var calls int
 			if mode == "platform" {
-				got := callTestRound(t, s, roundPrepare, map[string]any{"dry_run": false})
-				if got["items"] != float64(len(ids)) {
-					t.Fatal(got)
+				if got := roundWalk(t, s, 20); len(got) != len(ids) {
+					t.Fatalf("walk = %v", got)
 				}
 				first = time.Since(start)
 				last = first
@@ -312,9 +218,11 @@ func TestRoundWorkerWaitAndSettlement(t *testing.T) {
 				turnID := int64(i + 1)
 				var key string
 				if mode == "platform" {
-					batch := callTestRound(t, s, roundNext, map[string]any{"limit": 1})
-					entry := batch["items"].([]any)[0].(map[string]any)
-					if entry["task_id"] != id || int64(entry["turn_id"].(float64)) != turnID {
+					// The walk is the round: this task's own open page names
+					// the turn, read straight off the record.
+					page := mustWork(t, s, "turn_list", map[string]any{"task_id": id, "open": true, "limit": 1})
+					entry := page["turns"].([]any)[0].(map[string]any)
+					if int64(entry["id"].(float64)) != turnID {
 						t.Fatal(entry)
 					}
 				}
@@ -336,9 +244,16 @@ func TestRoundWorkerWaitAndSettlement(t *testing.T) {
 				waits = append(waits, answer.acceptedAt.Sub(start))
 				answerWorkTurn(t, s, id, "dispatch-"+id, turnID, answer)
 				if mode == "platform" {
-					done := callTestRound(t, s, roundSettle, map[string]any{"task_id": id, "turn_id": turnID, "settlement": map[string]any{"state": "accepted", "owner": "worker", "evidence": answer.FinalAnswer, "next": "review the result"}})
-					if done["recorded"] != true {
-						t.Fatal(done)
+					// The worker's receipt on its own turn is what says the
+					// instruction landed, and asking the round to send the same
+					// assignment again is refused on that record.
+					if ticket := workRow(t, s, "SELECT ticket FROM sp_work_turn_admin WHERE turn_id=?", turnID)["ticket"]; ticket == nil || ticket == "" {
+						t.Fatalf("%s kept no worker receipt on turn %d", id, turnID)
+					}
+					book := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id})
+					again := callTestRound(t, s, roundIntent, map[string]any{"task_id": id, "turn_id": turnID, "action": "assign", "operation_target": "worker-" + id, "task_version": 1, "expected_turn_version": 1, "expected_book_version": book["book_version"]})
+					if again["may_attempt"] != false && again["code"] != "conflict" {
+						t.Fatalf("%s was cleared to send its instruction a second time: %v", id, again)
 					}
 				}
 			}
@@ -353,7 +268,6 @@ func TestRoundRollbackRefusesAnAmbiguousSend(t *testing.T) {
 	newWorkTask(t, s, "a", "create-a", nil)
 	appendResult := mustWork(t, s, "turn_append", map[string]any{"task_id": "a", "turn": map[string]any{"request": "original request"}, "request_id": "submit"})
 	id := appendResult["turn"].(map[string]any)["id"]
-	callTestRound(t, s, roundPrepare, map[string]any{"dry_run": false})
 	claim := mustWork(t, s, "turn_patch", map[string]any{"task_id": "a", "turn_id": id, "request_id": "take", "turn": map[string]any{"started_at": "2026-11-30T00:00:00Z", "instruction": "read fixture"}})
 	task := mustWork(t, s, "task_get", map[string]any{"id": "a"})
 	grant := callTestRound(t, s, roundIntent, map[string]any{"task_id": "a", "turn_id": id, "task_version": 1, "expected_turn_version": task["turn_version"], "expected_book_version": task["book_version"], "claim_token": claim["claim_token"], "action": "assign", "operation_target": "worker-a"})
@@ -363,10 +277,9 @@ func TestRoundRollbackRefusesAnAmbiguousSend(t *testing.T) {
 	mustWork(t, s, monitorPutTool, map[string]any{"id": "monitor", "expected_version": 1, "request_id": "rollback", "monitor": map[string]any{"title": "fixture", "state": "running", "note": `{"dispatch_mode":"legacy","generation":2}`}})
 	send := map[string]any{"task_id": "a", "turn_id": id, "request_id": "old-attempt", "claim_token": claim["claim_token"], "operation_key": grant["operation_key"], "operation_target": "worker-a", "dispatch_state": "intended"}
 	wantWorkCode(t, s, "turn_dispatch", send, "conflict")
-	if r := callTestRound(t, s, roundNext, nil); r["code"] != "conflict" {
-		t.Fatal(r)
-	}
-	if r := callTestRound(t, s, roundInspect, nil); r["pending"] != float64(1) {
+	// The ledger is still readable during the rollback, and the reservation the
+	// refused send hangs off is exactly what it carries.
+	if r := callTestRound(t, s, roundInspect, nil); r["reserved"] != float64(1) || len(r["reservations"].([]any)) != 1 {
 		t.Fatal(r)
 	}
 	proof := map[string]any{"operation_key": grant["operation_key"], "target": "worker-a", "proof_id": "refusal", "outcome": "not_accepted", "evidence": "fixture receiver refused before enqueue"}
@@ -383,67 +296,6 @@ func TestRoundRollbackRefusesAnAmbiguousSend(t *testing.T) {
 	wantWorkCode(t, s, "turn_dispatch", send, "conflict")
 }
 
-func TestRoundPartialInventoryAndFairBatches(t *testing.T) {
-	s, _ := newTestManagerWorkDB(t)
-	createRoundMonitor(t, s)
-	for _, id := range []string{"a", "b", "c"} {
-		newWorkTask(t, s, id, "make-"+id, nil)
-	}
-	for i := 0; i < 3; i++ {
-		mustWork(t, s, "turn_append", map[string]any{"task_id": "a", "turn": map[string]any{"request": "fixture"}, "request_id": fmt.Sprintf("turn-%d", i)})
-	}
-	db, err := s.handle(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = db.Exec("CREATE TEMP TRIGGER fail_inventory BEFORE INSERT ON sp_work_round_item WHEN NEW.task='b' BEGIN SELECT RAISE(ABORT,'fixture'); END")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := callTestRound(t, s, roundPrepare, map[string]any{"dry_run": false}); got["code"] != "storage_error" {
-		t.Fatal(got)
-	}
-	if got := callTestRound(t, s, roundInspect, nil); got["code"] != "not_found" {
-		t.Fatal("partial inventory survived", got)
-	}
-	if _, err = db.Exec("DROP TRIGGER fail_inventory"); err != nil {
-		t.Fatal(err)
-	}
-	if got := callTestRound(t, s, roundPrepare, map[string]any{"dry_run": false}); got["items"] != float64(5) {
-		t.Fatal(got)
-	}
-	mustWork(t, s, "task_delete", map[string]any{"id": "b", "request_id": "retire-b", "expected_version": 1})
-	batch := callTestRound(t, s, roundNext, map[string]any{"limit": 6})["items"].([]any)
-	if len(batch) != 3 {
-		t.Fatal("a task monopolized the batch", batch)
-	}
-	for i, v := range batch {
-		item := v.(map[string]any)
-		if item["task_id"] != []string{"a", "b", "c"}[i] {
-			t.Fatal(item)
-		}
-		outcome := "observing"
-		if item["task_id"] == "b" {
-			if item["error"].(map[string]any)["code"] != "not_found" {
-				t.Fatal(item)
-			}
-			outcome = "unknown"
-		}
-		settled := callTestRound(t, s, roundSettle, map[string]any{"task_id": item["task_id"], "turn_id": item["turn_id"], "settlement": map[string]any{"state": outcome, "owner": "monitor", "evidence": "fixture observation", "next": "reconcile original record"}})
-		if settled["recorded"] != true {
-			t.Fatal(settled)
-		}
-	}
-	pending := callTestRound(t, s, roundNext, nil)["items"].([]any)
-	if len(pending) != 1 || pending[0].(map[string]any)["turn_id"] != float64(2) {
-		t.Fatal(pending)
-	}
-	audit := callTestRound(t, s, roundInspect, nil)
-	if audit["unknown"] != float64(1) || audit["pending"] != float64(2) {
-		t.Fatal(audit)
-	}
-}
-
 func TestRoundInheritsActualDirectHold(t *testing.T) {
 	if !isWorkTool("task_direct_claim") {
 		t.Skip("slot version predates the direct writer")
@@ -451,7 +303,6 @@ func TestRoundInheritsActualDirectHold(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "a", "create-a", nil)
 	createRoundMonitor(t, s)
-	callTestRound(t, s, roundPrepare, map[string]any{"dry_run": false})
 	args := map[string]any{"task_id": "a", "turn_id": 0, "action": "assign", "operation_target": "worker", "task_version": 1, "expected_turn_version": 1, "expected_book_version": 1}
 	grant := callTestRound(t, s, roundIntent, args)
 	if grant["may_attempt"] != true {
@@ -473,8 +324,54 @@ func TestRoundInheritsActualDirectHold(t *testing.T) {
 	if denied := callTestRound(t, s, roundIntent, args); denied["code"] != "conflict" {
 		t.Fatal(denied)
 	}
-	batch := callTestRound(t, s, roundNext, nil)["items"].([]any)
-	if batch[0].(map[string]any)["action"] != "direct" {
-		t.Fatal(batch)
+	// Still walked, still unreservable.
+	if got := roundWalk(t, s, 20); len(got) != 1 || got[0] != "a/0" {
+		t.Fatalf("walk = %v", got)
+	}
+}
+
+// The backstop survives the narrower round. A person's submitted review answer
+// receives the task as planned in the transaction that stores their words, so
+// the task the answer notice may have missed is in the next round's scope by
+// the time the round looks — and its unstarted answer turn still comes first.
+// This is the one path the planned/running filter could have cut, so it is
+// asserted on the real review-answer write rather than on a hand-made origin row.
+func TestARoundStillCatchesASubmittedReviewAnswer(t *testing.T) {
+	s, _ := newTestManagerWorkDB(t)
+	createRoundMonitor(t, s)
+	// Another planned task so "the answer comes first" is a real ordering
+	// rather than the only item there was.
+	newWorkTask(t, s, "other", "make-other", nil)
+	mustWork(t, s, "turn_append", map[string]any{"task_id": "other", "request_id": "ask-other", "turn": map[string]any{"request": "fixture"}})
+
+	newWorkTask(t, s, "asked", "make-asked", map[string]any{"status": workStatusReview})
+	if status := workRow(t, s, "SELECT status FROM sp_work_tasks WHERE id='asked'")["status"]; status != workStatusReview {
+		t.Fatalf("fixture did not reach review: %v", status)
+	}
+	// While it is at review the walk does not reach it: task_list is asked for
+	// the planned and the running work only.
+	for _, key := range roundWalk(t, s, 20) {
+		if strings.HasPrefix(key, "asked/") {
+			t.Fatalf("a task at review was walked: %v", key)
+		}
+	}
+
+	// The person submits. The same transaction takes the task out of review.
+	if _, _, err := storeReviewAnswer(t, s, "app-answer-1", "asked", "권한이 붙었다", nil); err != nil {
+		t.Fatal(err)
+	}
+	if status := workRow(t, s, "SELECT status FROM sp_work_tasks WHERE id='asked'")["status"]; status != workStatusPlanned {
+		t.Fatalf("a submitted review answer left the task at %v, want %s", status, workStatusPlanned)
+	}
+
+	// So the next round sees it, and the unstarted answer turn is served first.
+	found := false
+	for _, key := range roundWalk(t, s, 20) {
+		if strings.HasPrefix(key, "asked/") && key != "asked/0" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("the walk did not reach the answered task's open turn")
 	}
 }

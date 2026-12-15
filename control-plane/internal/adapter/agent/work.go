@@ -10,11 +10,10 @@
 //
 // The write is a POST of a person's words, which the slot turns into the next
 // turn of a task. It restores no snapshot and sends nothing into the person's
-// chat. What it can do, and says in its answer, is hand the task and the turn
-// to the session's own monitor lane when the task was waiting for a person's
-// judgement — a hop inside that pod, which this client neither makes nor needs
-// to know the shape of beyond relaying what came of it
-// (data-plane/cmd/agent/session_work_relay_wake.go).
+// chat. What the slot also does, without saying so in its answer, is send the
+// session's own monitor lane a notice naming the task and the turn — a hop
+// inside that pod, which this client neither makes nor sees
+// (data-plane/cmd/agent/session_work_answer_notice.go).
 //
 // Beside them is one more read, about the lane rather than the records: where
 // the session's monitor stands (AC-N16). It is passive in exactly the same way,

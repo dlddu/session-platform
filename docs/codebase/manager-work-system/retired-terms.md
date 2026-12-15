@@ -64,3 +64,12 @@
 - **코드 이름**: 옛 테이블 `sp_work_receipts`, 옛 함수 `workReceipt`·`storeWorkReceipt`. 버전 2~9 슬롯은 처음 열 때 `sp_work_receipts`를 `sp_work_write_replies`로 바꾸고, 같은 표에 `monitor-pod/<UID>` 키로 있던 파드 회수 행은 `sp_work_reclaim_claims`로 옮긴다(`session_work.go` `splitWorkReceipts`)
 - **혼동 주의**: 옛 문서·커밋·테스트 이름에 "영수증"이 이 뜻으로 남아 있을 수 있다. 접수 번호(ticket)와 작업자 영수증은 이 이름이 아니었고 지금도 그 이름 그대로다.
 - **지금은**: [매니저 작업 DB 쓰기 멱등성](glossary.md#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency)(줄여서 쓰기 멱등성)이 그 자리를 맡는다.
+
+## 깨우기 (Request wake)
+
+- **정의**: 지금의 [검토 답변 통지](glossary.md#검토-답변-통지-review-answer-notice)를 2026-12-13 전까지 부르던 이름. 사람의 판단을 기다리던 작업에 답이 저장되면 같은 파드의 모니터 레인 큐에 "이 작업·이 턴을 보라"는 플랫폼 문장을 한 번 넣는 일이었다. 그 일을 남겨 두는 행은 「깨우기 의도」라고 불렀다.
+- **도메인**: 매니저 작업 체계
+- **퇴역**: 2026-12-13, 용어 결정. 모니터 레인은 잠들어 있는 것이 아니라 큐가 있는 대화라서 "잠든 것을 깨운다"는 비유가 맞지 않았고, 같은 레포에서 Sablier가 잠든 drop을 깨우는 일·동결 세션 복원도 깨우기라 불러 헷갈렸다. 개념은 그대로이고 이름만 바꿨다. 같은 날 코드 식별자·테이블·API 필드·전달 이름도 맞췄다.
+- **코드 이름**: 옛 코드는 `session_work_relay_wake.go`의 `noteReviewAnswerWake`·`relayReviewAnswerWake`·`deliverWakeIntent`·`wakeDeliveryPrompt`(전달 이름 `wake-<턴 id>`), `session_work_monitor_view.go`의 `monitorHandoverView`·`monitorHandovers`, control plane `session.ReviewAnswerRelay`·`WorkMonitorHandover`였다. 옛 테이블 `sp_work_review_answer_wake`(버전 7 전 `sp_work_request_wake`)는 버전 7~10 슬롯이 처음 열릴 때 `sp_work_review_answer_notice`로 이름이 바뀐다(`session_work.go` `renameAnswerNotices`, 스키마 버전 11). API 필드도 바뀌었다 — 검토 답변 저장 응답의 `relay`는 `notice`로, 모니터 보기의 `queue.handovers`는 `queue.notices`로. 새 이미지로 아직 재시작하지 않은 파드는 옛 필드를 내므로 control plane이 옛 이름도 읽어 새 이름으로 넘긴다(`internal/adapter/agent/work.go`). 코드 주석은 같은 일을 handover라고도 불렀는데, 용어집의 [인계](glossary.md#인계-handover)와는 다른 일이었다.
+- **혼동 주의**: 레포의 다른 깨우기 — Sablier가 잠든 drop을 깨우는 첫 요청(`session_mcp_drop.go`, `docs/prd/drop-file-share.md`), 동결된 세션을 복원하는 일("세션을 깨우지 않는다"), 예약된 프롬프트가 모니터 회차를 시작하는 일 — 은 이 용어가 아니었고 지금도 그 뜻 그대로 쓴다.
+- **지금은**: [검토 답변 통지](glossary.md#검토-답변-통지-review-answer-notice)(줄여서 답변 통지)다. 같은 날 통지 행(`sp_work_review_answer_notice`)과 응답의 `notice`·모니터 보기의 `queue`도 걷었다 — 통지는 기록 없이 한 번 보낸다. 그래서 위의 이름 바꾸기 단계(`renameAnswerNotices`)와 control plane 의 옛 필드 읽기도 지금은 없다.
