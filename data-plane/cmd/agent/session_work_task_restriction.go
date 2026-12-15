@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS sp_work_task_restriction (
 	applies_to TEXT NOT NULL DEFAULT '',
 	explicit_denial INTEGER NOT NULL DEFAULT 0,
 	statement_kind TEXT NOT NULL DEFAULT 'limit',
+	qualifiers TEXT NOT NULL DEFAULT '{}',
 	PRIMARY KEY (task_id, seq)
 );
 `
@@ -61,6 +62,7 @@ var workTaskRestrictionColumns = []struct{ Name, Type string }{
 	{"applies_to", "TEXT NOT NULL DEFAULT ''"},
 	{"explicit_denial", "INTEGER NOT NULL DEFAULT 0"},
 	{"statement_kind", "TEXT NOT NULL DEFAULT 'limit'"},
+	{"qualifiers", "TEXT NOT NULL DEFAULT '{}'"},
 }
 
 // What a statement says. A record states two different things and they must not
@@ -130,6 +132,13 @@ type workTaskRestriction struct {
 	// permission here — a row still grants nothing — but a reader deciding
 	// whether to ask a person has to know which of the two it is looking at.
 	StatementKind string `json:"statement_kind"`
+	// Qualifiers is what the statement was narrowed by, kept with its own
+	// shape: the repository, the heads, the gates each repository needs, how
+	// many targets were allowed, which head was reviewed and which was ruled
+	// invalid. Reducing these to one string is how a gate on another
+	// repository, or a different pull request on the same one, quietly became
+	// the same claim.
+	Qualifiers string `json:"qualifiers,omitempty"`
 }
 
 // readTaskRestrictions answers what is still restricted on one task, oldest
@@ -141,7 +150,7 @@ func readTaskRestrictions(ctx context.Context, tx *sql.Tx, taskID string) ([]wor
 	rows, err := tx.QueryContext(ctx,
 		`SELECT task_id,seq,action,target,restrictions,source,
 		        coalesce(quoted,''),coalesce(describes_task,''),recorded_at,coalesce(withdrawn_at,''),
-		        source_path,applies_to,explicit_denial,statement_kind
+		        source_path,applies_to,explicit_denial,statement_kind,qualifiers
 		   FROM sp_work_task_restriction WHERE task_id=? ORDER BY seq`, taskID)
 	if err != nil {
 		return nil, err
@@ -152,7 +161,7 @@ func readTaskRestrictions(ctx context.Context, tx *sql.Tx, taskID string) ([]wor
 		var one workTaskRestriction
 		if err := rows.Scan(&one.Task, &one.Seq, &one.Action, &one.Target, &one.Restrictions,
 			&one.Source, &one.Quoted, &one.DescribesTask, &one.RecordedAt, &one.WithdrawnAt,
-			&one.SourcePath, &one.AppliesTo, &one.ExplicitDenial, &one.StatementKind); err != nil {
+			&one.SourcePath, &one.AppliesTo, &one.ExplicitDenial, &one.StatementKind, &one.Qualifiers); err != nil {
 			return nil, err
 		}
 		out = append(out, one)
@@ -248,12 +257,12 @@ func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error 
 		for i, one := range task.found {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO sp_work_task_restriction
  (task_id,seq,action,target,restrictions,source,quoted,describes_task,recorded_at,withdrawn_at,
-  source_path,applies_to,explicit_denial,statement_kind)
- VALUES (?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,?,?,?,?)`,
+  source_path,applies_to,explicit_denial,statement_kind,qualifiers)
+ VALUES (?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,?,?,?,?,?)`,
 				task.id, i+1, one.Action, one.Target, one.Restrictions, one.Source,
 				nullableWorkText(one.Quoted), nullableWorkText(one.DescribesTask),
 				nullableWorkText(one.WithdrawnAt), one.SourcePath, one.AppliesTo,
-				one.ExplicitDenial, one.StatementKind); err != nil {
+				one.ExplicitDenial, one.StatementKind, workRestrictionQualifiers(one.Qualifiers)); err != nil {
 				return err
 			}
 		}
@@ -404,6 +413,21 @@ func statedRestrictionsOf(taskID string, approval any) []workTaskRestriction {
 // source, quote and withdrawal where it states them, and fall back to the
 // record's only where it does not.
 func workRestrictionInherit(one workTaskRestriction, inner map[string]any) workTaskRestriction {
+	// What the statement was narrowed by, kept whole. A scalar `target` still
+	// fills the target column so the ordinary reading is unchanged, but a
+	// nested object or a list is no longer thrown away on the way past.
+	narrow := map[string]any{}
+	for _, key := range workRestrictionQualifierKeys {
+		if value, stated := inner[key]; stated {
+			narrow[key] = value
+		}
+	}
+	if len(narrow) > 0 {
+		encoded, err := json.Marshal(narrow)
+		if err == nil {
+			one.Qualifiers = string(encoded)
+		}
+	}
 	if target := workRestrictionText(inner["target"]); target != "" {
 		one.Target = target
 	}
@@ -417,6 +441,27 @@ func workRestrictionInherit(one workTaskRestriction, inner map[string]any) workT
 		one.WithdrawnAt = withdrawn
 	}
 	return one
+}
+
+// workRestrictionQualifierKeys are the names a statement's narrowing was
+// written under. They are read as they were written — an object stays an
+// object, a list stays a list — because "this pull request on that repository"
+// and "that repository" are not the same claim, and a separate repository's
+// gate is not this one's.
+var workRestrictionQualifierKeys = []string{
+	"targets", "target", "repository", "repo", "head", "heads",
+	"normal_gates_required", "reviewed_head", "invalid_head",
+	"separate_repository_gate", "prior_reviewed_head", "repository_gate",
+	"max_target_count", "target_uid",
+}
+
+// workRestrictionQualifiers keeps the column non-null without inventing a
+// narrowing where none was stated.
+func workRestrictionQualifiers(stated string) string {
+	if stated == "" {
+		return "{}"
+	}
+	return stated
 }
 
 // workRestrictionList keeps a stated list as the list it was, and a single

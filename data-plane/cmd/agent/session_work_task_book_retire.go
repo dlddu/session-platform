@@ -46,6 +46,11 @@ const (
 	// reads. It cannot be re-homed without knowing its consumer and field, so
 	// it blocks rather than being dropped or copied somewhere generic.
 	workBookBlockerApproval = "skill_owned_key"
+	// workBookBlockerUnplaceable is a preservation key this image cannot place.
+	// It is named rather than dropped: the whole failure this guards against is
+	// a record whose other keys carried, which made the task look accounted for
+	// while the rest of it went.
+	workBookBlockerUnplaceable = "preservation_key_not_placed"
 	// workBookBlockerUnparseable is details that is not JSON at all. Nothing can
 	// classify it, so a person looks.
 	workBookBlockerUnparseable = "details_not_json"
@@ -168,6 +173,23 @@ func workBookPreflightOn(ctx context.Context, db workBookQuerier) (map[string]an
 			blockers = append(blockers, workBookBlocker{
 				Kind: workBookBlockerApproval, Task: task, Value: carried.Key,
 				Grounds: carried.Grounds, Question: carried.Question,
+			})
+		}
+	}
+
+	// (4) preservation keys nothing can place, one row and one key at a time.
+	unplaceable, err := preservationUnaccountedKeys(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	for task, keys := range unplaceable {
+		for _, key := range keys {
+			blockers = append(blockers, workBookBlocker{
+				Kind: workBookBlockerUnplaceable, Task: task, Value: key,
+				Grounds: "this preservation record states a key this image cannot place, so carrying the rest of " +
+					"the record would leave it behind while the task read as accounted for",
+				Question: "what does this key record, and is it an obligation, an observation of the time, or a " +
+					"result that exists nowhere else? Nothing is granted either way.",
 			})
 		}
 	}

@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS sp_work_preserved_record (
 	source TEXT NOT NULL,
 	basis TEXT NOT NULL,
 	result_text TEXT,
+	role TEXT NOT NULL DEFAULT '',
 	source_path TEXT NOT NULL,
 	recorded_at TEXT NOT NULL,
 	PRIMARY KEY (task_id, seq)
@@ -49,6 +50,11 @@ type workPreservedRecord struct {
 	Source     string `json:"source,omitempty"`
 	Basis      string `json:"basis,omitempty"`
 	ResultText string `json:"result_text,omitempty"`
+	// Role is the name the record filed a sentence under — which finding it is,
+	// or that it records something deliberately not done, or a suggestion
+	// somebody left. A suggestion is not an approval and a past observation is
+	// not a present one, so the name travels with the sentence.
+	Role       string `json:"role,omitempty"`
 	SourcePath string `json:"source_path"`
 	RecordedAt string `json:"recorded_at"`
 }
@@ -56,7 +62,7 @@ type workPreservedRecord struct {
 // readPreservedRecords answers what was stated about keeping this task's work.
 func readPreservedRecords(ctx context.Context, tx *sql.Tx, taskID string) ([]workPreservedRecord, error) {
 	rows, err := tx.QueryContext(ctx,
-		`SELECT task_id,seq,state,target,source,basis,coalesce(result_text,''),source_path,recorded_at
+		`SELECT task_id,seq,state,target,source,basis,coalesce(result_text,''),role,source_path,recorded_at
 		   FROM sp_work_preserved_record WHERE task_id=? ORDER BY seq`, taskID)
 	if err != nil {
 		return nil, err
@@ -66,7 +72,7 @@ func readPreservedRecords(ctx context.Context, tx *sql.Tx, taskID string) ([]wor
 	for rows.Next() {
 		var one workPreservedRecord
 		if err := rows.Scan(&one.Task, &one.Seq, &one.State, &one.Target, &one.Source,
-			&one.Basis, &one.ResultText, &one.SourcePath, &one.RecordedAt); err != nil {
+			&one.Basis, &one.ResultText, &one.Role, &one.SourcePath, &one.RecordedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, one)
@@ -74,13 +80,31 @@ func readPreservedRecords(ctx context.Context, tx *sql.Tx, taskID string) ([]wor
 	return out, rows.Err()
 }
 
-// statedPreservationOf reads the facts one preservation record states. A result
-// text becomes a row of its own, keyed by where it sat, so five sentences stay
-// five sentences in the order they were written.
-func statedPreservationOf(taskID string, preservation any) []workPreservedRecord {
+// workPreservationFactKeys are the record's own facts: what it is about, where
+// the statement came from, the grounds at the time, the state it was left in.
+var workPreservationFactKeys = []string{"state", "target", "source", "basis"}
+
+// workPreservationSentenceKeys are the keys under which a record filed prose
+// that exists nowhere else — a report, a set of findings, the substance of work
+// that was called off before it became a turn.
+var workPreservationSentenceKeys = []string{
+	"full_report", "key_findings", "results", "outcomes", "findings",
+	"note", "evidence", "snapshot_observation",
+}
+
+// statedPreservationOf reads the facts one preservation record states, and says
+// which keys it could not account for.
+//
+// A sentence becomes a row of its own, keyed by where it sat and by the name it
+// was filed under, so five findings stay five findings with their roles. A key
+// this code cannot place is *not* dropped and not copied either: it is returned
+// as unaccounted, and the preflight and the apply both refuse the slot naming
+// it. Carrying a key-by-key copy would be the generic ledger again; dropping it
+// is the silent loss this whole file exists to stop.
+func statedPreservationOf(taskID string, preservation any) ([]workPreservedRecord, []string) {
 	record, ok := preservation.(map[string]any)
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	text := func(key string) string {
 		value, _ := record[key].(string)
@@ -91,36 +115,88 @@ func statedPreservationOf(taskID string, preservation any) []workPreservedRecord
 		Source: text("source"), Basis: text("basis"),
 	}
 	var out []workPreservedRecord
-	// The record itself, whenever it states anything at all beyond its results.
 	if common.State != "" || common.Target != "" || common.Source != "" || common.Basis != "" {
 		stated := common
 		stated.SourcePath = "preservation"
 		out = append(out, stated)
 	}
-	for _, key := range []string{"results", "outcomes", "findings"} {
-		listed, isList := record[key].([]any)
-		if !isList {
-			if single, isText := record[key].(string); isText && single != "" {
-				stated := common
-				stated.ResultText = single
-				stated.SourcePath = "preservation." + key
-				out = append(out, stated)
-			}
-			continue
+	sentence := func(path, role, body string) {
+		if body == "" {
+			return
 		}
-		for i, item := range listed {
-			sentence, isText := item.(string)
-			if !isText || sentence == "" {
-				continue
+		stated := common
+		stated.ResultText = body
+		stated.Role = role
+		stated.SourcePath = path
+		out = append(out, stated)
+	}
+	for _, key := range workPreservationSentenceKeys {
+		switch stated := record[key].(type) {
+		case string:
+			sentence("preservation."+key, key, stated)
+		case []any:
+			for i, item := range stated {
+				if body, isText := item.(string); isText {
+					sentence(fmt.Sprintf("preservation.%s[%d]", key, i), key, body)
+				}
 			}
-			stated := common
-			stated.ResultText = sentence
-			stated.SourcePath = fmt.Sprintf("preservation.%s[%d]", key, i)
-			out = append(out, stated)
+		case map[string]any:
+			// A set of findings filed under the name of each one. The names are
+			// sorted so the reading is stable, and each keeps its own.
+			names := make([]string, 0, len(stated))
+			for name := range stated {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			for _, name := range names {
+				if body, isText := stated[name].(string); isText {
+					sentence("preservation."+key+"."+name, name, body)
+				}
+			}
 		}
 	}
+	// Whatever is left is something this code cannot place. Naming it is the
+	// whole point: the owner is told which key, on which task, before anything
+	// is converted.
+	var unaccounted []string
+	for key := range record {
+		if containsString(workPreservationFactKeys, key) || containsString(workPreservationSentenceKeys, key) {
+			continue
+		}
+		unaccounted = append(unaccounted, key)
+	}
+	sort.Strings(unaccounted)
 	sort.SliceStable(out, func(i, j int) bool { return out[i].SourcePath < out[j].SourcePath })
-	return out
+	return out, unaccounted
+}
+
+// preservationUnaccountedKeys lists, per task, the preservation keys this slot
+// cannot place. It is the preflight's own read and writes nothing.
+func preservationUnaccountedKeys(ctx context.Context, db workBookQuerier) (map[string][]string, error) {
+	rows, err := db.QueryContext(ctx,
+		`SELECT b.task_id, b.details FROM sp_work_task_book b
+		   JOIN sp_work_tasks k ON k.id=b.task_id
+		  WHERE json_valid(b.details) AND json_type(b.details,'$.preservation') IS NOT NULL
+		  ORDER BY b.task_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]string{}
+	for rows.Next() {
+		var id, details string
+		if err := rows.Scan(&id, &details); err != nil {
+			return nil, err
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal([]byte(details), &decoded); err != nil {
+			continue
+		}
+		if _, unaccounted := statedPreservationOf(id, decoded["preservation"]); len(unaccounted) > 0 {
+			out[id] = unaccounted
+		}
+	}
+	return out, rows.Err()
 }
 
 // carryPreservedRecords preserves what the records state. Idempotent, like the
@@ -175,7 +251,13 @@ func writePreservedRecords(ctx context.Context, tx *sql.Tx, replace bool) error 
 		if err := json.Unmarshal([]byte(details), &decoded); err != nil {
 			continue
 		}
-		tasks = append(tasks, carriedTask{id: id, found: statedPreservationOf(id, decoded["preservation"])})
+		found, unaccounted := statedPreservationOf(id, decoded["preservation"])
+		if len(unaccounted) > 0 {
+			rows.Close()
+			return fmt.Errorf("%w: task %s states preservation keys this image cannot place (%v)",
+				errBookNotReady, id, unaccounted)
+		}
+		tasks = append(tasks, carriedTask{id: id, found: found})
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -190,10 +272,10 @@ func writePreservedRecords(ctx context.Context, tx *sql.Tx, replace bool) error 
 		}
 		for i, one := range task.found {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO sp_work_preserved_record
- (task_id,seq,state,target,source,basis,result_text,source_path,recorded_at)
- VALUES (?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))`,
+ (task_id,seq,state,target,source,basis,result_text,role,source_path,recorded_at)
+ VALUES (?,?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))`,
 				task.id, i+1, one.State, one.Target, one.Source, one.Basis,
-				nullableWorkText(one.ResultText), one.SourcePath); err != nil {
+				nullableWorkText(one.ResultText), one.Role, one.SourcePath); err != nil {
 				return err
 			}
 		}
