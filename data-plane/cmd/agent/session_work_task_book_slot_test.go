@@ -42,7 +42,6 @@ func workInTx(t *testing.T, s *managerWorkDB, body func(tx *sql.Tx) error) {
 	}
 }
 
-// carryOneSlot is the migration step these tests exercise, run and closed.
 func carryOneSlot(t *testing.T, s *managerWorkDB) {
 	t.Helper()
 	ctx := t.Context()
@@ -379,8 +378,6 @@ func TestEveryNestedApprovalShapeKeepsItsLimits(t *testing.T) {
 // that is blocked forever on the presence of a key.
 func TestPreflightBlocksBeforeTheCarryAndClearsAfterIt(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
-	// An existing slot still carries the retired bookkeeping until its
-	// owner converts it; the live schema does not build it any more.
 	unmigratedSlot(t, s)
 	ctx := t.Context()
 	db, err := s.handle(ctx)
@@ -441,8 +438,6 @@ func TestPreflightBlocksBeforeTheCarryAndClearsAfterIt(t *testing.T) {
 // discard the relation either.
 func TestBookOnlyRelationsPermitNothingWhateverTheyAreMarkedWith(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
-	// An existing slot still carries the retired bookkeeping until its
-	// owner converts it; the live schema does not build it any more.
 	unmigratedSlot(t, s)
 	ctx := t.Context()
 	active, terminal := bookSlotShape(t, s)

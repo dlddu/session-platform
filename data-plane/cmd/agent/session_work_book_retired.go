@@ -46,7 +46,6 @@ CREATE TABLE IF NOT EXISTS sp_work_task_book (
 // production schema and the checks cannot disagree about the scope.
 var workRetiredBookTables = []string{"sp_work_task_book"}
 
-// workBookRetiredOnThisSlot reports whether the generic calls are over here.
 func workBookRetiredOnThisSlot(ctx context.Context, tx *sql.Tx) (bool, error) {
 	present, err := workTableExists(ctx, tx, "sp_work_task_book")
 	return !present, err
