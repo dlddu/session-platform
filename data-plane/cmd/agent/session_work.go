@@ -125,7 +125,7 @@ CREATE TABLE IF NOT EXISTS sp_work_monitor (
 	version INTEGER NOT NULL,
 	updated_at TEXT NOT NULL
 );
-` + workCompletionVerdictDDL + workReviewDecisionDDL + workReviewSubjectDDL + workTaskRestrictionDDL + workPreservedRecordDDL + workPreservedObservationDDL + workSessionHoldDDL + workDirectDDL
+` + workCompletionVerdictDDL + workReviewDecisionDDL + workReviewSubjectDDL + workTaskRestrictionDDL + workPreservedRecordDDL + workPreservedObservationDDL + workPreservedObligationDDL + workSessionHoldDDL + workDirectDDL
 
 // The records that existed only to manage the move onto the work records, and
 // that this image removes once a slot is past it: the step logs of the

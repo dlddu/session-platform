@@ -280,6 +280,7 @@ func workBookBackupVerified(report workRoundBackupReport, source string) error {
 var workBookCarriedRelations = []string{
 	"sp_work_review_subject", "sp_work_task_settlement",
 	"sp_work_task_restriction", "sp_work_session_hold", "sp_work_preserved_record", "sp_work_preserved_observation",
+	"sp_work_preserved_obligation",
 }
 
 // workBookConvert is the whole conversion, in one transaction.
@@ -357,7 +358,7 @@ func workBookConvert(ctx context.Context, db *sql.DB, slot, copyPath string, ver
 	// (reconcileTaskRestrictions).
 	for _, carry := range []func(context.Context, *sql.Tx) error{
 		carryReviewSubjects, reconcileTaskRestrictions, carrySessionHolds,
-		reconcilePreservedRecords,
+		reconcilePreservedRecords, reconcilePreservedObligations,
 	} {
 		if err := carry(ctx, tx); err != nil {
 			return nil, err

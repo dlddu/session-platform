@@ -133,10 +133,9 @@ func TestAKnownStatePlusAnUnplaceableKeyIsRefused(t *testing.T) {
 	const id = "r-unplaceable"
 	newWorkTask(t, s, id, "seed-"+id, map[string]any{"status": workStatusCompleted})
 	seedTaskBook(t, s, id, map[string]any{"preservation": map[string]any{
-		"state": "remote_preserved",
-		// Structure only: an obligation this image has no column for.
+		// A duty with nothing naming what it is about: no target, no state, no
+		// grounds. It is refused by path rather than bound to a guess.
 		"do_not_archive_or_delete": true,
-		"unpushed_commits":         []any{map[string]any{"branch": "b-one", "sha": "s-one"}},
 	}})
 	db, err := s.handle(ctx)
 	if err != nil {
@@ -161,8 +160,13 @@ func TestAKnownStatePlusAnUnplaceableKeyIsRefused(t *testing.T) {
 	// `unpushed_commits` is an observation of the time and is carried under the
 	// local category. What still blocks is the obligation: a present duty whose
 	// target this image cannot name is not an observation and is not carried.
-	if !named["do_not_archive_or_delete"] {
-		t.Fatalf("the preflight did not name the obligation: %v", report["blockers"])
+	// `do_not_archive_or_delete` is now carried as a present duty bound to its
+	// target and enforced at reclaim, so it is no longer an unplaceable key.
+	// What still blocks here is the record stating nothing that names what the
+	// duty is about (TestAPreservationDutyIsCarriedAndEnforcedAtReclaim covers
+	// the carried-and-enforced case).
+	if report["ready"].(bool) {
+		t.Fatalf("a duty with no named target reported ready: %v", report)
 	}
 	if named["unpushed_commits"] {
 		t.Fatalf("a placeable observation was reported unplaceable: %v", report["blockers"])

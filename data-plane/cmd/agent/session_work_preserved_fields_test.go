@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -108,6 +109,8 @@ func TestEveryObservedPreservationFieldIsCarried(t *testing.T) {
 			}
 			detail := answer.(map[string]any)
 			observed, _ := detail["preserved_observations"].([]workPreservedObservation)
+			found := false
+			_ = found
 			byField := map[string]workPreservedObservation{}
 			for _, one := range observed {
 				byField[one.Field] = one
@@ -119,6 +122,21 @@ func TestEveryObservedPreservationFieldIsCarried(t *testing.T) {
 					continue // the record's own facts, checked below
 				case "full_report", "key_findings":
 					continue // prose, checked below
+				}
+				// A container is carried as its children, each at its own path,
+				// so the container name itself holds nothing.
+				switch stated.(type) {
+				case []any, map[string]any:
+					for _, one := range observed {
+						if strings.HasPrefix(one.SourcePath, "preservation."+field+".") ||
+							strings.HasPrefix(one.SourcePath, "preservation."+field+"[") {
+							found = true
+						}
+					}
+					if !found {
+						t.Fatalf("%s %s lost every child of %q", lane.lane, id, field)
+					}
+					continue
 				}
 				got, found := byField[field]
 				if !found {
@@ -145,12 +163,28 @@ func TestEveryObservedPreservationFieldIsCarried(t *testing.T) {
 						t.Fatalf("%s %s %q = %q, want %q", lane.lane, id, field, got.Text, expected)
 					}
 				default:
-					encoded, err := json.Marshal(expected)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if got.Text != string(encoded) {
-						t.Fatalf("%s %s %q = %q, want %q", lane.lane, id, field, got.Text, string(encoded))
+					// Lists and objects are carried per element, each at its
+					// own path, so the container itself holds no text.
+					if listed, isList := expected.([]any); isList {
+						for index, item := range listed {
+							at := fmt.Sprintf("%s[%d]", field, index)
+							element, there := byField[at]
+							if !there {
+								// Indexed paths are keyed by path, not field.
+								for _, one := range observed {
+									if one.SourcePath == "preservation."+at {
+										element, there = one, true
+									}
+								}
+							}
+							if !there {
+								t.Fatalf("%s %s lost %s", lane.lane, id, at)
+							}
+							if text, isText := item.(string); isText && element.Text != text {
+								t.Fatalf("%s %s %s = %q, want %q", lane.lane, id, at, element.Text, text)
+							}
+						}
+						continue
 					}
 				}
 				if got.Category == "" {

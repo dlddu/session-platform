@@ -90,7 +90,7 @@ var workPreservationFactKeys = []string{"state", "target", "source", "basis"}
 // that was called off before it became a turn.
 var workPreservationSentenceKeys = []string{
 	"full_report", "key_findings", "results", "outcomes", "findings",
-	"note", "evidence", "snapshot_observation",
+	"note",
 }
 
 // statedPreservationOf reads the facts one preservation record states, and says

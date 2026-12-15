@@ -47,6 +47,9 @@ func carryReviewSubjects(ctx context.Context, tx *sql.Tx) error {
 	if err := carryPreservedRecords(ctx, tx); err != nil {
 		return err
 	}
+	if err := carryPreservedObligations(ctx, tx); err != nil {
+		return err
+	}
 	// Idempotent: a slot already carried is left alone rather than doubled. The
 	// whole step is in one transaction, so a crash leaves it un-run, not half.
 	var carried int

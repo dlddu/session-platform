@@ -191,6 +191,16 @@ func verifyWorkerResults(ctx context.Context, tx *sql.Tx, sid string) error {
 		return errors.New("worker is absent from this slot")
 	}
 	for _, id := range ids {
+		// A preservation duty standing against this task forbids reclaiming its
+		// work, and says so by name. It is checked before the receipts because
+		// a refusal on the duty is the answer whatever the receipts say — and a
+		// task with no duty is unaffected.
+		if duty, forbidden, err := workReclaimForbidden(ctx, tx, id); err != nil {
+			return err
+		} else if forbidden {
+			return fmt.Errorf("task %s is under a preservation duty (%s at %s) that forbids %s; "+
+				"nothing about this worker was changed", id, duty.Field, duty.SourcePath, duty.Forbids)
+		}
 		if err := verifyTaskWorkerTurns(ctx, tx, id, sid); err != nil {
 			return err
 		}

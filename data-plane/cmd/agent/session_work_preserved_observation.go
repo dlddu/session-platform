@@ -36,6 +36,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"sort"
 	"strings"
 )
@@ -93,6 +94,13 @@ var workObservationCategories = map[string]string{
 	"commit": workObservationRemote, "verified": workObservationRemote,
 	"verified_at": workObservationRemote, "snapshot": workObservationRemote,
 	"snapshot_observed_at": workObservationRemote, "scope": workObservationRemote,
+	"snapshot_observation": workObservationRemote, "at": workObservationRemote,
+	"state": workObservationRemote, "evidence": workObservationRemote,
+	"initiated_by_parent":        workObservationRemote,
+	"local_tmp_commit_preserved": workObservationLocal,
+	"branch_head":                workObservationRemote, "merge_on_main": workObservationRemote,
+	"pr": workObservationRemote, "app": workObservationRemote,
+	"platform": workObservationRemote, "skills": workObservationRemote,
 
 	// This machine: the tree, and what had not left it.
 	"working_tree": workObservationLocal, "working_tree_clean": workObservationLocal,
@@ -144,6 +152,65 @@ var workObservationCredentialFields = map[string]bool{
 // workObservationRecorded is the one thing a credential field contributes: that
 // the record noted it was dealt with. It replaces the stated value entirely.
 const workObservationRecorded = "recorded"
+
+// workPreservationObligations are the fields that state a *present* duty rather
+// than an observation of the time. A duty is not a sighting: it binds the
+// target it is written against until somebody decides otherwise, so it is
+// carried into its own relation and enforced on the acts it forbids.
+var workPreservationObligations = map[string]string{
+	"do_not_archive_or_delete": "archive_or_delete",
+	"do_not_delete":            "delete",
+	"preserve":                 "archive_or_delete",
+}
+
+const workPreservedObligationDDL = `
+CREATE TABLE IF NOT EXISTS sp_work_preserved_obligation (
+	task_id TEXT NOT NULL,
+	seq INTEGER NOT NULL,
+	forbids TEXT NOT NULL,
+	field TEXT NOT NULL,
+	target TEXT NOT NULL,
+	basis TEXT NOT NULL,
+	source_path TEXT NOT NULL,
+	derived_from TEXT NOT NULL DEFAULT '',
+	recorded_at TEXT NOT NULL,
+	PRIMARY KEY (task_id, seq)
+);
+`
+
+// workPreservedObligation is one duty as a reader gets it. It grants nothing;
+// it withholds.
+type workPreservedObligation struct {
+	Task       string `json:"task_id"`
+	Seq        int64  `json:"seq"`
+	Forbids    string `json:"forbids"`
+	Field      string `json:"field"`
+	Target     string `json:"target,omitempty"`
+	Basis      string `json:"basis,omitempty"`
+	SourcePath string `json:"source_path"`
+	RecordedAt string `json:"recorded_at"`
+}
+
+// readPreservedObligations answers the duties standing against one task.
+func readPreservedObligations(ctx context.Context, tx *sql.Tx, taskID string) ([]workPreservedObligation, error) {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT task_id,seq,forbids,field,target,basis,source_path,recorded_at
+		   FROM sp_work_preserved_obligation WHERE task_id=? ORDER BY seq`, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []workPreservedObligation
+	for rows.Next() {
+		var one workPreservedObligation
+		if err := rows.Scan(&one.Task, &one.Seq, &one.Forbids, &one.Field,
+			&one.Target, &one.Basis, &one.SourcePath, &one.RecordedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, one)
+	}
+	return out, rows.Err()
+}
 
 // workPreservedObservation is one observed field as a reader gets it.
 type workPreservedObservation struct {
@@ -211,51 +278,153 @@ func statedObservationsOf(taskID string, preservation any, skip func(string) boo
 		if skip(field) {
 			continue
 		}
+		if _, duty := workPreservationObligations[field]; duty {
+			continue // carried as an obligation, not as a sighting
+		}
 		category, placed := workObservationCategories[field]
-		credential := workObservationCredentialFields[field]
-		if !placed && !credential {
-			unplaceable = append(unplaceable, field)
-			continue
-		}
-		one := workPreservedObservation{
-			Task: taskID, Field: field, SourcePath: "preservation." + field,
-		}
-		if credential {
-			// The subject is a credential, so only the observation travels.
-			one.Category = workObservationClosing
-			one.ValueKind = workObservationText
-			one.Text = workObservationRecorded
-			out = append(out, one)
-			continue
-		}
-		one.Category = category
-		switch stated := record[field].(type) {
-		case bool:
-			one.ValueKind = workObservationBool
-			flag := stated
-			one.Bool = &flag
-		case float64:
-			one.ValueKind = workObservationInt
-			number := int64(stated)
-			one.Int = &number
-		case string:
-			one.ValueKind = workObservationText
-			one.Text = stated
-		case []any, map[string]any:
-			encoded, err := json.Marshal(stated)
-			if err != nil {
+		if !placed {
+			if !workObservationCredentialFields[field] && !workObservationSecretShaped(field) {
 				unplaceable = append(unplaceable, field)
 				continue
 			}
-			one.ValueKind = workObservationList
-			one.Text = string(encoded)
-		default:
-			unplaceable = append(unplaceable, field)
-			continue
+			category = workObservationClosing
 		}
-		out = append(out, one)
+		kept, lost := flattenObservation(taskID, category, field, "preservation."+field, record[field])
+		out = append(out, kept...)
+		unplaceable = append(unplaceable, lost...)
 	}
 	return out, unplaceable
+}
+
+// flattenObservation turns one stated value into the individual facts it
+// contains. A container is never written whole into a text column: an object
+// becomes one row per child and an array one row per element, each at its own
+// path. Marshalling the container instead was how a credential sibling rode
+// along inside somebody else's value.
+func flattenObservation(taskID, category, field, path string, stated any) ([]workPreservedObservation, []string) {
+	// A credential subject contributes its observation and never its value, at
+	// any depth.
+	if workObservationCredentialFields[field] || workObservationSecretShaped(field) {
+		return []workPreservedObservation{{
+			Task: taskID, Category: workObservationClosing, Field: field,
+			SourcePath: path, ValueKind: workObservationText,
+			Text: cleanupStateOf(stated),
+		}}, nil
+	}
+	one := workPreservedObservation{
+		Task: taskID, Category: category, Field: field, SourcePath: path,
+	}
+	switch value := stated.(type) {
+	case nil:
+		// Stated as null: written, and deliberately empty. It is not absence
+		// and it is not false.
+		one.ValueKind = workObservationText
+		one.Text = workObservationStatedNull
+		return []workPreservedObservation{one}, nil
+	case bool:
+		one.ValueKind = workObservationBool
+		flag := value
+		one.Bool = &flag
+		return []workPreservedObservation{one}, nil
+	case float64:
+		one.ValueKind = workObservationInt
+		number := int64(value)
+		one.Int = &number
+		return []workPreservedObservation{one}, nil
+	case string:
+		one.ValueKind = workObservationText
+		one.Text = value
+		return []workPreservedObservation{one}, nil
+	case []any:
+		if len(value) == 0 {
+			one.ValueKind = workObservationList
+			one.Text = workObservationEmptyList
+			return []workPreservedObservation{one}, nil
+		}
+		var out []workPreservedObservation
+		var lost []string
+		for i, item := range value {
+			kept, missed := flattenObservation(taskID, category, field,
+				fmt.Sprintf("%s[%d]", path, i), item)
+			out = append(out, kept...)
+			lost = append(lost, missed...)
+		}
+		return out, lost
+	case map[string]any:
+		children := make([]string, 0, len(value))
+		for name := range value {
+			children = append(children, name)
+		}
+		sort.Strings(children)
+		var out []workPreservedObservation
+		var lost []string
+		for _, child := range children {
+			// The child's own category when it has one, otherwise the
+			// container's: a head nested under `latest` is still about the
+			// remote, and a credential under `merge_handoff` is still a
+			// credential.
+			childCategory := category
+			if known, placed := workObservationCategories[child]; placed {
+				childCategory = known
+			}
+			kept, missed := flattenObservation(taskID, childCategory, child,
+				path+"."+child, value[child])
+			out = append(out, kept...)
+			lost = append(lost, missed...)
+		}
+		return out, lost
+	}
+	return nil, []string{field}
+}
+
+// workObservationStatedNull and workObservationEmptyList name the two "written
+// but empty" states, so neither reads as absence.
+const (
+	workObservationStatedNull = "stated_null"
+	workObservationEmptyList  = "[]"
+)
+
+// Cleanup states. Only what the record actually said: that it was done, or that
+// it explicitly was not. Silence stays silence.
+const (
+	workCleanupRecorded    = "recorded"
+	workCleanupNotRecorded = "recorded_not_done"
+	workCleanupUnstated    = "not_stated"
+)
+
+// cleanupStateOf normalises a credential-subject field to the observation it
+// makes, without reading its value as a value. Negative phrasing is read as the
+// negative it is; anything unrecognised stays "not stated" rather than being
+// guessed either way, and nothing here grants an act or lifts a prohibition.
+func cleanupStateOf(stated any) string {
+	switch value := stated.(type) {
+	case nil:
+		return workCleanupUnstated
+	case bool:
+		if value {
+			return workCleanupRecorded
+		}
+		return workCleanupNotRecorded
+	case float64:
+		if value > 0 {
+			return workCleanupRecorded
+		}
+		return workCleanupNotRecorded
+	case string:
+		lowered := strings.ToLower(value)
+		for _, negative := range []string{
+			"not ", "no ", "없", "안 ", "않", "미정리", "미삭제", "남아", "실패", "pending", "none",
+		} {
+			if strings.Contains(lowered, negative) {
+				return workCleanupNotRecorded
+			}
+		}
+		if strings.TrimSpace(value) == "" {
+			return workCleanupUnstated
+		}
+		return workCleanupRecorded
+	}
+	return workCleanupUnstated
 }
 
 // workObservationSecretShaped is a last guard: a field whose name says
@@ -269,4 +438,159 @@ func workObservationSecretShaped(field string) bool {
 		}
 	}
 	return false
+}
+
+// statedObligationsOf reads the present duties one record states. A duty is
+// carried only when the record says it plainly — `true` — and it keeps the
+// target it was written against. A duty whose target this image cannot name is
+// not guessed at: the caller refuses the slot instead.
+func statedObligationsOf(taskID string, preservation any) ([]workPreservedObligation, []string) {
+	record, ok := preservation.(map[string]any)
+	if !ok {
+		return nil, nil
+	}
+	target, _ := record["target"].(string)
+	basis, _ := record["basis"].(string)
+	if basis == "" {
+		basis, _ = record["state"].(string)
+	}
+	names := make([]string, 0, len(record))
+	for name := range record {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var out []workPreservedObligation
+	var ambiguous []string
+	for _, field := range names {
+		forbids, duty := workPreservationObligations[field]
+		if !duty {
+			continue
+		}
+		stated, isBool := record[field].(bool)
+		if !isBool || !stated {
+			// Anything other than a plain yes is not a duty this code acts on.
+			continue
+		}
+		if target == "" && basis == "" {
+			// A duty with nothing naming what it is about or why. Refused by
+			// path rather than attached to a target somebody guessed.
+			ambiguous = append(ambiguous, "preservation."+field)
+			continue
+		}
+		out = append(out, workPreservedObligation{
+			Task: taskID, Forbids: forbids, Field: field,
+			Target: target, Basis: basis, SourcePath: "preservation." + field,
+		})
+	}
+	return out, ambiguous
+}
+
+// carryPreservedObligations and its reconcile twin follow the other carries:
+// idempotent, and a re-derivation replaces only rows it wrote.
+func carryPreservedObligations(ctx context.Context, tx *sql.Tx) error {
+	present, err := workTableExists(ctx, tx, "sp_work_task_book")
+	if err != nil || !present {
+		return err
+	}
+	var carried int
+	if err := tx.QueryRowContext(ctx,
+		"SELECT count(*) FROM sp_work_preserved_obligation").Scan(&carried); err != nil {
+		return err
+	}
+	if carried > 0 {
+		return nil
+	}
+	return writePreservedObligations(ctx, tx, false)
+}
+
+func reconcilePreservedObligations(ctx context.Context, tx *sql.Tx) error {
+	present, err := workTableExists(ctx, tx, "sp_work_task_book")
+	if err != nil || !present {
+		return err
+	}
+	return writePreservedObligations(ctx, tx, true)
+}
+
+func writePreservedObligations(ctx context.Context, tx *sql.Tx, replace bool) error {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT b.task_id, b.details FROM sp_work_task_book b
+		   JOIN sp_work_tasks k ON k.id=b.task_id
+		  WHERE json_valid(b.details) AND json_type(b.details,'$.preservation') IS NOT NULL
+		  ORDER BY b.task_id`)
+	if err != nil {
+		return err
+	}
+	type carriedTask struct {
+		id    string
+		found []workPreservedObligation
+	}
+	var tasks []carriedTask
+	for rows.Next() {
+		var id, details string
+		if err := rows.Scan(&id, &details); err != nil {
+			rows.Close()
+			return err
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal([]byte(details), &decoded); err != nil {
+			continue
+		}
+		found, ambiguous := statedObligationsOf(id, decoded["preservation"])
+		if len(ambiguous) > 0 {
+			rows.Close()
+			return fmt.Errorf("%w: task %s states a duty with nothing naming its target (%v)",
+				errBookNotReady, id, ambiguous)
+		}
+		tasks = append(tasks, carriedTask{id: id, found: found})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, task := range tasks {
+		if replace {
+			if _, err := tx.ExecContext(ctx,
+				"DELETE FROM sp_work_preserved_obligation WHERE task_id=? AND derived_from=?",
+				task.id, workDerivedFromBook); err != nil {
+				return err
+			}
+		}
+		var next int64
+		if err := tx.QueryRowContext(ctx,
+			"SELECT coalesce(max(seq),0) FROM sp_work_preserved_obligation WHERE task_id=?",
+			task.id).Scan(&next); err != nil {
+			return err
+		}
+		for _, one := range task.found {
+			next++
+			if _, err := tx.ExecContext(ctx, `INSERT INTO sp_work_preserved_obligation
+ (task_id,seq,forbids,field,target,basis,source_path,derived_from,recorded_at)
+ VALUES (?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))`,
+				task.id, next, one.Forbids, one.Field, one.Target, one.Basis,
+				one.SourcePath, workDerivedFromBook); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// workReclaimForbidden reports the duty standing against reclaiming this task's
+// work, if any. Reclaim archives and deletes, so a duty forbidding either one
+// forbids it.
+func workReclaimForbidden(ctx context.Context, tx *sql.Tx, taskID string) (workPreservedObligation, bool, error) {
+	present, err := workTableExists(ctx, tx, "sp_work_preserved_obligation")
+	if err != nil || !present {
+		return workPreservedObligation{}, false, err
+	}
+	duties, err := readPreservedObligations(ctx, tx, taskID)
+	if err != nil {
+		return workPreservedObligation{}, false, err
+	}
+	for _, one := range duties {
+		if one.Forbids == "archive_or_delete" || one.Forbids == "delete" {
+			return one, true, nil
+		}
+	}
+	return workPreservedObligation{}, false, nil
 }
