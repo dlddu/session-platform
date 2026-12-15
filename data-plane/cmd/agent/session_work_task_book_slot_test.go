@@ -253,9 +253,8 @@ func TestADifferentStatementIsNotTheSameStatement(t *testing.T) {
 // regression for the loss that fixture found, where every nested shape came
 // across as the string "[]" while the row still looked preserved.
 func TestEveryNestedApprovalShapeKeepsItsLimits(t *testing.T) {
-	s, _ := newTestManagerWorkDB(t)
+	s := aSlotOnDisk(t, t.TempDir())
 	ctx := t.Context()
-	unmigratedSlot(t, s)
 	cases := []struct {
 		id       string
 		approval map[string]any
@@ -282,6 +281,8 @@ func TestEveryNestedApprovalShapeKeepsItsLimits(t *testing.T) {
 		newWorkTask(t, s, c.id, "seed-"+c.id, map[string]any{"status": workStatusRunning})
 		seedTaskBook(t, s, c.id, map[string]any{"approval": c.approval})
 	}
+	newWorkTask(t, s, "no-approval", "seed-none", map[string]any{"status": workStatusRunning})
+	seedTaskBook(t, s, "no-approval", map[string]any{"preservation": map[string]any{"state": "keep"}})
 	carryOneSlot(t, s)
 
 	for _, c := range cases {
@@ -320,12 +321,43 @@ func TestEveryNestedApprovalShapeKeepsItsLimits(t *testing.T) {
 		}
 	}
 
+	// After a restart, both lanes answer the same six through the ordinary read.
+	dir := slotDirOf(s)
+	s.Close()
+	again, err := newManagerWorkDB(dir, false, testLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer again.Close()
+	parent, monitor := workCaller{lane: laneParent, incarnation: "p"}, workCaller{lane: laneMonitor, incarnation: "m"}
+	for lane, caller := range map[string]workCaller{"parent": parent, "monitor": monitor} {
+		for _, c := range cases {
+			answer, err := again.work(ctx, caller, "task_get", workArgs{ID: c.id})
+			if err != nil {
+				t.Fatalf("%s lane task_get(%s) after a restart: %v", lane, c.id, err)
+			}
+			rows, _ := answer.(map[string]any)["restrictions"].([]workTaskRestriction)
+			if len(rows) != 1 || rows[0].SourcePath != c.path {
+				t.Fatalf("%s lane lost %s after a restart: %+v", lane, c.id, rows)
+			}
+			if rows[0].ExplicitDenial != c.denial {
+				t.Fatalf("%s lane changed %s's refusal state after a restart: %+v", lane, c.id, rows[0])
+			}
+		}
+		// Absence still reads as absence on both lanes.
+		answer, err := again.work(ctx, caller, "task_get", workArgs{ID: "no-approval"})
+		if err != nil {
+			t.Fatalf("%s lane task_get(no-approval): %v", lane, err)
+		}
+		if rows, stated := answer.(map[string]any)["restrictions"]; stated {
+			t.Fatalf("%s lane invented a restriction for a task with none: %v", lane, rows)
+		}
+	}
+
 	// An absent approval key carries nothing at all — absence and an explicit
 	// false must not read the same.
-	newWorkTask(t, s, "no-approval", "seed-none", map[string]any{"status": workStatusRunning})
-	seedTaskBook(t, s, "no-approval", map[string]any{"preservation": map[string]any{"state": "keep"}})
 	var none []workTaskRestriction
-	workInTx(t, s, func(tx *sql.Tx) error {
+	workInTx(t, again, func(tx *sql.Tx) error {
 		var err error
 		none, err = readTaskRestrictions(ctx, tx, "no-approval")
 		return err
