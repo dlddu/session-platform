@@ -52,6 +52,7 @@
 | [세션 라이프사이클 & 워크로드별 스냅샷](lifecycle.md) | 2026-12-15 | [history/lifecycle.md](history/lifecycle.md) |
 | [세션 상태 일관성 & Read/Write API](state-api.md) | 2026-12-15 | [history/state-api.md](history/state-api.md) |
 | [세션 워크로드 — 인터랙티브 쉘](shell-workload.md) | 2026-12-15 | [history/shell-workload.md](history/shell-workload.md) |
+| [비공개 레포 접근 — 허용 목록과 접근 요청](repo-access.md) | 2026-12-15 | [history/repo-access.md](history/repo-access.md) |
 
 이 표에 오른 PRD 는 CI 의 `scripts/check-prd-shape.py` 가 이 문서의 모양을 검사한다 — AC 칸(설명·달성 가치·구체화 대상),
 보완·퇴역 표시와 미결정 문장의 부재, AC 하나의 길이 상한, 짝 테스트 문서의 「AC 별 완료 조건」. PRD 를 정리하면 이 표에 한 줄을 더한다.
