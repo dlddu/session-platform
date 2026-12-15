@@ -49,6 +49,7 @@
 | [세션 워크로드 — Codex 매니저용](codex-workload.md) | 2026-12-15 | [history/codex-workload.md](history/codex-workload.md) |
 | [승인 게이트 — 워크로드 타입이 갖추는 보호 장치](approval-gate.md) | 2026-12-15 | [history/approval-gate.md](history/approval-gate.md) |
 | [세션 아키텍처 & 격리](architecture.md) | 2026-12-15 | [history/architecture.md](history/architecture.md) |
+| [세션 라이프사이클 & 워크로드별 스냅샷](lifecycle.md) | 2026-12-15 | [history/lifecycle.md](history/lifecycle.md) |
 
 이 표에 오른 PRD 는 CI 의 `scripts/check-prd-shape.py` 가 이 문서의 모양을 검사한다 — AC 칸(설명·달성 가치·구체화 대상),
 보완·퇴역 표시와 미결정 문장의 부재, AC 하나의 길이 상한, 짝 테스트 문서의 「AC 별 완료 조건」. PRD 를 정리하면 이 표에 한 줄을 더한다.
