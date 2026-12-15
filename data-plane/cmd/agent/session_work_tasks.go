@@ -75,6 +75,27 @@ func readWorkTask(ctx context.Context, tx *sql.Tx, id string) (any, error) {
 		"task": answer, "turns_total": total,
 		"turn_version": turnVersion, "book_version": bookVersion,
 	}
+	// What a past approval still restricts, and what a session relation this
+	// slot could not attribute still holds. Both are read here because this is
+	// the call an authorized lane already makes before it assigns, redispatches,
+	// collects or deletes — and neither is a permission: a restriction states a
+	// limit and its provenance, and a held relation states that nothing
+	// official accounts for it. A reader that cannot see them would act as
+	// though the limit were never set.
+	restrictions, err := readTaskRestrictions(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(restrictions) > 0 {
+		result["restrictions"] = restrictions
+	}
+	holds, err := readSessionHolds(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(holds) > 0 {
+		result["session_holds"] = holds
+	}
 	effects, err := roundEffects(ctx, tx, id)
 	if err != nil {
 		return nil, err

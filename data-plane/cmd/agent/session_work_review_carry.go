@@ -38,6 +38,12 @@ func carryReviewSubjects(ctx context.Context, tx *sql.Tx) error {
 	if err := carryTaskRestrictions(ctx, tx); err != nil {
 		return err
 	}
+	// And the relations nothing official accounts for, on the same footing: a
+	// slot can have carried its decisions already and still be carrying these
+	// for the first time.
+	if err := carrySessionHolds(ctx, tx); err != nil {
+		return err
+	}
 	// Idempotent: a slot already carried is left alone rather than doubled. The
 	// whole step is in one transaction, so a crash leaves it un-run, not half.
 	var carried int

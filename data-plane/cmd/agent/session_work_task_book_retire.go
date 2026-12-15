@@ -90,7 +90,25 @@ var workBookUnaccountedKeys = []struct {
 //
 // It tolerates a slot that never had the table: nothing to carry is the ready
 // answer, not an error.
+// workBookPreflightTx is the same read inside a caller's transaction, for the
+// conversion's own last check: the apply has to ask on the state it is about to
+// commit, not on the state before it started carrying.
+func workBookPreflightTx(ctx context.Context, tx *sql.Tx) (map[string]any, error) {
+	return workBookPreflightOn(ctx, tx)
+}
+
 func workBookPreflight(ctx context.Context, db *sql.DB) (map[string]any, error) {
+	return workBookPreflightOn(ctx, db)
+}
+
+// workBookQuerier is a handle or a transaction: the preflight reads the same
+// way on either.
+type workBookQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func workBookPreflightOn(ctx context.Context, db workBookQuerier) (map[string]any, error) {
 	out := map[string]any{"table": "sp_work_task_book", "blockers": []workBookBlocker{}}
 	present, err := workBookTableExists(ctx, db)
 	if err != nil {
@@ -128,7 +146,8 @@ func workBookPreflight(ctx context.Context, db *sql.DB) (map[string]any, error) 
  WHERE json_valid(b.sessions) AND json_extract(j.value,'$.id') IS NOT NULL
  AND NOT EXISTS(SELECT 1 FROM sp_work_tasks k WHERE k.id=b.task_id AND k.session_id=json_extract(j.value,'$.id'))
  AND NOT EXISTS(SELECT 1 FROM sp_work_turns t JOIN sp_work_turn_admin a ON a.turn_id=t.id
-   WHERE t.task_id=b.task_id AND a.operation_target IN (json_extract(j.value,'$.id'),'session/'||json_extract(j.value,'$.id')))`)
+   WHERE t.task_id=b.task_id AND a.operation_target IN (json_extract(j.value,'$.id'),'session/'||json_extract(j.value,'$.id')))
+ AND NOT `+workSessionHoldAccountedSQL)
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +195,7 @@ func workBookPreflight(ctx context.Context, db *sql.DB) (map[string]any, error) 
 
 // workBookTableExists is the table check on a handle rather than inside a
 // caller's transaction, because the preflight is its own read.
-func workBookTableExists(ctx context.Context, db *sql.DB) (bool, error) {
+func workBookTableExists(ctx context.Context, db workBookQuerier) (bool, error) {
 	var n int
 	if err := db.QueryRowContext(ctx,
 		"SELECT count(*) FROM sqlite_master WHERE type='table' AND name='sp_work_task_book'").Scan(&n); err != nil {
@@ -185,7 +204,7 @@ func workBookTableExists(ctx context.Context, db *sql.DB) (bool, error) {
 	return n > 0, nil
 }
 
-func workBookScanOne(ctx context.Context, db *sql.DB, query string, args ...any) ([]string, error) {
+func workBookScanOne(ctx context.Context, db workBookQuerier, query string, args ...any) ([]string, error) {
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
@@ -202,7 +221,7 @@ func workBookScanOne(ctx context.Context, db *sql.DB, query string, args ...any)
 	return out, rows.Err()
 }
 
-func workBookScanTwo(ctx context.Context, db *sql.DB, query string, args ...any) ([][2]string, error) {
+func workBookScanTwo(ctx context.Context, db workBookQuerier, query string, args ...any) ([][2]string, error) {
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err

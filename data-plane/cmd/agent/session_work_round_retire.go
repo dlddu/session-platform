@@ -106,6 +106,27 @@ func (r workRoundBackupReport) verified(source string) error {
 // roster between the live slot and the copy. Counts are compared rather than
 // contents so that nothing from the records passes through this report.
 func workRoundBackup(ctx context.Context, db *sql.DB, source, dest string, now time.Time) (workRoundBackupReport, error) {
+	report, err := workSlotCopy(ctx, db, source, dest, now)
+	if err != nil {
+		return report, err
+	}
+	// The roster's own condition, unchanged: this is what a roster drop is
+	// allowed to be authorized by, and no other target's rules reach it.
+	if err := report.verified(source); err != nil {
+		return report, err
+	}
+	return report, nil
+}
+
+// workSlotCopy is the part two targets genuinely share: one consistent online
+// copy, opened again as its own database, its own integrity check, and a row
+// count of every table either target cares about compared on both sides.
+//
+// It deliberately states no verdict. What counts as a *verified* copy belongs
+// to the target being retired, because the tables a drop must be authorized
+// against are the target's own — sharing that decision would let a change to
+// one target move the other's evidence.
+func workSlotCopy(ctx context.Context, db *sql.DB, source, dest string, now time.Time) (workRoundBackupReport, error) {
 	report := workRoundBackupReport{Path: dest, Source: source, TakenAt: now.UTC().Format(time.RFC3339Nano), Rows: map[string]int64{}}
 	if strings.TrimSpace(dest) == "" {
 		return report, errors.New("backup destination required")
@@ -151,9 +172,6 @@ func workRoundBackup(ctx context.Context, db *sql.DB, source, dest string, now t
 		report.Rows[table] = live
 	}
 	if err = copied.QueryRowContext(ctx, "SELECT page_count*page_size FROM pragma_page_count(),pragma_page_size()").Scan(&report.Bytes); err != nil {
-		return report, err
-	}
-	if err = report.verified(source); err != nil {
 		return report, err
 	}
 	return report, nil
