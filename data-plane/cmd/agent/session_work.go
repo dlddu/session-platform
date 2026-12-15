@@ -688,9 +688,7 @@ func isWorkLedgerWrite(name string) bool {
 // isLaneOnlyLedgerWrite is the part of that set no direct hold can move, and
 // so the part that is still refused on the lane in front of the arguments:
 // deleting a task retires its id for good, the monitoring rows and the
-// cancellation scan are not about one task at all, and the three review calls
-// are where a person's judgement is recorded, which belongs to the
-// monitor.
+// cancellation scan are not about one task at all.
 func isLaneOnlyLedgerWrite(name string) bool {
 	return isWorkLedgerWrite(name) && !isDirectUnlockedWrite(name)
 }

@@ -23,7 +23,7 @@
 // Four properties are the whole point, and each is enforced rather than
 // described:
 //
-//   - **One writer.** While a direct hold is in place, the six record writes
+//   - **One writer.** While a direct hold is in place, the task-scoped writes
 //     it unlocks are refused *for that task* on the monitor lane and allowed
 //     on the parent lane. The right moves; it is never held twice. Every other
 //     task is exactly as it was: the monitor keeps writing them and the parent
@@ -320,8 +320,7 @@ func checkDirectWrite(ctx context.Context, tx *sql.Tx, caller workCaller, name s
 		}
 		if !isDirectUnlockedWrite(name) {
 			return workFail("conflict", name+" is not one of the calls a direct hold unlocks ("+
-				fmt.Sprintf("%v", directUnlockedWrites)+"): deleting a task retires its id for good, and a decision only the person can make "+
-				"is recorded by the monitor. Hand the task back with "+directReleaseTool+" and the monitor's round takes it from there")
+				fmt.Sprintf("%v", directUnlockedWrites)+"): deleting a task retires its id for good. Hand the task back with "+directReleaseTool+" and the monitor's round takes it from there")
 		}
 	case laneMonitor:
 		if held {
@@ -435,6 +434,14 @@ func readDirect(ctx context.Context, tx *sql.Tx, a workArgs) (any, error) {
 			return nil, err
 		}
 		reply["waiting_for_worker"] = waits
+		var kind, detail string
+		var turn int64
+		err = tx.QueryRowContext(ctx, "SELECT turn_id,kind,detail FROM sp_work_direct_event WHERE task_id=? AND generation=? ORDER BY rowid DESC LIMIT 1", current.TaskID, current.Generation).Scan(&turn, &kind, &detail)
+		if err == nil {
+			reply["last_event"] = map[string]any{"turn_id": turn, "kind": kind, "detail": detail}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
 	}
 	return reply, nil
 }
@@ -498,7 +505,7 @@ func claimDirect(ctx context.Context, tx *sql.Tx, caller workCaller, a workArgs,
 			existing.HolderIncarnation = caller.incarnation
 			existing.Version++
 		}
-		inflight, err := inheritDirectTurns(ctx, tx, a.TaskID, now)
+		inflight, err := inheritDirectTurns(ctx, tx, a.TaskID, laneParent, now)
 		if err != nil {
 			return nil, err
 		}
@@ -527,7 +534,7 @@ func claimDirect(ctx context.Context, tx *sql.Tx, caller workCaller, a workArgs,
 		hold.Basis, hold.Version, hold.State, hold.OpenedAt); err != nil {
 		return nil, err
 	}
-	inflight, err := inheritDirectTurns(ctx, tx, a.TaskID, now)
+	inflight, err := inheritDirectTurns(ctx, tx, a.TaskID, laneMonitor, now)
 	if err != nil {
 		return nil, err
 	}
@@ -543,7 +550,10 @@ func claimDirect(ctx context.Context, tx *sql.Tx, caller workCaller, a workArgs,
 // started_at is not touched. It says when the turn was taken, and rewriting it
 // to the time of the handover would turn an assignment already running into
 // one that looks like it just started.
-func inheritDirectTurns(ctx context.Context, tx *sql.Tx, taskID string, now time.Time) ([]directInflightTurn, error) {
+func inheritDirectTurns(ctx context.Context, tx *sql.Tx, taskID, previousLane string, now time.Time) ([]directInflightTurn, error) {
+	if err := rememberDirectSources(ctx, tx, taskID, previousLane); err != nil {
+		return nil, err
+	}
 	inflight, err := openDirectTurns(ctx, tx, taskID)
 	if err != nil {
 		return nil, err
@@ -662,6 +672,9 @@ func releaseDirect(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 	// (turn_patch, session_work_turns.go). Reading it here rather than making
 	// the parent ask again is what keeps "I handed it back" and "here is what
 	// was in flight when I did" from being two different answers.
+	if err := rememberDirectSources(ctx, tx, a.TaskID, laneParent); err != nil {
+		return nil, err
+	}
 	open, err := openDirectTurns(ctx, tx, a.TaskID)
 	if err != nil {
 		return nil, err

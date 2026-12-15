@@ -124,6 +124,9 @@ func (a *agentLoopbackClient) queueState(ctx context.Context, lane string) (agen
 func (a *agentLoopbackClient) write(ctx context.Context, lane, prompt string) (string, error) {
 	return a.writePrompt(ctx, lane, "", prompt)
 }
+
+var errDirectParentBusy = errors.New("parent is processing input")
+
 func (a *agentLoopbackClient) writeDirect(ctx context.Context, key, prompt string) (string, error) {
 	receipt, err := a.writePrompt(ctx, laneParent, key, prompt)
 	if err == nil && receipt == "" {
@@ -144,6 +147,9 @@ func (a *agentLoopbackClient) writePrompt(ctx context.Context, lane, key, prompt
 		return "", err
 	}
 	defer resp.Body.Close()
+	if key != "" && resp.StatusCode == http.StatusConflict {
+		return "", errDirectParentBusy
+	}
 	if resp.StatusCode/100 != 2 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return "", fmt.Errorf("agent write: %d %s", resp.StatusCode, strings.TrimSpace(string(body)))

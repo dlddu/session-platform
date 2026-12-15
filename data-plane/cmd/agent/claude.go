@@ -483,6 +483,11 @@ func (c *claudeWorkload) enqueueEvent(prompt string, toolApprovals bool, key str
 	if receipt, ok := c.directDeliveries[key]; key != "" && ok {
 		return receipt, nil
 	}
+	// User input already in the queue can stop or transfer the task.
+	// Re-evaluate the hold after that input has run.
+	if key != "" && (c.active || c.queue.Len() > 0) {
+		return queuedTurnReceipt{}, errDirectParentBusy
+	}
 	switch {
 	case c.stopping:
 		return queuedTurnReceipt{}, errClaudeStopping

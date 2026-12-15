@@ -100,13 +100,15 @@ func (s *managerWorkDB) readCollectEvidence(ctx context.Context, caller workCall
 		return collectRefusal(ctx, "the work database could not be opened: "+err.Error())
 	}
 	var (
-		a                 workAssignment
-		target, sessionID sql.NullString
-		request, ticket   sql.NullString
-		ended, response   sql.NullString
-		seq               sql.NullInt64
-		taskVersion       int64
-		assigned, unbound bool
+		a                     workAssignment
+		target, sessionID     sql.NullString
+		request, ticket       sql.NullString
+		ended, response       sql.NullString
+		seq                   sql.NullInt64
+		taskVersion           int64
+		assigned, unbound     bool
+		directHistory         bool
+		sourceLane, sourceKey sql.NullString
 	)
 	err = s.workTx(ctx, db, func(tx *sql.Tx) error {
 		row := tx.QueryRowContext(ctx, `SELECT k.version,k.session_id,t.request,t.instruction,a.operation_target,a.operation_key,
@@ -121,6 +123,19 @@ func (s *managerWorkDB) readCollectEvidence(ctx context.Context, caller workCall
 		a = workAssignment{TaskID: args.TaskID, TurnID: args.TurnID, Version: taskVersion, SessionID: sessionID.String,
 			Instruction: instruction.String, ClaimToken: token.String, OperationKey: key.String, OperationTarget: target.String}
 		unbound = !token.Valid || !instruction.Valid
+		if s.directEndpoint != "" && assigned {
+			hold, err := directOf(ctx, tx, args.TaskID)
+			if err != nil {
+				return err
+			}
+			directHistory = hold != nil
+			if directHistory && !ticket.Valid {
+				err = tx.QueryRowContext(ctx, "SELECT lane,lookup_key FROM sp_work_direct_source WHERE turn_id=? AND binding=?", a.TurnID, sourceBinding(a)).Scan(&sourceLane, &sourceKey)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+			}
+		}
 		return nil
 	})
 	if errors.Is(err, sql.ErrNoRows) {
@@ -162,7 +177,7 @@ func (s *managerWorkDB) readCollectEvidence(ctx context.Context, caller workCall
 			return collectRefusal(ctx, "this turn was dispatched to "+target.String+", which is not the task's session — "+
 				"only a worker session's receipt can be collected")
 		}
-		if s.directEndpoint != "" && ticket.Valid && seq.Valid {
+		if directHistory && ticket.Valid && seq.Valid {
 			// A saved acceptance survives claim-token rotation and lane handoff.
 			r := remoteReceipt{Target: a.SessionID, Ticket: ticket.String, AcceptedSeq: int(seq.Int64)}
 			answer, err := readDirectTicket(ctx, s.directEndpoint, directReceipt{Worker: r.Target, Ticket: r.Ticket, Seq: r.AcceptedSeq})
@@ -175,9 +190,21 @@ func (s *managerWorkDB) readCollectEvidence(ctx context.Context, caller workCall
 			proof := collectedRemote{a, r}
 			return context.WithValue(ctx, collectEvidenceKey{}, collectEvidence{worker: &proof})
 		}
-		proof, reason := s.readWorkerReceipt(ctx, caller, a)
+		lane, key := caller.lane, assignmentKey(a)
+		if sourceKey.Valid {
+			lane, key = sourceLane.String, sourceKey.String
+		}
+		proof, reason := s.readWorkerReceipt(ctx, lane, key, a)
 		if reason != "" {
 			return collectRefusal(ctx, reason)
+		}
+		if directHistory && proof.receipt.Turn == nil {
+			// A worker can finish between admission and registration. Return
+			// that result now, retaining acceptance even if the read fails.
+			r := proof.receipt
+			if answer, err := readDirectTicket(ctx, s.directEndpoint, directReceipt{Worker: r.Target, Ticket: r.Ticket, Seq: r.AcceptedSeq}); err == nil && answer.Seq == r.AcceptedSeq {
+				proof.receipt.Turn = &answer
+			}
 		}
 		return context.WithValue(ctx, collectEvidenceKey{}, collectEvidence{worker: &proof})
 	case request.Valid:
@@ -197,8 +224,8 @@ func (s *managerWorkDB) readCollectEvidence(ctx context.Context, caller workCall
 // worker's write receipt, and with it the worker's turn once the lane has read
 // it. The receipt is indexed by the assignment, so a receipt for another
 // claim, key, target or instruction is never returned for this one.
-func (s *managerWorkDB) readWorkerReceipt(ctx context.Context, caller workCaller, a workAssignment) (collectedRemote, string) {
-	endpoint := s.parentAgent.laneBase(caller.lane) + agentTurnPath + "?assignment=" + url.QueryEscape(assignmentKey(a))
+func (s *managerWorkDB) readWorkerReceipt(ctx context.Context, lane, key string, a workAssignment) (collectedRemote, string) {
+	endpoint := s.parentAgent.laneBase(lane) + agentTurnPath + "?assignment=" + url.QueryEscape(key)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return collectedRemote{}, err.Error()

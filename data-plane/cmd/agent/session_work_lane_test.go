@@ -58,11 +58,7 @@ func TestLaneSurfaceSplitsReadsFromWrites(t *testing.T) {
 	parentTools := laneNames(t, db, parent)
 	monitorTools := laneNames(t, db, monitor)
 
-	// The three review moves are writes too — they write a task's status and the
-	// question on its turn, which is exactly what a person reads — so they
-	// belong to the lane that owns those rows (session_work_review.go, AC-N13).
-	// These are the ones no selection moves, so the lane alone settles them and
-	// the parent is not even offered them (isLaneOnlyLedgerWrite).
+	// Slot-wide operations and deletion stay on the monitor.
 	writes := []string{"task_delete", monitorPutTool, monitorDeleteTool,
 		taskCancelBackfillTool}
 	for _, name := range writes {

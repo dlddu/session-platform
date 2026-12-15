@@ -83,7 +83,7 @@ func remoteFixtureCalls(t *testing.T, s *managerWorkDB, k3s http.Handler) func(s
 	call, _, _ := remoteLaneFixture(t, s, k3s, workCaller{})
 	return call
 }
-func remoteLaneFixture(t *testing.T, s *managerWorkDB, k3s http.Handler, caller workCaller) (func(string, string, map[string]any) map[string]any, func(), *fakeClaudeRunner) {
+func remoteLaneFixture(t *testing.T, s *managerWorkDB, k3s http.Handler, caller workCaller, onTurn ...func(int, runnerOptions)) (func(string, string, map[string]any) map[string]any, func(), *fakeClaudeRunner) {
 	t.Helper()
 	managerRunner := newFakeClaudeRunner()
 	output := make(chan io.Writer, 1)
@@ -92,6 +92,8 @@ func remoteLaneFixture(t *testing.T, s *managerWorkDB, k3s http.Handler, caller 
 		if index == 0 {
 			output <- opts.Stdout
 			<-release
+		} else if len(onTurn) > 0 {
+			onTurn[0](index, opts)
 		}
 	}
 	manager, managerServer := newCodexTestServer(t, managerRunner, platformDefaultModel, false, t.TempDir(), newCodexTestCLI(t, codexSidecar{}, nil))

@@ -3,8 +3,14 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"encoding/pem"
 	"fmt"
+	"net"
+	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,7 +21,7 @@ import (
 // SQLite reopen, parent admission queue and commandRunner.Run boundary.
 // The external gateway and model commands are isolated test doubles.
 func TestDirectWorkerResumption(t *testing.T) {
-	for _, mode := range []string{"running", "finished-before-registration", "handoff", "abnormal", "approval", "steering", "review"} {
+	for _, mode := range []string{"running", "finished-before-registration", "handoff", "abnormal", "approval", "steering", "review", "sidecar-restore", "registration-race", "automatic-registration", "handoff-before-collect"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := context.Background()
 			workerRunner := newFakeClaudeRunner()
@@ -34,7 +40,26 @@ func TestDirectWorkerResumption(t *testing.T) {
 			monitorRunner := newFakeClaudeRunner()
 			_, monitorServer := newClaudeTestServer(t, monitorRunner, platformDefaultModel, false, nil)
 			s.monitorLane = newMonitorLaneClient(monitorServer.URL + "/write")
-			call, finish, runner := remoteLaneFixture(t, s, proxy, parent)
+			steering := make(chan struct{})
+			steered := make(chan struct{})
+			var restored *managerWorkDB
+			call, finish, runner := remoteLaneFixture(t, s, proxy, parent, func(index int, opts runnerOptions) {
+				if mode == "steering" && index == 1 {
+					close(steered)
+					<-steering
+					return
+				}
+				if mode != "review" || index != 2 {
+					return
+				}
+				snap := mustDirectWork(t, restored, parent, "task_get", map[string]any{"id": "task"})
+				turn := snap["latest_turn"].(map[string]any)
+				args := map[string]any{"task_id": "task", "turn_id": turn["id"]}
+				reply := managerWorkDBCall(t, managerWorkDBLaneHandler(restored, parent), "tools/call", map[string]any{"name": parentReplyTool, "arguments": args})
+				enc := json.NewEncoder(opts.Stdout)
+				_ = enc.Encode(map[string]any{"type": "item.completed", "item": map[string]any{"type": "mcp_tool_call", "server": "db", "tool": parentReplyTool, "arguments": args, "status": "completed", "result": reply.Result}})
+				fmt.Fprintln(opts.Stdout, `{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":"The collected result meets the requested criterion."}}`)
+			})
 			args := claimArgs("task", "select", "selected", 0)
 			args["task"] = map[string]any{"session_id": "worker", "title": "Direct", "description": "Test", "completion_criteria": "Result", "status": "planned"}
 			call("db", directClaimTool, args)
@@ -53,16 +78,24 @@ func TestDirectWorkerResumption(t *testing.T) {
 			}
 			collect := map[string]any{"task_id": "task", "turn_id": turn}
 			// Projection finishes asynchronously, as it does in the runner.
-			var recorded map[string]any
-			for limit := time.Now().Add(3 * time.Second); time.Now().Before(limit); {
-				recorded, _ = laneTool(t, s, parent, turnCollectTool, collect)
-				if recorded["ticket"] == receipt["ticket"] {
-					break
-				}
-				time.Sleep(time.Millisecond)
+			if mode == "registration-race" {
+				go close(workerRunner.release)
 			}
-			if recorded["ticket"] != receipt["ticket"] {
-				t.Fatal(recorded)
+			if mode == "handoff-before-collect" {
+				mustDirectWork(t, s, parent, directReleaseTool, map[string]any{"task_id": "task", "request_id": "release", "expected_direct_version": 1, "reason": "모니터에 맡겨", "next_action": "collect existing receipt"})
+			}
+			if mode != "automatic-registration" && mode != "handoff-before-collect" {
+				var recorded map[string]any
+				for limit := time.Now().Add(3 * time.Second); time.Now().Before(limit); {
+					recorded, _ = laneTool(t, s, parent, turnCollectTool, collect)
+					if recorded["ticket"] == receipt["ticket"] {
+						break
+					}
+					time.Sleep(time.Millisecond)
+				}
+				if recorded["ticket"] != receipt["ticket"] {
+					t.Fatal(recorded)
+				}
 			}
 			finish()
 			parentClient := s.parentAgent
@@ -95,8 +128,61 @@ func TestDirectWorkerResumption(t *testing.T) {
 					t.Fatalf("resumes %d, monitor %d", len(runs)-1, len(other))
 				}
 			}
+			if mode == "sidecar-restore" {
+				observed := make(chan struct{}, 8)
+				tlsGateway := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					proxy.ServeHTTP(w, r)
+					select {
+					case observed <- struct{}{}:
+					default:
+					}
+				}))
+				defer tlsGateway.Close()
+				trust := filepath.Join(t.TempDir(), "gateway.pem")
+				if err := os.WriteFile(trust, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tlsGateway.Certificate().Raw}), 0600); err != nil {
+					t.Fatal(err)
+				}
+				start := func() func() {
+					listener, err := net.Listen("tcp", "127.0.0.1:0")
+					if err != nil {
+						t.Fatal(err)
+					}
+					addr := listener.Addr().String()
+					listener.Close()
+					procCtx, cancel := context.WithCancel(ctx)
+					cmd := exec.CommandContext(procCtx, os.Args[0], "-test.run=^TestDirectSidecarProcess$")
+					cmd.Env = []string{"DIRECT_EVENT_TEST_PROCESS=1", workloadEnv + "=" + workloadK3SMCPProxy, "DATA_PLANE_AGENT_ADDR=" + addr,
+						managerMonitorLaneEnv + "=" + managerMonitorLaneOn, managerWorkDBDirEnv + "=" + dir, schedulerAgentURLEnv + "=" + parentClient.base,
+						managerMonitorWriteURLEnv + "=" + monitorServer.URL + managerLanePathPrefix + "/write", k3sMCPURLEnv + "=" + tlsGateway.URL + "/mcp",
+						k3sMCPTokenEnv + "=test-only", k3sMCPToolPolicyEnv + "=" + k3sMCPToolPolicyAllowAll, "SSL_CERT_FILE=" + trust}
+					if err := cmd.Start(); err != nil {
+						cancel()
+						t.Fatal(err)
+					}
+					return func() { cancel(); _ = cmd.Wait() }
+				}
+				awaitRead := func() {
+					select {
+					case <-observed:
+					case <-time.After(15 * time.Second):
+						t.Fatal("sidecar has not observed the ticket")
+					}
+				}
+				stop := start()
+				func() { defer stop(); awaitRead(); awaitRead(); checks(0) }()
+				stop = start()
+				defer stop()
+				awaitRead()
+				checks(0)
+				close(workerRunner.release)
+				waitForIdleLane(t, worker)
+				awaitRead()
+				checks(1)
+				t.Log("production sidecar restart: unchanged parent=0 monitor=0; terminal parent=1")
+				return
+			}
 			extra := 0
-			if mode != "finished-before-registration" {
+			if mode != "finished-before-registration" && mode != "registration-race" {
 				for i := 0; i < 3; i++ {
 					cycle()
 				}
@@ -119,6 +205,7 @@ func TestDirectWorkerResumption(t *testing.T) {
 						t.Fatal(err)
 					}
 					extra++
+					<-steered
 				}
 				if mode == "handoff" {
 					mustDirectWork(t, restored, parent, directReleaseTool, map[string]any{"task_id": "task", "request_id": "release", "expected_direct_version": 1, "reason": "모니터에 맡겨", "next_action": "collect existing ticket"})
@@ -126,10 +213,18 @@ func TestDirectWorkerResumption(t *testing.T) {
 				close(workerRunner.release)
 				waitForIdleLane(t, worker)
 			}
+			if mode == "steering" {
+				cycle()
+				checks(1)
+				close(steering)
+			}
+			if mode == "registration-race" {
+				waitForIdleLane(t, worker)
+			}
 			for i := 0; i < 3; i++ {
 				cycle()
 			}
-			if mode == "handoff" {
+			if mode == "handoff" || mode == "handoff-before-collect" {
 				checks(0)
 				collect["close"] = true
 				result := mustDirectWork(t, restored, monitor, turnCollectTool, collect)
@@ -153,7 +248,7 @@ func TestDirectWorkerResumption(t *testing.T) {
 				t.Fatal(err)
 			}
 			if mode != "abnormal" {
-				collect["close"] = true
+				collect["close"] = mode != "review"
 				result := mustDirectWork(t, restored, parent, turnCollectTool, collect)
 				if result["turn"].(map[string]any)["response"] != "isolated result" {
 					t.Fatal(result)
@@ -180,24 +275,61 @@ func TestDirectWorkerResumption(t *testing.T) {
 				args := putStatusArgs(snap["task"].(map[string]any), "task", "start", "Direct")
 				args["task"].(map[string]any)["status"] = workStatusRunning
 				mustDirectWork(t, restored, parent, "task_put", args)
-				question := mustDirectWork(t, restored, parent, "turn_append", map[string]any{"task_id": "task", "request_id": "question", "turn": map[string]any{"instruction": "Review isolated result"}})["turn"].(map[string]any)["id"]
+				question := turn
+				review := repoApproval()
+				review["target"] = fmt.Sprintf("task/turn/%d", int64(turn.(float64)))
+				review["scope"] = "isolated result"
+				review["route"] = "task review"
+				review["basis"] = "isolated result"
+				review["question"] = "Accept this result?"
+				review["choices"] = []map[string]any{{"label": "Accept result", "request_text": acceptResultText, "action": workDecisionAccept}}
 				snap = mustDirectWork(t, restored, parent, "task_get", map[string]any{"id": "task"})
 				mustDirectWork(t, restored, parent, taskReviewOpenTool, map[string]any{"task_id": "task", "request_id": "open", "turn_id": question,
-					"expected_version": snap["task"].(map[string]any)["version"], "expected_turn_version": snap["turn_version"], "expected_book_version": snap["book_version"], "review": repoApproval()})
+					"expected_version": snap["task"].(map[string]any)["version"], "expected_turn_version": snap["turn_version"], "expected_book_version": snap["book_version"], "review": review})
+				collect["close"] = true
+				mustDirectWork(t, restored, parent, turnCollectTool, collect)
 				handler := workViewHandler(t, restored)
-				if submitReviewAnswer(t, handler, "submit", "task", "Change the requested output", nil) != 201 || submitReviewAnswer(t, handler, "submit", "task", "Change the requested output", nil) != 200 {
+				choice := int64(turn.(float64))
+				if submitReviewAnswer(t, handler, "submit", "task", acceptResultText, &choice) != 201 || submitReviewAnswer(t, handler, "submit", "task", acceptResultText, &choice) != 200 {
 					t.Fatal("review submit/replay")
 				}
-				for i := 0; i < 3; i++ {
+				for limit := time.Now().Add(2 * time.Second); time.Now().Before(limit); {
 					cycle()
+					rs, _ := runner.snapshot()
+					if len(rs) == 4 {
+						break
+					}
+					time.Sleep(time.Millisecond)
 				}
-				checks(extra + 2)
+				checks(3)
 				runs, _ := runner.snapshot()
-				if !strings.Contains(strings.Join(runs[2].argv, " "), "kind=review_answer") {
-					t.Fatal("missing review answer")
+				if !strings.Contains(strings.Join(runs[2].argv, " "), fmt.Sprintf("ticket=%q seq=1", receipt["ticket"])) || !strings.Contains(strings.Join(runs[2].argv, " "), "kind=review_answer") || !strings.Contains(strings.Join(runs[3].argv, " "), "kind=review_reply_collected") {
+					t.Fatal("incorrect review follow-up")
 				}
+				cycle()
+				checks(3)
+				got := mustDirectWork(t, restored, parent, "task_get", map[string]any{"id": "task"})["latest_turn"].(map[string]any)
+				if got["request"] != acceptResultText || got["explanation"] != "The collected result meets the requested criterion." || got["ended_at"] == nil {
+					t.Fatal(got)
+				}
+				snap = mustDirectWork(t, restored, parent, "task_get", map[string]any{"id": "task"})
+				verdict := mustDirectWork(t, restored, parent, taskCompletionVerdictTool, map[string]any{"task_id": "task", "request_id": "verdict", "result_turn_id": turn, "expected_book_version": snap["book_version"], "completion_criteria": "Result", "evidence": "Accepted the collected result"})
+				complete := map[string]any{"task_id": "task", "request_id": "complete", "expected_book_version": verdict["book_version"], "expected_version": snap["task"].(map[string]any)["version"], "outcome": map[string]any{"evidence": "Accepted the collected result", "completion_criteria": "Result", "remaining": ""}}
+				for i := 0; i < 2; i++ {
+					done := mustDirectWork(t, restored, parent, taskReviewCompleteTool, complete)
+					if done["task"].(map[string]any)["status"] != workStatusCompleted {
+						t.Fatal(done)
+					}
+				}
+
 			}
 			t.Log("one terminal event: parent Run delta=1, monitor Run delta=0")
 		})
+	}
+}
+
+func TestDirectSidecarProcess(t *testing.T) {
+	if os.Getenv("DIRECT_EVENT_TEST_PROCESS") == "1" {
+		main()
 	}
 }
