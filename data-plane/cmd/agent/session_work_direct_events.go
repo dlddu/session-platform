@@ -243,10 +243,8 @@ func (s *managerWorkDB) directCycle(ctx context.Context, endpoint string) error 
 			return err
 		}
 	}
-	if err := s.settleDirect(ctx, db); err != nil {
-		return err
-	}
-	return s.deliverDirect(ctx, db)
+	settleErr := s.settleDirect(ctx, db)
+	return errors.Join(settleErr, s.deliverDirect(ctx, db))
 }
 
 func (s *managerWorkDB) deliverDirect(ctx context.Context, db *sql.DB) error {

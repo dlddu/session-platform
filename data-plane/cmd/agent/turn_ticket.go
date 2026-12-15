@@ -450,6 +450,16 @@ func serveAgentTurn(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
 		_ = json.NewEncoder(w).Encode(answer)
 		return
 	}
+	if r.URL.Query().Get("state_only") == "1" {
+		answer, err := c.ticketOutcome(raw, false)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"state": answer.State})
+		return
+	}
 	answer, err := c.answerTurnTicket(raw)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)

@@ -167,7 +167,7 @@ func (a *agentLoopbackClient) writePrompt(ctx context.Context, lane, key, prompt
 }
 
 func (a *agentLoopbackClient) turnState(ctx context.Context, lane, ticket string) (string, error) {
-	address := a.laneBase(lane) + agentTurnPath + "?ticket=" + url.QueryEscape(ticket)
+	address := a.laneBase(lane) + agentTurnPath + "?state_only=1&ticket=" + url.QueryEscape(ticket)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return "", err
