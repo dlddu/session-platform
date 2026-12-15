@@ -369,6 +369,9 @@ func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error 
 		for _, fresh := range task.found {
 			key := workRestrictionIdentity(fresh)
 			for _, old := range existing[key] {
+				if len(existing[key]) > 1 && !corroboratedRestriction(old.row, fresh) {
+					continue
+				}
 				if complete, ok := workRestrictionCompletion(old.row, fresh); ok {
 					adopt[key] = candidate{seq: old.seq, row: complete}
 					break
@@ -380,10 +383,8 @@ func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error 
 				if chosen, ok := adopt[key]; ok && chosen.seq == match.seq {
 					continue
 				}
-				standing := workStandingPast
-				if workRestrictionAttributable(match.row, task.approval) {
-					standing = workStandingSuperseded
-				} else if match.row.Source != "" {
+				standing := previousRestrictionStanding(task.id, match.row, task.approval, len(matches) > 1)
+				if standing == "" {
 					continue
 				}
 				if _, err := tx.ExecContext(ctx,
@@ -780,29 +781,53 @@ func workRestrictionCompletion(old, fresh workTaskRestriction) (workTaskRestrict
 	return complete, true
 }
 
-// workRestrictionAttributable reports whether an existing row can be attributed
-// to the decision this record states.
-//
-// Match the released generator's decision coordinates. An independent row
-// can share a sentence, an action or a path with that generator.
-func workRestrictionAttributable(row workTaskRestriction, approval map[string]any) bool {
-	if row.Source == "" || row.StatementKind != workStatementLimit {
+// A blank in a colliding row cannot be filled from its sibling. Compare the
+// row's own quotation and stated qualifiers with the verified decision.
+func corroboratedRestriction(row, decision workTaskRestriction) bool {
+	if row.Quoted == "" || row.Quoted != decision.Quoted {
 		return false
 	}
-	origin := workTaskRestriction{Source: workRestrictionText(approval["source"]), Target: workRestrictionText(approval["target"])}
+	if row.Qualifiers != "" && row.Qualifiers != "{}" && row.Qualifiers != decision.Qualifiers {
+		return false
+	}
+	_, ok := workRestrictionCompletion(row, decision)
+	return ok
+}
+
+// An empty result leaves a separately sourced row's standing and times intact.
+func previousRestrictionStanding(taskID string, row workTaskRestriction, approval map[string]any, collision bool) string {
+	if row.Source == "" {
+		return workStandingPast
+	}
+	if row.StatementKind != workStatementLimit {
+		return ""
+	}
+	origin := workTaskRestriction{
+		Source: workRestrictionText(approval["source"]), Target: workRestrictionText(approval["target"]),
+		Quoted: workRestrictionText(approval["user_text"]), DescribesTask: describesTaskOf(taskID, approval),
+	}
 	prefix := "approval."
 	if row.AppliesTo != "" {
 		if row.AppliesTo != row.Action {
-			return false
+			return ""
 		}
 		inner, _ := approval[row.Action].(map[string]any)
 		origin = workRestrictionInherit(origin, inner)
 		prefix += row.Action + "."
-	} else if row.Action != workRestrictionText(approval["scope"]) {
-		return false
+	} else {
+		if row.Action != workRestrictionText(approval["scope"]) {
+			return ""
+		}
+		origin.Qualifiers = workRecordNarrowing(approval)
 	}
 	field, ok := strings.CutPrefix(row.SourcePath, prefix)
-	return ok && containsString(workRestrictionKeys, field) && row.Source == origin.Source && row.Target == origin.Target
+	if !ok || !containsString(workRestrictionKeys, field) || row.Source != origin.Source || row.Target != origin.Target {
+		return ""
+	}
+	if collision && !corroboratedRestriction(row, origin) {
+		return workStandingPast
+	}
+	return workStandingSuperseded
 }
 
 // workRestrictionQualifiers keeps the column non-null without inventing a

@@ -300,35 +300,84 @@ func standingJSON(t *testing.T, value map[string]any) string {
 }
 
 func TestStandingOfDifferentQuotesAtOneIdentity(t *testing.T) {
-	for _, withdrawn := range []string{"", standingWithdrawn} {
-		t.Run("withdrawn="+withdrawn, func(t *testing.T) {
+	for _, change := range []string{"confirmed", "quote", "amend", "withdraw"} {
+		t.Run(change, func(t *testing.T) {
 			dir := t.TempDir()
 			const id = "quote-case"
+			const original = "original decision"
+			const sibling = "uncorroborated words"
+			const revised = "revised proof"
+			const originalAt = "2026-12-01T00:00:00Z"
 			s := seedStandingSlot(t, dir, id, false)
-			workExec(t, s, "UPDATE sp_work_task_restriction SET quoted='old quotation',withdrawn_at=nullif(?,'') WHERE task_id=?", withdrawn, id)
-			workExec(t, s, `INSERT INTO sp_work_task_restriction (task_id,seq,action,target,restrictions,source,quoted,recorded_at,withdrawn_at,source_path,applies_to,explicit_denial)
-              SELECT task_id,2,action,target,restrictions,source,'earlier quotation',recorded_at,withdrawn_at,source_path,applies_to,explicit_denial FROM sp_work_task_restriction WHERE task_id=? AND seq=1`, id)
-			record := standingRecord([]string{standingFirstLimit}, withdrawn)
-			record["approval"].(map[string]any)["user_text"] = "verified quotation"
+			workExec(t, s, "UPDATE sp_work_task_restriction SET quoted=? WHERE task_id=?", original, id)
+			workExec(t, s, `INSERT INTO sp_work_task_restriction (task_id,seq,action,target,restrictions,source,quoted,recorded_at,source_path,applies_to,explicit_denial)
+      SELECT task_id,2,action,target,restrictions,source,?,recorded_at,source_path,applies_to,explicit_denial FROM sp_work_task_restriction WHERE task_id=? AND seq=1`, sibling, id)
+			for n := 1; n <= 52; n++ {
+				workExec(t, s, `INSERT INTO sp_work_task_restriction (task_id,seq,action,target,restrictions,source,quoted,recorded_at,withdrawn_at,source_path,applies_to,explicit_denial)
+          SELECT task_id,?,action,target,restrictions,?,?,?,nullif(?,''),source_path,applies_to,explicit_denial FROM sp_work_task_restriction WHERE task_id=? AND seq=1`, n+2, fmt.Sprintf("independent-%d", n), fmt.Sprintf("proof-%d", n), fmt.Sprintf("2026-11-01T00:00:%02dZ", n), collisionWithdrawal(n), id)
+			}
+			quote, body, withdrawal := original, standingFirstLimit, ""
+			switch change {
+			case "quote":
+				quote = revised
+			case "amend":
+				body = standingNewerLimit
+			case "withdraw":
+				withdrawal = standingWithdrawn
+			}
+			record := standingRecord([]string{body}, withdrawal)
+			record["approval"].(map[string]any)[standingAction].(map[string]any)["user_text"] = quote
 			again := convertStandingSlot(t, s, dir, record, id)
 			for _, lane := range []workCaller{{lane: laneParent, incarnation: "p"}, {lane: laneMonitor, incarnation: "m"}} {
-				ans, err := again.work(context.Background(), lane, "task_get", workArgs{ID: id})
+				ans, err := again.work(t.Context(), lane, "task_get", workArgs{ID: id})
 				if err != nil {
 					t.Fatal(err)
 				}
-				states := map[string][]string{}
-				for _, r := range ans.(map[string]any)["restrictions"].([]workTaskRestriction) {
-					if r.SourcePath == standingPath {
-						states[r.Quoted] = append(states[r.Quoted], r.Standing)
-						if r.WithdrawnAt != withdrawn {
-							t.Fatal(r)
-						}
+				rows := ans.(map[string]any)["restrictions"].([]workTaskRestriction)
+				bySeq := map[int64]workTaskRestriction{}
+				for _, r := range rows {
+					bySeq[r.Seq] = r
+				}
+				freshSeq := int64(55)
+				wantCount := 55
+				if change == "confirmed" {
+					freshSeq = 1
+					wantCount = 54
+				}
+				if len(bySeq) != wantCount {
+					t.Fatalf("%s rows=%d", lane.lane, len(bySeq))
+				}
+				originalStanding := workStandingSuperseded
+				if change == "confirmed" {
+					originalStanding = workStandingCurrent
+				}
+				if change == "quote" {
+					originalStanding = workStandingPast
+				}
+				for seq, want := range map[int64]struct{ quote, standing string }{1: {original, originalStanding}, 2: {sibling, workStandingPast}} {
+					r := bySeq[seq]
+					if r.Standing != want.standing || r.Quoted != want.quote || r.Source != standingSource || r.SourcePath != standingPath || r.RecordedAt != originalAt || r.WithdrawnAt != "" || r.Restrictions != `["`+standingFirstLimit+`"]` {
+						t.Errorf("%s seq=%d: %+v", lane.lane, seq, r)
 					}
 				}
-				if fmt.Sprint(states["earlier quotation"]) != "[past]" || fmt.Sprint(states["old quotation"]) != "[past]" || fmt.Sprint(states["verified quotation"]) != "[current]" {
-					t.Fatalf("%s: %v", lane.lane, states)
+				r := bySeq[freshSeq]
+				if r.Standing != workStandingCurrent || r.Quoted != quote || r.Source != standingSource || r.SourcePath != standingPath || r.Restrictions != `["`+body+`"]` || r.WithdrawnAt != withdrawal {
+					t.Errorf("%s verified: %+v", lane.lane, r)
+				}
+				for n := 1; n <= 52; n++ {
+					r := bySeq[int64(n+2)]
+					if r.Standing != workStandingCurrent || r.Source != fmt.Sprintf("independent-%d", n) || r.Quoted != fmt.Sprintf("proof-%d", n) || r.RecordedAt != fmt.Sprintf("2026-11-01T00:00:%02dZ", n) || r.WithdrawnAt != collisionWithdrawal(n) || r.Restrictions != `["`+standingFirstLimit+`"]` {
+						t.Errorf("%s control %d: %+v", lane.lane, n, r)
+					}
 				}
 			}
 		})
 	}
+}
+
+func collisionWithdrawal(n int) string {
+	if n%2 == 0 {
+		return standingWithdrawn
+	}
+	return ""
 }
