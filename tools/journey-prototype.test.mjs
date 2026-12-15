@@ -1,4 +1,3 @@
-// tools/journey-prototype.test.mjs
 //
 // 여정 mockup(docs/journeys/<journey-id>/index.html)이 사용자 여정 문서와 1:1인지,
 // 그리고 그 페이지가 "클릭되는 제품 프로토타입"인지를 실제 브라우저에서 집행한다.
@@ -53,7 +52,6 @@ function parseJourneyDoc(file) {
       .split('\n')
       .map((l) => l.trim())
       .filter((l) => l.startsWith('|') && !/^\|\s*-+/.test(l));
-    // 첫 행은 헤더
     for (const row of rows.slice(1)) {
       const cells = row.split('|').slice(1, -1).map((c) => c.trim());
       if (cells.length < 3) continue;

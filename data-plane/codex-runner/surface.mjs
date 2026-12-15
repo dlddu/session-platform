@@ -7,7 +7,6 @@ export const SHELL_TOOLS = new Set(["exec_command", "write_stdin", "shell", "loc
 // Tools that would give the model an image or the web — off in both modes.
 export const MEDIA_AND_WEB_TOOLS = new Set(["view_image", "image_generation", "web_search", "web_search_preview"]);
 
-// FORBIDDEN_TOOLS is codex-manager's whole exclusion list (AC-J5).
 export const FORBIDDEN_TOOLS = new Set([...SHELL_TOOLS, ...MEDIA_AND_WEB_TOOLS]);
 
 // Skills codex bundles under $CODEX_HOME/skills/.system when bundled skills

@@ -416,8 +416,6 @@ class Session {
     }
   }
 
-  // #waitForAgents resolves true once no sub-agent is busy, false at the
-  // deadline.
   #waitForAgents(ms) {
     return new Promise((resolve) => {
       const check = () => {

@@ -268,7 +268,6 @@ export function resolveCodexBin(env, fromUrl = import.meta.url) {
         return candidate;
       }
     } catch {
-      // Try the other layout.
     }
   }
   throw new Error(`the installed @openai/codex has no binary for ${triple}`);
@@ -517,7 +516,6 @@ export class AgentTracker {
     return agent;
   }
 
-  // observe returns the notices one notification adds to the session output.
   observe(method, params) {
     const notices = [];
     if (!params) {
