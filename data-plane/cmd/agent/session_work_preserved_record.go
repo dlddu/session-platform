@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS sp_work_preserved_record (
 	basis TEXT NOT NULL,
 	result_text TEXT,
 	role TEXT NOT NULL DEFAULT '',
+	derived_from TEXT NOT NULL DEFAULT '',
 	source_path TEXT NOT NULL,
 	recorded_at TEXT NOT NULL,
 	PRIMARY KEY (task_id, seq)
@@ -265,17 +266,21 @@ func writePreservedRecords(ctx context.Context, tx *sql.Tx, replace bool) error 
 	}
 	for _, task := range tasks {
 		if replace {
+			// Only the rows this code derived, for the reason the restrictions
+			// give: an independently recorded preservation fact is not ours.
 			if _, err := tx.ExecContext(ctx,
-				"DELETE FROM sp_work_preserved_record WHERE task_id=?", task.id); err != nil {
+				"DELETE FROM sp_work_preserved_record WHERE task_id=? AND derived_from=?",
+				task.id, workDerivedFromBook); err != nil {
 				return err
 			}
 		}
 		for i, one := range task.found {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO sp_work_preserved_record
- (task_id,seq,state,target,source,basis,result_text,role,source_path,recorded_at)
- VALUES (?,?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))`,
+ (task_id,seq,state,target,source,basis,result_text,role,source_path,derived_from,recorded_at)
+ VALUES (?,?,?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))`,
 				task.id, i+1, one.State, one.Target, one.Source, one.Basis,
-				nullableWorkText(one.ResultText), one.Role, one.SourcePath); err != nil {
+				nullableWorkText(one.ResultText), one.Role, one.SourcePath,
+				workDerivedFromBook); err != nil {
 				return err
 			}
 		}

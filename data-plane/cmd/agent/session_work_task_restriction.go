@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS sp_work_task_restriction (
 	explicit_denial INTEGER NOT NULL DEFAULT 0,
 	statement_kind TEXT NOT NULL DEFAULT 'limit',
 	qualifiers TEXT NOT NULL DEFAULT '{}',
+	derived_from TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (task_id, seq)
 );
 `
@@ -63,6 +64,7 @@ var workTaskRestrictionColumns = []struct{ Name, Type string }{
 	{"explicit_denial", "INTEGER NOT NULL DEFAULT 0"},
 	{"statement_kind", "TEXT NOT NULL DEFAULT 'limit'"},
 	{"qualifiers", "TEXT NOT NULL DEFAULT '{}'"},
+	{"derived_from", "TEXT NOT NULL DEFAULT ''"},
 }
 
 // What a statement says. A record states two different things and they must not
@@ -73,6 +75,22 @@ const (
 	workStatementLimit = "limit"
 	workStatementScope = "scope"
 )
+
+// workDerivedFromBook marks a row this code produced by reading the retired
+// record. It is the only kind of row a re-derivation may replace.
+//
+// A restriction can also have been recorded independently — its own action, its
+// own target, its own source, and nothing in the retired record that describes
+// it. Deleting every row of a task and rebuilding from the record destroyed
+// exactly those, while the carried sentences made the conversion look complete.
+// So a replacement now reaches only what it can prove it wrote.
+const workDerivedFromBook = "legacy_book"
+
+// workRestrictionBackfillDerived marks the rows an earlier image carried, so an
+// existing slot can still be re-derived. Only the carry ever wrote these paths,
+// and a row recorded independently carries a source path of its own.
+const workRestrictionBackfillDerived = `UPDATE sp_work_task_restriction
+ SET derived_from=? WHERE derived_from='' AND (source_path LIKE 'approval.%' OR source_path='')`
 
 // addWorkRestrictionColumns gives an existing table the columns the current
 // read asks for. It runs ahead of workSchemaLive for the reason the receipt
@@ -96,6 +114,11 @@ func addWorkRestrictionColumns(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx,
 			"ALTER TABLE sp_work_task_restriction ADD COLUMN "+column.Name+" "+column.Type); err != nil {
 			return err
+		}
+		if column.Name == "derived_from" {
+			if _, err := tx.ExecContext(ctx, workRestrictionBackfillDerived, workDerivedFromBook); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -249,20 +272,34 @@ func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error 
 	}
 	for _, task := range tasks {
 		if replace {
+			// Only what this code derived from the retired record. A row
+			// recorded independently is not ours to remove, and a conversion
+			// that removed it would be destroying the very thing it is meant to
+			// preserve.
 			if _, err := tx.ExecContext(ctx,
-				"DELETE FROM sp_work_task_restriction WHERE task_id=?", task.id); err != nil {
+				"DELETE FROM sp_work_task_restriction WHERE task_id=? AND derived_from=?",
+				task.id, workDerivedFromBook); err != nil {
 				return err
 			}
 		}
+		var next int64
+		if err := tx.QueryRowContext(ctx,
+			"SELECT coalesce(max(seq),0) FROM sp_work_task_restriction WHERE task_id=?",
+			task.id).Scan(&next); err != nil {
+			return err
+		}
 		for i, one := range task.found {
+			_ = i
+			next++
 			if _, err := tx.ExecContext(ctx, `INSERT INTO sp_work_task_restriction
  (task_id,seq,action,target,restrictions,source,quoted,describes_task,recorded_at,withdrawn_at,
-  source_path,applies_to,explicit_denial,statement_kind,qualifiers)
- VALUES (?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,?,?,?,?,?)`,
-				task.id, i+1, one.Action, one.Target, one.Restrictions, one.Source,
+  source_path,applies_to,explicit_denial,statement_kind,qualifiers,derived_from)
+ VALUES (?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,?,?,?,?,?,?)`,
+				task.id, next, one.Action, one.Target, one.Restrictions, one.Source,
 				nullableWorkText(one.Quoted), nullableWorkText(one.DescribesTask),
 				nullableWorkText(one.WithdrawnAt), one.SourcePath, one.AppliesTo,
-				one.ExplicitDenial, one.StatementKind, workRestrictionQualifiers(one.Qualifiers)); err != nil {
+				one.ExplicitDenial, one.StatementKind, workRestrictionQualifiers(one.Qualifiers),
+				workDerivedFromBook); err != nil {
 				return err
 			}
 		}
