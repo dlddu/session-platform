@@ -289,10 +289,15 @@ func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error 
 		// record as it stands — then it is demonstrably what this code would
 		// have written, and keeping a second copy beside it would be the
 		// duplicate the conversion is accused of.
-		existing := map[string]int64{}
+		type candidate struct {
+			seq int64
+			row workTaskRestriction
+		}
+		existing := map[string]candidate{}
 		rows, err := tx.QueryContext(ctx,
 			`SELECT seq,source_path,action,applies_to,target,source,restrictions,
-			        coalesce(withdrawn_at,''),statement_kind
+			        coalesce(withdrawn_at,''),statement_kind,
+			        coalesce(quoted,''),coalesce(describes_task,''),explicit_denial,qualifiers
 			   FROM sp_work_task_restriction WHERE task_id=? AND derived_from=''`, task.id)
 		if err != nil {
 			return err
@@ -302,11 +307,12 @@ func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error 
 			var one workTaskRestriction
 			if err := rows.Scan(&seq, &one.SourcePath, &one.Action, &one.AppliesTo,
 				&one.Target, &one.Source, &one.Restrictions, &one.WithdrawnAt,
-				&one.StatementKind); err != nil {
+				&one.StatementKind, &one.Quoted, &one.DescribesTask,
+				&one.ExplicitDenial, &one.Qualifiers); err != nil {
 				rows.Close()
 				return err
 			}
-			existing[workRestrictionIdentity(one)] = seq
+			existing[workRestrictionIdentity(one)] = candidate{seq: seq, row: one}
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
@@ -319,13 +325,26 @@ func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error 
 			return err
 		}
 		for _, one := range task.found {
-			if seq, adopted := existing[workRestrictionIdentity(one)]; adopted {
-				if _, err := tx.ExecContext(ctx,
-					"UPDATE sp_work_task_restriction SET derived_from=? WHERE task_id=? AND seq=?",
-					workDerivedFromBook, task.id, seq); err != nil {
-					return err
+			if match, candidateFound := existing[workRestrictionIdentity(one)]; candidateFound {
+				completion, sameStatement := workRestrictionCompletion(match.row, one)
+				if sameStatement {
+					// The same statement, recorded by an image that had no
+					// column for part of it. Completing it fills only what was
+					// blank and never overwrites a value somebody stated.
+					if _, err := tx.ExecContext(ctx,
+						`UPDATE sp_work_task_restriction
+						    SET derived_from=?,quoted=?,describes_task=?,explicit_denial=?,qualifiers=?
+						  WHERE task_id=? AND seq=?`,
+						workDerivedFromBook, nullableWorkText(completion.Quoted),
+						nullableWorkText(completion.DescribesTask), completion.ExplicitDenial,
+						workRestrictionQualifiers(completion.Qualifiers), task.id, match.seq); err != nil {
+						return err
+					}
+					continue
 				}
-				continue
+				// Agreeing on those eight fields and differing in meaning makes
+				// it a different statement. The old row is left exactly as it
+				// is and the complete one is recorded beside it.
 			}
 			next++
 			if _, err := tx.ExecContext(ctx, `INSERT INTO sp_work_task_restriction
@@ -529,14 +548,65 @@ var workRestrictionQualifierKeys = []string{
 	"max_target_count", "target_uid",
 }
 
-// workRestrictionIdentity is everything that distinguishes one stated
-// restriction from another. Two rows with the same identity are the same
-// statement; anything differing in one field is a different one.
+// workRestrictionIdentity is what makes two rows *candidates* for being the
+// same statement. It is not the whole of a statement's meaning: the quotation,
+// the pointer at the task's own description, an explicit refusal and the
+// narrowing a statement was qualified by all sit outside it.
+//
+// So an identity match is a question, not an answer. The row may be the same
+// statement recorded by an image that had no column for part of it — in which
+// case completing it loses nothing — or it may be a different statement that
+// happens to agree on these eight fields, in which case it is left alone and
+// the new one is recorded beside it (workRestrictionCompletion).
 func workRestrictionIdentity(one workTaskRestriction) string {
 	return strings.Join([]string{
 		one.SourcePath, one.Action, one.AppliesTo, one.Target, one.Source,
 		one.Restrictions, one.WithdrawnAt, one.StatementKind,
 	}, "\x1f")
+}
+
+// workRestrictionCompletion decides whether an existing row and a freshly read
+// statement are the same thing, and if so what the complete row looks like.
+//
+// A field the old row left blank is filled from the new statement — that is the
+// lossless half, and it is how a row written before the qualifiers column
+// recovers the narrowing it always had. A field where both say something and
+// they disagree means these are two statements, not one, and nothing is
+// overwritten: a quotation, a description pointer, a refusal or a different
+// narrowing each change what a row means.
+func workRestrictionCompletion(old, fresh workTaskRestriction) (workTaskRestriction, bool) {
+	complete := old
+	for _, field := range []struct {
+		oldValue, freshValue string
+		assign               func(string)
+	}{
+		{old.Quoted, fresh.Quoted, func(v string) { complete.Quoted = v }},
+		{old.DescribesTask, fresh.DescribesTask, func(v string) { complete.DescribesTask = v }},
+	} {
+		switch {
+		case field.oldValue == "":
+			field.assign(field.freshValue)
+		case field.oldValue != field.freshValue:
+			// The old row says something the record does not, or says it
+			// differently. Either way it is not this statement.
+			return workTaskRestriction{}, false
+		}
+	}
+	// `{}` is what the column defaults to on a row that predates it, so it is
+	// blank rather than a stated "no narrowing".
+	oldQualifiers := strings.TrimSpace(old.Qualifiers)
+	freshQualifiers := strings.TrimSpace(fresh.Qualifiers)
+	switch {
+	case oldQualifiers == "" || oldQualifiers == "{}":
+		complete.Qualifiers = fresh.Qualifiers
+	case freshQualifiers != "" && freshQualifiers != "{}" && oldQualifiers != freshQualifiers:
+		return workTaskRestriction{}, false
+	}
+	if old.ExplicitDenial != fresh.ExplicitDenial {
+		// A refusal and a statement of limits are not the same sentence.
+		return workTaskRestriction{}, false
+	}
+	return complete, true
 }
 
 // workRestrictionQualifiers keeps the column non-null without inventing a
