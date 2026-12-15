@@ -29,6 +29,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"sort"
+	"strings"
 )
 
 const workTaskRestrictionDDL = `
@@ -86,11 +87,19 @@ const (
 // So a replacement now reaches only what it can prove it wrote.
 const workDerivedFromBook = "legacy_book"
 
-// workRestrictionBackfillDerived marks the rows an earlier image carried, so an
-// existing slot can still be re-derived. Only the carry ever wrote these paths,
-// and a row recorded independently carries a source path of its own.
-const workRestrictionBackfillDerived = `UPDATE sp_work_task_restriction
- SET derived_from=? WHERE derived_from='' AND (source_path LIKE 'approval.%' OR source_path='')`
+// There is deliberately no backfill by path. An earlier revision marked every
+// row whose source path began `approval.` — or was empty — as this code's own,
+// and then the re-derivation deleted on the strength of that mark. But a path
+// prefix is not provenance: a restriction recorded independently may legitimately
+// sit at `approval.<action>.limits`, and on a real slot every row shares that
+// prefix. A name, a prefix, an empty path or a matching sentence cannot say who
+// wrote a row.
+//
+// What can say it is the generator itself. A row counts as this code's only if
+// the reader, run on the record as it stands, produces a statement identical to
+// it on every fact that identifies one — path, action, target, source, the
+// sentences and the withdrawal. That is adoption by proof rather than by guess,
+// and it happens in the carry (workRestrictionIdentity).
 
 // addWorkRestrictionColumns gives an existing table the columns the current
 // read asks for. It runs ahead of workSchemaLive for the reason the receipt
@@ -114,11 +123,6 @@ func addWorkRestrictionColumns(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx,
 			"ALTER TABLE sp_work_task_restriction ADD COLUMN "+column.Name+" "+column.Type); err != nil {
 			return err
-		}
-		if column.Name == "derived_from" {
-			if _, err := tx.ExecContext(ctx, workRestrictionBackfillDerived, workDerivedFromBook); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
@@ -271,16 +275,42 @@ func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error 
 		return err
 	}
 	for _, task := range tasks {
+		// What this code can prove it wrote: the rows already marked as its
+		// own. Those are the only ones a re-derivation may remove.
 		if replace {
-			// Only what this code derived from the retired record. A row
-			// recorded independently is not ours to remove, and a conversion
-			// that removed it would be destroying the very thing it is meant to
-			// preserve.
 			if _, err := tx.ExecContext(ctx,
 				"DELETE FROM sp_work_task_restriction WHERE task_id=? AND derived_from=?",
 				task.id, workDerivedFromBook); err != nil {
 				return err
 			}
+		}
+		// Rows of unknown provenance are never deleted and never overwritten.
+		// One is *adopted* only when the reader reproduces it exactly from the
+		// record as it stands — then it is demonstrably what this code would
+		// have written, and keeping a second copy beside it would be the
+		// duplicate the conversion is accused of.
+		existing := map[string]int64{}
+		rows, err := tx.QueryContext(ctx,
+			`SELECT seq,source_path,action,applies_to,target,source,restrictions,
+			        coalesce(withdrawn_at,''),statement_kind
+			   FROM sp_work_task_restriction WHERE task_id=? AND derived_from=''`, task.id)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var seq int64
+			var one workTaskRestriction
+			if err := rows.Scan(&seq, &one.SourcePath, &one.Action, &one.AppliesTo,
+				&one.Target, &one.Source, &one.Restrictions, &one.WithdrawnAt,
+				&one.StatementKind); err != nil {
+				rows.Close()
+				return err
+			}
+			existing[workRestrictionIdentity(one)] = seq
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
 		}
 		var next int64
 		if err := tx.QueryRowContext(ctx,
@@ -288,8 +318,15 @@ func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error 
 			task.id).Scan(&next); err != nil {
 			return err
 		}
-		for i, one := range task.found {
-			_ = i
+		for _, one := range task.found {
+			if seq, adopted := existing[workRestrictionIdentity(one)]; adopted {
+				if _, err := tx.ExecContext(ctx,
+					"UPDATE sp_work_task_restriction SET derived_from=? WHERE task_id=? AND seq=?",
+					workDerivedFromBook, task.id, seq); err != nil {
+					return err
+				}
+				continue
+			}
 			next++
 			if _, err := tx.ExecContext(ctx, `INSERT INTO sp_work_task_restriction
  (task_id,seq,action,target,restrictions,source,quoted,describes_task,recorded_at,withdrawn_at,
@@ -490,6 +527,16 @@ var workRestrictionQualifierKeys = []string{
 	"normal_gates_required", "reviewed_head", "invalid_head",
 	"separate_repository_gate", "prior_reviewed_head", "repository_gate",
 	"max_target_count", "target_uid",
+}
+
+// workRestrictionIdentity is everything that distinguishes one stated
+// restriction from another. Two rows with the same identity are the same
+// statement; anything differing in one field is a different one.
+func workRestrictionIdentity(one workTaskRestriction) string {
+	return strings.Join([]string{
+		one.SourcePath, one.Action, one.AppliesTo, one.Target, one.Source,
+		one.Restrictions, one.WithdrawnAt, one.StatementKind,
+	}, "\x1f")
 }
 
 // workRestrictionQualifiers keeps the column non-null without inventing a

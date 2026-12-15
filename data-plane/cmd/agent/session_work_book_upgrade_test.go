@@ -92,14 +92,28 @@ func TestASlotBuiltBeforeTheRestrictionPathsStillReadsAndConverts(t *testing.T) 
 		t.Fatalf("apply on an upgraded slot = %d %v", code, applied)
 	}
 	// The nested limit the old row had lost is there now, read the ordinary way.
+	// The released row's provenance cannot be proven — an empty path says
+	// nothing about who wrote it — so it is kept rather than deleted, and the
+	// nested limit the record states is carried beside it.
 	kept := mustWork(t, again, "task_get", map[string]any{"id": id})["restrictions"].([]any)
-	if len(kept) != 1 {
-		t.Fatalf("restrictions after the conversion = %v", kept)
+	var derived, preserved int
+	for _, raw := range kept {
+		one := raw.(map[string]any)
+		switch one["source_path"] {
+		case "approval.merge.restrictions":
+			derived++
+			if !strings.Contains(one["restrictions"].(string), "한 레포") {
+				t.Fatalf("the conversion did not re-derive the nested limit: %v", one)
+			}
+		case "":
+			preserved++
+		}
 	}
-	one := kept[0].(map[string]any)
-	if one["source_path"] != "approval.merge.restrictions" ||
-		!strings.Contains(one["restrictions"].(string), "한 레포") {
-		t.Fatalf("the conversion did not re-derive the nested limit: %v", one)
+	if derived != 1 {
+		t.Fatalf("the nested limit was not carried exactly once: %v", kept)
+	}
+	if preserved != 1 {
+		t.Fatalf("the released row of unknown provenance was not preserved: %v", kept)
 	}
 }
 
