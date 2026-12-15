@@ -50,6 +50,44 @@ CREATE TABLE IF NOT EXISTS sp_work_task_restriction (
 );
 `
 
+// workTaskRestrictionColumns are the columns a slot created before them does
+// not have. CREATE TABLE IF NOT EXISTS leaves an existing table exactly as it
+// is, so a slot that already carried restrictions keeps its old shape and the
+// ordinary read fails on the first missing name — which is a converted slot
+// answering nothing at all, not a degraded answer.
+var workTaskRestrictionColumns = []struct{ Name, Type string }{
+	{"source_path", "TEXT NOT NULL DEFAULT ''"},
+	{"applies_to", "TEXT NOT NULL DEFAULT ''"},
+	{"explicit_denial", "INTEGER NOT NULL DEFAULT 0"},
+}
+
+// addWorkRestrictionColumns gives an existing table the columns the current
+// read asks for. It runs ahead of workSchemaLive for the reason the receipt
+// columns do: the statement that builds the table leaves one already there
+// untouched, so the columns have to be added by name.
+func addWorkRestrictionColumns(ctx context.Context, tx *sql.Tx) error {
+	present, err := workTableExists(ctx, tx, "sp_work_task_restriction")
+	if err != nil || !present {
+		return err
+	}
+	for _, column := range workTaskRestrictionColumns {
+		var has int
+		if err := tx.QueryRowContext(ctx,
+			"SELECT count(*) FROM pragma_table_info('sp_work_task_restriction') WHERE name=?",
+			column.Name).Scan(&has); err != nil {
+			return err
+		}
+		if has != 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx,
+			"ALTER TABLE sp_work_task_restriction ADD COLUMN "+column.Name+" "+column.Type); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // workTaskRestriction is one preserved restriction as a reader gets it. The
 // field names say what each one is; there is no field for "whatever else was in
 // the record", which is the point.
@@ -131,6 +169,31 @@ func carryTaskRestrictions(ctx context.Context, tx *sql.Tx) error {
 	if carried > 0 {
 		return nil
 	}
+	return writeTaskRestrictions(ctx, tx, false)
+}
+
+// reconcileTaskRestrictions re-derives this slot's restrictions from the record
+// as it stands now, replacing what an earlier pass carried.
+//
+// The conversion needs this and the migration must not do it. A slot is carried
+// once when it is opened, from whatever the record held then; if the record is
+// edited afterwards and the owner takes a fresh copy, the apply has to preserve
+// the limits of the original it actually verified — the earlier carry is not
+// evidence about the newer one. Skipping because "something was carried" is how
+// an apply reports success while answering the older note.
+//
+// Only tasks the record still carries are touched. A task whose legacy original
+// is gone keeps the rows it has: there is nothing left to re-derive from, and
+// inventing a fact for it would be worse than an old one.
+func reconcileTaskRestrictions(ctx context.Context, tx *sql.Tx) error {
+	present, err := workTableExists(ctx, tx, "sp_work_task_book")
+	if err != nil || !present {
+		return err
+	}
+	return writeTaskRestrictions(ctx, tx, true)
+}
+
+func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT b.task_id, b.details FROM sp_work_task_book b
 		   JOIN sp_work_tasks k ON k.id=b.task_id
@@ -161,6 +224,12 @@ func carryTaskRestrictions(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	for _, task := range tasks {
+		if replace {
+			if _, err := tx.ExecContext(ctx,
+				"DELETE FROM sp_work_task_restriction WHERE task_id=?", task.id); err != nil {
+				return err
+			}
+		}
 		for i, one := range task.found {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO sp_work_task_restriction
  (task_id,seq,action,target,restrictions,source,quoted,describes_task,recorded_at,withdrawn_at,

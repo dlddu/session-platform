@@ -876,6 +876,12 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 			return err
 		}
 	}
+	// A slot that already carried restrictions keeps its old table, so the
+	// columns the current read asks for are added by name before anything runs
+	// workSchemaLive — which would leave that table exactly as it is.
+	if err := addWorkRestrictionColumns(ctx, tx); err != nil {
+		return err
+	}
 	// The notice rows are gone under whichever name this slot gave them.
 	if version >= workSchemaVersionRetired && version <= workSchemaVersionReviewSubject {
 		for _, statement := range workAnswerNoticeDrops {
