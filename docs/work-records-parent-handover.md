@@ -219,26 +219,35 @@ task_id=<작업 id> turn_id=<턴 id> delivery=notice-<턴 id>
 
 ## 4. 부모 기장 — 승인·커서·보존·취소·모니터
 
-합의한 task/turn 에는 부모의 기장이 **없다**(그래서 합의한 모양이다). 이관은
-그것을 `sp_work_task_legacy` 에 원문 그대로 보존했고, 읽고 쓰는 공식 경로는
+> 📌 **이 절은 오늘(2026-12-15) 기준이다.** §0 의 「옛 도구 → 새 도구」 표는
+> 전환 세대의 기록이고, 이 절은 **옛 도구를 아직 부르는 부모가 오늘 무엇을 받는지**를
+> 말한다. 이관이 끝나며 원장 표면까지 물러났으므로(AC-N10), 옛 이름은 「알 수 없는
+> 도구」가 아니라 **그 일을 하는 도구 이름**과 함께 거절된다.
+
+합의한 task/turn 에는 부모의 기장이 **없다**(그래서 합의한 모양이다). 부모가 따로
+쓰는 기장은 `sp_work_task_book` 에 있다 — 이관이 남긴 원문도 그곳에 보존돼 있고,
+원장을 못 본 채 새로 생긴 작업에도 이 레인이 생긴다. 읽고 쓰는 공식 경로는
 두 갈래다. 어느 쪽인지는 **그 행을 작업 레코드가 소유하는지**로 갈린다.
 
-### (a) 작업이 있는 행 — `work_legacy_get` / `work_legacy_put`
+### (a) 작업이 있는 행 — `task_book_get` / `task_book_put`
 
 ```
-work_legacy_get({task_id})
-  → {task_id, kind, legacy_status, stage, owner,
+task_book_get({task_id})
+  → {task_id, stage, owner,
      sessions: [...커서와 seq 포함...], details: {...승인·보존·취소...},
      task_version,          # 이 기장이 가리키는 작업 상태(참고용)
      book_version}          # 이 레인의 CAS 값 — put 에 들고 갈 값
 
-work_legacy_put({task_id, request_id,
-                 expected_book_version: <book_version>,
-                 record: {stage, owner, sessions, details}})   # 전체 교체
+task_book_put({task_id, request_id,
+               expected_book_version: <book_version>,
+               record: {stage, owner, sessions, details}})   # 전체 교체
 ```
 
-- **전체 교체**다. 커서 하나만 바꾸려면 `work_legacy_get` → 수정 →
-  `work_legacy_put`(read-modify-write). 일부만 담아 보내면 나머지가 사라진다.
+- **전체 교체**다. 커서 하나만 바꾸려면 `task_book_get` → 수정 →
+  `task_book_put`(read-modify-write). 일부만 담아 보내면 나머지가 사라진다.
+- 전환 세대의 이름(`work_legacy_get`·`work_legacy_put`)은 이 두 이름으로 이어진다 —
+  옛 이름을 부른 부모는 「이 슬롯에 그 도구는 없고, 대신 `task_book_get`·
+  `task_book_put` 이 있다」라는 답을 받는다.
 - `expected_book_version` 은 **이 레인의 카운터**이고, 교체가 성공하면 1 오른다.
   두 부모가 같은 값을 들면 한 쪽만 성공한다(다른 쪽은 `conflict`).
 - 이 레인은 **작업 version 도, 턴 레인도 건드리지 않는다**. 그래서 커서를
@@ -249,25 +258,28 @@ work_legacy_put({task_id, request_id,
 - 작업이 커토버 뒤에 생겨 기장이 아직 없으면 **빈 레코드**가 온다(`not_found`
   가 아니다). 거기서부터 쓰기 시작하면 된다.
 
-### (b) 작업이 없는 보존 행(모니터 등) — `ledger_put` 그대로
+### (b) 모니터 루프 — `monitor_put` / `monitor_delete`
 
 모니터 행은 사람의 작업이 아니어서 task 가 되지 않았다. 작업 레코드가 읽지
-않으므로 갈릴 것이 없고, **옛 도구가 그대로 유효하다**:
-`ledger_get`/`ledger_list` 로 읽고 `ledger_put` 으로 쓴다. `work_legacy_put`
-으로 쓰려 하면 `conflict` 가 「그것은 보존 행이고 `ledger_put` 이 쓰기
-경로다」라고 말해 준다.
+않으므로 갈릴 것이 없고, **모니터는 자기 레코드를 따로 갖는다**:
+`monitor_get`/`monitor_list` 로 읽고 `monitor_put` 으로 쓴다. 옛 원장 경로
+(`ledger_put`)는 이 이미지에 없다 — 그 이름을 부르면 아래 표처럼 거절된다.
 
 ### 막히는 것과 막히지 않는 것 (실측)
 
-| 호출 | 커토버 후 |
+| 옛 호출 | 오늘 |
 | --- | --- |
-| `ledger_get` · `ledger_list` · `ledger_events_list` | **허용** (읽기는 그대로) |
-| `ledger_put` — 모니터/보존 행 | **허용** |
-| `ledger_put` — 작업이 있는 id | 거절 → `task_put`·`turn_*`·`work_legacy_put` |
-| `ledger_put` — **새 id 생성** | 거절 → `task_put` (원장에 쓰면 아무도 못 본다) |
-| `ledger_choices_*` · `ledger_requests_claim/dispatch/ack` | 거절 → `turn_*` |
+| `ledger_get` · `ledger_list` | 거절 → `task_get`·`task_list`·`turn_list` |
+| `ledger_events_list` | 거절 → `turn_list` |
+| `ledger_put` | 거절 → `task_put`·`task_delete` (모니터 루프는 `monitor_put`·`monitor_delete`) |
+| `ledger_choices_put` · `ledger_choices_clear` | 거절 → `turn_patch` |
+| `ledger_requests_list` | 거절 → `turn_list` (open=true) |
+| `ledger_requests_claim` · `ledger_requests_ack` | 거절 → `turn_patch` |
+| `ledger_requests_dispatch` | 거절 → `turn_dispatch` |
+| `work_legacy_get` · `work_legacy_put` | 거절 → `task_book_get`·`task_book_put` |
 
-(`TestWorkCutoverLeavesTheParentAbleToWork` 가 이 표를 그대로 고정한다.)
+(`data-plane/cmd/agent/session_work_cutover_test.go` 의
+`TestWorkCutoverLeavesTheParentAbleToWork` 가 이 표를 그대로 고정한다.)
 
 ## 5. 이력
 
