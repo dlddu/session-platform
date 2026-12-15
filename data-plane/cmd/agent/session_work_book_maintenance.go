@@ -54,6 +54,8 @@ var errBookApplyDrifted = errors.New("the slot changed after its copy was verifi
 // errBookNotReady is the slot still carrying rows nothing can account for.
 var errBookNotReady = errors.New("this slot is not ready to convert")
 
+var errBookBackupUnverified = errors.New("task-book conversion requires a verified backup of this slot")
+
 // workBookMaintenance owns one slot's conversion runs.
 type workBookMaintenance struct {
 	db *managerWorkDB
@@ -150,6 +152,9 @@ func (m *workBookMaintenance) backup(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = workBookBackupVerified(report, m.db.path)
 	}
+	if err == nil {
+		run.BookEvidence, err = workBookVerifyCopy(r.Context(), db, report.Path)
+	}
 	if err != nil {
 		run.Phase, run.Error = workRoundPhaseFailed, err.Error()
 		run.FinishedAt = workClock().UTC().Format(time.RFC3339Nano)
@@ -215,7 +220,7 @@ func (m *workBookMaintenance) apply(w http.ResponseWriter, r *http.Request) {
 		writeMaintenanceError(w, http.StatusInternalServerError, err)
 		return
 	}
-	carried, err := workBookConvert(r.Context(), db, m.db.path, *run.Report)
+	carried, err := workBookConvert(r.Context(), db, m.db.path, filepath.Join(m.runDir(body.RunID), workRoundBackupName), *run.Report, run.BookEvidence)
 	if err != nil {
 		// The transaction rolled back, so the slot and its target are as they
 		// were. The run keeps the reason; a drift is retried with a new copy.
@@ -224,7 +229,7 @@ func (m *workBookMaintenance) apply(w http.ResponseWriter, r *http.Request) {
 		_ = m.writeRun(run)
 		status := http.StatusConflict
 		if !errors.Is(err, errBookApplyDrifted) && !errors.Is(err, errBookNotReady) &&
-			!errors.Is(err, errRoundBackupUnverified) {
+			!errors.Is(err, errBookBackupUnverified) {
 			status = http.StatusInternalServerError
 		}
 		writeMaintenanceError(w, status, err)
@@ -256,15 +261,15 @@ var workBookRequiredTables = []string{
 func workBookBackupVerified(report workRoundBackupReport, source string) error {
 	switch {
 	case report.Path == "" || report.Source != source:
-		return fmt.Errorf("%w: the report names %q, not this slot", errRoundBackupUnverified, report.Source)
+		return fmt.Errorf("%w: the report names %q, not this slot", errBookBackupUnverified, report.Source)
 	case report.Integrity != "ok":
-		return fmt.Errorf("%w: the copy's integrity check said %q", errRoundBackupUnverified, report.Integrity)
+		return fmt.Errorf("%w: the copy's integrity check said %q", errBookBackupUnverified, report.Integrity)
 	case report.TakenAt == "":
-		return fmt.Errorf("%w: the report has no time on it", errRoundBackupUnverified)
+		return fmt.Errorf("%w: the report has no time on it", errBookBackupUnverified)
 	}
 	for _, table := range append(append([]string{}, workBookRequiredTables...), workRetiredBookTables...) {
 		if _, ok := report.Rows[table]; !ok {
-			return fmt.Errorf("%w: the copy was not checked for %s", errRoundBackupUnverified, table)
+			return fmt.Errorf("%w: the copy was not checked for %s", errBookBackupUnverified, table)
 		}
 	}
 	return nil
@@ -286,7 +291,7 @@ var workBookCarriedRelations = []string{
 // own bodies, because a slot written by an older image carries trigger bodies
 // that name the table about to go; then the preflight runs again on the carried
 // state and must be ready; and only then is the target dropped.
-func workBookConvert(ctx context.Context, db *sql.DB, slot string, verified workRoundBackupReport) ([]string, error) {
+func workBookConvert(ctx context.Context, db *sql.DB, slot, copyPath string, verified workRoundBackupReport, authorized *workBookEvidence) ([]string, error) {
 	if err := workBookBackupVerified(verified, slot); err != nil {
 		return nil, err
 	}
@@ -295,6 +300,22 @@ func workBookConvert(ctx context.Context, db *sql.DB, slot string, verified work
 		return nil, err
 	}
 	defer tx.Rollback()
+
+	// Acquire SQLite's writer reservation before reading the live inputs.
+	// A zero-row UPDATE obtains it without changing data or firing row triggers.
+	if _, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=version WHERE 0"); err != nil {
+		return nil, err
+	}
+	if authorized == nil || verified.Path != copyPath {
+		return nil, fmt.Errorf("%w: take a new backup for this run", errBookBackupUnverified)
+	}
+	copy, err := workBookCopyEvidence(ctx, copyPath)
+	if err != nil {
+		return nil, fmt.Errorf("%w: cannot verify backup: %v", errBookBackupUnverified, err)
+	}
+	if copy != *authorized {
+		return nil, fmt.Errorf("%w: the backup has changed; take a new backup", errBookBackupUnverified)
+	}
 
 	// (1) The fence: the rows the copy was compared on must still match. A
 	// write that landed in between is the owner's signal to take a new copy.
@@ -322,6 +343,10 @@ func workBookConvert(ctx context.Context, db *sql.DB, slot string, verified work
 	if version != verified.SchemaVersion {
 		return nil, fmt.Errorf("%w: the schema version is %d, the copy was verified at %d",
 			errBookApplyDrifted, version, verified.SchemaVersion)
+	}
+
+	if err := workBookCheckLive(ctx, tx, copy.InputsSHA256); err != nil {
+		return nil, err
 	}
 
 	// (2) Carry what is recoverable. Each of these is idempotent, so an apply

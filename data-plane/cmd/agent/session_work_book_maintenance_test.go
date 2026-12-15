@@ -250,6 +250,41 @@ func TestTheApplyRefusesAndLeavesTheSlotAsItWas(t *testing.T) {
 		}
 	})
 
+	// One case changes the data being retired. The other changes the
+	// official session assignment used to classify a preserved relation.
+	for _, change := range []struct{ name, update string }{
+		{"book value", "UPDATE sp_work_task_book SET details=replace(details,'staging','testing') WHERE task_id='approval-b'"},
+		{"carry input", "UPDATE sp_work_tasks SET session_id=replace(session_id,'worker','runner') WHERE id='old-running-a'"},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			s := aSlotOnDisk(t, t.TempDir())
+			bookSlotShape(t, s)
+			approvalShapes(t, s)
+			o := newBookOperator(t, s)
+			code, run := o.backup()
+			if code != http.StatusOK {
+				t.Fatalf("backup: %d %v", code, run)
+			}
+			workExec(t, s, change.update)
+			id := run["run_id"].(string)
+			for i := 0; i < 2; i++ {
+				if code, reply := o.apply(id); code != http.StatusConflict {
+					t.Fatalf("stale run: %d %v", code, reply)
+				}
+			}
+			if !workTableIsThere(t, s, "sp_work_task_book") {
+				t.Fatal("a refused run dropped the book")
+			}
+			code, fresh := o.backup()
+			if code != http.StatusOK || fresh["run_id"] == id {
+				t.Fatalf("fresh backup: %d %v", code, fresh)
+			}
+			if code, reply := o.apply(fresh["run_id"].(string)); code != http.StatusOK {
+				t.Fatalf("fresh run: %d %v", code, reply)
+			}
+		})
+	}
+
 	t.Run("a row nothing accounts for", func(t *testing.T) {
 		s := aSlotOnDisk(t, t.TempDir())
 		newWorkTask(t, s, "unreadable", "u1", nil)

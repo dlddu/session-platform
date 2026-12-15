@@ -64,14 +64,15 @@ const (
 // refusal in words rather than a code, because the person reading it is
 // deciding what to do next, not branching on it.
 type workRoundRun struct {
-	ID         string                 `json:"run_id"`
-	Phase      string                 `json:"phase"`
-	Slot       string                 `json:"slot"`
-	StartedAt  string                 `json:"started_at"`
-	FinishedAt string                 `json:"finished_at,omitempty"`
-	AppliedAt  string                 `json:"applied_at,omitempty"`
-	Error      string                 `json:"error,omitempty"`
-	Report     *workRoundBackupReport `json:"backup,omitempty"`
+	ID           string                 `json:"run_id"`
+	Phase        string                 `json:"phase"`
+	Slot         string                 `json:"slot"`
+	StartedAt    string                 `json:"started_at"`
+	FinishedAt   string                 `json:"finished_at,omitempty"`
+	AppliedAt    string                 `json:"applied_at,omitempty"`
+	Error        string                 `json:"error,omitempty"`
+	Report       *workRoundBackupReport `json:"backup,omitempty"`
+	BookEvidence *workBookEvidence      `json:"book_evidence,omitempty"`
 	// Dropped names what the apply actually removed, so the record is evidence
 	// of scope and not only of success.
 	Dropped []string `json:"dropped,omitempty"`
