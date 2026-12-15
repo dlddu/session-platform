@@ -86,12 +86,14 @@ func workBookInputsDigest(ctx context.Context, tx *sql.Tx) (string, error) {
 		"SELECT * FROM sp_work_meta ORDER BY version",
 		"SELECT * FROM sp_work_task_book ORDER BY task_id",
 		"SELECT id,session_id,status,description FROM sp_work_tasks ORDER BY id",
-		"SELECT id,task_id FROM sp_work_turns ORDER BY id",
-		"SELECT turn_id,operation_target FROM sp_work_turn_admin ORDER BY turn_id",
+		"SELECT id,task_id,ended_at,session_seq FROM sp_work_turns ORDER BY id",
+		"SELECT turn_id,operation_target,dispatch_state,ticket FROM sp_work_turn_admin ORDER BY turn_id",
 		"SELECT * FROM sp_work_review_subject ORDER BY task_id,seq",
 		"SELECT * FROM sp_work_task_settlement ORDER BY task_id,seq",
 		"SELECT * FROM sp_work_task_restriction ORDER BY task_id,seq",
 		"SELECT * FROM sp_work_session_hold ORDER BY task_id,session_id",
+		"SELECT * FROM sp_work_preserved_obligation ORDER BY task_id,seq",
+		"SELECT * FROM sp_work_preserved_observation ORDER BY task_id,seq",
 	} {
 		if err := workBookHashQuery(ctx, tx, sum, query); err != nil {
 			return "", err

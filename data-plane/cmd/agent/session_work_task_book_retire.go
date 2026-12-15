@@ -46,6 +46,11 @@ const (
 	// reads. It cannot be re-homed without knowing its consumer and field, so
 	// it blocks rather than being dropped or copied somewhere generic.
 	workBookBlockerApproval = "skill_owned_key"
+	// workBookBlockerUnplaceable is a preservation key this image cannot place.
+	// It is named rather than dropped: the whole failure this guards against is
+	// a record whose other keys carried, which made the task look accounted for
+	// while the rest of it went.
+	workBookBlockerUnplaceable = "preservation_key_not_placed"
 	// workBookBlockerUnparseable is details that is not JSON at all. Nothing can
 	// classify it, so a person looks.
 	workBookBlockerUnparseable = "details_not_json"
@@ -75,12 +80,10 @@ var workBookUnaccountedKeys = []struct {
 		Question:  "what was this allowing, against which target, and is any part of it still required? Nothing is granted either way — an answer here only decides what stays recorded as a restriction.",
 	},
 	{
-		Key: "preservation",
-		Accounted: `EXISTS(SELECT 1 FROM sp_work_tasks k WHERE k.id=b.task_id AND coalesce(k.session_id,'')!='')
- OR EXISTS(SELECT 1 FROM sp_work_turns t JOIN sp_work_turn_admin a ON a.turn_id=t.id
- WHERE t.task_id=b.task_id AND coalesce(a.operation_target,'')!='')`,
-		Grounds:  "this task states a preservation duty but no official record names a session it is about",
-		Question: "which target is being preserved, and on whose decision? A preservation link alone permits no deletion either way.",
+		Key:       "preservation",
+		Accounted: workPreservationAccountedSQL,
+		Grounds:   "this task states a preservation duty whose facts have not been carried yet; the conversion carries them in its own transaction and re-checks before it drops anything",
+		Question:  "what is being preserved, on whose decision, and on what grounds? A preservation record permits no deletion either way — an answer only decides what stays on record.",
 	},
 }
 
@@ -94,11 +97,11 @@ var workBookUnaccountedKeys = []struct {
 // conversion's own last check: the apply has to ask on the state it is about to
 // commit, not on the state before it started carrying.
 func workBookPreflightTx(ctx context.Context, tx *sql.Tx) (map[string]any, error) {
-	return workBookPreflightOn(ctx, tx)
+	return workBookPreflightOn(ctx, tx, true)
 }
 
 func workBookPreflight(ctx context.Context, db *sql.DB) (map[string]any, error) {
-	return workBookPreflightOn(ctx, db)
+	return workBookPreflightOn(ctx, db, false)
 }
 
 // workBookQuerier is a handle or a transaction: the preflight reads the same
@@ -108,7 +111,7 @@ type workBookQuerier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-func workBookPreflightOn(ctx context.Context, db workBookQuerier) (map[string]any, error) {
+func workBookPreflightOn(ctx context.Context, db workBookQuerier, requireCarry bool) (map[string]any, error) {
 	out := map[string]any{"table": "sp_work_task_book", "blockers": []workBookBlocker{}}
 	present, err := workBookTableExists(ctx, db)
 	if err != nil {
@@ -155,6 +158,10 @@ func workBookPreflightOn(ctx context.Context, db workBookQuerier) (map[string]an
 		blockers = append(blockers, workBookBlocker{Kind: workBookBlockerSession, Task: pair[0], Value: pair[1]})
 	}
 
+	unplaceable, recoverable, err := preservationUnaccountedKeys(ctx, db)
+	if err != nil {
+		return nil, err
+	}
 	// (3) keys whose meaning is the skill's, and only where the official
 	// records cannot account for them. The key name is reported, never its
 	// value.
@@ -167,9 +174,25 @@ func workBookPreflightOn(ctx context.Context, db workBookQuerier) (map[string]an
 			return nil, err
 		}
 		for _, task := range held {
+			if carried.Key == "preservation" && !requireCarry && recoverable[task] {
+				continue
+			}
 			blockers = append(blockers, workBookBlocker{
 				Kind: workBookBlockerApproval, Task: task, Value: carried.Key,
 				Grounds: carried.Grounds, Question: carried.Question,
+			})
+		}
+	}
+
+	// (4) preservation keys nothing can place, one row and one key at a time.
+	for task, keys := range unplaceable {
+		for _, key := range keys {
+			blockers = append(blockers, workBookBlocker{
+				Kind: workBookBlockerUnplaceable, Task: task, Value: key,
+				Grounds: "this preservation record states a key this image cannot place, so carrying the rest of " +
+					"the record would leave it behind while the task read as accounted for",
+				Question: "what does this key record, and is it an obligation, an observation of the time, or a " +
+					"result that exists nowhere else? Nothing is granted either way.",
 			})
 		}
 	}

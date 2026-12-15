@@ -29,6 +29,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"sort"
+	"strings"
 )
 
 const workTaskRestrictionDDL = `
@@ -46,6 +47,12 @@ CREATE TABLE IF NOT EXISTS sp_work_task_restriction (
 	source_path TEXT NOT NULL DEFAULT '',
 	applies_to TEXT NOT NULL DEFAULT '',
 	explicit_denial INTEGER NOT NULL DEFAULT 0,
+	statement_kind TEXT NOT NULL DEFAULT 'limit',
+	qualifiers TEXT NOT NULL DEFAULT '{}',
+	derived_from TEXT NOT NULL DEFAULT '',
+	superseded INTEGER NOT NULL DEFAULT 0,
+	standing TEXT NOT NULL DEFAULT 'current',
+	supersedes TEXT NOT NULL DEFAULT '',
 	PRIMARY KEY (task_id, seq)
 );
 `
@@ -59,7 +66,57 @@ var workTaskRestrictionColumns = []struct{ Name, Type string }{
 	{"source_path", "TEXT NOT NULL DEFAULT ''"},
 	{"applies_to", "TEXT NOT NULL DEFAULT ''"},
 	{"explicit_denial", "INTEGER NOT NULL DEFAULT 0"},
+	{"statement_kind", "TEXT NOT NULL DEFAULT 'limit'"},
+	{"qualifiers", "TEXT NOT NULL DEFAULT '{}'"},
+	{"derived_from", "TEXT NOT NULL DEFAULT ''"},
+	{"superseded", "INTEGER NOT NULL DEFAULT 0"},
+	{"standing", "TEXT NOT NULL DEFAULT 'current'"},
+	{"supersedes", "TEXT NOT NULL DEFAULT ''"},
 }
+
+// What a statement says. A record states two different things and they must not
+// read as one: what was allowed, and what that allowance was bounded by.
+// Collapsing them is how a list of gates somebody was permitted turns into a
+// list of prohibitions, or the reverse.
+const (
+	workStatementLimit = "limit"
+	workStatementScope = "scope"
+)
+
+// workDerivedFromBook marks a row this code produced by reading the retired
+// record. It is the only kind of row a re-derivation may replace.
+//
+// A restriction can also have been recorded independently — its own action, its
+// own target, its own source, and nothing in the retired record that describes
+// it. Deleting every row of a task and rebuilding from the record destroyed
+// exactly those, while the carried sentences made the conversion look complete.
+// So a replacement now reaches only what it can prove it wrote.
+const workDerivedFromBook = "legacy_book"
+
+// How a row stands for ordinary judgement.
+const (
+	workStandingCurrent = "current"
+	// workStandingPast is a row the old image left without provenance, which
+	// the verified record no longer bears out. It is not deleted — the text and
+	// the grounds somebody recorded are kept — but it is not an allowance or a
+	// prohibition anybody may act on today.
+	workStandingSuperseded = "past"
+	workStandingPast       = "past_source_undetermined"
+)
+
+// There is deliberately no backfill by path. An earlier revision marked every
+// row whose source path began `approval.` — or was empty — as this code's own,
+// and then the re-derivation deleted on the strength of that mark. But a path
+// prefix is not provenance: a restriction recorded independently may legitimately
+// sit at `approval.<action>.limits`, and on a real slot every row shares that
+// prefix. A name, a prefix, an empty path or a matching sentence cannot say who
+// wrote a row.
+//
+// What can say it is the generator itself. A row counts as this code's only if
+// the reader, run on the record as it stands, produces a statement identical to
+// it on every fact that identifies one — path, action, target, source, the
+// sentences and the withdrawal. That is adoption by proof rather than by guess,
+// and it happens in the carry (workRestrictionIdentity).
 
 // addWorkRestrictionColumns gives an existing table the columns the current
 // read asks for. It runs ahead of workSchemaLive for the reason the receipt
@@ -115,6 +172,33 @@ type workTaskRestriction struct {
 	// Absent and false are different: an absent key produces no row at all, and
 	// a false one produces a row saying it was refused.
 	ExplicitDenial bool `json:"explicit_denial"`
+	// StatementKind tells an allowance from a bound on one. Neither is a
+	// permission here — a row still grants nothing — but a reader deciding
+	// whether to ask a person has to know which of the two it is looking at.
+	StatementKind string `json:"statement_kind"`
+	// Qualifiers is what the statement was narrowed by, kept with its own
+	// shape: the repository, the heads, the gates each repository needs, how
+	// many targets were allowed, which head was reviewed and which was ruled
+	// invalid. Reducing these to one string is how a gate on another
+	// repository, or a different pull request on the same one, quietly became
+	// the same claim.
+	Qualifiers string `json:"qualifiers,omitempty"`
+	// Superseded marks a boundary that applied before a correction. It is
+	// history: a reader must not treat it as present authority, and the field
+	// exists so that "this was once allowed" cannot be mistaken for "this is
+	// allowed". Supersedes names what it was replaced by, where the record says.
+	Superseded bool   `json:"superseded,omitempty"`
+	Supersedes string `json:"supersedes,omitempty"`
+	// Standing says whether a row may be used in ordinary judgement.
+	//
+	// `current` is a statement the verified record still makes. `past` is a row
+	// whose provenance the old image never recorded and which the record no
+	// longer bears out — its text and known grounds are kept, it reads as a
+	// past observation of undetermined source, and it is excluded from
+	// approval, present-prohibition and release decisions. It is still checked
+	// against the original decision immediately before the one action it
+	// touches, and it holds nothing else.
+	Standing string `json:"standing"`
 }
 
 // readTaskRestrictions answers what is still restricted on one task, oldest
@@ -126,7 +210,7 @@ func readTaskRestrictions(ctx context.Context, tx *sql.Tx, taskID string) ([]wor
 	rows, err := tx.QueryContext(ctx,
 		`SELECT task_id,seq,action,target,restrictions,source,
 		        coalesce(quoted,''),coalesce(describes_task,''),recorded_at,coalesce(withdrawn_at,''),
-		        source_path,applies_to,explicit_denial
+		        source_path,applies_to,explicit_denial,statement_kind,qualifiers,superseded,supersedes,standing
 		   FROM sp_work_task_restriction WHERE task_id=? ORDER BY seq`, taskID)
 	if err != nil {
 		return nil, err
@@ -137,7 +221,8 @@ func readTaskRestrictions(ctx context.Context, tx *sql.Tx, taskID string) ([]wor
 		var one workTaskRestriction
 		if err := rows.Scan(&one.Task, &one.Seq, &one.Action, &one.Target, &one.Restrictions,
 			&one.Source, &one.Quoted, &one.DescribesTask, &one.RecordedAt, &one.WithdrawnAt,
-			&one.SourcePath, &one.AppliesTo, &one.ExplicitDenial); err != nil {
+			&one.SourcePath, &one.AppliesTo, &one.ExplicitDenial, &one.StatementKind, &one.Qualifiers,
+			&one.Superseded, &one.Supersedes, &one.Standing); err != nil {
 			return nil, err
 		}
 		out = append(out, one)
@@ -203,8 +288,9 @@ func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error 
 		return err
 	}
 	type carriedTask struct {
-		id    string
-		found []workTaskRestriction
+		id       string
+		approval map[string]any
+		found    []workTaskRestriction
 	}
 	var tasks []carriedTask
 	for rows.Next() {
@@ -217,28 +303,125 @@ func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error 
 		if err := json.Unmarshal([]byte(details), &decoded); err != nil {
 			continue
 		}
-		tasks = append(tasks, carriedTask{id: id, found: statedRestrictionsOf(id, decoded["approval"])})
+		approval, _ := decoded["approval"].(map[string]any)
+		tasks = append(tasks, carriedTask{id: id, approval: approval,
+			found: statedRestrictionsOf(id, decoded["approval"])})
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
 	for _, task := range tasks {
+		// What this code can prove it wrote: the rows already marked as its
+		// own. Those are the only ones a re-derivation may remove.
 		if replace {
 			if _, err := tx.ExecContext(ctx,
-				"DELETE FROM sp_work_task_restriction WHERE task_id=?", task.id); err != nil {
+				"DELETE FROM sp_work_task_restriction WHERE task_id=? AND derived_from=?",
+				task.id, workDerivedFromBook); err != nil {
 				return err
 			}
 		}
-		for i, one := range task.found {
+		// Rows of unknown provenance are never deleted and never overwritten.
+		// One is *adopted* only when the reader reproduces it exactly from the
+		// record as it stands — then it is demonstrably what this code would
+		// have written, and keeping a second copy beside it would be the
+		// duplicate the conversion is accused of.
+		type candidate struct {
+			seq int64
+			row workTaskRestriction
+		}
+		existing := map[string][]candidate{}
+		rows, err := tx.QueryContext(ctx,
+			`SELECT seq,source_path,action,applies_to,target,source,restrictions,
+			        coalesce(withdrawn_at,''),statement_kind,
+			        coalesce(quoted,''),coalesce(describes_task,''),explicit_denial,qualifiers
+			   FROM sp_work_task_restriction WHERE task_id=? AND derived_from='' ORDER BY seq`, task.id)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var seq int64
+			var one workTaskRestriction
+			if err := rows.Scan(&seq, &one.SourcePath, &one.Action, &one.AppliesTo,
+				&one.Target, &one.Source, &one.Restrictions, &one.WithdrawnAt,
+				&one.StatementKind, &one.Quoted, &one.DescribesTask,
+				&one.ExplicitDenial, &one.Qualifiers); err != nil {
+				rows.Close()
+				return err
+			}
+			key := workRestrictionIdentity(one)
+			existing[key] = append(existing[key], candidate{seq: seq, row: one})
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		var next int64
+		if err := tx.QueryRowContext(ctx,
+			"SELECT coalesce(max(seq),0) FROM sp_work_task_restriction WHERE task_id=?",
+			task.id).Scan(&next); err != nil {
+			return err
+		}
+		// Rows this code cannot prove it wrote, which the record either speaks
+		// for and disagrees with, or cannot attribute at all, stop counting as
+		// current. Their text and grounds stay exactly as they are.
+		adopt := map[string]candidate{}
+		for _, fresh := range task.found {
+			key := workRestrictionIdentity(fresh)
+			for _, old := range existing[key] {
+				if len(existing[key]) > 1 && !corroboratedRestriction(old.row, fresh) {
+					continue
+				}
+				if complete, ok := workRestrictionCompletion(old.row, fresh); ok {
+					adopt[key] = candidate{seq: old.seq, row: complete}
+					break
+				}
+			}
+		}
+		for key, matches := range existing {
+			for _, match := range matches {
+				if chosen, ok := adopt[key]; ok && chosen.seq == match.seq {
+					continue
+				}
+				standing := previousRestrictionStanding(task.id, match.row, task.approval, len(matches) > 1)
+				if standing == "" {
+					continue
+				}
+				if _, err := tx.ExecContext(ctx,
+					"UPDATE sp_work_task_restriction SET standing=? WHERE task_id=? AND seq=?",
+					standing, task.id, match.seq); err != nil {
+					return err
+				}
+			}
+		}
+		for _, one := range task.found {
+			if match, ok := adopt[workRestrictionIdentity(one)]; ok {
+				completion := match.row
+				// The same statement, recorded by an image that had no
+				// column for part of it. Completing it fills only what was
+				// blank and never overwrites a value somebody stated.
+				if _, err := tx.ExecContext(ctx,
+					`UPDATE sp_work_task_restriction
+						    SET derived_from=?,quoted=?,describes_task=?,explicit_denial=?,qualifiers=?,
+						        standing='current'
+						  WHERE task_id=? AND seq=?`,
+					workDerivedFromBook, nullableWorkText(completion.Quoted),
+					nullableWorkText(completion.DescribesTask), completion.ExplicitDenial,
+					workRestrictionQualifiers(completion.Qualifiers), task.id, match.seq); err != nil {
+					return err
+				}
+				continue
+			}
+			next++
 			if _, err := tx.ExecContext(ctx, `INSERT INTO sp_work_task_restriction
  (task_id,seq,action,target,restrictions,source,quoted,describes_task,recorded_at,withdrawn_at,
-  source_path,applies_to,explicit_denial)
- VALUES (?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,?,?,?)`,
-				task.id, i+1, one.Action, one.Target, one.Restrictions, one.Source,
+  source_path,applies_to,explicit_denial,statement_kind,qualifiers,derived_from,superseded,supersedes,standing)
+ VALUES (?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,?,?,?,?,?,?,?,?,?)`,
+				task.id, next, one.Action, one.Target, one.Restrictions, one.Source,
 				nullableWorkText(one.Quoted), nullableWorkText(one.DescribesTask),
 				nullableWorkText(one.WithdrawnAt), one.SourcePath, one.AppliesTo,
-				one.ExplicitDenial); err != nil {
+				one.ExplicitDenial, one.StatementKind, workRestrictionQualifiers(one.Qualifiers),
+				workDerivedFromBook, one.Superseded, one.Supersedes, workStandingCurrent); err != nil {
 				return err
 			}
 		}
@@ -249,7 +432,36 @@ func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error 
 // workRestrictionKeys are the names a statement of limits was written under.
 // `restrictions` and the singular `restriction` are the same claim written two
 // ways; `exclusions` and `excluded` say it by naming what is left out.
-var workRestrictionKeys = []string{"restrictions", "restriction", "exclusions", "excluded"}
+var workRestrictionKeys = []string{
+	"restrictions", "restriction", "exclusions", "excluded", "limits",
+	// The same decision written as an exclusion or as a constraint. These were
+	// outside the list, so a record stating them passed the preflight and then
+	// lost the decision in the ordinary read — the limit was simply not there.
+	"excludes", "exclude", "constraints", "constraint",
+}
+
+// workScopeKeys are the names an allowance itself was written under. A
+// publication or execution scope is read as the scope it is — what was
+// permitted then — and never as a fresh permission or as a blanket
+// prohibition: a scope says where something was allowed, not that anything
+// outside it is forbidden now.
+var workScopeKeys = []string{"scope", "publication_scope", "execution_scope"}
+
+// workPriorBoundaryKeys name a boundary that applied *before* some correction.
+// They are history: carried with what they superseded, never as a current
+// allowance. An earlier, wider boundary must not make an assignment, a run, a
+// publication or a merge possible today.
+var workPriorBoundaryKeys = map[string]string{
+	"prior_limits":                     "이전 경계",
+	"scope_before_boundary_correction": "경계 정정 이전",
+	"scope_before_proposal_gate":       "제안 관문 이전",
+}
+
+// workScopeKey is the name an allowance itself was written under. It is read
+// apart from the bounds because it is the other half of the statement: a record
+// can say "these gates were allowed" and "and only within these bounds", and a
+// reader has to be able to tell which sentence it is holding.
+const workScopeKey = "scope"
 
 // statedRestrictionsOf reads every limit an approval record states, wherever it
 // was written, and keeps each one attached to the path it came from.
@@ -279,10 +491,62 @@ func statedRestrictionsOf(taskID string, approval any) []workTaskRestriction {
 		DescribesTask: describesTaskOf(taskID, record),
 		WithdrawnAt:   workRestrictionText(record["withdrawn_at"]),
 	}
-	scope := workRestrictionText(record["scope"])
+	// A scope written as one word is the action the bounds are about. A scope
+	// written as a *list* is not an action at all — it is the set of things
+	// that were allowed — so it is carried as its own statement rather than
+	// being squeezed into the action column, where a list has nowhere to go and
+	// used to be dropped on the floor.
+	scope := workRestrictionText(record[workScopeKey])
 	var out []workTaskRestriction
+	// A repo named at the top level narrows this record's own statements and
+	// nothing else. Singular `repo` and each `repositories[].repo` are the same
+	// kind of fact; neither widens past the statement it was written on.
+	narrowing := workRecordNarrowing(record)
+	for _, key := range workScopeKeys {
+		stated, written := record[key]
+		if !written {
+			continue
+		}
+		if listed, isList := stated.([]any); isList {
+			one := common
+			one.Restrictions = workRestrictionList(listed)
+			one.SourcePath = "approval." + key
+			one.StatementKind = workStatementScope
+			one.Qualifiers = narrowing
+			out = append(out, one)
+			continue
+		}
+		if text := workRestrictionText(stated); text != "" && key != workScopeKey {
+			// A single stated scope that is not the action word: it is an
+			// allowance of its own, kept as the one-item list it states.
+			one := common
+			one.Action = scope
+			one.Restrictions = workRestrictionList(text)
+			one.SourcePath = "approval." + key
+			one.StatementKind = workStatementScope
+			one.Qualifiers = narrowing
+			out = append(out, one)
+		}
+	}
+	// Boundaries that applied before a correction. Carried as history, with
+	// what replaced them where the record says so, and never as current.
+	for key, note := range workPriorBoundaryKeys {
+		stated, written := record[key]
+		if !written {
+			continue
+		}
+		one := common
+		one.Action = scope
+		one.Restrictions = workRestrictionList(stated)
+		one.SourcePath = "approval." + key
+		one.StatementKind = workStatementScope
+		one.Superseded = true
+		one.Supersedes = note
+		one.Qualifiers = narrowing
+		out = append(out, one)
+	}
 
-	// (1) Limits written directly under approval, under either name.
+	// (1) Bounds written directly under approval, under any of their names.
 	for _, key := range workRestrictionKeys {
 		value, stated := record[key]
 		if !stated {
@@ -292,6 +556,8 @@ func statedRestrictionsOf(taskID string, approval any) []workTaskRestriction {
 		one.Action = scope
 		one.Restrictions = workRestrictionList(value)
 		one.SourcePath = "approval." + key
+		one.StatementKind = workStatementLimit
+		one.Qualifiers = narrowing
 		out = append(out, one)
 	}
 
@@ -301,7 +567,13 @@ func statedRestrictionsOf(taskID string, approval any) []workTaskRestriction {
 	for key, nested := range record {
 		switch key {
 		case "target", "source", "user_text", "describes_task", "description_ref",
-			"withdrawn_at", "scope", "restrictions", "restriction", "exclusions", "excluded":
+			"withdrawn_at", "repo", "repositories":
+			continue
+		}
+		if containsString(workRestrictionKeys, key) || containsString(workScopeKeys, key) {
+			continue
+		}
+		if _, prior := workPriorBoundaryKeys[key]; prior {
 			continue
 		}
 		// (2a) `approval.<action>: false` — a refusal, not an absence.
@@ -314,6 +586,7 @@ func statedRestrictionsOf(taskID string, approval any) []workTaskRestriction {
 			one.Restrictions = "[]"
 			one.SourcePath = "approval." + key
 			one.ExplicitDenial = true
+			one.StatementKind = workStatementLimit
 			out = append(out, one)
 			continue
 		}
@@ -321,8 +594,19 @@ func statedRestrictionsOf(taskID string, approval any) []workTaskRestriction {
 		if !isObject {
 			continue
 		}
-		// (2b) `approval.<action>.restrictions`, `approval.<scope>.excluded`,
-		// `approval.current.exclusions`.
+		// (2b) An allowance stated under the thing it qualifies, as a list or as
+		// one word. Both are allowances, not bounds.
+		if nestedScope, stated := inner[workScopeKey]; stated {
+			one := common
+			one.Action = key
+			one.AppliesTo = key
+			one.Restrictions = workRestrictionList(nestedScope)
+			one.SourcePath = "approval." + key + "." + workScopeKey
+			one.StatementKind = workStatementScope
+			out = append(out, workRestrictionInherit(one, inner))
+		}
+		// (2c) `approval.<action>.restrictions`, `approval.<scope>.excluded`,
+		// `approval.current.exclusions`, `approval.<action>.limits`.
 		for _, innerKey := range workRestrictionKeys {
 			value, stated := inner[innerKey]
 			if !stated {
@@ -333,19 +617,8 @@ func statedRestrictionsOf(taskID string, approval any) []workTaskRestriction {
 			one.AppliesTo = key
 			one.Restrictions = workRestrictionList(value)
 			one.SourcePath = "approval." + key + "." + innerKey
-			if target := workRestrictionText(inner["target"]); target != "" {
-				one.Target = target
-			}
-			if source := workRestrictionText(inner["source"]); source != "" {
-				one.Source = source
-			}
-			if quoted := workRestrictionText(inner["user_text"]); quoted != "" {
-				one.Quoted = quoted
-			}
-			if withdrawn := workRestrictionText(inner["withdrawn_at"]); withdrawn != "" {
-				one.WithdrawnAt = withdrawn
-			}
-			out = append(out, one)
+			one.StatementKind = workStatementLimit
+			out = append(out, workRestrictionInherit(one, inner))
 		}
 	}
 	// A record that states a scope and no limits at all still says something:
@@ -356,11 +629,214 @@ func statedRestrictionsOf(taskID string, approval any) []workTaskRestriction {
 		one := common
 		one.Action = scope
 		one.Restrictions = "[]"
-		one.SourcePath = "approval.scope"
+		one.SourcePath = "approval." + workScopeKey
+		one.StatementKind = workStatementScope
 		out = append(out, one)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].SourcePath < out[j].SourcePath })
 	return out
+}
+
+// workRestrictionInherit lets a nested statement keep its own narrower target,
+// source, quote and withdrawal where it states them, and fall back to the
+// record's only where it does not.
+func workRestrictionInherit(one workTaskRestriction, inner map[string]any) workTaskRestriction {
+	// What the statement was narrowed by, kept whole. A scalar `target` still
+	// fills the target column so the ordinary reading is unchanged, but a
+	// nested object or a list is no longer thrown away on the way past.
+	narrow := map[string]any{}
+	for _, key := range workRestrictionQualifierKeys {
+		if value, stated := inner[key]; stated {
+			narrow[key] = value
+		}
+	}
+	if len(narrow) > 0 {
+		encoded, err := json.Marshal(narrow)
+		if err == nil {
+			one.Qualifiers = string(encoded)
+		}
+	}
+	if target := workRestrictionText(inner["target"]); target != "" {
+		one.Target = target
+	}
+	if source := workRestrictionText(inner["source"]); source != "" {
+		one.Source = source
+	}
+	if quoted := workRestrictionText(inner["user_text"]); quoted != "" {
+		one.Quoted = quoted
+	}
+	if withdrawn := workRestrictionText(inner["withdrawn_at"]); withdrawn != "" {
+		one.WithdrawnAt = withdrawn
+	}
+	return one
+}
+
+// workRecordNarrowing reads the repositories a record names at its top level.
+// Singular and plural are the same fact written two ways, and both narrow only
+// the statements of this record — never a sibling action's, and never wider
+// than what was written.
+func workRecordNarrowing(record map[string]any) string {
+	narrow := map[string]any{}
+	if single := workRestrictionText(record["repo"]); single != "" {
+		narrow["repo"] = single
+	}
+	if listed, isList := record["repositories"].([]any); isList {
+		var repos []string
+		for _, item := range listed {
+			entry, isObject := item.(map[string]any)
+			if !isObject {
+				if text := workRestrictionText(item); text != "" {
+					repos = append(repos, text)
+				}
+				continue
+			}
+			if text := workRestrictionText(entry["repo"]); text != "" {
+				repos = append(repos, text)
+			}
+		}
+		if len(repos) > 0 {
+			narrow["repositories"] = repos
+		}
+	}
+	if len(narrow) == 0 {
+		return ""
+	}
+	encoded, err := json.Marshal(narrow)
+	if err != nil {
+		return ""
+	}
+	return string(encoded)
+}
+
+// workRestrictionQualifierKeys are the names a statement's narrowing was
+// written under. They are read as they were written — an object stays an
+// object, a list stays a list — because "this pull request on that repository"
+// and "that repository" are not the same claim, and a separate repository's
+// gate is not this one's.
+var workRestrictionQualifierKeys = []string{
+	"targets", "target", "repository", "repo", "head", "heads",
+	"normal_gates_required", "reviewed_head", "invalid_head",
+	"separate_repository_gate", "prior_reviewed_head", "repository_gate",
+	"max_target_count", "target_uid",
+}
+
+// workRestrictionIdentity is what makes two rows *candidates* for being the
+// same statement. It is not the whole of a statement's meaning: the quotation,
+// the pointer at the task's own description, an explicit refusal and the
+// narrowing a statement was qualified by all sit outside it.
+//
+// So an identity match is a question, not an answer. The row may be the same
+// statement recorded by an image that had no column for part of it — in which
+// case completing it loses nothing — or it may be a different statement that
+// happens to agree on these eight fields, in which case it is left alone and
+// the new one is recorded beside it (workRestrictionCompletion).
+func workRestrictionIdentity(one workTaskRestriction) string {
+	return strings.Join([]string{
+		one.SourcePath, one.Action, one.AppliesTo, one.Target, one.Source,
+		one.Restrictions, one.WithdrawnAt, one.StatementKind,
+	}, "\x1f")
+}
+
+// workRestrictionCompletion decides whether an existing row and a freshly read
+// statement are the same thing, and if so what the complete row looks like.
+//
+// A field the old row left blank is filled from the new statement — that is the
+// lossless half, and it is how a row written before the qualifiers column
+// recovers the narrowing it always had. A field where both say something and
+// they disagree means these are two statements, not one, and nothing is
+// overwritten: a quotation, a description pointer, a refusal or a different
+// narrowing each change what a row means.
+func workRestrictionCompletion(old, fresh workTaskRestriction) (workTaskRestriction, bool) {
+	complete := old
+	for _, field := range []struct {
+		oldValue, freshValue string
+		assign               func(string)
+	}{
+		{old.Quoted, fresh.Quoted, func(v string) { complete.Quoted = v }},
+		{old.DescribesTask, fresh.DescribesTask, func(v string) { complete.DescribesTask = v }},
+	} {
+		switch {
+		case field.oldValue == "":
+			field.assign(field.freshValue)
+		case field.oldValue != field.freshValue:
+			// The old row says something the record does not, or says it
+			// differently. Either way it is not this statement.
+			return workTaskRestriction{}, false
+		}
+	}
+	// `{}` is what the column defaults to on a row that predates it, so it is
+	// blank rather than a stated "no narrowing".
+	oldQualifiers := strings.TrimSpace(old.Qualifiers)
+	freshQualifiers := strings.TrimSpace(fresh.Qualifiers)
+	switch {
+	case oldQualifiers == "" || oldQualifiers == "{}":
+		complete.Qualifiers = fresh.Qualifiers
+	case freshQualifiers != "" && freshQualifiers != "{}" && oldQualifiers != freshQualifiers:
+		return workTaskRestriction{}, false
+	}
+	if old.ExplicitDenial != fresh.ExplicitDenial {
+		// A refusal and a statement of limits are not the same sentence.
+		return workTaskRestriction{}, false
+	}
+	return complete, true
+}
+
+// A blank in a colliding row cannot be filled from its sibling. Compare the
+// row's own quotation and stated qualifiers with the verified decision.
+func corroboratedRestriction(row, decision workTaskRestriction) bool {
+	if row.Quoted == "" || row.Quoted != decision.Quoted {
+		return false
+	}
+	if row.Qualifiers != "" && row.Qualifiers != "{}" && row.Qualifiers != decision.Qualifiers {
+		return false
+	}
+	_, ok := workRestrictionCompletion(row, decision)
+	return ok
+}
+
+// An empty result leaves a separately sourced row's standing and times intact.
+func previousRestrictionStanding(taskID string, row workTaskRestriction, approval map[string]any, collision bool) string {
+	if row.Source == "" {
+		return workStandingPast
+	}
+	if row.StatementKind != workStatementLimit {
+		return ""
+	}
+	origin := workTaskRestriction{
+		Source: workRestrictionText(approval["source"]), Target: workRestrictionText(approval["target"]),
+		Quoted: workRestrictionText(approval["user_text"]), DescribesTask: describesTaskOf(taskID, approval),
+	}
+	prefix := "approval."
+	if row.AppliesTo != "" {
+		if row.AppliesTo != row.Action {
+			return ""
+		}
+		inner, _ := approval[row.Action].(map[string]any)
+		origin = workRestrictionInherit(origin, inner)
+		prefix += row.Action + "."
+	} else {
+		if row.Action != workRestrictionText(approval["scope"]) {
+			return ""
+		}
+		origin.Qualifiers = workRecordNarrowing(approval)
+	}
+	field, ok := strings.CutPrefix(row.SourcePath, prefix)
+	if !ok || !containsString(workRestrictionKeys, field) || row.Source != origin.Source || row.Target != origin.Target {
+		return ""
+	}
+	if collision && !corroboratedRestriction(row, origin) {
+		return workStandingPast
+	}
+	return workStandingSuperseded
+}
+
+// workRestrictionQualifiers keeps the column non-null without inventing a
+// narrowing where none was stated.
+func workRestrictionQualifiers(stated string) string {
+	if stated == "" {
+		return "{}"
+	}
+	return stated
 }
 
 // workRestrictionList keeps a stated list as the list it was, and a single
