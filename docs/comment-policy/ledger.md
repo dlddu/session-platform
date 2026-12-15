@@ -383,8 +383,9 @@
 | 2026-12-15 | `data-plane/cmd/agent/session_work_completion_record_test.go` | 41 | `64c9597932ad` | — | 신규 파일 — 전용 판정 도구의 기록·완료·거절·CAS·같은 키 재시도/인자 충돌·열린 검토 불변 회귀. 필요성 판정 대기. |
 | 2026-12-15 | `data-plane/cmd/agent/session_work_book_retired.go` | 36 | `e1ceab9d8f44` | — | 신규 파일 — 슬롯별 구 기장 호출 퇴역(전환 판정은 테이블 부재, get/put 계약별 거절, 사실의 행선지 안내). 필요성 판정 대기. |
 | 2026-12-15 | `data-plane/cmd/agent/session_work_book_retired_test.go` | 31 | `ec1ac001ec29` | — | 신규 파일 — fresh/재시작 미생성·전환 슬롯 영수증 재생/거절·미전환 슬롯 재시작 동일 계약 회귀. 필요성 판정 대기. |
-| 2026-12-15 | `data-plane/cmd/agent/session_work_book_maintenance.go` | 82 | `ce9c9c81b2f2` | — | 신규 파일 — 슬롯 소유자용 book 전용 전환 경로(preflight/backup/apply/runs, 한 트랜잭션의 fence·carry·트리거 교체·재점검·DROP). 필요성 판정 대기. |
-| 2026-12-15 | `data-plane/cmd/agent/session_work_book_maintenance_test.go` | 34 | `7764d6631ca4` | — | 신규 파일 — 2개 격리 슬롯의 전환 종단·거절·drift 재시도·재시작·타 슬롯 보존 회귀. 필요성 판정 대기. |
+| 2026-12-15 | `data-plane/cmd/agent/session_work_book_evidence.go` | 9 | `c7a0c4522f0d` | — | 검증 사본 파일 및 이관 결정 입력의 해시 범위와 SQLite 값 인코딩. 필요성 판정 대기. |
+| 2026-12-15 | `data-plane/cmd/agent/session_work_book_maintenance.go` | 84 | `2a678ee34ed0` | — | 신규 파일 — 슬롯 소유자용 book 전용 전환 경로(preflight/backup/apply/runs, 한 트랜잭션의 fence·carry·트리거 교체·재점검·DROP). 필요성 판정 대기. |
+| 2026-12-15 | `data-plane/cmd/agent/session_work_book_maintenance_test.go` | 36 | `3f013eb636c0` | — | 신규 파일 — 2개 격리 슬롯의 전환 종단·거절·drift 재시도·재시작·타 슬롯 보존 회귀. 필요성 판정 대기. |
 | 2026-12-15 | `data-plane/cmd/agent/session_work_session_hold.go` | 39 | `656b045f8911` | — | 신규 파일 — 공식 기록이 설명하지 않는 (작업,세션) 관계를 보존(영수증·권한 아님, 표기는 표기로). 필요성 판정 대기. |
 | 2026-12-15 | `data-plane/cmd/agent/session_work_book_converted_test.go` | 44 | `50689f0c54dd` | — | 신규 파일 — 전환 슬롯의 이름 해석 tripwire(양성 대조 포함)와 양 레인 tools/list·거절·본문·검토·보존 사실, 두 슬롯의 구영수증 재생/신규 쓰기 거절 회귀. 필요성 판정 대기. |
 
