@@ -395,7 +395,7 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	// reads no state and cannot know which task is selected — the boundary is
 	// the per-task guard, not the menu (AC-N17). Taking the selection is the
 	// parent's; reading it is both lanes'.
-	for _, name := range []string{"task_put", "turn_append", "turn_patch", "turn_dispatch", "turn_collect", "task_book_put"} {
+	for _, name := range []string{"task_put", "turn_append", "turn_patch", "turn_dispatch", "turn_collect", "task_book_put", "task_completion_verdict_put"} {
 		if _, offered := parentSurface[name]; !offered {
 			t.Errorf("the parent lane in this pod is not offered %s; a selected task is written with it", name)
 		}

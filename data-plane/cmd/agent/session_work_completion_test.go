@@ -89,7 +89,7 @@ func resultVerdictArgs(t *testing.T, s *managerWorkDB, id string, turn int64, ke
 	return map[string]any{"task_id": id, "request_id": key,
 		"expected_book_version": answer["book_version"],
 		"result_turn_id":        turn, "completion_criteria": task["completion_criteria"],
-		"evidence":              "Compared the collected result to the recorded criterion."}
+		"evidence": "Compared the collected result to the recorded criterion."}
 }
 
 // A completion verdict is the monitor's judgement on one collected result,

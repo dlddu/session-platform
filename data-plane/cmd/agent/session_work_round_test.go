@@ -181,9 +181,9 @@ func TestRoundWorkerWaitAndAdmission(t *testing.T) {
 	for _, mode := range []string{"legacy", "platform"} {
 		t.Run(mode, func(t *testing.T) {
 			s, _ := newTestManagerWorkDB(t)
-	// An existing slot still carries the retired bookkeeping until its
-	// owner converts it; the live schema does not build it any more.
-	unmigratedSlot(t, s)
+			// An existing slot still carries the retired bookkeeping until its
+			// owner converts it; the live schema does not build it any more.
+			unmigratedSlot(t, s)
 			createRoundMonitor(t, s)
 			ids := []string{"task-a", "task-b"}
 			for _, id := range ids {
