@@ -57,6 +57,7 @@
 | [세션 워크로드 — Codex 작업용](codex-task-workload.md) | 2026-12-15 | [history/codex-task-workload.md](history/codex-task-workload.md) |
 | [에이전트 인증 풀](agent-auth-pool.md) | 2026-12-15 | [history/agent-auth-pool.md](history/agent-auth-pool.md) |
 | [멀티테넌시 — 테넌트별 워크로드 타입과 세션 목록](multitenancy.md) | 2026-12-15 | [history/multitenancy.md](history/multitenancy.md) |
+| [세션별 플러그인 선택](session-plugins.md) | 2026-12-15 | [history/session-plugins.md](history/session-plugins.md) |
 
 이 표에 오른 PRD 는 CI 의 `scripts/check-prd-shape.py` 가 이 문서의 모양을 검사한다 — AC 칸(설명·달성 가치·구체화 대상),
 보완·퇴역 표시와 미결정 문장의 부재, AC 하나의 길이 상한, 짝 테스트 문서의 「AC 별 완료 조건」. PRD 를 정리하면 이 표에 한 줄을 더한다.
