@@ -12,20 +12,23 @@
 | --- | --- | ---: | --- | --- |
 | `session_work_scope_list_test.go` | `scopeListSlot` | 3줄 | 아래 픽스처 JSON 리터럴과 측정 블록 | 선언 재진술 · 픽스처 값 설명 |
 | `session_work_scope_list_test.go` | 픽스처 `q-one`~`q-five` | 5줄 | 바로 아래 JSON 리터럴 | 픽스처 데이터 재진술 |
-| `session_work_scope_list_test.go` | `TestAScopeStatedAsAListSurvivesTheConversion` | 7줄 | `at(...)` 단언들 | 판정 결과 서술 |
-| `session_work_scope_list_test.go` | `TestTheMeasuredListShapesAllSurvive` | 5줄 | 단언과 `wantItems` 산식 | 판정 결과 서술 · 산식 재진술 |
-| `session_work_scope_list_test.go` | 픽스처 구성 | 2줄 | `limitRows`·`nestedLists+nestedSingles` 순회 코드 | 픽스처 구성 재진술 |
-| `session_work_preservation_fixture_test.go` | `preservationSlot` | 1줄 | 유지 목록의 같은 사실 | 장식 구분선 |
-| `session_work_preservation_fixture_test.go` | `TestPreservationRecordsAndTheirResultsSurviveTheConversion` | 8줄 | `again.work(task_get)` 비교와 `workTableIsThere` 검사 | 판정 결과 서술 · 절차 재진술 |
+| `session_work_scope_list_test.go` | `TestAScopeStatedAsAListSurvivesTheConversion` | 9줄 | `at(...)` 단언들 | 판정 결과 서술 · 장식 구분선 |
+| `session_work_scope_list_test.go` | `TestTheMeasuredListShapesAllSurvive` | 6줄 | 단언과 `wantItems` 산식 | 판정 결과 서술 · 산식 재진술 |
+| `session_work_scope_list_test.go` | 픽스처 구성(`limitRows`·`nestedLists`) | 2줄 | 순회 코드 | 픽스처 구성 재진술 |
+| `session_work_preservation_fixture_test.go` | `TestPreservationRecordsAndTheirResultsSurviveTheConversion` (첫 단락) | 4줄 | `again.work(task_get)` 비교와 `workTableIsThere` 검사 | 판정 결과 서술 · 장식 구분선 |
+| `session_work_preservation_fixture_test.go` | 같은 테스트의 절차 재진술 | 1줄 | 바로 아래 `s.Close()` | 절차 재진술 |
+| `session_work_preservation_fixture_test.go` | 단언 재진술 (a)·(b)·목표 소실 | 5줄 | `completed` 순회 단언과 `again.work` 비교 | 판정 결과 서술 |
 | `session_work_preservation_fixture_test.go` | 픽스처 `seedTaskBook` | 2줄 | 바로 아래 맵 리터럴 | 픽스처 값 재진술 |
 | `session_work_preservation_report_test.go` | `cancelledReportSlot` | 2줄 | 아래 코드가 같은 사실을 만든다 | 선언 재진술 |
-| `session_work_preservation_report_test.go` | `TestTheFullReportAndEveryNamedFindingAreRecovered` | 4줄 | `byPath` 조회와 `reportFixtureFindings` 순회 | 판정 결과 서술 · 장식 구분선 |
+| `session_work_preservation_report_test.go` | `TestTheFullReportAndEveryNamedFindingAreRecovered` | 1줄 | `byPath` 조회와 `reportFixtureFindings` 순회 | 장식 구분선 |
+| `session_work_preservation_report_test.go` | 같은 테스트의 단언 재진술 | 3줄 | `byPath` 조회와 순회 단언 | 판정 결과 서술 |
 | `session_work_preservation_report_test.go` | `TestNestedQualifiersKeepTheirShape` | 3줄 | 테스트가 만드는 한정자 값 | 픽스처 값 재진술 |
 | `session_work_preservation_report_test.go` | 픽스처 `do_not_archive_or_delete` | 2줄 | 바로 아래 맵 리터럴 | 픽스처 값 재진술 |
 | `session_work_independent_restriction_test.go` | `scopeFixtureRows` | 1줄 | 유지 목록의 같은 사실 | 장식 구분선 |
 | `session_work_independent_restriction_test.go` | `scopeRow` | 1줄 | `Source:` 초기값 | 구조체 필드 재진술 |
 | `session_work_independent_restriction_test.go` | `seedScopeFixture` | 3줄 | 함수 몸통 | 선언 재진술 |
-| `session_work_independent_restriction_test.go` | `TestAnIndependentlyRecordedRestrictionSurvivesTheConversion` | 6줄 | `before` 집계와 `s.Close()` | 판정 결과 서술 · 절차 재진술 |
+| `session_work_independent_restriction_test.go` | `TestAnIndependentlyRecordedRestrictionSurvivesTheConversion` | 3줄 | `before` 집계와 `s.Close()` | 판정 결과 서술 · 장식 구분선 |
+| `session_work_independent_restriction_test.go` | 절차 재진술 | 4줄 | `before` 집계와 `s.Close()` | 절차 재진술 |
 | `session_work_independent_restriction_test.go` | 픽스처 INSERT·UPDATE | 2줄 | 바로 아래 SQL 리터럴 | 픽스처 데이터 재진술 |
 
 ## 유지 목록
