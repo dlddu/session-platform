@@ -22,8 +22,6 @@ var reportFixtureFindings = []struct{ Role, Body string }{
 
 const reportFixtureFullReport = "가상 도록의 표본을 검토한 종합 보고서."
 
-// cancelledReportSlot is the cancelled record exactly as reported: a state, a
-// full report, and five findings filed under their own names.
 func cancelledReportSlot(t *testing.T, s *managerWorkDB, id string) {
 	t.Helper()
 	newWorkTask(t, s, id, "seed-"+id, map[string]any{"status": workStatusCancelled})
@@ -41,7 +39,6 @@ func cancelledReportSlot(t *testing.T, s *managerWorkDB, id string) {
 // The counter-example: a record whose state row carried while its report and
 // its five findings did not. One written row made the task-level check true, so
 // the official preflight answered ready and the apply dropped the table.
-//
 // Each sentence is compared on its own — body, the name it was filed under,
 // where it was written — and the report separately. A suggestion left for later
 // is not an approval, and an observation of the time is not a present one, so
@@ -81,7 +78,6 @@ func TestTheFullReportAndEveryNamedFindingAreRecovered(t *testing.T) {
 		for _, one := range kept {
 			byPath[one.SourcePath] = one
 		}
-		// The report itself.
 		report, found := byPath["preservation.full_report"]
 		if !found || report.ResultText != reportFixtureFullReport {
 			t.Fatalf("%s lost the full report: %+v", lane.lane, kept)
@@ -89,7 +85,6 @@ func TestTheFullReportAndEveryNamedFindingAreRecovered(t *testing.T) {
 		if report.State != "summary_in_parent_ledger" {
 			t.Fatalf("%s lost the state the record was left in: %+v", lane.lane, report)
 		}
-		// Each finding, under its own name, individually.
 		for _, want := range reportFixtureFindings {
 			path := "preservation.key_findings." + want.Role
 			got, found := byPath[path]
@@ -107,7 +102,6 @@ func TestTheFullReportAndEveryNamedFindingAreRecovered(t *testing.T) {
 			t.Fatalf("%s carried %d rows, want the record, the report and five findings", lane.lane, len(kept))
 		}
 	}
-	// None of the sentences was copied anywhere else.
 	for _, one := range append([]struct{ Role, Body string }{{"full_report", reportFixtureFullReport}},
 		reportFixtureFindings...) {
 		if n := workRow(t, again, `SELECT count(*) AS n FROM sp_work_turns
@@ -133,8 +127,6 @@ func TestAKnownStatePlusAnUnplaceableKeyIsRefused(t *testing.T) {
 	const id = "r-unplaceable"
 	newWorkTask(t, s, id, "seed-"+id, map[string]any{"status": workStatusCompleted})
 	seedTaskBook(t, s, id, map[string]any{"preservation": map[string]any{
-		// A duty with nothing naming what it is about: no target, no state, no
-		// grounds. It is refused by path rather than bound to a guess.
 		"do_not_archive_or_delete": true,
 	}})
 	db, err := s.handle(ctx)
@@ -198,9 +190,6 @@ func TestAKnownStatePlusAnUnplaceableKeyIsRefused(t *testing.T) {
 	}
 }
 
-// A nested qualifier keeps its own shape: a different pull request on the same
-// repository, a separate repository's own gate, how many targets were allowed,
-// and which head was reviewed as against which was ruled invalid.
 func TestNestedQualifiersKeepTheirShape(t *testing.T) {
 	s := aSlotOnDisk(t, t.TempDir())
 	ctx := context.Background()
