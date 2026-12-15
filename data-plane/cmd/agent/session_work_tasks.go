@@ -89,6 +89,13 @@ func readWorkTask(ctx context.Context, tx *sql.Tx, id string) (any, error) {
 	if len(restrictions) > 0 {
 		result["restrictions"] = restrictions
 	}
+	preserved, err := readPreservedRecords(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(preserved) > 0 {
+		result["preserved_records"] = preserved
+	}
 	holds, err := readSessionHolds(ctx, tx, id)
 	if err != nil {
 		return nil, err

@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS sp_work_task_restriction (
 	source_path TEXT NOT NULL DEFAULT '',
 	applies_to TEXT NOT NULL DEFAULT '',
 	explicit_denial INTEGER NOT NULL DEFAULT 0,
+	statement_kind TEXT NOT NULL DEFAULT 'limit',
 	PRIMARY KEY (task_id, seq)
 );
 `
@@ -59,7 +60,17 @@ var workTaskRestrictionColumns = []struct{ Name, Type string }{
 	{"source_path", "TEXT NOT NULL DEFAULT ''"},
 	{"applies_to", "TEXT NOT NULL DEFAULT ''"},
 	{"explicit_denial", "INTEGER NOT NULL DEFAULT 0"},
+	{"statement_kind", "TEXT NOT NULL DEFAULT 'limit'"},
 }
+
+// What a statement says. A record states two different things and they must not
+// read as one: what was allowed, and what that allowance was bounded by.
+// Collapsing them is how a list of gates somebody was permitted turns into a
+// list of prohibitions, or the reverse.
+const (
+	workStatementLimit = "limit"
+	workStatementScope = "scope"
+)
 
 // addWorkRestrictionColumns gives an existing table the columns the current
 // read asks for. It runs ahead of workSchemaLive for the reason the receipt
@@ -115,6 +126,10 @@ type workTaskRestriction struct {
 	// Absent and false are different: an absent key produces no row at all, and
 	// a false one produces a row saying it was refused.
 	ExplicitDenial bool `json:"explicit_denial"`
+	// StatementKind tells an allowance from a bound on one. Neither is a
+	// permission here — a row still grants nothing — but a reader deciding
+	// whether to ask a person has to know which of the two it is looking at.
+	StatementKind string `json:"statement_kind"`
 }
 
 // readTaskRestrictions answers what is still restricted on one task, oldest
@@ -126,7 +141,7 @@ func readTaskRestrictions(ctx context.Context, tx *sql.Tx, taskID string) ([]wor
 	rows, err := tx.QueryContext(ctx,
 		`SELECT task_id,seq,action,target,restrictions,source,
 		        coalesce(quoted,''),coalesce(describes_task,''),recorded_at,coalesce(withdrawn_at,''),
-		        source_path,applies_to,explicit_denial
+		        source_path,applies_to,explicit_denial,statement_kind
 		   FROM sp_work_task_restriction WHERE task_id=? ORDER BY seq`, taskID)
 	if err != nil {
 		return nil, err
@@ -137,7 +152,7 @@ func readTaskRestrictions(ctx context.Context, tx *sql.Tx, taskID string) ([]wor
 		var one workTaskRestriction
 		if err := rows.Scan(&one.Task, &one.Seq, &one.Action, &one.Target, &one.Restrictions,
 			&one.Source, &one.Quoted, &one.DescribesTask, &one.RecordedAt, &one.WithdrawnAt,
-			&one.SourcePath, &one.AppliesTo, &one.ExplicitDenial); err != nil {
+			&one.SourcePath, &one.AppliesTo, &one.ExplicitDenial, &one.StatementKind); err != nil {
 			return nil, err
 		}
 		out = append(out, one)
@@ -233,12 +248,12 @@ func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error 
 		for i, one := range task.found {
 			if _, err := tx.ExecContext(ctx, `INSERT INTO sp_work_task_restriction
  (task_id,seq,action,target,restrictions,source,quoted,describes_task,recorded_at,withdrawn_at,
-  source_path,applies_to,explicit_denial)
- VALUES (?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,?,?,?)`,
+  source_path,applies_to,explicit_denial,statement_kind)
+ VALUES (?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,?,?,?,?)`,
 				task.id, i+1, one.Action, one.Target, one.Restrictions, one.Source,
 				nullableWorkText(one.Quoted), nullableWorkText(one.DescribesTask),
 				nullableWorkText(one.WithdrawnAt), one.SourcePath, one.AppliesTo,
-				one.ExplicitDenial); err != nil {
+				one.ExplicitDenial, one.StatementKind); err != nil {
 				return err
 			}
 		}
@@ -249,7 +264,13 @@ func writeTaskRestrictions(ctx context.Context, tx *sql.Tx, replace bool) error 
 // workRestrictionKeys are the names a statement of limits was written under.
 // `restrictions` and the singular `restriction` are the same claim written two
 // ways; `exclusions` and `excluded` say it by naming what is left out.
-var workRestrictionKeys = []string{"restrictions", "restriction", "exclusions", "excluded"}
+var workRestrictionKeys = []string{"restrictions", "restriction", "exclusions", "excluded", "limits"}
+
+// workScopeKey is the name an allowance itself was written under. It is read
+// apart from the bounds because it is the other half of the statement: a record
+// can say "these gates were allowed" and "and only within these bounds", and a
+// reader has to be able to tell which sentence it is holding.
+const workScopeKey = "scope"
 
 // statedRestrictionsOf reads every limit an approval record states, wherever it
 // was written, and keeps each one attached to the path it came from.
@@ -279,10 +300,22 @@ func statedRestrictionsOf(taskID string, approval any) []workTaskRestriction {
 		DescribesTask: describesTaskOf(taskID, record),
 		WithdrawnAt:   workRestrictionText(record["withdrawn_at"]),
 	}
-	scope := workRestrictionText(record["scope"])
+	// A scope written as one word is the action the bounds are about. A scope
+	// written as a *list* is not an action at all — it is the set of things
+	// that were allowed — so it is carried as its own statement rather than
+	// being squeezed into the action column, where a list has nowhere to go and
+	// used to be dropped on the floor.
+	scope := workRestrictionText(record[workScopeKey])
 	var out []workTaskRestriction
+	if listed, isList := record[workScopeKey].([]any); isList {
+		one := common
+		one.Restrictions = workRestrictionList(listed)
+		one.SourcePath = "approval." + workScopeKey
+		one.StatementKind = workStatementScope
+		out = append(out, one)
+	}
 
-	// (1) Limits written directly under approval, under either name.
+	// (1) Bounds written directly under approval, under any of their names.
 	for _, key := range workRestrictionKeys {
 		value, stated := record[key]
 		if !stated {
@@ -292,6 +325,7 @@ func statedRestrictionsOf(taskID string, approval any) []workTaskRestriction {
 		one.Action = scope
 		one.Restrictions = workRestrictionList(value)
 		one.SourcePath = "approval." + key
+		one.StatementKind = workStatementLimit
 		out = append(out, one)
 	}
 
@@ -301,7 +335,8 @@ func statedRestrictionsOf(taskID string, approval any) []workTaskRestriction {
 	for key, nested := range record {
 		switch key {
 		case "target", "source", "user_text", "describes_task", "description_ref",
-			"withdrawn_at", "scope", "restrictions", "restriction", "exclusions", "excluded":
+			"withdrawn_at", workScopeKey, "restrictions", "restriction", "exclusions",
+			"excluded", "limits":
 			continue
 		}
 		// (2a) `approval.<action>: false` — a refusal, not an absence.
@@ -314,6 +349,7 @@ func statedRestrictionsOf(taskID string, approval any) []workTaskRestriction {
 			one.Restrictions = "[]"
 			one.SourcePath = "approval." + key
 			one.ExplicitDenial = true
+			one.StatementKind = workStatementLimit
 			out = append(out, one)
 			continue
 		}
@@ -321,8 +357,19 @@ func statedRestrictionsOf(taskID string, approval any) []workTaskRestriction {
 		if !isObject {
 			continue
 		}
-		// (2b) `approval.<action>.restrictions`, `approval.<scope>.excluded`,
-		// `approval.current.exclusions`.
+		// (2b) An allowance stated under the thing it qualifies, as a list or as
+		// one word. Both are allowances, not bounds.
+		if nestedScope, stated := inner[workScopeKey]; stated {
+			one := common
+			one.Action = key
+			one.AppliesTo = key
+			one.Restrictions = workRestrictionList(nestedScope)
+			one.SourcePath = "approval." + key + "." + workScopeKey
+			one.StatementKind = workStatementScope
+			out = append(out, workRestrictionInherit(one, inner))
+		}
+		// (2c) `approval.<action>.restrictions`, `approval.<scope>.excluded`,
+		// `approval.current.exclusions`, `approval.<action>.limits`.
 		for _, innerKey := range workRestrictionKeys {
 			value, stated := inner[innerKey]
 			if !stated {
@@ -333,19 +380,8 @@ func statedRestrictionsOf(taskID string, approval any) []workTaskRestriction {
 			one.AppliesTo = key
 			one.Restrictions = workRestrictionList(value)
 			one.SourcePath = "approval." + key + "." + innerKey
-			if target := workRestrictionText(inner["target"]); target != "" {
-				one.Target = target
-			}
-			if source := workRestrictionText(inner["source"]); source != "" {
-				one.Source = source
-			}
-			if quoted := workRestrictionText(inner["user_text"]); quoted != "" {
-				one.Quoted = quoted
-			}
-			if withdrawn := workRestrictionText(inner["withdrawn_at"]); withdrawn != "" {
-				one.WithdrawnAt = withdrawn
-			}
-			out = append(out, one)
+			one.StatementKind = workStatementLimit
+			out = append(out, workRestrictionInherit(one, inner))
 		}
 	}
 	// A record that states a scope and no limits at all still says something:
@@ -356,11 +392,31 @@ func statedRestrictionsOf(taskID string, approval any) []workTaskRestriction {
 		one := common
 		one.Action = scope
 		one.Restrictions = "[]"
-		one.SourcePath = "approval.scope"
+		one.SourcePath = "approval." + workScopeKey
+		one.StatementKind = workStatementScope
 		out = append(out, one)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].SourcePath < out[j].SourcePath })
 	return out
+}
+
+// workRestrictionInherit lets a nested statement keep its own narrower target,
+// source, quote and withdrawal where it states them, and fall back to the
+// record's only where it does not.
+func workRestrictionInherit(one workTaskRestriction, inner map[string]any) workTaskRestriction {
+	if target := workRestrictionText(inner["target"]); target != "" {
+		one.Target = target
+	}
+	if source := workRestrictionText(inner["source"]); source != "" {
+		one.Source = source
+	}
+	if quoted := workRestrictionText(inner["user_text"]); quoted != "" {
+		one.Quoted = quoted
+	}
+	if withdrawn := workRestrictionText(inner["withdrawn_at"]); withdrawn != "" {
+		one.WithdrawnAt = withdrawn
+	}
+	return one
 }
 
 // workRestrictionList keeps a stated list as the list it was, and a single

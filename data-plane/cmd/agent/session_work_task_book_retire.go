@@ -75,12 +75,10 @@ var workBookUnaccountedKeys = []struct {
 		Question:  "what was this allowing, against which target, and is any part of it still required? Nothing is granted either way — an answer here only decides what stays recorded as a restriction.",
 	},
 	{
-		Key: "preservation",
-		Accounted: `EXISTS(SELECT 1 FROM sp_work_tasks k WHERE k.id=b.task_id AND coalesce(k.session_id,'')!='')
- OR EXISTS(SELECT 1 FROM sp_work_turns t JOIN sp_work_turn_admin a ON a.turn_id=t.id
- WHERE t.task_id=b.task_id AND coalesce(a.operation_target,'')!='')`,
-		Grounds:  "this task states a preservation duty but no official record names a session it is about",
-		Question: "which target is being preserved, and on whose decision? A preservation link alone permits no deletion either way.",
+		Key:       "preservation",
+		Accounted: workPreservationAccountedSQL,
+		Grounds:   "this task states a preservation duty but no official record names a session it is about",
+		Question:  "what is being preserved, on whose decision, and on what grounds? A preservation record permits no deletion either way — an answer only decides what stays on record.",
 	},
 }
 

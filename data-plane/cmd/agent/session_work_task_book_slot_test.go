@@ -46,7 +46,12 @@ func workInTx(t *testing.T, s *managerWorkDB, body func(tx *sql.Tx) error) {
 func carryOneSlot(t *testing.T, s *managerWorkDB) {
 	t.Helper()
 	ctx := t.Context()
-	workInTx(t, s, func(tx *sql.Tx) error { return carryTaskRestrictions(ctx, tx) })
+	workInTx(t, s, func(tx *sql.Tx) error {
+		if err := carryTaskRestrictions(ctx, tx); err != nil {
+			return err
+		}
+		return carryPreservedRecords(ctx, tx)
+	})
 }
 
 func bookSlotShape(t *testing.T, s *managerWorkDB) (active, terminal []string) {
