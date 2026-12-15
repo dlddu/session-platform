@@ -159,8 +159,14 @@ func (s *managerWorkDB) reclaimStoredWorker(ctx context.Context, target monitorP
 }
 
 func verifyWorkerResults(ctx context.Context, tx *sql.Tx, sid string) error {
-	const tasks = `SELECT k.id,k.status FROM sp_work_tasks k LEFT JOIN sp_work_task_book b ON b.task_id=k.id
- WHERE k.session_id=?1 OR EXISTS(SELECT 1 FROM json_each(b.sessions) j WHERE json_extract(j.value,'$.id')=?1)
+	// Which tasks this worker session touched, from the records that say so:
+	// the task's own session_id, and the dispatch record's target on any of its
+	// turns. The retired bookkeeping carried a third, hand-maintained list of
+	// session relations; it is not read any more, so a relation that exists
+	// *only* there is surfaced by the slot's preflight rather than silently
+	// widening or narrowing this check (session_work_task_book_retire.go).
+	const tasks = `SELECT k.id,k.status FROM sp_work_tasks k
+ WHERE k.session_id=?1
  OR EXISTS(SELECT 1 FROM sp_work_turns t JOIN sp_work_turn_admin a ON a.turn_id=t.id WHERE t.task_id=k.id AND a.operation_target IN (?1,'session/'||?1))`
 	rows, err := tx.QueryContext(ctx, tasks, sid)
 	if err != nil {

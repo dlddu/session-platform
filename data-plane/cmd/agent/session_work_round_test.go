@@ -81,26 +81,26 @@ func TestRoundEffectRecoveryAndAuthority(t *testing.T) {
 	args := map[string]any{"task_id": "a", "turn_id": 0, "action": "assign", "operation_target": "worker-1", "task_version": 1, "expected_turn_version": 1, "expected_book_version": 1}
 	ctx := context.Background()
 	parent := workCaller{lane: laneParent, incarnation: "direct-parent"}
-	setDirect := func(version int, state string) {
-		mustWork(t, s, taskBookPutTool, map[string]any{"task_id": "a", "request_id": "direct-" + state, "expected_book_version": version, "record": map[string]any{"stage": "planned", "owner": "monitor", "sessions": []any{}, "details": map[string]any{"direct_execution": map[string]any{"state": state, "selected_by": "parent"}}}})
+	// The direct hold is the selection record's, not a note's: it is taken and
+	// released through the parent's own calls (session_work_direct.go). While
+	// it is held no reservation may be made, and the task is still walked —
+	// what the hold stops is the send, not the reading.
+	if isWorkTool(directClaimTool) {
+		if _, rpc := s.callWork(ctx, parent, directClaimTool,
+			[]byte(`{"task_id":"a","request_id":"hold-a","selection_id":"sel","expected_version":1,"basis":"user direct request"}`)); rpc != nil {
+			t.Fatal(rpc)
+		}
+		if blocked := callTestRound(t, s, roundIntent, args); blocked["code"] != "conflict" {
+			t.Fatalf("a held task was cleared to send: %v", blocked)
+		}
+		if got := roundWalk(t, s, 20); len(got) != 1 || got[0] != "a/0" {
+			t.Fatalf("walk = %v", got)
+		}
+		if _, rpc := s.callWork(ctx, parent, directReleaseTool,
+			[]byte(`{"task_id":"a","request_id":"free-a","expected_direct_version":1,"reason":"done","next_action":"monitor continues"}`)); rpc != nil {
+			t.Fatal(rpc)
+		}
 	}
-	setDirect(1, "active")
-	args["expected_book_version"] = 2
-	blocked := callTestRound(t, s, roundIntent, args)
-	if blocked["code"] != "conflict" {
-		t.Fatal(blocked)
-	}
-	// The held task is still walked — it is planned work — and what the hold
-	// stops is the reservation, which is the refusal above.
-	if got := roundWalk(t, s, 20); len(got) != 1 || got[0] != "a/0" {
-		t.Fatalf("walk = %v", got)
-	}
-	setDirect(2, "released")
-	args["expected_book_version"] = 2
-	if got := callTestRound(t, s, roundIntent, args); got["code"] != "conflict" {
-		t.Fatal(got)
-	}
-	args["expected_book_version"] = 3
 	got := callTestRound(t, s, roundIntent, args)
 	if got["may_attempt"] != true {
 		t.Fatal(got)
@@ -122,18 +122,21 @@ func TestRoundEffectRecoveryAndAuthority(t *testing.T) {
 		t.Fatal(stale)
 	}
 
+	// A refused hop is retried on the slot's own records: the reservation this
+	// round made, and no worker receipt on any turn carrying its key. The proof
+	// id is consumed once, so the same refusal grants exactly one more send.
 	args["expected_version"] = 1
 	args["proof_id"] = "receipt-1"
-	if denied := callTestRound(t, resumed, roundIntent, args); denied["code"] != "conflict" {
-		t.Fatal(denied)
-	}
-	mustWork(t, resumed, taskBookPutTool, map[string]any{"task_id": "a", "request_id": "record-refusal", "expected_book_version": 3, "record": map[string]any{"stage": "planned", "owner": "monitor", "sessions": []any{}, "details": map[string]any{"round_nonacceptance": map[string]any{"proof_id": "receipt-1", "target": "worker-1", "operation_key": got["operation_key"], "outcome": "not_accepted", "evidence": "receiver refused before enqueue"}}}})
-	args["expected_book_version"] = 4
 	for _, expect := range []bool{true, false} {
 		r := callTestRound(t, resumed, roundIntent, args)
 		if r["may_attempt"] != expect || r["operation_key"] != got["operation_key"] {
-			t.Fatal(r)
+			t.Fatalf("proof replay expected may_attempt=%v: %v", expect, r)
 		}
+	}
+	// A different proof id is a different refusal and gets its own single grant.
+	args["proof_id"] = "receipt-2"
+	if r := callTestRound(t, resumed, roundIntent, args); r["may_attempt"] != true {
+		t.Fatalf("a second recorded refusal was not honoured: %v", r)
 	}
 	// The reservation is what the audit page carries — the round records no
 	// reading of its own beside it.

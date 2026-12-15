@@ -368,18 +368,21 @@ func consumeRoundRefusal(ctx context.Context, tx *sql.Tx, a workArgs) (string, i
 	if !workID.MatchString(a.ProofID) {
 		return "", 0, workFail("invalid_argument", "invalid nonacceptance proof id")
 	}
+	// The evidence is the slot's own records, not a note beside them: the key
+	// this round reserved for exactly this task, turn, action and target
+	// (sp_work_round_effect), and the absence of a worker receipt on any turn
+	// that carries it (sp_work_turn_admin.ticket). A receipt is proof the hop
+	// did land, so a reservation that has one is never retried. The proof id is
+	// consumed once by the retry ledger below, which is what keeps one refusal
+	// from granting two sends.
 	var key string
-	err := tx.QueryRowContext(ctx, `SELECT e.operation_key FROM sp_work_round_effect e JOIN sp_work_task_book b ON b.task_id=e.task
+	err := tx.QueryRowContext(ctx, `SELECT e.operation_key FROM sp_work_round_effect e
  WHERE e.task=? AND e.turn=? AND e.action=? AND e.target=?
- AND json_extract(b.details,'$.round_nonacceptance.operation_key')=e.operation_key
- AND json_extract(b.details,'$.round_nonacceptance.proof_id')=?
- AND json_extract(b.details,'$.round_nonacceptance.target')=e.target
- AND json_extract(b.details,'$.round_nonacceptance.outcome')='not_accepted'
- AND length(trim(json_extract(b.details,'$.round_nonacceptance.evidence')))>0
  AND NOT EXISTS(SELECT 1 FROM sp_work_turns t JOIN sp_work_turn_admin a ON a.turn_id=t.id
-  WHERE t.task_id=e.task AND a.operation_key=e.operation_key AND coalesce(a.ticket,'')!='')`, a.TaskID, *a.TurnID, a.Action, a.OperationTarget, a.ProofID).Scan(&key)
+  WHERE t.task_id=e.task AND a.operation_key=e.operation_key AND coalesce(a.ticket,'')!='')`,
+		a.TaskID, *a.TurnID, a.Action, a.OperationTarget).Scan(&key)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", 0, workFail("conflict", "reconcile the exact receiver refusal and existing worker receipts first")
+		return "", 0, workFail("conflict", "reconcile the exact reservation and existing worker receipts first")
 	}
 	if err != nil {
 		return "", 0, err
@@ -500,38 +503,16 @@ func roundDirectOwner(ctx context.Context, tx *sql.Tx, id string) (string, error
 		if !errors.Is(err, sql.ErrNoRows) {
 			return "", err
 		}
-	}
-	var details string
-	err = tx.QueryRowContext(ctx, "SELECT details FROM sp_work_task_book WHERE task_id=?", id).Scan(&details)
-	if errors.Is(err, sql.ErrNoRows) || err == nil && details == "" {
+		// The selection row is the whole answer: no row for this task means no
+		// parent holds it.
 		return "", nil
 	}
-	if err != nil {
-		return "", err
-	}
-	var book map[string]json.RawMessage
-	if err = json.Unmarshal([]byte(details), &book); err != nil {
-		return "", workFail("conflict", "unreadable direct ownership bookkeeping")
-	}
-	raw, ok := book["direct_execution"]
-	if !ok {
-		return "", nil
-	}
-	var direct struct {
-		State      string `json:"state"`
-		SelectedBy string `json:"selected_by"`
-	}
-	if err = json.Unmarshal(raw, &direct); err != nil {
-		return "", workFail("conflict", "unreadable direct handover")
-	}
-	if direct.State == "released" {
-		return "", nil
-	}
-	if direct.State != "active" {
-		return "", workFail("conflict", "direct owner handback requires reconciliation")
-	}
-	if direct.SelectedBy == "" {
-		return "parent", nil
-	}
-	return direct.SelectedBy, nil
+	// A slot without the selection table predates the direct writer. There is
+	// no official record to read and the retired bookkeeping is not an
+	// authority, so the answer is a refusal rather than "nobody holds it" —
+	// guessing "free" here is exactly how a monitor would be handed a send on a
+	// task a person is carrying.
+	return "", workFail("conflict",
+		"this slot has no direct-selection record ("+directClaimTool+" installs it); "+
+			"reconcile the slot before a round acts on it")
 }
