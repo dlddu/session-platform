@@ -172,11 +172,13 @@ type writeReq struct {
 	// Lane is which conversation of a manager pod this prompt is for (AC-N11).
 	// Omitted is the person's chat, so a caller that knows nothing about lanes
 	// writes where it always did.
-	Lane string `json:"lane"`
+	Lane    string `json:"lane"`
+	TurnKey string `json:"turnKey"`
 }
 
 type readReq struct {
-	Ticket string `json:"ticket,omitempty"`
+	Ticket  string `json:"ticket,omitempty"`
+	TurnKey string `json:"turnKey,omitempty"`
 	// Offset is the read cursor defined by AC-D3.
 	Offset int64 `json:"offset"`
 	// Lane is which conversation of a manager pod to read (AC-N11). Each lane
@@ -517,9 +519,9 @@ func (a *API) readSession(w http.ResponseWriter, r *http.Request, _ tenancy.Call
 	}
 	var res *session.ReadResult
 	if reader, ok := a.mgr.(interface {
-		ReadLaneTicket(context.Context, string, session.Lane, int64, string) (*session.ReadResult, error)
-	}); ok && req.Ticket != "" {
-		res, err = reader.ReadLaneTicket(r.Context(), r.PathValue("id"), lane, req.Offset, req.Ticket)
+		ReadLaneTurn(context.Context, string, session.Lane, int64, session.TurnRef) (*session.ReadResult, error)
+	}); ok && (req.Ticket != "" || req.TurnKey != "") {
+		res, err = reader.ReadLaneTurn(r.Context(), r.PathValue("id"), lane, req.Offset, session.TurnRef{Ticket: req.Ticket, Key: req.TurnKey})
 	} else {
 		res, err = a.mgr.ReadLane(r.Context(), r.PathValue("id"), lane, req.Offset)
 	}
@@ -542,7 +544,7 @@ func (a *API) writeSession(w http.ResponseWriter, r *http.Request, _ tenancy.Cal
 		return
 	}
 	res, err := a.mgr.WriteTurn(r.Context(), r.PathValue("id"), req.Payload,
-		session.WriteOptions{ToolApprovals: req.ToolApprovals, Lane: lane})
+		session.WriteOptions{ToolApprovals: req.ToolApprovals, Lane: lane, TurnKey: req.TurnKey})
 	if err != nil {
 		writeErr(w, err)
 		return

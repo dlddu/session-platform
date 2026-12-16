@@ -204,9 +204,12 @@ func (c *HTTPClient) WriteQueued(ctx context.Context, pod, payload string, opts 
 	if err != nil {
 		return session.TurnAcceptance{}, err
 	}
-	var query url.Values
+	query := url.Values{}
 	if opts.ToolApprovals {
-		query = url.Values{ToolApprovalsParam: {"true"}}
+		query.Set(ToolApprovalsParam, "true")
+	}
+	if opts.TurnKey != "" {
+		query.Set(turnKeyParam, opts.TurnKey)
 	}
 	return c.writeQueued(ctx, pod, prefix, payload, query)
 }
@@ -234,6 +237,8 @@ func (c *HTTPClient) writeQueued(ctx context.Context, pod, prefix, payload strin
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		message := strings.TrimSpace(string(body))
 		switch resp.StatusCode {
+		case http.StatusUnprocessableEntity:
+			return session.TurnAcceptance{}, fmt.Errorf("%w: %s", session.ErrInvalidInput, message)
 		case http.StatusTooManyRequests:
 			return session.TurnAcceptance{}, fmt.Errorf("write to session pod %s: %w: %s", pod, session.ErrWorkloadQueueFull, message)
 		case http.StatusRequestEntityTooLarge:
@@ -346,6 +351,8 @@ func (c *HTTPClient) InstallGitHubCredentials(ctx context.Context, pod string, i
 // tool calls wait for the session owner's decision (AC-E2). Keep in sync with
 // data-plane/cmd/agent (claudeToolApprovalsParam).
 const ToolApprovalsParam = "toolApprovals"
+
+const turnKeyParam = "turnKey"
 
 // WriteWithToolApprovals queues one prompt whose turn puts every tool call the
 // platform policy allows to the session owner (AC-E2). Like PendingQuestions
@@ -602,25 +609,28 @@ func (c *HTTPClient) Read(ctx context.Context, pod string, offset int64) (string
 // own conversation — the person's chat on a manager — and the lane's path
 // prefix for a second one (AC-N11, lane.go).
 func (c *HTTPClient) readLane(ctx context.Context, pod, prefix string, offset int64) (string, int64, error) {
-	page, err := c.readTurnPage(ctx, pod, prefix, offset, "")
+	page, err := c.readTurnPage(ctx, pod, prefix, offset, session.TurnRef{})
 	return page.Payload, page.NextOffset, err
 }
-func (c *HTTPClient) ReadPage(ctx context.Context, pod string, lane session.Lane, offset int64, ticket string) (session.OutputPage, error) {
+func (c *HTTPClient) ReadPage(ctx context.Context, pod string, lane session.Lane, offset int64, turn session.TurnRef) (session.OutputPage, error) {
 	prefix, err := lanePathPrefix(lane)
 	if err != nil {
 		return session.OutputPage{}, err
 	}
-	return c.readTurnPage(ctx, pod, prefix, offset, ticket)
+	return c.readTurnPage(ctx, pod, prefix, offset, turn)
 }
 
-func (c *HTTPClient) readTurnPage(ctx context.Context, pod, prefix string, offset int64, ticket string) (session.OutputPage, error) {
+func (c *HTTPClient) readTurnPage(ctx context.Context, pod, prefix string, offset int64, turn session.TurnRef) (session.OutputPage, error) {
 	ip, err := c.resolve(ctx, pod)
 	if err != nil {
 		return session.OutputPage{}, err
 	}
 	address := fmt.Sprintf("%s%s/read?offset=%d", c.baseURL(ip), prefix, offset)
-	if ticket != "" {
-		address += "&ticket=" + url.QueryEscape(ticket)
+	if turn.Ticket != "" {
+		address += "&ticket=" + url.QueryEscape(turn.Ticket)
+	}
+	if turn.Key != "" {
+		address += "&" + turnKeyParam + "=" + url.QueryEscape(turn.Key)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {

@@ -478,6 +478,9 @@ func (s *Service) WriteTurn(ctx context.Context, id, payload string, opts sessio
 	if current.WorkloadType.QueuesPrompts() && len(payload) > session.MaxClaudePromptBytes {
 		return nil, session.ErrWorkloadPromptTooLarge
 	}
+	if err := checkTurnKey(current, opts.TurnKey); err != nil {
+		return nil, err
+	}
 	writer, err := s.turnWriter(current, opts)
 	if err != nil {
 		return nil, err
@@ -491,6 +494,8 @@ func (s *Service) WriteTurn(ctx context.Context, id, payload string, opts sessio
 		WriteQueued(context.Context, string, string, session.WriteOptions) (session.TurnAcceptance, error)
 	}); ok {
 		receipt, err = client.WriteQueued(ctx, sess.Pod, payload, opts)
+	} else if opts.TurnKey != "" {
+		return nil, fmt.Errorf("%w: this deployment's agent client cannot carry a turnKey", session.ErrInvalidInput)
 	} else {
 		err = writer(ctx, sess.Pod, payload)
 	}
@@ -505,6 +510,13 @@ func (s *Service) WriteTurn(ctx context.Context, id, payload string, opts sessio
 		Session: sess,
 		Path:    dispatchPath(branch, "write"), TurnAcceptance: receipt,
 	}, nil
+}
+
+func checkTurnKey(sess *session.Session, key string) error {
+	if key != "" && !sess.WorkloadType.QueuesPrompts() {
+		return fmt.Errorf("%w: turnKey names a turn, and a %s session has none", session.ErrInvalidInput, sess.WorkloadType)
+	}
+	return session.CheckTurnKey(key)
 }
 
 // turnWriter is how this write reaches the agent: the plain write, the one that

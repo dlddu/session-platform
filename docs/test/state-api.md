@@ -98,8 +98,12 @@
 - **1.** Write 는 read 와 같은 통일 규칙을 따른다 — `active` 는 pod 에 직접 write, `idle` 은 `idle→active` atomic 승격(AC-C1) 후 write, `snapshot` 은 복원(AC-B2)으로 `active` 전이 후 write. snapshot write 는 거부하지 않고 복원 후 적용한다.
 - **2.** write 가 반영하는 것은 타입마다 다르다 — `shell` 은 쉘 stdin 입력(AC-D2), `claude-code` 는 프롬프트 1회 실행 트리거(AC-E2), 게이트를 쓰는 타입은 같은 프롬프트 실행이되 외부 도구가 승인 게이트에서 큐 안에 블로킹된다(AC-F3). 비블로킹 반환은 모든 타입이 같다 — 승인 대기도 write 의 반환을 늦추지 않는다.
 - **3.** body 계약은 AC-C2 8번과 같다. `claude-code` write 는 decoded UTF-8 payload 1 MiB 를 추가로 제한하며, snapshot 세션도 이 검증을 복원보다 먼저 수행해 초과 prompt 를 413 으로 거부한다.
+- **4.** **턴 키**: write 가 턴이 되는 타입에서 호출자는 그 턴에 자기 이름(`turnKey`, 글자·숫자·`_`·`-` 1~128자)을 붙일 수 있다. 세션은 키를 프롬프트가 큐에 들어가기 **전에** 자기 상태 트리에 남기고, 응답에 `turn_key` 로 되돌려 준다. 남기지 못하면 write 를 거부한다. `turn_key` 가 없는 응답은 키를 모르는 옛 이미지의 것이고, 그 세션에는 같은 키로 다시 보내도 턴이 하나 더 생긴다.
+- **5.** 같은 키·같은 payload 를 다시 쓰면 새 턴을 만들지 않고 처음 접수를 `replayed: true` 로 돌려준다 — 응답을 잃은 뒤에도, 동결·복원이나 컨테이너 재시작으로 세션이 바뀐 뒤에도 같다. 같은 키·다른 payload 는 400 이다. 예외는 하나다: 세션이 받았지만 실행 전에 끝나 버린 프롬프트(`not_started`)는 같은 키로 다시 쓰면 큐에 들어간다.
+- **6.** read 에 `turnKey` 를 주면 `turn` 이 그 키의 턴을 답한다(`ticket` 과 함께는 400). 상태는 `queued`·`running`·`done`·`not_started`·`absent` 이고, `done` 은 끝 상태·끝 시각과, 정상으로 끝났으면 최종 답을 담는다. 접수 번호와 달리 발급한 실행이 끝난 뒤에도 풀린다. 이전 실행이 열어 둔 턴은 출력의 끝 마커를 따르고, 없으면 `canceled` 로 닫는다. `absent` 는 이 세션에 기록이 없다는 뜻일 뿐 실행된 적이 없다는 증거가 아니다(옛 아카이브로 복원한 세션일 수 있다).
+- **7.** `shell` 세션에는 턴이 없으므로 `turnKey` 를 준 read·write 는 활성화 전에 400 이다.
 
-- **검증 방법**: active/idle/snapshot 세션에 각각 write 요청 시 대상이 `active` 로 처리되어 데이터가 일관되게 반영되고 상태 전이가 atomic 하게 일어남을 확인한다.
+- **검증 방법**: active/idle/snapshot 세션에 각각 write 요청 시 대상이 `active` 로 처리되어 데이터가 일관되게 반영되고 상태 전이가 atomic 하게 일어남을 확인한다. 턴 키는 Go 단위 테스트가 본다 — 재전송·다른 payload·아카이브 복원·이전 실행이 열어 둔 턴·기록 실패는 `data-plane/cmd/agent/turn_key_test.go`, 라우트의 전달과 활성화 전 거절은 `control-plane/internal/api/turn_key_test.go`.
 
 ### AC-C4 완료 조건
 

@@ -151,6 +151,12 @@ func (b *turnTicketBook) issue(now string) uint64 {
 	return n
 }
 
+func (b *turnTicketBook) withdraw(n uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.byNum, n)
+}
+
 func (b *turnTicketBook) begin(n uint64, seq, from int, now string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -341,6 +347,7 @@ func parseTurnTicket(raw string) (n uint64, thisRun bool, err error) {
 // turnTicketAnswer is what a receipt resolves to.
 type turnTicketAnswer struct {
 	PendingApprovalIDs []string `json:"pending_approval_ids,omitempty"`
+	TurnKey            string   `json:"turn_key,omitempty"`
 	Ticket             string   `json:"ticket"`
 	State              string   `json:"state"`
 	Epoch              string   `json:"epoch"`
@@ -362,6 +369,22 @@ type turnTicketAnswer struct {
 	Events          []turnPublicEvent `json:"events,omitempty"`
 	EventsDropped   int               `json:"events_dropped,omitempty"`
 	EventsCollected bool              `json:"events_collected,omitempty"`
+}
+
+// attachTurnProgress adds what that turn did, in the facts a reader outside the
+// session may see (AC-N16). Only here: this is the read a person's screen makes
+// about one named turn, where the sidecar's own /turn hop resolves receipts in
+// bulk for the monitor view and has no reader for these.
+func (c *claudeWorkload) attachTurnProgress(turn *turnTicketAnswer) {
+	turn.Events, turn.EventsDropped, turn.EventsCollected = c.publicTurnEvents(turn.Ticket)
+	if turn.State != turnTicketRunning {
+		return
+	}
+	for _, call := range c.toolApprovals.pending(time.Now()) {
+		if call.Turn == turn.Seq {
+			turn.PendingApprovalIDs = append(turn.PendingApprovalIDs, call.ID)
+		}
+	}
 }
 
 // answerTurnTicket resolves a receipt against this lane.
