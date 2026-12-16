@@ -34,7 +34,14 @@ type laneAgent interface {
 
 // ReadLane reads one lane's output after offset (AC-N11, AC-C2).
 func (s *Service) ReadLane(ctx context.Context, id string, lane session.Lane, offset int64) (*session.ReadResult, error) {
-	if lane.IsDefault() {
+	return s.ReadLaneTicket(ctx, id, lane, offset, "")
+}
+
+func (s *Service) ReadLaneTicket(ctx context.Context, id string, lane session.Lane, offset int64, ticket string) (*session.ReadResult, error) {
+	client, hasPage := s.agent.(interface {
+		ReadPage(context.Context, string, session.Lane, int64, string) (session.OutputPage, error)
+	})
+	if !hasPage && lane.IsDefault() {
 		return s.Read(ctx, id, offset)
 	}
 	reader, err := s.laneIO()
@@ -45,19 +52,26 @@ func (s *Service) ReadLane(ctx context.Context, id string, lane session.Lane, of
 	if err != nil {
 		return nil, err
 	}
-	payload, next, err := reader.ReadLane(ctx, sess.Pod, lane, offset)
+	var page session.OutputPage
+	if hasPage {
+		page, err = client.ReadPage(ctx, sess.Pod, lane, offset, ticket)
+	} else {
+		page.Payload, page.NextOffset, err = reader.ReadLane(ctx, sess.Pod, lane, offset)
+	}
 	if err != nil {
 		if adopted, lostErr := s.podLost(ctx, id, sess, err); !adopted {
 			return nil, lostErr
 		}
-		return s.ReadLane(ctx, id, lane, offset)
+		return s.ReadLaneTicket(ctx, id, lane, offset, ticket)
 	}
 	s.touch(ctx, id)
 	return &session.ReadResult{
 		Session:    sess,
 		Path:       dispatchPath(branch, "read"),
-		Payload:    payload,
-		NextOffset: next,
+		Payload:    page.Payload,
+		NextOffset: page.NextOffset,
+		Turn:       page.Turn,
+		Turns:      page.Turns,
 	}, nil
 }
 

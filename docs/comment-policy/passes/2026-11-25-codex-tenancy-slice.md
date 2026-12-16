@@ -74,3 +74,43 @@ AC-M1~M4)와 멀티테넌시(AC-K1~K5) 축 중 **control-plane 13행 187줄 + da
   `data-plane/cmd/agent/codex_skills_mcp_test.go`.
 - 남은 15개 행의 판정 칸을 `완료`로 바꾸고 줄 수·지문을 판정 후 실측값으로 갱신했다.
   게이트 `scripts/check_comment_policy.py` 는 rc=0 — R1~R6 위반 0.
+
+
+## 2026-12-16 증분 재판정 (최신 main 병합 후)
+
+### 왜 다시 쟀나
+
+이 패스가 처음 올라갔을 때의 base는 `8f371bd`였고, 그 뒤 main 은 100여 커밋을 따라갔다.
+main 진행으로 이 18행의 주석이 바뀌어(가장 크게 `data-plane/cmd/agent/codex.go` 73→131줄,
+`control-plane/internal/session/codex.go` 25→61줄, `control-plane/internal/adapter/k8s/codex.go` 40→54줄)
+첫 판정의 줄 수·지문이 원장 값과 어긋났고, 되살아난 파일(`control-plane/test/e2e_codex_2_pod_shape_test.go`)
+은 등재 행이 빠진 채(R4) 남았다. 이번 증분은 **최신 main 을 이 패스에 병합한 트리에서
+다시 판정한 결과**다 — 재측정만으로 닫지 않고, main 이 새로 더한 주석마다 필요성 시험을 걸었다.
+
+### 제거 — 6줄 (증분)
+
+| 파일 | 제거 | 줄 | 좌표 |
+| --- | --- | ---: | --- |
+| `data-plane/cmd/agent/codex.go` | `codexManagerWorkDBServerName` doc, `managerWorkDBURL` doc, `otelEndpoint` doc, `codexOTelFromEnv` doc | 6 | 상수·필드·함수 이름과 바로 아래 코드, AC-N6 (env 이름은 같은 파일의 OTel env 블록이 말함) |
+
+첫 판정의 제거 118줄은 그대로다. 합계 **제거 124줄 · 유지 685줄**.
+
+### 유지 — 증분 사유 (main 이 새로 더한 주석)
+
+| 묶음 | 줄 | 필요 사유 |
+| --- | ---: | --- |
+| 텔레메트리 자격증명 계약 (`control-plane/internal/adapter/k8s/codex.go` 11줄 · `data-plane/cmd/agent/codex.go` 11줄) | 22 | telemetry 토큰은 AC-J6 「워크로드 컨테이너에 자격증명이 없다」의 **유일한 의도된 예외**다 — 쓰기 전용이고 출력에서 재daction된다. 이 예외의 근거를 지우면 컨테이너의 자격증명을 없애는 수정이 되돌아온다. Grafana Cloud 쪽 계정·토큰 권한·delta→cumulative 같은 외부 시스템 동작과 `OTEL_RESOURCE_ATTRIBUTES`·W3C-baggage 인코딩 규칙은 레포 안의 다른 곳이 말하지 않는다 |
+| 모니터 레인 격리 (`data-plane/cmd/agent/codex.go` 15줄 · `control-plane/test/codex_orchestrator_test.go` 2줄 · `control-plane/test/e2e_codex_2_pod_shape_test.go` 1줄) | 18 | 「레인 주소가 어느 대화인지를 말한다」·「monitor 가 파드 주소로 갱신을 물으면 사람의 채팅이 진행 중인지 묻는 것이 된다」는 규칙은 코드 형태에서 드러나지 않는다 — 지우면 한 레인이 다른 레인의 요청·일정에 닿는 수정이 조용히 통과한다. 테스트 쪽 두 줄은 AC-J6 예외 때문에 시크릿 하나가 허용되는 근거다 |
+| Steer 영수증·레인 계약 (`control-plane/internal/session/codex.go` 36줄) | 36 | `Status`(배달이 무엇이 되었는가)와 `Target`(요청이 어디까지 갔는가)의 구분, 「영수증은 레인의 것」이라는 소유권, epoch 가 지나면 `unknown_run` 으로 떨어지는 규칙 — JSON 계약이라 코드만으로는 복원되지 않는다. `Seq` 의 0이 「확인하지 말라」는 뜻인 것도 필드 이름에서 드러나지 않는다 |
+| 공개 이벤트 표면 (`data-plane/cmd/agent/codex_stream.go` 15줄) | 15 | 「_SESSION 밖의 독자가 보는 범위는 소유자의 대화가 이미 보이는 범위보다 넓지 않다」는 불변식과 「도구 실패는 이름·상태만 싣고 메시지는 싣지 않는다」는 이유(오류 본문이 호출 인자를 그대로 노출하기 때문)는 코드에서 복원되지 않는다. 게시 항목의 기본값이 「게시되지 않음」인 이유도 같은 자리에만 있다 |
+| 스킬 갱신 레인 문장 (`data-plane/cmd/agent/codex_skills_mcp.go` 9줄) | 9 | 레인별로 한 줄씩 적는 이유(레인이 모델이 손댈 단위이고, 갱신하지 못한 레인이 있으면 「전부 최신」으로 읽힌다)와 시드 못 받은 레인을 사유와 함께 이름 붙이는 규칙은 출력 문장의 모양만으로는 복원되지 않는다 |
+| 그 밖에 남긴 것 (`data-plane/cmd/agent/codex.go` OTel 보조 doc 16줄) | 16 | `codexOTel`·`authorization`·`errOTelIncomplete`·`otelFromEnv`·`runEnv`·`otelResourceValue`·산출기억의 단일 도그먼트 — 각각 「자격증명은 https 로만」·「Secret 과 ConfigMap 이 따로 도착하므로 텔레메트리 없이 뜨고 기동은 실패하지 않는다」·「SDK 가 값을 percent-decode 하지 않으니 구분자를 치환한다」 같은 결정이 코드 형태에 없다 |
+
+### 원장 반영 (증분)
+
+- `control-plane/test/e2e_codex_2_pod_shape_test.go` 는 첫 판정 뒤 주석이 0줄이 되어 행이 지워졌으나,
+  main 이 이 파일에 주석을 되살려 행을 되살렸다(1줄 · `완료`).
+- `control-plane/cmd/control-plane/tenancy.go` · `data-plane/cmd/agent/codex_skills_mcp_test.go` 는
+  여전히 주석 0줄이라 행이 없다(빈 범위는 등재가 아니다 — R1).
+- 나머지 15행은 줄 수·지문을 병합 트리 실측으로 갱신하고 판정 칸을 `완료` 로 두었다.
+  게이트 `scripts/check_comment_policy.py` 는 rc=0 — R1~R6 위반 0.

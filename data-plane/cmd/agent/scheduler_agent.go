@@ -1,7 +1,7 @@
 // The workload agent's half of the session scheduler (docs/prd/session-scheduler.md):
-// GET /queue tells the loopback sidecar when the agent is idle and how many
-// turns it has finished (AC-P2), and GET /scheduler relays the sidecar's
-// schedule count to the control plane's idle reaper (AC-P3).
+// GET /scheduler relays the sidecar's schedule count to the control plane's
+// idle reaper (AC-P3). When the agent is idle and how many turns it has
+// finished (AC-P2) is the agent's own GET /queue (agent_loopback.go).
 package main
 
 import (
@@ -10,44 +10,20 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
+	"net/url"
 	"strings"
 	"time"
 )
 
 const (
-	agentQueuePath     = "/queue"
 	agentSchedulerPath = "/scheduler"
 
 	schedulerStateCall = 3 * time.Second
 )
 
-// agentEpoch changes when the agent process restarts, which empties its
-// in-memory queue; a run the sidecar was waiting on is then over.
-var agentEpoch = strconv.FormatInt(time.Now().UnixNano(), 36)
-
 // schedulerReporter is the agentCLI that has a scheduler beside it.
 type schedulerReporter interface {
 	schedulerStateURL() string
-}
-
-// queueState is idle only when a new prompt would start a turn right away:
-// nothing running or queued, and nothing holding the worker or admission.
-func (c *claudeWorkload) queueState() agentQueueState {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	idle := c.ready && c.accepting && !c.stopping && !c.active && !c.refreshing &&
-		!c.checkpointing && !c.restoring && c.queue.Len() == 0
-	return agentQueueState{Idle: idle, Finished: c.finished, Epoch: agentEpoch}
-}
-
-func serveAgentQueue(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
-	if !fromLoopback(r) {
-		http.Error(w, "the queue state is only for the session's own scheduler", http.StatusForbidden)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(c.queueState())
 }
 
 // serveAgentScheduler answers {"active": n}. An agent without a scheduler
@@ -108,9 +84,24 @@ func schedulerMCPURLFromEnv(getenv func(string) string) (string, error) {
 	return raw, nil
 }
 
+// schedulerStateURLFor is the sidecar's schedule count beside the MCP address
+// this lane registered. It is built from the address's host rather than by
+// trimming its path, because a lane's address carries the lane and the run
+// after the MCP path (AC-P4) and trimming a suffix that is no longer at the
+// end would produce an address with the lane still in it.
+//
+// The count the reaper reads is the pod's, not the lane's (AC-P3): what it
+// decides is whether to reclaim this pod, and either conversation having a
+// schedule is a reason not to.
 func schedulerStateURLFor(mcpURL string) string {
 	if mcpURL == "" {
 		return ""
 	}
-	return strings.TrimSuffix(mcpURL, schedulerMCPPath) + schedulerStatePath
+	parsed, err := url.Parse(mcpURL)
+	if err != nil {
+		return ""
+	}
+	parsed.Path = schedulerStatePath
+	parsed.RawQuery, parsed.Fragment = "", ""
+	return parsed.String()
 }
