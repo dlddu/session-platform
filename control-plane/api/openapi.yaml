@@ -416,6 +416,16 @@ paths:
         a write. Only the codex workloads take it; another type is 422.
         Passive like read: a snapshotted session is not restored, it has no
         running turn and is answered as a rejection.
+
+
+        A caller holding several receipts at once — a parent chat conveying an
+        intent to one of the requests it set going — names the receipt in
+        `ticket`. The session then resolves it before writing anything and
+        refuses, with that receipt's own state, rather than reaching a
+        different request's turn. Delivery and ending stay separate: `status`
+        is what became of the message, `target` is where the request stands.
+        This neither cancels a turn, kills a session, nor drops a queued
+        request.
       parameters:
         - $ref: "#/components/parameters/SessionId"
       requestBody:
@@ -440,7 +450,10 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "409":
-          description: No turn is running, or codex refused the message; the body carries the reason
+          description: >
+            No turn is running, the request named is not the running turn, or
+            codex refused the message; the body carries the reason and, for a
+            targeted message, the receipt's own state
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Steered" }
@@ -506,7 +519,11 @@ paths:
         CLI state and output), moves the session to snapshot state, and
         reclaims its pod. A restored shell is a fresh shell started in its home
         directory. Calling this for
-        an already-snapshotted session is idempotent.
+        an already-snapshotted session is idempotent. The archive outlives the
+        caller's connection (bounded at 15 minutes): an agent first lets its
+        running turns finish and then streams its whole state, which can take
+        longer than a client keeps the request open. A caller that gives up
+        finds the session snapshotted with GET.
       parameters:
         - $ref: "#/components/parameters/SessionId"
       requestBody:
@@ -544,6 +561,45 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+  /internal/monitor/sessions/{id}/reclaim-workload-pod:
+    post:
+      operationId: reclaimWorkloadPod
+      summary: Reclaim a granted snapshot workload pod from the authenticated manager sidecar
+      description: Requires a pod-bound monitor audience token, current owner slot lease, and an immutable grant for this UID.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, uid, node]
+              properties:
+                name: { type: string, minLength: 1 }
+                uid: { type: string, minLength: 1 }
+                node: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: Observation or delete acceptance. Verify disappearance separately.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sessionId, target, outcome]
+                properties:
+                  sessionId: { type: string }
+                  target: { $ref: "#/components/schemas/WorkloadPodTarget" }
+                  outcome: { type: string, enum: [accepted, terminating, absent] }
+        "400":
+          description: Missing or invalid pod coordinates
+        "403":
+          description: Invalid monitor identity, owner, slot or grant
+        "404":
+          description: Session missing or outside the tenant
+        "409":
+          description: Lifecycle busy, snapshot ineligible or pod identity changed
   /sessions/{id}/recover:
     post:
       summary: Put a deleted session back from its last archive (AC-B4)
@@ -662,6 +718,79 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "503": { $ref: "#/components/responses/AuthPoolExhausted" }
+  /sessions/{id}/github-credentials:
+    post:
+      summary: Install a short-lived GitHub token for a claude-code or codex-task session's git and gh (AC-E10)
+      operationId: installSessionGitHubCredentials
+      description: >
+        claude-code and codex-task sessions only. The session's own pod asks its
+        K3s MCP sidecar's github_app_installation_token for a token, with the
+        body's arguments passed on unchanged, and writes it into the session's
+        HOME — ~/.git-credentials (with a github.com credential helper in
+        ~/.gitconfig) and gh's hosts.yml. The token never leaves that pod: the
+        response carries what was issued and where, not the token. Like a
+        write, it brings an idle session active and restores a snapshotted one
+        first. Calling again replaces the session's github.com credentials.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                repositories:
+                  type: array
+                  items: { type: string }
+                  description: Repository names without the owner. Omitted, the K3s MCP issues for every repository the GitHub App is installed on.
+                permissions:
+                  type: object
+                  additionalProperties: { type: string }
+                  description: GitHub App permissions, name to level (for example `{"contents":"write","pull_requests":"write"}`).
+      responses:
+        "200":
+          description: What was installed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GitHubCredentialsResult" }
+        "400":
+          description: Malformed body, trailing JSON, an unknown field or a non-string permission level
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Not found, or another tenant's session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The session's state changed concurrently
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          $ref: "#/components/responses/RequestEntityTooLarge"
+        "422":
+          description: The session is neither claude-code nor codex-task
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: The K3s MCP was asked and issued no token; nothing was written
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: The session's K3s MCP sidecar holds no token, or no login slot is free to restore the session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
   /sessions/{id}/questions:
     get:
       summary: Questions a claude-code session's running turn waits on (AC-E2)
@@ -1134,6 +1263,15 @@ components:
         SSE reconnect cursor. When present it takes precedence over the offset
         query parameter.
   schemas:
+    WorkloadPodTarget:
+      type: object
+      additionalProperties: false
+      required: [namespace, name, uid, node]
+      properties:
+        namespace: { type: string, minLength: 1 }
+        name: { type: string, minLength: 1 }
+        uid: { type: string, minLength: 1 }
+        node: { type: string, minLength: 1 }
     Lane:
       type: string
       enum: [parent, monitor]
@@ -1495,7 +1633,8 @@ components:
             request/limit is the platform default (currently 512Mi/1Gi) times
             this value — 2 → 1Gi/2Gi, 4 → 2Gi/4Gi, 8 → 4Gi/8Gi. Carried across
             snapshot/restore and changeable only when a snapshot is restored
-            (switch or recover). Omitted means 1; applies to every workload
+            (switch or recover). Omitted means the type's default: 2 for
+            codex-manager (and its alias codex-chat), 1 for every other
             type. A deployment may schedule tiers above 1 onto dedicated
             nodes (SESSION_HIGH_MEMORY_NODE_SELECTOR / _TOLERATIONS). Any
             other value is rejected with 400 before any pod is provisioned.
@@ -1523,6 +1662,22 @@ components:
         text:
           type: string
           description: The message for the running turn.
+        ticket:
+          type: string
+          description: >
+            Optional: the receipt a write returned for the request this
+            message is for. Supply it when more than one of your requests is
+            in flight — without it the message goes to whichever turn is
+            running, which may be a different request's. A receipt whose turn
+            is not running is a 409 naming its state (queued, done, expired,
+            absent, unknown_run) and never reaches the session.
+        seq:
+          type: integer
+          minimum: 1
+          description: >
+            Optional: that receipt's turn number, if you kept it. A number
+            that disagrees with the receipt is a 409, not a guess. Needs
+            `ticket`.
     Steered:
       type: object
       required: [status]
@@ -1531,14 +1686,53 @@ components:
           type: string
           enum: [applied, rejected]
           description: >
-            `applied` means the running turn took the message. `rejected`
-            means it did not — never treat it as delivered.
+            What became of the **delivery**. `applied` means the running turn
+            took the message. `rejected` means it did not — never treat it as
+            delivered. It is not a statement about the turn ending: a turn
+            that was given an intent to stop has not thereby stopped, and only
+            `target.state` and `target.endStatus` report that.
         turnId:
           type: string
           description: The turn the message landed in, when applied.
         reason:
           type: string
           description: Why the message was rejected.
+        ticket:
+          type: string
+          description: The receipt this answer is about, when the request named one.
+        replayed:
+          type: boolean
+          description: >
+            An identical message for the same receipt, answered from the
+            first delivery's outcome instead of reaching the turn twice.
+        target:
+          $ref: "#/components/schemas/SteerTarget"
+    SteerTarget:
+      type: object
+      description: >
+        Where the request the message named stands, resolved by the session's
+        own run. Present exactly when the request named a receipt.
+      properties:
+        ticket:
+          type: string
+        epoch:
+          type: string
+          description: >
+            The run of the session's lane that answered. A receipt from an
+            earlier run resolves to `unknown_run` rather than to this run's
+            turn of the same number.
+        seq:
+          type: integer
+          description: The turn the receipt became, absent before it started.
+        state:
+          type: string
+          enum: [running, queued, done, absent, expired, unknown_run]
+        endStatus:
+          type: string
+          enum: [ok, error, timeout, canceled]
+          description: >
+            The target turn's own end status, once it is done. The only field
+            that reports an ending.
     WriteRequest:
       type: object
       additionalProperties: false
@@ -1567,12 +1761,35 @@ components:
             refused with 400 and nothing is written.
         lane:
           $ref: "#/components/schemas/Lane"
+        turnKey:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{1,128}$"
+          description: >
+            Optional, for workload types whose write is a turn: the caller's
+            own name for this turn (AC-C3). The session keeps it in its state,
+            so writing the same key with the same payload again returns the
+            first write's receipt with `replayed: true` instead of running a
+            second turn — after a lost response, and after the session's pod
+            was replaced. The same key with a different payload is a 400.
+            The response echoes it as `turn_key`; a response without that echo
+            came from a session image that does not keep keys, and resending
+            to it would run the turn again.
     ReadRequest:
       type: object
       additionalProperties: false
       properties:
         lane:
           $ref: "#/components/schemas/Lane"
+        turnKey:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{1,128}$"
+          description: >
+            Optional: answer `turn` for the write that carried this key. It
+            resolves after the session's pod was replaced too, where a receipt
+            answers `unknown_run`. `state` is queued, running, done,
+            `not_started` (the session took the prompt and its run ended before
+            running it; writing the key again queues it) or `absent` (this
+            session has no record of the key). Not together with a ticket.
         offset:
           type: integer
           format: int64
@@ -1639,6 +1856,27 @@ components:
         removed:
           type: array
           items: { type: string }
+    GitHubCredentialsResult:
+      type: object
+      required: [session, path, files]
+      properties:
+        session: { $ref: "#/components/schemas/Session" }
+        path:
+          type: string
+          description: Which state branch served the install, as for a write (e.g. `active`, `snapshot->restore->github-credentials`).
+        expiresAt:
+          type: string
+          description: When the token expires, as the K3s MCP reported it.
+        repositorySelection:
+          type: string
+          description: "`all` or `selected`, as the K3s MCP reported it."
+        permissions:
+          type: string
+          description: The granted permissions, as the K3s MCP reported them (e.g. `contents=write, metadata=read`).
+        files:
+          type: array
+          items: { type: string }
+          description: The files written in the session's HOME.
     PendingQuestion:
       type: object
       required: [id, questions, askedAt]

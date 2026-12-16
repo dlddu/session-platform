@@ -683,10 +683,12 @@ func TestCanceledSnapshotUsesFreshUnlockContext(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The reaper's round is the one a cancellation still reaches: an explicit
+	// Snapshot outlives its caller (TestSnapshotOutlivesTheCallersContext).
 	snapshotCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() {
-		_, snapshotErr := svc.Snapshot(snapshotCtx, created.ID)
+		_, _, snapshotErr := svc.SnapshotIfIdle(snapshotCtx, created.ID, time.Now().Add(time.Hour))
 		done <- snapshotErr
 	}()
 	<-entered

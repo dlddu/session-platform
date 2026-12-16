@@ -9,7 +9,8 @@ import (
 )
 
 // Session creation's memoryMultiplier: the wire contract validates it, echoes
-// it (tier 1 as absent), and copies it to provisioning.
+// it (tier 1 as absent), and copies it to provisioning. Omitted, it is the
+// type's default — 2 for codex-manager, 1 for the rest.
 func TestCreateSessionMemoryMultiplier(t *testing.T) {
 	srv, orch, _ := newServerWithOrchestrator()
 	defer srv.Close()
@@ -23,6 +24,10 @@ func TestCreateSessionMemoryMultiplier(t *testing.T) {
 		{map[string]any{"memoryMultiplier": 2}, 2, 2},
 		{map[string]any{"memoryMultiplier": 4}, 4, 4},
 		{map[string]any{"memoryMultiplier": 8}, 8, 8},
+		{map[string]any{"workloadType": "codex-manager"}, 2, 2},
+		{map[string]any{"workloadType": "codex-chat"}, 2, 2},
+		{map[string]any{"workloadType": "codex-manager", "memoryMultiplier": 1}, 1, 0},
+		{map[string]any{"workloadType": "codex-manager", "memoryMultiplier": 4}, 4, 4},
 	} {
 		tc.body["name"] = "m"
 		status, s := createRaw(t, srv.URL, tc.body)
