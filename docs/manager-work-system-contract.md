@@ -754,30 +754,33 @@ offered the first two:
 | `task_direct_release` | Hands it back, under a compare-and-swap on the direct hold's own version. |
 | `task_direct_get` | Says who holds what. The monitor reads this to know which task is not its this round. |
 
-While a direct hold is in place, exactly six writes move — `task_put`,
-`turn_append`, `turn_patch`, `turn_dispatch`, `turn_collect`, `task_book_put` —
-and only for that task. They are refused for the monitor on that task and
-allowed for the parent; **every other task is exactly as it was.** Collecting
-reads the *calling* lane's receipts, so a parent that wrote to a worker inside
-its own turn is the lane that can prove what came back. (Until 2026-12-12 this
-was five calls and collection rode on `turn_patch`; AC-N18 gave it its own
-call.)
+For a new selection, pass `expected_version=0` and the full planned
+`task` payload to `task_direct_claim`. Creation and selection commit together.
+For an existing task pass its current version and omit the payload.
+The claim returns the task, counters, inflight dispatches and selected
+writer's `unlocks`, including review open/resume/complete. The person
+submits their judgement through the existing review-answer route.
 
-What a direct hold never moves: `task_delete` retires an id for good, the
-monitoring rows and `task_cancel_backfill` are not about one task at all, and
-the three review calls are where a person's judgement is recorded, which the
-section above entitles to the monitor. A parent that needs one of those
-releases the direct hold and hands the task back. Outside this database a
-direct hold grants nothing — no approval, no tool, no merge, no session
-command. It decides which lane writes one task's records with those six calls.
+On a paired manager, a successful `turn_collect` records the worker ticket
+and accepted seq. For a held task that durable acceptance registers the
+wait. The sidecar reads the exact ticket through its scoped session gateway.
+It reconciles on registration, startup and while waiting. Running without
+a pending approval produces no model prompt. An approval ID, terminal
+outcome or submitted review answer adds a generation-scoped event. The
+parent queue serializes its delivery with user inputs. Read
+`task_direct_get(task_id)`, the original task and turns before acting.
+The event is a notice to reconcile and confers no approval. The worker must
+support ticketed reads; server-reported receipt loss is a distinct outcome.
+On release, the receiving lane uses the stored ticket and seq to collect
+from the worker. An unavailable gateway delays observation.
 
 Four properties, each enforced rather than described:
 
 - **One writer.** The right moves; it is never held twice. The calls a direct
-  hold cannot move are refused on the lane, in front of the arguments. The six
-  it can are refused inside the write's own transaction — the answer depends on
+  hold cannot move are refused on the lane, in front of the arguments. The writes
+  it can move are refused inside the write's own transaction — the answer depends on
   which task was named and on a row that could change between reading it
-  outside and writing it inside. The tool list offers the six to both lanes,
+  outside and writing it inside. The tool list offers those writes to both lanes,
   because a list that reads no state cannot know which task is selected, and
   hiding them would hide them from the lane that is supposed to use them the
   moment a person selects one. The boundary is the guard, not the menu.
@@ -834,7 +837,7 @@ on.
 (§「Cancelling a task」), the three selection calls `task_direct_claim`,
 `task_direct_release` and `task_direct_get` (§「The one task a parent lane may
 write itself」 — they write no record of a person's work, they decide which lane
-writes one task's records with six calls), and the two migration tools below. Reads change
+writes one task's records under the selected task guard), and the two migration tools below. Reads change
 nothing; `task_get` carries `turns_total` and the latest turn, so a parent sees
 at a glance whether a request is waiting, and `turn_list({open: true})` selects
 the turns that still need it — a request arrived and the turn has no `ended_at`.

@@ -85,13 +85,14 @@ type TurnAcceptance struct {
 }
 
 type TicketTurn struct {
-	Ticket      string `json:"ticket"`
-	Epoch       string `json:"epoch"`
-	Seq         int    `json:"seq"`
-	State       string `json:"state"`
-	Status      string `json:"status,omitempty"`
-	EndedAt     string `json:"ended_at,omitempty"`
-	FinalAnswer string `json:"final_answer,omitempty"`
+	PendingApprovalIDs []string `json:"pending_approval_ids,omitempty"`
+	Ticket             string   `json:"ticket"`
+	Epoch              string   `json:"epoch"`
+	Seq                int      `json:"seq"`
+	State              string   `json:"state"`
+	Status             string   `json:"status,omitempty"`
+	EndedAt            string   `json:"ended_at,omitempty"`
+	FinalAnswer        string   `json:"final_answer,omitempty"`
 	// Events is what that turn did, in the few facts a reader outside the
 	// session may see (AC-N16): the assistant's own sentences and the display
 	// names of the tools it called. It carries no reasoning, no tool arguments

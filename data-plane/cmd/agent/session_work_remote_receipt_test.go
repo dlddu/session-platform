@@ -6,11 +6,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -25,8 +27,8 @@ func workerGateway(t *testing.T, workers map[string]string) http.Handler {
 			Params struct {
 				Name      string
 				Arguments struct {
-					ID, Payload string
-					Offset      int
+					ID, Payload, Ticket string
+					Offset              int
 				}
 			}
 		}
@@ -46,7 +48,7 @@ func workerGateway(t *testing.T, workers map[string]string) http.Handler {
 		case "session_write":
 			resp, err = http.Post(base+"/write", "text/plain", strings.NewReader(args.Payload))
 		case "session_read":
-			resp, err = http.Get(base + "/read?offset=" + strconv.Itoa(args.Offset))
+			resp, err = http.Get(base + "/read?offset=" + strconv.Itoa(args.Offset) + "&ticket=" + url.QueryEscape(args.Ticket))
 		default:
 			http.Error(w, "unrecognized tool", 400)
 			return
@@ -78,12 +80,25 @@ func workerGateway(t *testing.T, workers map[string]string) http.Handler {
 
 func remoteFixtureCalls(t *testing.T, s *managerWorkDB, k3s http.Handler) func(string, string, map[string]any) map[string]any {
 	t.Helper()
+	call, _, _ := remoteLaneFixture(t, s, k3s, workCaller{})
+	return call
+}
+func remoteLaneFixture(t *testing.T, s *managerWorkDB, k3s http.Handler, caller workCaller, onTurn ...func(int, runnerOptions)) (func(string, string, map[string]any) map[string]any, func(), *fakeClaudeRunner) {
+	t.Helper()
 	managerRunner := newFakeClaudeRunner()
 	output := make(chan io.Writer, 1)
 	release := make(chan struct{})
-	managerRunner.output = func(_ int, opts runnerOptions) { output <- opts.Stdout; <-release }
+	managerRunner.output = func(index int, opts runnerOptions) {
+		if index == 0 {
+			output <- opts.Stdout
+			<-release
+		} else if len(onTurn) > 0 {
+			onTurn[0](index, opts)
+		}
+	}
 	manager, managerServer := newCodexTestServer(t, managerRunner, platformDefaultModel, false, t.TempDir(), newCodexTestCLI(t, codexSidecar{}, nil))
-	t.Cleanup(func() { close(release) })
+	finish := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(finish)
 	var err error
 	s.parentAgent, err = newAgentLoopbackClient(managerServer.URL, false)
 	if err != nil {
@@ -114,7 +129,7 @@ func remoteFixtureCalls(t *testing.T, s *managerWorkDB, k3s http.Handler) func(s
 		params := map[string]any{"name": tool, "arguments": args}
 		var result any
 		if server == codexManagerWorkDBServerName {
-			rpc := managerWorkDBCall(t, managerWorkDBLaneHandler(s, workCaller{}), "tools/call", params)
+			rpc := managerWorkDBCall(t, managerWorkDBLaneHandler(s, caller), "tools/call", params)
 			if rpc.Error != nil {
 				t.Fatal(rpc.Error)
 			}
@@ -134,7 +149,7 @@ func remoteFixtureCalls(t *testing.T, s *managerWorkDB, k3s http.Handler) func(s
 			t.Fatalf("invalid result from %s: %s", tool, raw)
 		}
 		return decoded
-	}
+	}, finish, managerRunner
 }
 
 func TestRemoteDispatchReceiptAtTurnPatch(t *testing.T) {

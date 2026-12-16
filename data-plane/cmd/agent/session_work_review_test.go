@@ -1813,24 +1813,23 @@ func TestWorkReviewFromTheReceiptIsExclusiveAndRoleBound(t *testing.T) {
 		t.Fatalf("a resume with nothing open = %q, want conflict", code)
 	}
 
-	// Role: the lane that talks to people may not settle a review even from the
-	// receipt — the records are the monitor lane's (AC-N11 3).
+	// A listed review operation still requires a hold on that exact task.
 	db, parent, monitor := newLaneTestDB(t)
-	if _, refusal := laneTool(t, db, monitor, "task_put", map[string]any{
-		"id": "task-x", "request_id": "c1", "expected_version": 0,
-		"task": map[string]any{
-			"session_id": "worker-1", "title": "t", "description": "d",
-			"completion_criteria": "c", "status": workStatusPlanned,
-		},
-	}); refusal != "" {
-		t.Fatalf("the monitor could not write the task: %s", refusal)
-	}
-	for _, name := range []string{taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool} {
-		_, refusal := laneTool(t, db, parent, name, map[string]any{"task_id": "task-x"})
-		if refusal == "" {
-			t.Fatalf("the parent lane was allowed to call %s", name)
+	first := seedDirectTask(t, db, monitor, "task-x")
+	seedDirectTask(t, db, monitor, "task-y")
+	mustDirectWork(t, db, parent, directClaimTool, claimArgs("task-x", "select", "selection", taskVersion(t, first)))
+	for _, role := range []struct {
+		caller workCaller
+		task   string
+	}{{parent, "task-y"}, {monitor, "task-x"}} {
+		args := map[string]any{"task_id": role.task, "request_id": "unselected-resume", "expected_version": 1, "expected_book_version": 1,
+			"outcome": map[string]any{"evidence": "received", "remaining": "implement"}}
+		result, denial := laneTool(t, db, role.caller, taskReviewResumeTool, args)
+		if denial != "" || result["code"] != "conflict" {
+			t.Fatalf("review fence: %v %q", result, denial)
 		}
 	}
+
 }
 
 // Negative control for the one exit (AC-N7 7번): with no request stored, **no**

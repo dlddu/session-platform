@@ -256,9 +256,11 @@ type claudeWorkload struct {
 	scrollbackFile string
 	// tickets is the receipt book for prompts queued on this lane
 	// (turn_ticket.go). It is per-run, like the scrollback the answers live in.
-	workerReceipts workerReceiptIndex
-	tickets        *turnTicketBook
-	authSlot       *authSlot
+	workerReceipts   workerReceiptIndex
+	directDeliveries map[string]queuedTurnReceipt
+	directOrder      []string
+	tickets          *turnTicketBook
+	authSlot         *authSlot
 
 	// laneRole and peer are this workload's place in a manager pod's pair
 	// (manager_lane.go): which lane this is, and the other lane of the same
@@ -470,11 +472,22 @@ type queuedTurnReceipt struct {
 }
 
 func (c *claudeWorkload) enqueueWithReceipt(prompt string, toolApprovals bool) (queuedTurnReceipt, error) {
+	return c.enqueueEvent(prompt, toolApprovals, "")
+}
+func (c *claudeWorkload) enqueueEvent(prompt string, toolApprovals bool, key string) (queuedTurnReceipt, error) {
 	if toolApprovals && !c.relaysToolApprovals() {
 		return queuedTurnReceipt{}, errToolApprovalsUnsupported
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if receipt, ok := c.directDeliveries[key]; key != "" && ok {
+		return receipt, nil
+	}
+	// User input already in the queue can stop or transfer the task.
+	// Re-evaluate the hold after that input has run.
+	if key != "" && (c.active || c.queue.Len() > 0) {
+		return queuedTurnReceipt{}, errDirectParentBusy
+	}
 	switch {
 	case c.stopping:
 		return queuedTurnReceipt{}, errClaudeStopping
@@ -493,7 +506,19 @@ func (c *claudeWorkload) enqueueWithReceipt(prompt string, toolApprovals bool) (
 	c.queue.PushBack(promptJob{prompt: prompt, toolApprovals: toolApprovals, ticket: ticket})
 	c.queuedBytes += len(prompt)
 	c.cond.Signal()
-	return queuedTurnReceipt{Status: "queued", Ticket: formatTurnTicket(ticket), AcceptedSeq: c.turns + c.queue.Len()}, nil
+	receipt := queuedTurnReceipt{Status: "queued", Ticket: formatTurnTicket(ticket), AcceptedSeq: c.turns + c.queue.Len()}
+	if key != "" {
+		if c.directDeliveries == nil {
+			c.directDeliveries = make(map[string]queuedTurnReceipt)
+		}
+		if len(c.directOrder) == turnTicketsKept {
+			delete(c.directDeliveries, c.directOrder[0])
+			c.directOrder = c.directOrder[1:]
+		}
+		c.directDeliveries[key] = receipt
+		c.directOrder = append(c.directOrder, key)
+	}
+	return receipt, nil
 }
 
 // appendPlatformNotice writes one platform-generated in-band marker into the
@@ -1836,7 +1861,12 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		receipt, err := c.enqueueWithReceipt(string(prompt), toolApprovals)
+		key := r.Header.Get("X-Direct-Event")
+		if key != "" && (!fromLoopback(r) || len(key) != 64) {
+			http.Error(w, "invalid direct event", http.StatusForbidden)
+			return
+		}
+		receipt, err := c.enqueueEvent(string(prompt), toolApprovals, key)
 		if err != nil {
 			switch {
 			case errors.Is(err, errToolApprovalsUnsupported):
@@ -1939,6 +1969,13 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 			// resolves receipts in bulk for the monitor view and has no reader
 			// for these.
 			turn.Events, turn.EventsDropped, turn.EventsCollected = c.publicTurnEvents(raw)
+			if turn.State == turnTicketRunning {
+				for _, call := range c.toolApprovals.pending(time.Now()) {
+					if call.Turn == turn.Seq {
+						turn.PendingApprovalIDs = append(turn.PendingApprovalIDs, call.ID)
+					}
+				}
+			}
 			page["turn"] = turn
 		} else if turns := c.tickets.turnsInPage(offset, next); len(turns) > 0 {
 			page["turns"] = turns

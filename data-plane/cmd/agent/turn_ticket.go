@@ -340,9 +340,10 @@ func parseTurnTicket(raw string) (n uint64, thisRun bool, err error) {
 
 // turnTicketAnswer is what a receipt resolves to.
 type turnTicketAnswer struct {
-	Ticket string `json:"ticket"`
-	State  string `json:"state"`
-	Epoch  string `json:"epoch"`
+	PendingApprovalIDs []string `json:"pending_approval_ids,omitempty"`
+	Ticket             string   `json:"ticket"`
+	State              string   `json:"state"`
+	Epoch              string   `json:"epoch"`
 	// Seq is the turn in the conversation, 0 before it started.
 	Seq int `json:"seq"`
 	// Status is the turn's end status once it is done.
@@ -447,6 +448,16 @@ func serveAgentTurn(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(answer)
+		return
+	}
+	if r.URL.Query().Get("state_only") == "1" {
+		answer, err := c.ticketOutcome(raw, false)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"state": answer.State})
 		return
 	}
 	answer, err := c.answerTurnTicket(raw)

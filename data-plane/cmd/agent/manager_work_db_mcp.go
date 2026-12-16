@@ -71,6 +71,8 @@ const (
 // a directory that was not ready when the sidecar started costs a tool error,
 // not the sidecar (which also carries the K3s MCP).
 type managerWorkDB struct {
+	directChanged    chan struct{}
+	directEndpoint   string
 	reclaimURL       string
 	reclaimTokenFile string
 	path             string
@@ -351,7 +353,7 @@ func rawSQLOffered(rawSQL bool, caller workCaller) bool {
 // exactly which call takes the selection (session_work_direct.go).
 //
 // What stays out is the part no selection moves: deleting a task, the
-// monitoring rows, the cancellation one-off and the three review calls
+// monitoring rows and the cancellation one-off
 // (isLaneOnlyLedgerWrite).
 func laneToolDefinitions(lane string) []map[string]any {
 	all := workToolDefinitions(lane)

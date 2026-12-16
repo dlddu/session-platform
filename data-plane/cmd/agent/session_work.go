@@ -125,7 +125,7 @@ CREATE TABLE IF NOT EXISTS sp_work_monitor (
 	version INTEGER NOT NULL,
 	updated_at TEXT NOT NULL
 );
-` + workCompletionVerdictDDL + workReviewDecisionDDL + workReviewSubjectDDL + workTaskRestrictionDDL + workPreservedRecordDDL + workPreservedObservationDDL + workPreservedObligationDDL + workSessionHoldDDL + workDirectDDL
+` + workCompletionVerdictDDL + workReviewDecisionDDL + workReviewSubjectDDL + workTaskRestrictionDDL + workPreservedRecordDDL + workPreservedObservationDDL + workPreservedObligationDDL + workSessionHoldDDL + workDirectDDL + directEventDDL
 
 // The records that existed only to manage the move onto the work records, and
 // that this image removes once a slot is past it: the step logs of the
@@ -688,9 +688,7 @@ func isWorkLedgerWrite(name string) bool {
 // isLaneOnlyLedgerWrite is the part of that set no direct hold can move, and
 // so the part that is still refused on the lane in front of the arguments:
 // deleting a task retires its id for good, the monitoring rows and the
-// cancellation scan are not about one task at all, and the three review calls
-// are where a person's judgement is recorded, which belongs to the
-// monitor.
+// cancellation scan are not about one task at all.
 func isLaneOnlyLedgerWrite(name string) bool {
 	return isWorkLedgerWrite(name) && !isDirectUnlockedWrite(name)
 }
@@ -1284,6 +1282,12 @@ func (s *managerWorkDB) callWork(ctx context.Context, caller workCaller, name st
 			known = workError{"storage_error", "work storage operation failed; whether it committed is unknown"}
 		}
 		return managerWorkDBToolResult(known, true), nil
+	}
+	if caller.lane == laneParent && (name == turnCollectTool || name == directClaimTool) {
+		select {
+		case s.directChanged <- struct{}{}:
+		default:
+		}
 	}
 	return managerWorkDBToolResult(result, false), nil
 }
