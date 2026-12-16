@@ -182,7 +182,7 @@
   - 바깥 행동을 **하기 전에** 기록한다. 턴을 잡은 쪽의 `claim_token`이 있어야 하고, 끝난 턴에는 기록할 수 없다.
   - `dispatched`를 `intended`로 되돌릴 수 없고, 같은 `operation_key`의 `operation_target`을 바꿀 수 없다.
   - 다른 키로 다시 보내려면 `observed: "not_accepted"`로 앞의 발송이 닿지 않았음을 밝혀야 한다. 회차가 예약한 키라면 `proof_id`와 기장의 `details.round_nonacceptance` 증거도 필요하다.
-  - 이 기록이 바깥 시스템에서 "정확히 한 번"을 보장하지는 않는다. 키로 중복을 거르는 것은 받는 쪽의 몫이다. 플랫폼의 `POST /write`는 키를 받지 않으므로, 다시 보내면 턴이 하나 더 생긴다.
+  - 이 기록이 바깥 시스템에서 "정확히 한 번"을 보장하지는 않는다. 키로 중복을 거르는 것은 받는 쪽의 몫이다. 세션 write는 `turnKey`를 주면 같은 키의 재전송을 거르지만(AC-C3 4~7번), 매니저의 배정은 아직 이 키를 쓰지 않으므로 다시 보내면 턴이 하나 더 생긴다.
 - **사용 용어**: [발송 기록](../manager-work-system/glossary.md#발송-기록-dispatch)
 
 ## task_book_get·task_book_put

@@ -235,7 +235,8 @@ type promptJob struct {
 	toolApprovals bool
 	// ticket is the receipt this prompt's write returned, so the turn it
 	// becomes can be reported back to whoever queued it (turn_ticket.go).
-	ticket uint64
+	ticket  uint64
+	turnKey string
 }
 
 // claudeWorkload owns one session's one-shot Claude invocations. A single
@@ -260,6 +261,7 @@ type claudeWorkload struct {
 	directDeliveries map[string]queuedTurnReceipt
 	directOrder      []string
 	tickets          *turnTicketBook
+	turnKeys         *turnKeyBook
 	authSlot         *authSlot
 
 	// laneRole and peer are this workload's place in a manager pod's pair
@@ -403,6 +405,7 @@ func newClaudeWorkload(cfg claudeConfig) (*claudeWorkload, error) {
 		runEnv:          slices.Clone(cfg.RunEnv),
 		queue:           list.New(),
 		tickets:         newTurnTicketBook(),
+		turnKeys:        &turnKeyBook{dir: filepath.Join(stateDir, turnKeyDir)},
 		now:             time.Now,
 		ctx:             ctx,
 		cancel:          cancel,
@@ -425,6 +428,7 @@ func newClaudeWorkload(cfg claudeConfig) (*claudeWorkload, error) {
 		}
 		c.hasRun = hasRun
 		c.resumeScrollback()
+		c.settleTurnKeys(c.out.snapshot())
 		c.ready = true
 		c.accepting = true
 	}
@@ -469,17 +473,30 @@ type queuedTurnReceipt struct {
 	Status      string `json:"status"`
 	Ticket      string `json:"ticket"`
 	AcceptedSeq int    `json:"accepted_seq"`
+	TurnKey     string `json:"turn_key,omitempty"`
+	Replayed    bool   `json:"replayed,omitempty"`
 }
 
 func (c *claudeWorkload) enqueueWithReceipt(prompt string, toolApprovals bool) (queuedTurnReceipt, error) {
-	return c.enqueueEvent(prompt, toolApprovals, "")
+	return c.enqueueEvent(prompt, toolApprovals, "", "")
 }
-func (c *claudeWorkload) enqueueEvent(prompt string, toolApprovals bool, key string) (queuedTurnReceipt, error) {
+func (c *claudeWorkload) enqueueEvent(prompt string, toolApprovals bool, key, turnKey string) (queuedTurnReceipt, error) {
 	if toolApprovals && !c.relaysToolApprovals() {
 		return queuedTurnReceipt{}, errToolApprovalsUnsupported
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if turnKey != "" && c.ready {
+		record, ok, err := c.turnKeys.load(turnKey)
+		switch {
+		case err != nil:
+			return queuedTurnReceipt{}, errors.Join(errTurnKeyStorage, err)
+		case ok && record.PromptSHA256 != promptDigest(prompt):
+			return queuedTurnReceipt{}, errTurnKeyReused
+		case ok && record.State != turnKeyNotStarted:
+			return queuedTurnReceipt{Status: record.State, Ticket: record.Ticket, AcceptedSeq: record.Seq, TurnKey: turnKey, Replayed: true}, nil
+		}
+	}
 	if receipt, ok := c.directDeliveries[key]; key != "" && ok {
 		return receipt, nil
 	}
@@ -502,11 +519,21 @@ func (c *claudeWorkload) enqueueEvent(prompt string, toolApprovals bool, key str
 	}
 	// Taken under the same lock as the queue append, so two writes at once get
 	// two receipts and two entries however alike their prompts are.
-	ticket := c.tickets.issue(c.timestamp())
-	c.queue.PushBack(promptJob{prompt: prompt, toolApprovals: toolApprovals, ticket: ticket})
+	queuedAt := c.timestamp()
+	ticket := c.tickets.issue(queuedAt)
+	receipt := queuedTurnReceipt{Status: "queued", Ticket: formatTurnTicket(ticket), AcceptedSeq: c.turns + c.queue.Len() + 1, TurnKey: turnKey}
+	if turnKey != "" {
+		// Kept before the prompt is queued: a turn that ran without its record
+		// would run again on the caller's resend.
+		if err := c.turnKeys.save(turnKeyRecord{Key: turnKey, PromptSHA256: promptDigest(prompt), Ticket: receipt.Ticket,
+			Seq: receipt.AcceptedSeq, State: turnTicketQueued, QueuedAt: queuedAt}); err != nil {
+			c.tickets.withdraw(ticket)
+			return queuedTurnReceipt{}, errors.Join(errTurnKeyStorage, err)
+		}
+	}
+	c.queue.PushBack(promptJob{prompt: prompt, toolApprovals: toolApprovals, ticket: ticket, turnKey: turnKey})
 	c.queuedBytes += len(prompt)
 	c.cond.Signal()
-	receipt := queuedTurnReceipt{Status: "queued", Ticket: formatTurnTicket(ticket), AcceptedSeq: c.turns + c.queue.Len()}
 	if key != "" {
 		if c.directDeliveries == nil {
 			c.directDeliveries = make(map[string]queuedTurnReceipt)
@@ -679,6 +706,7 @@ func (c *claudeWorkload) runWorker() {
 		// this turn's answer starts where its own output starts and the request
 		// is not quoted back inside it (turn_ticket.go).
 		c.tickets.begin(job.ticket, seq, c.out.size(), c.timestamp())
+		c.beginTurnKey(job.turnKey, seq)
 		output := newClaudeOutputSink(
 			&c.out,
 			c.redact,
@@ -763,6 +791,7 @@ func (c *claudeWorkload) runWorker() {
 			final = source
 		}
 		c.finishTicket(job.ticket, seq, turnStatus, final)
+		c.finishTurnKey(job.turnKey, job.ticket, turnStatus)
 		c.dropTurnQuestions(seq)
 		c.dropTurnToolApprovals(seq)
 		c.mu.Lock()
@@ -1375,6 +1404,7 @@ func (c *claudeWorkload) restore(r io.Reader) error {
 		c.logger.Warn("the archive ends inside a turn; closing it as canceled", "seq", seq)
 		c.endTurn(seq, "canceled")
 	}
+	c.settleTurnKeys(scrollbackBytes)
 	c.mu.Lock()
 	c.turns = bytes.Count(scrollbackBytes, []byte(claudeTurnMarkerLead+"input "))
 	c.hasRun = hasRun
@@ -1866,11 +1896,20 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 			http.Error(w, "invalid direct event", http.StatusForbidden)
 			return
 		}
-		receipt, err := c.enqueueEvent(string(prompt), toolApprovals, key)
+		turnKey, err := turnKeyChosen(r.URL.Query())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		receipt, err := c.enqueueEvent(string(prompt), toolApprovals, key, turnKey)
 		if err != nil {
 			switch {
 			case errors.Is(err, errToolApprovalsUnsupported):
 				http.Error(w, err.Error(), http.StatusBadRequest)
+			case errors.Is(err, errTurnKeyReused):
+				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			case errors.Is(err, errTurnKeyStorage):
+				http.Error(w, c.redactString(err.Error()), http.StatusInternalServerError)
 			case errors.Is(err, errClaudeQueueFull):
 				http.Error(w, err.Error(), http.StatusTooManyRequests)
 			case errors.Is(err, errClaudeOutputFull):
@@ -1957,25 +1996,31 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 		}
 		payload, next := c.out.Since(offset)
 		page := map[string]any{"payload": string(payload), "nextOffset": next}
-		if raw := r.URL.Query().Get("ticket"); raw != "" {
+		turnKey, err := turnKeyChosen(r.URL.Query())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		raw := r.URL.Query().Get("ticket")
+		if turnKey != "" {
+			if raw != "" {
+				http.Error(w, "name the turn by ticket or by turnKey, not both", http.StatusBadRequest)
+				return
+			}
+			turn, err := c.turnKeyOutcome(turnKey)
+			if err != nil {
+				http.Error(w, c.redactString(err.Error()), http.StatusInternalServerError)
+				return
+			}
+			c.attachTurnProgress(&turn)
+			page["turn"] = turn
+		} else if raw != "" {
 			turn, err := c.ticketOutcome(raw, false)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			// What that turn did, in the facts a reader outside the session may
-			// see (AC-N16). Only here: this is the read a person's screen makes
-			// about one named receipt, where the sidecar's own /turn hop
-			// resolves receipts in bulk for the monitor view and has no reader
-			// for these.
-			turn.Events, turn.EventsDropped, turn.EventsCollected = c.publicTurnEvents(raw)
-			if turn.State == turnTicketRunning {
-				for _, call := range c.toolApprovals.pending(time.Now()) {
-					if call.Turn == turn.Seq {
-						turn.PendingApprovalIDs = append(turn.PendingApprovalIDs, call.ID)
-					}
-				}
-			}
+			c.attachTurnProgress(&turn)
 			page["turn"] = turn
 		} else if turns := c.tickets.turnsInPage(offset, next); len(turns) > 0 {
 			page["turns"] = turns
