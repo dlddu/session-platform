@@ -1,21 +1,6 @@
 // `review` is the one status a person's judgement puts a task in, and the three
 // moves into and out of it (AC-N13).
 //
-// What this replaced: the domain carried two statuses for "not moving" —
-// `blocked` and `review` — and nothing said which was which. In practice both
-// meant the same thing, that the work had reached something only the person
-// could settle, and having two names for it cost twice: a reader had to ask for
-// both to see everything waiting on them, and a writer had to guess which one
-// the other side would filter on. So there is one: `review`. Nothing is renamed
-// into existence beside it — no "waiting", no "held", no second chip — because a
-// second name for one fact is the problem rather than the fix.
-//
-// `blocked` is gone, not aliased (2026-12-12). It was folded into `review`
-// first — accepted on input and resolved on output — and then retired once no
-// slot held a row under it: a status filter or a write that names it is refused
-// like any word outside the domain, and a row an older image stored under it
-// reads as `unknown` with the stored word beside it (projectUnknownWorkStatus).
-//
 // None of the three touches a turn's `request`, `instruction`, `response` or
 // `explanation`, and none closes a turn: the exchanges are what happened, and a
 // status move does not rewrite how the task got here. What a review replaces is
@@ -39,7 +24,6 @@ import (
 )
 
 const (
-	// workStatusReview is the one status a person's judgement puts a task in.
 	workStatusReview    = "review"
 	workStatusRunning   = "running"
 	workStatusPlanned   = "planned"
@@ -114,7 +98,6 @@ type workReviewOutcome struct {
 	CompletionCriteria *string `json:"completion_criteria,omitempty"`
 }
 
-// isReviewTool reports whether a name is one of the three moves.
 func isReviewTool(name string) bool {
 	switch name {
 	case taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool:
@@ -495,12 +478,6 @@ func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time,
 	// stored through the review answer route, which receives the task as `planned` in
 	// the transaction that stores it. **These two calls are not that exit.**
 	//
-	// An earlier revision of this file let them be, and that was the hole the
-	// server contract names: with the generic writer fenced, `task_review_resume`
-	// still took a task from `review` to `running` with no request stored at
-	// all. A deferral, an approval granted elsewhere and a result somebody
-	// accepted are not the request either — they are things to record beside
-	// the question while it stays open.
 	//
 	// So the question is put to the same read path the receipt and the generic
 	// writer ask (`workStatusAsShown`): the three writers cannot disagree about
@@ -549,11 +526,6 @@ func closeTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time,
 	// closed already: the person's answer has been read, and the monitor's
 	// completion verdict says the result meets the criteria, so the question
 	// they were asked is settled by the same act.
-	//
-	// An earlier revision refused a completion while a review was open, meaning
-	// a formally opened review could only ever be completed by first resuming it
-	// — review → running → review → completed — and the only completions this
-	// code could actually reach were on tasks whose review nobody had recorded.
 	// Measured on the combined tree, which is where it showed: the receipt
 	// state is an open review by construction.
 	if to == workStatusCompleted {
@@ -689,8 +661,6 @@ func reviewSubjectLine(open map[string]any) string {
 	return fmt.Sprintf("target %q, scope %q, route %q", text("target"), text("scope"), text("route"))
 }
 
-// --------------------------------------------------------------- the filter
-
 // workStatusFilter resolves a status filter to the status it selects. Anything
 // outside the domain — the retired `blocked` included — is refused rather than
 // answered with an empty page: "no such status" and "no such work" are
@@ -704,8 +674,6 @@ func workStatusFilter(raw string) (string, bool) {
 	}
 	return "", false
 }
-
-// --------------------------------------------------- resolving a stored row
 
 // workTaskAnswer is one task as a reader gets it: the agreed columns, with the
 // status resolved, and — only when a byte on disk had to be resolved — what the
