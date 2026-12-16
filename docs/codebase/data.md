@@ -157,7 +157,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 - **테이블**:
   - `sp_work_task_guard (task_id, turn_version, book_version)` — 턴·기장 쓰기의 CAS 카운터(`session_work_guard.go`)
   - `sp_work_turn_claim (turn_id, claim_token, claimed_at)` — 턴을 잡은 쪽의 토큰(`session_work_turns.go`)
-  - `sp_work_turn_admin (turn_id, operation_key, operation_target, dispatch_state, dispatched_at, ticket, worker_ended_at)`, 부분 유니크 색인 `sp_work_turn_admin_ticket (operation_target, ticket) WHERE ticket IS NOT NULL` — 발송 기록과 수거한 작업자 접수 번호·끝 시각(버전 8)
+  - `sp_work_turn_admin (turn_id, operation_key, operation_target, dispatch_state, dispatched_at, ticket, worker_ended_at, turn_key)`, 부분 유니크 색인 `sp_work_turn_admin_ticket (operation_target, ticket) WHERE ticket IS NOT NULL` — 발송 기록과 수거한 작업자 접수 번호·끝 시각(버전 8), `turn_send`가 작업자에게 쓴 키(버전을 올리지 않고 더한 열)
   - `sp_work_turn_origin (turn_id, origin, source_id, author)`, 유니크 `(origin, source_id)` — 턴의 출처. `review_answer`는 검토 답변, `app_request`는 2026-12-12(스키마 버전 7) 전 같은 경로가 저장한 턴(검토 답변이 아닌 말도 섞여 있어 고쳐 쓰지 않는다), `user_request`는 옛 원장 요청에서 온 턴이다. 출처 행이 없으면 세션이 쓴 턴이다
   - `sp_work_review_answer_decision (turn_id, choice_turn_id, choice_index, action, target, recorded_at)` — 사람이 고른 선택지가 뜻하는 결정. 스키마 버전 7 전 이름은 `sp_work_request_decision`
 - **소유 도메인**: 매니저 작업 체계
@@ -196,7 +196,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 - **소유 도메인**: 매니저 작업 체계. 결과는 사이드카가 같은 파드 에이전트의 `/turn`에서 읽어 `turn_collect`(모니터 레인 배정은 `lane_answer`)로 쓴다(`session_work_collect.go`). 모델은 이 칸을 쓰지 못한다
 - **담는 것**: 턴의 결과가 그 배정의 작업자(또는 그 요청에 묶인 부모 답)에게서 왔다는 것, 그리고 그 결과에 대한 마지막 판정
 - **지켜야 할 조건**:
-  - 수거는 다른 접수 번호·seq·final·끝 시각을 덮어쓰지 않는다. 다른 키로 다시 발송하면 `ticket`·`worker_ended_at`이 비워지고, 접수 번호가 있으면 `observed=not_accepted` 재발송은 거절된다.
+  - 수거는 다른 접수 번호·seq·final·끝 시각을 덮어쓰지 않는다. 다른 키로 다시 발송하면 `ticket`·`worker_ended_at`·`turn_key`가 비워지고, 접수 번호가 있으면 `observed=not_accepted` 재발송은 거절된다.
   - 완료 판정의 기준은 쓸 때 작업의 `completion_criteria`와 같아야 한다. 기준을 복사해 두지 않으므로, 결과를 받은 뒤 기준을 고치면 고친 기준으로 판정한다.
   - `completed`로 들어가는 쓰기(`task_put`·`task_review_complete`)는 판정 행이 있고 그 기준이 쓰기 뒤 작업의 기준과 같아야 한다(AC-N19).
 - **보존·삭제**: 완료 판정은 `task_delete`가 함께 지우고, 기장이 남은 일을 말하거나 판정한 결과 턴이 다시 열리거나 반납되면 지운다. 버전 7까지의 관측 묶음(`sp_work_observed_turn`·`sp_work_result_check`·`sp_work_check_source`·`sp_work_result_offer`·`sp_work_decided_result`·`sp_work_decided_basis`·`sp_work_completed_result`, 트리거 `sp_work_capture_result_criteria`)은 버전 8로 오를 때 옮기고 지운다
@@ -245,7 +245,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 | `sp_work_retired` | [쓰기 응답](#쓰기-응답과-은퇴-id) | id | `id TEXT` | — |
 | `sp_work_task_guard` | [턴 부기](#턴-부기) | task_id | `task_id TEXT`, `turn_version INTEGER!`, `book_version INTEGER!` | — |
 | `sp_work_turn_claim` | [턴 부기](#턴-부기) | turn_id | `turn_id INTEGER`, `claim_token TEXT!`, `claimed_at TEXT!` | — |
-| `sp_work_turn_admin` | [턴 부기](#턴-부기) | turn_id | `turn_id INTEGER`, `operation_key TEXT!`, `operation_target TEXT!`, `dispatch_state TEXT!`, `dispatched_at TEXT!`, `ticket TEXT`, `worker_ended_at TEXT` | 부분 유니크 인덱스 `sp_work_turn_admin_ticket` |
+| `sp_work_turn_admin` | [턴 부기](#턴-부기) | turn_id | `turn_id INTEGER`, `operation_key TEXT!`, `operation_target TEXT!`, `dispatch_state TEXT!`, `dispatched_at TEXT!`, `ticket TEXT`, `worker_ended_at TEXT`, `turn_key TEXT` | 부분 유니크 인덱스 `sp_work_turn_admin_ticket` |
 | `sp_work_turn_origin` | [턴 부기](#턴-부기) | turn_id | `turn_id INTEGER`, `origin TEXT!`, `source_id TEXT!`, `author TEXT!` | 유니크 인덱스 `sp_work_turn_origin_source` |
 | `sp_work_review_answer_decision` | [턴 부기](#턴-부기) | turn_id | `turn_id INTEGER`, `choice_turn_id INTEGER!`, `choice_index INTEGER!`, `action TEXT!`, `target TEXT`, `recorded_at TEXT!` | — |
 | `sp_work_task_book` | [부모 기장](#부모-기장) | task_id | `task_id TEXT`, `stage TEXT!`, `owner TEXT!`, `sessions TEXT!`, `details TEXT!` | — |

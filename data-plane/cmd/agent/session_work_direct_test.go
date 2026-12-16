@@ -153,8 +153,8 @@ func TestDirectUnlocksSelectedWrites(t *testing.T) {
 	mustDirectWork(t, db, parent, directClaimTool, claimArgs("task-a", "claim-1", "sel-1", taskVersion(t, task)))
 
 	// The review calls move with the result they present to the person.
-	if len(directUnlockedWrites) != 10 {
-		t.Fatalf("a selection unlocks %d calls, want the ten it is documented to", len(directUnlockedWrites))
+	if len(directUnlockedWrites) != 11 {
+		t.Fatalf("a selection unlocks %d calls, want the eleven it is documented to", len(directUnlockedWrites))
 	}
 	for _, name := range directUnlockedWrites {
 		if !isWorkLedgerWrite(name) {

@@ -74,6 +74,7 @@ type collectEvidence struct {
 	// stored is a dispatched turn whose answer and the worker's end are both
 	// already recorded: there is nothing left to read, only to close.
 	stored bool
+	lost   *sentTurn
 	reason string
 }
 
@@ -108,6 +109,7 @@ func (s *managerWorkDB) readCollectEvidence(ctx context.Context, caller workCall
 		taskVersion           int64
 		assigned, unbound     bool
 		directHistory         bool
+		sent                  *sentTurn
 		sourceLane, sourceKey sql.NullString
 	)
 	err = s.workTx(ctx, db, func(tx *sql.Tx) error {
@@ -123,6 +125,15 @@ func (s *managerWorkDB) readCollectEvidence(ctx context.Context, caller workCall
 		a = workAssignment{TaskID: args.TaskID, TurnID: args.TurnID, Version: taskVersion, SessionID: sessionID.String,
 			Instruction: instruction.String, ClaimToken: token.String, OperationKey: key.String, OperationTarget: target.String}
 		unbound = !token.Valid || !instruction.Valid
+		if assigned {
+			read, err := scanSentTurn(tx.QueryRowContext(ctx, sentTurnQuery+" WHERE t.id=?", a.TurnID))
+			if err != nil {
+				return err
+			}
+			if read.Key != "" {
+				sent = &read
+			}
+		}
 		if s.directEndpoint != "" && assigned {
 			hold, err := directOf(ctx, tx, args.TaskID)
 			if err != nil {
@@ -147,6 +158,8 @@ func (s *managerWorkDB) readCollectEvidence(ctx context.Context, caller workCall
 	switch {
 	case assigned && ticket.Valid && ended.Valid && response.Valid:
 		return context.WithValue(ctx, collectEvidenceKey{}, collectEvidence{stored: true})
+	case sent != nil:
+		return s.sentEvidence(ctx, *sent)
 	case assigned && s.monitorLane != nil && target.String == s.monitorLane.writeURL:
 		if unbound || !ticket.Valid || ticket.String == "" {
 			return collectRefusal(ctx, "this turn was handed to the monitor lane and no receipt is recorded on it yet — "+
@@ -285,6 +298,9 @@ func collectWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time)
 	if evidence.stored {
 		return closeStoredResult(ctx, tx, a.TaskID, *a.TurnID, a.closes(), now)
 	}
+	if evidence.lost != nil {
+		return closeLostTurn(ctx, tx, *evidence.lost, a.closes(), now)
+	}
 	if evidence.worker != nil {
 		var final *turnTicketAnswer
 		if t := evidence.worker.receipt.Turn; t != nil {
@@ -313,6 +329,17 @@ func workerFinal(t *turnTicketAnswer) (string, string, bool) {
 		return "", "", false
 	}
 	return final, t.EndedAt, true
+}
+
+// workerFailed is the end of a worker's turn that left no answer: it ended in
+// error, was canceled, or ended with nothing to say. The end is a fact to keep
+// and a turn to close; there is no response to write.
+func workerFailed(t *turnTicketAnswer) (string, bool) {
+	if t == nil || t.State != turnTicketDone || t.EndedAt == "" {
+		return "", false
+	}
+	_, _, answered := workerFinal(t)
+	return t.EndedAt, !answered
 }
 
 // recordWorkerResult writes a worker's receipt, accepted seq and — when its
@@ -351,14 +378,19 @@ func recordWorkerResult(ctx context.Context, tx *sql.Tx, a workAssignment, ticke
 		return nil, workFail("conflict", fmt.Sprintf("this turn records session_seq %d, and the worker's receipt says %d", *turn.SessionSeq, seq))
 	}
 	text, end, done := workerFinal(final)
-	if (turn.Response != nil || turn.EndedAt != nil) && !done {
+	failedEnd, failed := workerFailed(final)
+	closedFailed := failed && turn.Response == nil && (turn.EndedAt == nil || *turn.EndedAt == failedEnd)
+	if (turn.Response != nil || turn.EndedAt != nil) && !done && !closedFailed {
 		return nil, workFail("conflict", "this turn already carries a result, and the worker's receipt carries no final to match it against")
 	}
 	if done && ((turn.Response != nil && *turn.Response != text) || (turn.EndedAt != nil && *turn.EndedAt != end)) {
 		return nil, workFail("conflict", "this turn already records a different response or end than the worker's own final; "+
 			"it is not rewritten")
 	}
-	if close && !done {
+	if failed {
+		end = failedEnd
+	}
+	if close && !done && !failed {
 		return nil, workFail("conflict", "the worker has not finished this assignment, so there is no end to close the turn with — "+
 			"collect again once it has")
 	}
@@ -384,7 +416,7 @@ func recordWorkerResult(ctx context.Context, tx *sql.Tx, a workAssignment, ticke
 		}
 		changed = true
 	}
-	if done {
+	if done || failed {
 		// The worker's end is kept with its receipt, so the turn can be closed
 		// with it later without reading the lane again.
 		if _, err := tx.ExecContext(ctx, "UPDATE sp_work_turn_admin SET worker_ended_at=? WHERE turn_id=? AND worker_ended_at IS NULL",
@@ -404,8 +436,14 @@ func recordWorkerResult(ctx context.Context, tx *sql.Tx, a workAssignment, ticke
 		collected = collectedClosed
 	case done:
 		collected = collectedAnswered
+	case failed:
+		collected = collectedFailed
 	}
-	return finishCollection(ctx, tx, a.TaskID, a.TurnID, changed, collected, ticket, now)
+	result, err := finishCollection(ctx, tx, a.TaskID, a.TurnID, changed, collected, ticket, now)
+	if fields, ok := result.(map[string]any); ok && failed {
+		fields["worker_status"], fields["worker_ended_at"] = final.Status, end
+	}
+	return result, err
 }
 
 // recordParentReply closes a request with the reply the parent gave to it,

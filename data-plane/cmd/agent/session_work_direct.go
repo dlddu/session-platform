@@ -115,7 +115,7 @@ const (
 // lane's own turn (session_work_remote_receipt.go), so a parent that wrote to
 // a worker inside its own turn is the lane that can prove what came back.
 var directUnlockedWrites = []string{
-	"task_put", "turn_append", "turn_patch", "turn_dispatch", turnCollectTool, taskBookPutTool,
+	"task_put", "turn_append", "turn_patch", "turn_dispatch", turnSendTool, turnCollectTool, taskBookPutTool,
 	taskCompletionVerdictTool, taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool,
 }
 
@@ -342,7 +342,7 @@ func workNamedTask(name string, a workArgs) string {
 	switch name {
 	case "task_put", "task_delete":
 		return a.ID
-	case "turn_append", "turn_patch", "turn_dispatch", turnCollectTool, taskBookPutTool,
+	case "turn_append", "turn_patch", "turn_dispatch", turnSendTool, turnCollectTool, taskBookPutTool,
 		taskCompletionVerdictTool,
 		taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool:
 		return a.TaskID

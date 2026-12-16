@@ -83,7 +83,8 @@ CREATE TABLE IF NOT EXISTS sp_work_turn_admin (
 	dispatch_state TEXT NOT NULL,
 	dispatched_at TEXT NOT NULL,
 	ticket TEXT,
-	worker_ended_at TEXT
+	worker_ended_at TEXT,
+	turn_key TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS sp_work_turn_admin_ticket ON sp_work_turn_admin (operation_target, ticket) WHERE ticket IS NOT NULL;
 CREATE TABLE IF NOT EXISTS sp_work_turn_claim (
@@ -625,7 +626,7 @@ func (a workArgs) closes() bool { return a.Close != nil && *a.Close }
 var workTools = []string{
 	roundInspect, roundIntent,
 	"task_get", "task_list", "task_put", "task_delete",
-	"turn_append", "turn_patch", "turn_list", "turn_dispatch",
+	"turn_append", "turn_patch", "turn_list", "turn_dispatch", turnSendTool,
 	// The platform writing a collected result on its turn: the worker's
 	// receipt and final, or the parent's own reply (session_work_collect.go).
 	turnCollectTool,
@@ -675,7 +676,7 @@ var workTools = []string{
 // here, on the lane, before an argument is read: isLaneOnlyLedgerWrite.
 func isWorkLedgerWrite(name string) bool {
 	switch name {
-	case "task_put", "task_delete", "turn_append", "turn_patch", "turn_dispatch", turnCollectTool,
+	case "task_put", "task_delete", "turn_append", "turn_patch", "turn_dispatch", turnSendTool, turnCollectTool,
 		taskBookPutTool, taskCompletionVerdictTool, monitorPutTool, monitorDeleteTool, taskCancelBackfillTool:
 		return true
 	}
@@ -878,6 +879,9 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	// columns the current read asks for are added by name before anything runs
 	// workSchemaLive — which would leave that table exactly as it is.
 	if err := addWorkRestrictionColumns(ctx, tx); err != nil {
+		return err
+	}
+	if err := addWorkTurnKeyColumn(ctx, tx); err != nil {
 		return err
 	}
 	// The notice rows are gone under whichever name this slot gave them.
@@ -1208,6 +1212,8 @@ func (s *managerWorkDB) work(ctx context.Context, caller workCaller, name string
 		result, err = listWorkTurns(ctx, tx, a)
 	case "turn_dispatch":
 		result, err = dispatchWorkTurn(ctx, tx, a, now)
+	case turnSendTool:
+		result, err = recordSentTurn(ctx, tx, a, now)
 	case taskBookGetTool:
 		result, err = readWorkLegacy(ctx, tx, a.TaskID)
 	case taskBookPutTool:
@@ -1275,7 +1281,17 @@ func (s *managerWorkDB) callWork(ctx context.Context, caller workCaller, name st
 	if name == turnCollectTool {
 		ctx = s.readCollectEvidence(ctx, caller, raw)
 	}
-	result, err := s.work(ctx, caller, name, a)
+	var result any
+	// turn_send writes to the worker ahead of its transaction for the same
+	// reason (session_work_send.go).
+	if name == turnSendTool {
+		if err = validateWork(name, a); err == nil {
+			ctx, err = s.sendTurn(ctx, caller, a)
+		}
+	}
+	if err == nil {
+		result, err = s.work(ctx, caller, name, a)
+	}
 	if err != nil {
 		var known workError
 		if !errors.As(err, &known) {
@@ -1283,7 +1299,7 @@ func (s *managerWorkDB) callWork(ctx context.Context, caller workCaller, name st
 		}
 		return managerWorkDBToolResult(known, true), nil
 	}
-	if caller.lane == laneParent && (name == turnCollectTool || name == directClaimTool) {
+	if caller.lane == laneParent && (name == turnSendTool || name == turnCollectTool || name == directClaimTool) {
 		select {
 		case s.directChanged <- struct{}{}:
 		default:

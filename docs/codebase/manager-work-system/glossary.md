@@ -188,8 +188,8 @@
 - **정의**: 부모(또는 모니터)가 턴을 위해 바깥에 할 행동을 **하기 전에** 적는 기록. `operation_key`(자기 멱등 키), `operation_target`(대상), `dispatch_state`(`intended` → `dispatched`)로 이뤄진다.
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [작업·턴 기록](interfaces/records.md)
-- **코드 이름**: 도구 `turn_dispatch` (`data-plane/cmd/agent/session_work_turns.go` `dispatchWorkTurn`), 테이블 `sp_work_turn_admin`(버전 8부터 [수거](#수거-collection)가 적는 `ticket`·`worker_ended_at`도 담는다)
-- **혼동 주의**: 플랫폼이 바깥 행동을 한 번만 일어나게 해 주지는 않는다. 키로 중복을 거르는 것은 받는 시스템의 몫이다. 턴 필드가 아니어서 작업 보기에 나오지 않는다. 수거된 접수 번호가 있으면 그 발송은 나간 것이므로 `observed=not_accepted`로 다른 키를 세울 수 없다.
+- **코드 이름**: 도구 `turn_dispatch` (`data-plane/cmd/agent/session_work_turns.go` `dispatchWorkTurn`), 기록한 배정을 작업자에게 보내는 `turn_send` (`session_work_send.go`), 테이블 `sp_work_turn_admin`(버전 8부터 [수거](#수거-collection)가 적는 `ticket`·`worker_ended_at`도 담는다)
+- **혼동 주의**: 플랫폼이 바깥 행동을 한 번만 일어나게 해 주지는 않는다. 작업자 세션에 `turn_send`로 보낸 지시만 예외로, 작업자가 턴의 키로 중복을 거른다. 키로 중복을 거르는 것은 받는 시스템의 몫이다. 턴 필드가 아니어서 작업 보기에 나오지 않는다. 수거된 접수 번호가 있으면 그 발송은 나간 것이므로 `observed=not_accepted`로 다른 키를 세울 수 없다.
 
 ### 작업자 영수증 (Worker receipt)
 

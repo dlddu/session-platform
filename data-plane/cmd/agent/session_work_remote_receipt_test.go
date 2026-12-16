@@ -19,6 +19,13 @@ import (
 
 // The external K3s gateway is represented by its two JSON-RPC calls. Both
 // forward to actual agent routes and return their result as an MCP resource.
+func turnKeyQuery(lead, key string) string {
+	if key == "" {
+		return ""
+	}
+	return lead + turnKeyParam + "=" + url.QueryEscape(key)
+}
+
 func workerGateway(t *testing.T, workers map[string]string) http.Handler {
 	t.Helper()
 	upstream := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -27,8 +34,8 @@ func workerGateway(t *testing.T, workers map[string]string) http.Handler {
 			Params struct {
 				Name      string
 				Arguments struct {
-					ID, Payload, Ticket string
-					Offset              int
+					ID, Payload, Ticket, TurnKey string
+					Offset                       int
 				}
 			}
 		}
@@ -46,9 +53,9 @@ func workerGateway(t *testing.T, workers map[string]string) http.Handler {
 		var err error
 		switch call.Params.Name {
 		case "session_write":
-			resp, err = http.Post(base+"/write", "text/plain", strings.NewReader(args.Payload))
+			resp, err = http.Post(base+"/write"+turnKeyQuery("?", args.TurnKey), "text/plain", strings.NewReader(args.Payload))
 		case "session_read":
-			resp, err = http.Get(base + "/read?offset=" + strconv.Itoa(args.Offset) + "&ticket=" + url.QueryEscape(args.Ticket))
+			resp, err = http.Get(base + "/read?offset=" + strconv.Itoa(args.Offset) + "&ticket=" + url.QueryEscape(args.Ticket) + turnKeyQuery("&", args.TurnKey))
 		default:
 			http.Error(w, "unrecognized tool", 400)
 			return

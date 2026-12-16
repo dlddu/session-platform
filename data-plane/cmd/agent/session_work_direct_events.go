@@ -3,14 +3,11 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"strings"
 	"time"
@@ -34,9 +31,10 @@ type directReceipt struct {
 	Worker     string `json:"worker"`
 	Ticket     string `json:"ticket"`
 	Seq        int    `json:"seq"`
+	Key        string `json:"-"`
 }
 
-const directReceiptQuery = `SELECT d.task_id,d.generation,t.id,k.session_id,a.ticket,t.session_seq
+const directReceiptQuery = `SELECT d.task_id,d.generation,t.id,k.session_id,a.ticket,t.session_seq,coalesce(a.turn_key,'')
  FROM sp_work_direct d JOIN sp_work_tasks k ON k.id=d.task_id
  JOIN sp_work_turns t ON t.task_id=d.task_id JOIN sp_work_turn_admin a ON a.turn_id=t.id
  WHERE d.state='held' AND k.status IN ('planned','running','review') AND t.ended_at IS NULL
@@ -55,7 +53,7 @@ func scanDirectReceipts(rows *sql.Rows) ([]directReceipt, error) {
 	waits := []directReceipt{}
 	for rows.Next() {
 		var w directReceipt
-		if err := rows.Scan(&w.Task, &w.Generation, &w.Turn, &w.Worker, &w.Ticket, &w.Seq); err != nil {
+		if err := rows.Scan(&w.Task, &w.Generation, &w.Turn, &w.Worker, &w.Ticket, &w.Seq, &w.Key); err != nil {
 			return nil, err
 		}
 		waits = append(waits, w)
@@ -65,46 +63,31 @@ func scanDirectReceipts(rows *sql.Rows) ([]directReceipt, error) {
 
 var errDirectReceiptUnavailable = errors.New("session gateway cannot provide this worker ticket")
 
+// readDirectTicket asks the worker about one receipt. A turn sent under a key
+// is asked about by that key, which a restart of the worker does not lose.
 func readDirectTicket(ctx context.Context, endpoint string, w directReceipt) (turnTicketAnswer, error) {
-	ctx, cancel := context.WithTimeout(ctx, agentLoopbackCall)
-	defer cancel()
-	// A ticket-only read needs no scrollback. The agent clamps this offset
-	// to its actual end and still returns the named turn.
-	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "session_read", "arguments": map[string]any{"id": w.Worker, "ticket": w.Ticket, "offset": requestSafeInt}}})
-	if err != nil {
-		return turnTicketAnswer{}, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
-	if err != nil {
-		return turnTicketAnswer{}, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/event-stream")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return turnTicketAnswer{}, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return turnTicketAnswer{}, fmt.Errorf("worker read HTTP %d", resp.StatusCode)
-	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
-	if err != nil {
-		return turnTicketAnswer{}, err
-	}
-	if strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
-		raw = lastSSEData(raw)
-	}
-	var rpc struct{ Result json.RawMessage }
 	var page workerToolPage
-	if err := json.Unmarshal(raw, &rpc); err != nil {
-		return turnTicketAnswer{}, err
+	// The named turn needs no scrollback. The agent clamps this offset to its
+	// actual end and still returns the turn.
+	args := map[string]any{"id": w.Worker, "ticket": w.Ticket, "offset": requestSafeInt}
+	if w.Key != "" {
+		delete(args, "ticket")
+		args[turnKeyParam] = w.Key
 	}
-	var status struct{ IsError bool }
-	if json.Unmarshal(rpc.Result, &status) == nil && status.IsError {
+	err := callWorkerTool(ctx, endpoint, agentLoopbackCall, "session_read", args, &page)
+	if errors.Is(err, errWorkerRefused) {
 		return turnTicketAnswer{}, errDirectReceiptUnavailable
 	}
-	if !decodeToolResult(codexStreamItem{Status: json.RawMessage(`"completed"`), Result: rpc.Result}, &page) || page.Session.ID != w.Worker || page.Turn == nil || page.Turn.Ticket != w.Ticket {
+	if err != nil {
+		return turnTicketAnswer{}, err
+	}
+	if page.Session.ID != w.Worker || page.Turn == nil || page.Turn.TurnKey != w.Key {
+		return turnTicketAnswer{}, errors.New("worker read did not return the named receipt")
+	}
+	if w.Key != "" && page.Turn.State == turnTicketAbsent {
+		page.Turn.Ticket = w.Ticket
+	}
+	if page.Turn.Ticket != w.Ticket {
 		return turnTicketAnswer{}, errors.New("worker read did not return the named receipt")
 	}
 	return *page.Turn, nil
@@ -138,7 +121,7 @@ func observeDirect(ctx context.Context, tx *sql.Tx, w directReceipt, answer turn
 	// Re-read after the remote call. Release/reclaim, a new worker, a closed
 	// turn, or an earlier terminal observation invalidates this observation.
 	var current directReceipt
-	err := tx.QueryRowContext(ctx, directReceiptQuery+" AND t.id=?", w.Turn).Scan(&current.Task, &current.Generation, &current.Turn, &current.Worker, &current.Ticket, &current.Seq)
+	err := tx.QueryRowContext(ctx, directReceiptQuery+" AND t.id=?", w.Turn).Scan(&current.Task, &current.Generation, &current.Turn, &current.Worker, &current.Ticket, &current.Seq, &current.Key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -151,7 +134,7 @@ func observeDirect(ctx context.Context, tx *sql.Tx, w directReceipt, answer turn
 	switch answer.State {
 	case "gateway_refused":
 		return insertDirectEvent(ctx, tx, w.Task, w.Generation, w.Turn, "receipt_unavailable", "session_read refused")
-	case turnTicketUnknownRun, turnTicketExpired, turnTicketAbsent:
+	case turnTicketUnknownRun, turnTicketExpired, turnTicketAbsent, turnKeyNotStarted:
 		return insertDirectEvent(ctx, tx, w.Task, w.Generation, w.Turn, "worker_end", answer.State)
 	case turnTicketRunning:
 		if answer.Seq != w.Seq {

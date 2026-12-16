@@ -312,6 +312,9 @@ func main() {
 				os.Exit(1)
 			}
 			defer db.Close()
+			path, _ := k3sMCPPath(os.Getenv(k3sMCPURLEnv))
+			db.workerEndpoint = loopbackAgentURL(addr) + path
+			go db.runTurnResults(context.Background())
 			if raw := os.Getenv(schedulerAgentURLEnv); raw != "" {
 				db.parentAgent, err = newAgentLoopbackClient(raw, false)
 				if err != nil {
@@ -346,9 +349,8 @@ func main() {
 			if paired {
 				db.monitorLane = newMonitorLaneClient(writeURL)
 				if db.parentAgent != nil {
-					path, _ := k3sMCPPath(os.Getenv(k3sMCPURLEnv))
 					db.directChanged = make(chan struct{}, 1)
-					db.directEndpoint = loopbackAgentURL(addr) + path
+					db.directEndpoint = db.workerEndpoint
 					go db.runDirectEvents(context.Background(), db.directEndpoint)
 				}
 				db.reclaimURL = os.Getenv("MONITOR_RECLAIM_URL")

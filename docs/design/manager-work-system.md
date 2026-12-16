@@ -175,17 +175,18 @@ sequenceDiagram
     SC->>DB: 턴 갱신 + claim_token 발급 (sp_work_turn_claim)
     M->>SC: turn_dispatch {claim_token, operation_key, intended}
     SC->>DB: 발송 기록 INSERT (sp_work_turn_admin)
-    M->>W: session_write (지시)
-    M->>SC: turn_dispatch {dispatched}
-    M->>SC: turn_collect {task_id, turn_id}
-    SC->>AG: GET /turn?assignment= (이 배정의 작업자 영수증)
-    SC->>DB: 배정 재확인, ticket → 발송 기록, 수락 seq → session_seq
+    M->>SC: turn_send {task_id, turn_id, claim_token}
+    SC->>DB: 이 배정의 turn_key → 발송 기록
+    SC->>W: session_write (턴의 지시, turnKey)
+    W-->>SC: 접수 번호·수락 seq (같은 키면 처음 것)
+    SC->>DB: 배정 재확인, ticket·dispatched → 발송 기록, 수락 seq → session_seq
     M->>SC: task_put {status: running}
     SC->>DB: status=running, version+1
-    W-->>M: 작업 종료 (모니터가 session_read로 작업자의 턴을 읽음)
+    SC->>W: session_read (turnKey, 15초마다)
+    W-->>SC: 작업 종료, final
+    SC->>DB: final 원문 → response, 작업자 끝 시각 → worker_ended_at
     M->>SC: turn_collect {task_id, turn_id, close: true}
-    SC->>AG: GET /turn?assignment= (영수증과 작업자의 턴)
-    SC->>DB: final 원문 → response, 작업자 끝 시각 → worker_ended_at·ended_at
+    SC->>DB: worker_ended_at → ended_at
     M->>SC: task_book_put {completion_verdict, criteria_met: true, remaining: []}
     SC->>DB: 기장 갱신, 완료 판정 UPSERT (sp_work_completion_verdict)
     M->>SC: task_put {status: completed}
@@ -198,10 +199,10 @@ sequenceDiagram
 **단계 설명**
 
 1~2. 턴을 잡으면 `claim_token`이 발급된다. 이후 발송 기록은 이 토큰을 가진 쪽만 쓸 수 있다.
-3~6. 발송 기록은 바깥 행동 **전에** `intended`로, 보낸 뒤 `dispatched`로 남긴다. `dispatched`를 `intended`로 되돌릴 수 없고, 같은 키의 대상을 바꿀 수 없다. 다른 키로 다시 보내려면 `observed: not_accepted`로 앞 시도가 닿지 않았음을 밝혀야 한다.
-7~9. 수거는 값을 받지 않는다. 사이드카가 배정(작업·턴·claim·발송 키·대상·지시)으로 색인된 작업자 영수증을 에이전트의 `/turn`에서 읽고, 트랜잭션 안에서 배정이 그대로인지 다시 확인한 뒤 접수 번호를 발송 기록에, 수락 seq를 턴에 쓴다. 영수증이 있다는 것은 일이 나갔다는 증거라 발송 상태도 `dispatched`로 정한다. `turn_patch`로 `session_seq`를 쓰는 것은 거절된다.
+3~9. 발송 기록은 바깥 행동 **전에** `intended`로 남긴다. `turn_send`는 배정으로 만든 키를 먼저 적고 그 키로 작업자에게 쓴 뒤, 돌아온 접수와 함께 `dispatched`로 정한다. 응답을 잃으면 같은 호출을 다시 한다 — 작업자는 가진 키의 턴을 다시 돌리지 않는다. `session_write`로 직접 보내는 옛 순서(보낸 뒤 `dispatched`, 이어서 수거)도 남아 있다. `dispatched`를 `intended`로 되돌릴 수 없고, 같은 키의 대상을 바꿀 수 없다. 다른 키로 다시 보내려면 `observed: not_accepted`로 앞 시도가 닿지 않았음을 밝혀야 한다.
+수거는 값을 받지 않는다. 키로 보낸 턴은 그 키로 작업자에게 묻는다. 직접 보낸 턴은 사이드카가 배정(작업·턴·claim·발송 키·대상·지시)으로 색인된 작업자 영수증을 에이전트의 `/turn`에서 읽고, 트랜잭션 안에서 배정이 그대로인지 다시 확인한 뒤 접수 번호를 발송 기록에, 수락 seq를 턴에 쓴다. 영수증이 있다는 것은 일이 나갔다는 증거라 발송 상태도 `dispatched`로 정한다. `turn_patch`로 `session_seq`를 쓰는 것은 거절된다.
 10~11. `running` 쓰기는 version만 맞으면 된다. 배정 증거(지시·claim·발송·영수증·접수 seq)는 턴 부기에 남지만 상태 쓰기가 그것을 요구하지는 않는다.
-13~16. 레인이 작업자의 턴을 읽은 뒤의 수거는 그 `final_answer`를 원문 그대로 `response`에 쓰고, 작업자의 끝 시각을 영수증 옆(`worker_ended_at`)에 남긴다. `close: true`면 그 끝 시각으로 턴을 닫는다. `close`가 없으면 턴은 열린 채로 남아 결과에 대한 검토 질문을 같은 턴에 물을 수 있고(2.5), 나중에 닫을 때는 레인에 다시 묻지 않고 기록의 끝 시각을 쓴다. 끝난 턴의 원문 넷(`request`·`instruction`·`response`·`explanation`)은 그 뒤로 고치지 않는다.
+12~16. 작업자의 턴이 끝나면 사이드카가 그 `final_answer`를 원문 그대로 `response`에 쓰고, 작업자의 끝 시각을 영수증 옆(`worker_ended_at`)에 남긴다. 답 없이 끝났으면 끝 시각만 남는다. `close: true`면 그 끝 시각으로 턴을 닫는다. `close`가 없으면 턴은 열린 채로 남아 결과에 대한 검토 질문을 같은 턴에 물을 수 있고(2.5), 나중에 닫을 때는 레인에 다시 묻지 않고 기록의 끝 시각을 쓴다. 끝난 턴의 원문 넷(`request`·`instruction`·`response`·`explanation`)은 그 뒤로 고치지 않는다.
 17~18. 완료 판정은 모니터가 결과 턴·그 작업의 **지금** 완료 기준·근거를 기장에 쓰는 것이다. 쓸 때 이 작업의 수거되고 닫힌 결과 턴인지, 기준이 작업에 지금 적힌 그대로인지, 마지막 결과 뒤에 답하지 않은 사람의 요청이 없는지 검증된다. 어느 결과를 판정할지는 모니터가 고른다 — 사람이 고른 선택지로 좁히지 않는다. 작업마다 마지막 판정 하나가 남는다. 기장 쓰기는 작업 `version`을 움직이지 않는다.
 19~20. 완료 쓰기는 완료 판정을 요구한다(AC-N19). 판정이 없거나 이 쓰기 뒤 작업에 남을 기준과 다른 기준을 인용하면 conflict다. 이미 `completed`인 작업의 제목 고침처럼 들어가지 않는 쓰기는 묻지 않는다.
 
@@ -495,6 +496,7 @@ erDiagram
         TEXT dispatch_state "intended·dispatched"
         TEXT ticket "수거한 작업자 영수증"
         TEXT worker_ended_at "작업자의 끝 시각"
+        TEXT turn_key "작업자에게 쓴 키"
     }
     sp_work_turn_origin {
         INTEGER turn_id PK
@@ -618,6 +620,7 @@ erDiagram
 | | dispatched_at | TEXT | NOT NULL | |
 | | ticket | TEXT | UK(operation_target, ticket) WHERE ticket NOT NULL | 수거한 작업자 영수증(버전 8). 다른 키로 다시 보내면 비운다. 있으면 `not_accepted` 재발송이 거절된다 |
 | | worker_ended_at | TEXT | | 작업자의 끝 시각(버전 8). 열린 결과 턴을 레인 없이 닫는 근거 |
+| | turn_key | TEXT | | `turn_send`가 작업자에게 쓴 키. 보내기 전에 적고, 다른 발송 키로 다시 보내면 비운다. 버전을 올리지 않고 열을 더했다 |
 
 #### sp_work_turn_origin — 턴의 출처 (기존)
 
@@ -740,6 +743,7 @@ erDiagram
 | v0.7 | 2026-12-12 | 사용자 결정 반영 — `blocked` 별칭 퇴역. 입력은 거절, 저장된 옛 행은 `unknown` |
 | v0.8 | 2026-12-12 | 사용자 결정 반영(AC-N18) — 결과 관측을 걷고 수거로. 돌아온 결과는 `turn_collect`(모니터 레인 배정은 `lane_answer`)가 턴에 쓰고, 영수증·작업자 끝 시각은 발송 기록에, 완료 확인은 `sp_work_completion_check`에. 관측 묶음 일곱 테이블과 기준 복사 트리거 제거, 외래 키 하나, 스키마 버전 8 |
 | v0.9 | 2026-12-12 | 사용자 결정 반영(AC-N19) — 「완료 확인」을 「완료 판정」으로 부르고 완료의 조건으로 되살림. `task_put(completed)`·`task_review_complete` 가 판정을 요구하고, 검토 완료는 `accepted` 를 요구하지 않으며 사람의 선택을 읽지 않는다. 표 이름 `sp_work_completion_verdict`, 스키마 버전 9 |
+| v0.18 | 2026-12-17 | 사용자 결정 반영(AC-N18 11~14번) — 배정은 `turn_send` 하나로 보내고, 결과는 플랫폼이 턴의 키로 물어 적는다. 답 없이 끝난 턴(`failed`)과 작업자가 잃은 턴(`lost`)도 닫힌다. 발송 기록에 `turn_key` |
 | v0.17 | 2026-12-15 | PRD 정리 반영 — PRD 는 AC 마다 설명·달성 가치·구체화 대상만 적고, 완료 조건(번호 항목)과 검증 방법은 [테스트 문서](../test/manager-work-system.md) 「AC 별 완료 조건」으로, 옛 본문·보완 단락·AC-N15 는 [PRD 이력](../prd/history/manager-work-system.md)으로 옮겼다. 1장 표의 「보완 단락」 참조와 AC-N9·N13 제목을 고쳤다. 설계 내용 변화 없음 |
 | v0.16 | 2026-12-15 | 정정 — 물리 삭제 범위를 `sp_work_round_item`과 그 전용 색인으로 좁히고 헤더 `sp_work_round`의 스키마·행·값을 보존한다(apply가 삭제 전후로 단언). 운영자가 실제로 부르는 단일 슬롯 경로를 사이드카 루프백에 추가했다 — `POST .../maintenance/round-item/backup`(run id 즉시 반환, 사본은 사이드카 안에서 계속), `GET .../runs/<id>`, `POST .../apply`. MCP 도구가 아니고 시작·배포는 DROP을 부르지 않는다. apply 직전 같은 트랜잭션에서 사본·스키마 버전·명단 행 수(옛 writer 재진입 감지)·헤더를 재검증하고 어긋나면 정지. 스키마 버전 11 유지 |
 | v0.15 | 2026-12-14 | 사용자 결정 반영 — 회차 명단 퇴역. 도구 `monitor_round_prepare`·`monitor_round_next`가 없어지고, 회차는 `task_list`(status=planned, 이어서 running)와 각 작업의 `turn_list`(open=true)를 각자의 커서로 순회한다. `monitor_round_inspect`는 예약 원장(`reserved`·`uncollected`·`reservations`)을 세대 구분 없이 읽고, `monitor_round_intent`는 명단 대신 살아 있는 작업·턴과 현재 상태를 본다. `sp_work_round_item`·`sp_work_round`과 전용 색인은 만들지도 읽지도 쓰지도 않으며(운영 스키마 21표·4색인), 남은 슬롯의 행은 보존하고 제거는 검증된 일관 백업을 요구하는 호출처 없는 2단계다. 끊긴 순회는 첫 페이지부터. 함께 퇴역: 명단의 「시작 안 한 검토 답변 턴 먼저」 우선순위 — 백스톱 순서는 작업 id·턴 id 순이고 빠른 길은 답변 통지다. 스키마 버전 11 유지 |
