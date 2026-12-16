@@ -270,7 +270,6 @@ func TestStoredManagerWorkDatabaseV11StillServes(t *testing.T) {
 		t.Errorf("task_list = %v, want %v", got, want)
 	}
 
-	// The answer is the turn, and it is still there with the person's words.
 	turns := mustWork(t, s, "turn_list", map[string]any{"task_id": "task-review"})
 	list2, _ := turns["turns"].([]any)
 	var words any
@@ -283,7 +282,6 @@ func TestStoredManagerWorkDatabaseV11StillServes(t *testing.T) {
 		t.Errorf("answer turn words = %v, want the person's answer", words)
 	}
 
-	// The same answer id and words still replay to the turn they became.
 	stored, replayed, err := s.storeReviewAnswer(context.Background(), reviewAnswerBody{
 		ID: "app-answer-1", TaskID: "task-review", Text: "승인합니다", Author: "user-1",
 	}, workClock())

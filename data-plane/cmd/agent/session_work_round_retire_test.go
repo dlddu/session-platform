@@ -167,7 +167,6 @@ func TestARoundTouchesNothingOfTheRetiredRoster(t *testing.T) {
 		t.Fatalf("audit = %v", audit)
 	}
 
-	// The person's own reads and the work views.
 	mustWork(t, s, "task_list", map[string]any{})
 	mustWork(t, s, "turn_list", map[string]any{"task_id": "run", "open": true})
 	mustWork(t, s, taskBookGetTool, map[string]any{"task_id": "plan"})
@@ -292,7 +291,6 @@ func TestRetiredRosterCallsAreAnsweredWithTheWalk(t *testing.T) {
 			}
 		}
 	}
-	// The two that remain are still there, on the monitor lane.
 	names := laneNames(t, db, workCaller{lane: laneMonitor, incarnation: "m1"})
 	for _, name := range []string{roundIntent, roundInspect} {
 		if !containsString(names, name) {
@@ -401,7 +399,6 @@ func TestWorkRoundBackupGatesTheDrop(t *testing.T) {
 	if header["monitor"] != "monitor" || header["run"] != "old" || header["prepared"] != "2026-12-01T00:00:00Z" {
 		t.Fatalf("the drop changed the preserved header: %v", header)
 	}
-	// Everything else that matters is still there.
 	if n := workRow(t, s, "SELECT count(*) AS n FROM sp_work_tasks")["n"].(int64); n != 1 {
 		t.Fatalf("the drop took the agreed records with it: %d", n)
 	}
