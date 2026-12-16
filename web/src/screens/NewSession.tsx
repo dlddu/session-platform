@@ -36,10 +36,6 @@ const WORKLOAD_ORDER: WorkloadType[] = [
   "codex-task",
 ];
 
-// The card chip draws the mockup's own 15×15 inline SVG, transcribed 1:1
-// (docs/mockups/new-session.html:487·494·501·508·515). The text glyphs
-// ($ · ◇ · ⏸) were not in the mockup — the chip is the one place where the
-// mockup draws a shape, so the shape belongs to the card, not to a font.
 const shellCardIcon = (
   <svg
     width="15"
