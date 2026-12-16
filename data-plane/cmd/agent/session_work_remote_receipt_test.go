@@ -76,6 +76,67 @@ func workerGateway(t *testing.T, workers map[string]string) http.Handler {
 	return proxy
 }
 
+func remoteFixtureCalls(t *testing.T, s *managerWorkDB, k3s http.Handler) func(string, string, map[string]any) map[string]any {
+	t.Helper()
+	managerRunner := newFakeClaudeRunner()
+	output := make(chan io.Writer, 1)
+	release := make(chan struct{})
+	managerRunner.output = func(_ int, opts runnerOptions) { output <- opts.Stdout; <-release }
+	manager, managerServer := newCodexTestServer(t, managerRunner, platformDefaultModel, false, t.TempDir(), newCodexTestCLI(t, codexSidecar{}, nil))
+	t.Cleanup(func() { close(release) })
+	var err error
+	s.parentAgent, err = newAgentLoopbackClient(managerServer.URL, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.enqueue("Manage the request.", false); err != nil {
+		t.Fatal(err)
+	}
+	var enc *json.Encoder
+	select {
+	case out := <-output:
+		enc = json.NewEncoder(out)
+	case <-time.After(5 * time.Second):
+		t.Fatal("manager did not start")
+	}
+	count := 0
+	return func(server, tool string, args map[string]any) map[string]any {
+		t.Helper()
+		count++
+		item := map[string]any{"id": strconv.Itoa(count), "type": "mcp_tool_call", "server": server, "tool": tool, "arguments": args, "status": "in_progress"}
+		emit := func(phase string) {
+			t.Helper()
+			if err := enc.Encode(map[string]any{"type": phase, "item": item}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		emit("item.started")
+		params := map[string]any{"name": tool, "arguments": args}
+		var result any
+		if server == codexManagerWorkDBServerName {
+			rpc := managerWorkDBCall(t, managerWorkDBLaneHandler(s, workCaller{}), "tools/call", params)
+			if rpc.Error != nil {
+				t.Fatal(rpc.Error)
+			}
+			result = rpc.Result
+		} else {
+			result = rpc(t, k3s, "tools/call", params)["result"]
+		}
+		if result == nil {
+			t.Fatal("no MCP result", tool)
+		}
+		item["result"] = result
+		item["status"] = "completed"
+		emit("item.completed")
+		raw, _ := json.Marshal(result)
+		var decoded map[string]any
+		if !decodeToolResult(codexStreamItem{Status: json.RawMessage(`"completed"`), Result: raw}, &decoded) {
+			t.Fatalf("invalid result from %s: %s", tool, raw)
+		}
+		return decoded
+	}
+}
+
 func TestRemoteDispatchReceiptAtTurnPatch(t *testing.T) {
 	const id = "remote-work"
 	const target = "worker-one"
@@ -110,62 +171,7 @@ printf '%%s\n' '{"type":"item.completed","item":{"type":"agent_message","phase":
 	newWorkTask(t, s, id, "seed", map[string]any{"session_id": target})
 	turn := mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": "instruction", "turn": map[string]any{"instruction": prompt}})["turn"].(map[string]any)
 	taken := mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "request_id": "claim", "turn_id": turn["id"], "turn": map[string]any{"started_at": "2026-11-30T00:00:00Z"}})
-	managerRunner := newFakeClaudeRunner()
-	output := make(chan io.Writer, 1)
-	release := make(chan struct{})
-	managerRunner.output = func(_ int, opts runnerOptions) { output <- opts.Stdout; <-release }
-	manager, managerServer := newCodexTestServer(t, managerRunner, platformDefaultModel, false, t.TempDir(), newCodexTestCLI(t, codexSidecar{}, nil))
-	defer close(release)
-	s.parentAgent, err = newAgentLoopbackClient(managerServer.URL, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := manager.enqueue("Manage the request.", false); err != nil {
-		t.Fatal(err)
-	}
-	var enc *json.Encoder
-	select {
-	case out := <-output:
-		enc = json.NewEncoder(out)
-	case <-time.After(5 * time.Second):
-		t.Fatal("manager did not start")
-	}
-	count := 0
-	call := func(server, tool string, args map[string]any) map[string]any {
-		t.Helper()
-		count++
-		item := map[string]any{"id": strconv.Itoa(count), "type": "mcp_tool_call", "server": server, "tool": tool, "arguments": args, "status": "in_progress"}
-		emit := func(phase string) {
-			t.Helper()
-			if err := enc.Encode(map[string]any{"type": phase, "item": item}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		emit("item.started")
-		params := map[string]any{"name": tool, "arguments": args}
-		var result any
-		if server == codexManagerWorkDBServerName {
-			rpc := managerWorkDBCall(t, managerWorkDBLaneHandler(s, caller), "tools/call", params)
-			if rpc.Error != nil {
-				t.Fatal(rpc.Error)
-			}
-			result = rpc.Result
-		} else {
-			result = rpc(t, k3s, "tools/call", params)["result"]
-		}
-		if result == nil {
-			t.Fatal("no MCP result", tool)
-		}
-		item["result"] = result
-		item["status"] = "completed"
-		emit("item.completed")
-		raw, _ := json.Marshal(result)
-		var decoded map[string]any
-		if !decodeToolResult(codexStreamItem{Status: json.RawMessage(`"completed"`), Result: raw}, &decoded) {
-			t.Fatalf("invalid result from %s: %s", tool, raw)
-		}
-		return decoded
-	}
+	call := remoteFixtureCalls(t, s, k3s)
 	dispatch := func(state string) {
 		t.Helper()
 		args := map[string]any{"task_id": id, "turn_id": turn["id"], "request_id": state, "dispatch_state": state, "operation_target": target, "operation_key": "compare", "claim_token": taken["claim_token"]}

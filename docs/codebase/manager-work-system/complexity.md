@@ -94,7 +94,7 @@
     - 운영에서 `dispatch_mode=platform`으로 전환됐는지는 DB의 모니터 행이 정한다. 코드만 보고는 어느 경로가 실제로 도는지 알 수 없다. **확인 필요**
 - **종류**: 본질적 — 회차가 예약한 바깥 효과를, 실제 발송 순간의 권한과 다시 맞춰야 한다 / 우연적 — 옛 경로와 회차 경로가 함께 산다
 - **이해하려면**: [guardRoundDispatch](interfaces/monitor.md#guardrounddispatch), [roundEffects](interfaces/monitor.md#roundeffects), [`docs/monitor-task-round.md`](../../monitor-task-round.md)
-- **신호**: `session_work_round.go` 806줄, 테이블 6개(`sp_work_round*`)
+- **신호**: `session_work_round.go` 704줄, 테이블 6개(`sp_work_round*`)
 
 ## 에이전트에 닿는 루프백 클라이언트가 둘이다
 

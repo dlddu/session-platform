@@ -11,6 +11,44 @@ import (
 // behind: the tools that wrote the ledger and the move's own bookkeeping are
 // not in this image, so raw SQL is the only way to build the state this one has
 // to deal with.
+// workRows is workRow for a query that answers more than one.
+func workRows(t *testing.T, s *managerWorkDB, query string, args ...any) []map[string]any {
+	t.Helper()
+	ctx := context.Background()
+	db, err := s.handle(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	names, err := rows.Columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []map[string]any
+	for rows.Next() {
+		cells := make([]any, len(names))
+		for i := range cells {
+			cells[i] = new(any)
+		}
+		if err := rows.Scan(cells...); err != nil {
+			t.Fatal(err)
+		}
+		row := map[string]any{}
+		for i, name := range names {
+			row[name] = *(cells[i].(*any))
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 func workRow(t *testing.T, s *managerWorkDB, query string, args ...any) map[string]any {
 	t.Helper()
 	ctx := context.Background()
@@ -158,7 +196,7 @@ func TestOpeningAPastSlotEndsTheTransitionRecords(t *testing.T) {
 	// Opening again is the same answer: the step is idempotent, and a second
 	// open must not move a version it did not step.
 	mustWork(t, s, "task_list", map[string]any{})
-	if version := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); version != workSchemaVersionAnswerNotice {
+	if version := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); version != workSchemaVersionReviewSubject {
 		t.Fatalf("the chain did not settle on the current version: %d", version)
 	}
 }
@@ -169,8 +207,8 @@ func TestANewSlotIsBornPastTheMove(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "seed-a", map[string]any{"title": "작업"})
 
-	if version := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); version != workSchemaVersionAnswerNotice {
-		t.Fatalf("new slot version = %d, want %d", version, workSchemaVersionAnswerNotice)
+	if version := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); version != workSchemaVersionReviewSubject {
+		t.Fatalf("new slot version = %d, want %d", version, workSchemaVersionReviewSubject)
 	}
 	if workColumnIsThere(t, s, "sp_work_meta", "state") {
 		t.Fatal("a new slot was given a transition state")
@@ -218,8 +256,8 @@ func TestOpeningAFencedSlotDropsTheTransitionFence(t *testing.T) {
 	if got := put["task"].(map[string]any)["status"]; got != workStatusRunning {
 		t.Fatalf("status after the open = %v, want %s", got, workStatusRunning)
 	}
-	if version := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); version != workSchemaVersionAnswerNotice {
-		t.Fatalf("schema version = %d, want %d", version, workSchemaVersionAnswerNotice)
+	if version := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); version != workSchemaVersionReviewSubject {
+		t.Fatalf("schema version = %d, want %d", version, workSchemaVersionReviewSubject)
 	}
 	if workTableIsThere(t, s, "sp_work_transition_intent") {
 		t.Fatal("the intent table survived the step")
@@ -293,7 +331,7 @@ func TestASlotLeftMidMoveIsRefusedWithAnUpgradePath(t *testing.T) {
 func TestAnUnknownSchemaVersionIsRefused(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "seed-a", map[string]any{"title": "작업"})
-	workExec(t, s, "UPDATE sp_work_meta SET version=?", workSchemaVersionAnswerNotice+1)
+	workExec(t, s, "UPDATE sp_work_meta SET version=?", workSchemaVersionReviewSubject+1)
 
 	wantWorkCode(t, s, "task_list", map[string]any{}, "schema_version")
 }

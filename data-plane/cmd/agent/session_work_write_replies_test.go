@@ -19,8 +19,8 @@ func TestAVersionNineSlotSplitsItsReceipts(t *testing.T) {
 
 	mustWork(t, s, "task_list", map[string]any{})
 
-	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionAnswerNotice {
-		t.Fatalf("version = %d, want %d", v, workSchemaVersionAnswerNotice)
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionReviewSubject {
+		t.Fatalf("version = %d, want %d", v, workSchemaVersionReviewSubject)
 	}
 	if workTableIsThere(t, s, "sp_work_receipts") {
 		t.Fatal("the old table survived the step")

@@ -991,41 +991,34 @@ answers that, on the same shape of path: sidecar
 parameters: the answer is about that session's one monitor lane, so there is
 nothing to page through and nothing a caller could point elsewhere.
 
-Four distinctions are the whole reason for the shape, and in each the wrong
+Three distinctions are the whole reason for the shape, and in each the wrong
 reading is the reassuring one:
 
-- **Not paired, versus nothing waiting.** A manager running one conversation
-  answers `paired: false` with no queue at all, rather than an empty queue that
-  reads as a monitor which is caught up.
+- **Not paired, versus a resting monitor.** A manager running one conversation
+  answers `paired: false` and nothing else, rather than a lane that reads as a
+  monitor with nothing to do.
 - **Idle, versus not observed.** Whether the lane is working is the lane's own
   answer, read from its `/queue`; when it does not give one, `observed: false`
   carries why. A zero value here would paint an unreachable lane as a resting
   one, which is the exact failure this read exists to catch.
-- **Waiting, versus lost with a restart.** A handover the lane took is recorded
-  with the receipt it issued, and a receipt names the run that issued it
-  (the slot keeps the records; the receipt is the lane's). When the lane's run has changed, that queued prompt
-  went with the conversation: it is reported `lost_with_lane_restart` rather
-  than in flight. The row is still owed and the next request's sweep carries it
-  again — what is lost is the prompt, not the request.
-- **What survives a restart, versus what does not.** The queue is rows on the
-  slot's database and comes back. The recent activity is the lane's own
-  in-memory receipts and does not — the lane starts with an empty table and a
-  new run id by design. The two travel in separate fields, and the activity
-  carries `scope: "this_lane_run"`, because a reader that mixed them would
-  report a restart as work that vanished.
+- **This run, versus the monitor's history.** The recent activity is the lane's
+  own in-memory receipts — the lane starts with an empty table and a new run id
+  by design — so it carries `scope: "this_lane_run"`, because a reader that took
+  it for the history would report a restart as work that vanished.
 
-A row the read could not ask the lane about is `unobserved` — not a state of the
-handover but the absence of an observation, and conflating the two is how a view
-starts lying. Both bounds are said out loud rather than hiding a tail: the queue
-page carries `truncated`, and the per-read hops onto receipts are bounded, with
-the rows past that bound reported `unobserved` rather than guessed.
+There is no queue of owed notices (2026-12-13). A review answer notice is one
+hop to the monitor lane that is not recorded; an answer whose notice was refused
+or lost with a restart is an open turn the monitor's standing round finds, and
+the round takes an unstarted review answer turn ahead of other open turns. The
+earlier shape carried the notice rows (`queue.notices`, with `waiting`,
+`lost_with_lane_restart` and `unobserved`); they went with the rows.
 
 What the answer does not carry is any turn's words or final answer. The record
 is the one copy: a turn's words are in the lane's own conversation, already
 readable under its lane parameter, and what the monitor decided is in the work
 records it wrote. A third copy here could disagree with either. And the read
 starts nothing, cancels nothing and re-sends nothing — every hop it makes is a
-GET, and the one durable table it touches it only reads. Steering a request that
+GET. Steering a request that
 is already running, and assigning work, are other routes; a view that could do
 either would be a second way to do a thing that must happen once.
 
@@ -1109,7 +1102,7 @@ write's names follow: the routes are `.../review-answers` (the old
 `.../requests` and the agent's `/work/requests` were removed the same day once
 no app build or pod still called them), the turn's origin is `review_answer`,
 and the records
-beside the write are `sp_work_review_answer_decision` and
+beside the write were `sp_work_review_answer_decision` and
 `sp_work_review_answer_wake`. Schema version 7 is that rename: on open it
 drops the two review triggers, renames the two records and rebuilds the
 triggers. Turn origins already stored as `app_request` are left as written —
@@ -1307,6 +1300,19 @@ fields from a pod that has not restarted onto this image, and the monitor skill
 recognises both delivery names. An image that knows only version 10 would
 recreate an empty `sp_work_review_answer_wake` and tell the monitor nothing, so
 it is stopped at the schema gate.
+
+**The notice is no longer recorded (2026-12-13).** Later the same day the notice
+row went altogether: the sidecar sends the monitor lane one notice after the
+store commits and keeps nothing — no row, lease, receipt, re-delivery or attempt
+count — and a replay sends nothing. A slot at 2 to 11 loses
+`sp_work_request_wake`, `sp_work_review_answer_wake` and
+`sp_work_review_answer_notice` on open, rows and all, and stays at 11; the
+rename step above is gone with it. The answer to storing a review answer
+carries no `notice`, the monitor view carries no `queue`, and the control plane
+no longer reads the old `relay` and `handovers` fields — a pod that has not
+restarted may still send them, and they are ignored. The prompt drops
+`attempt=`. An image that knows 11 recreates an empty notice table and serves
+on, so no bump is needed.
 
 ## External operation reconciliation
 

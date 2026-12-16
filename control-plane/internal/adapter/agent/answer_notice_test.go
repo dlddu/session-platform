@@ -44,44 +44,25 @@ func noticePod(t *testing.T, stored, monitor string) *agent.HTTPClient {
 
 const noticeTurn = `"turn":{"id":7,"task_id":"t1","request":"승인","origin":"review_answer","choices":[],"artifacts":[],"requested_at":"x"},"replayed":false`
 
-// The review answer notice comes back under its name from a current pod, and
-// under the old name "relay" from a pod started before the rename. Both reach
-// the caller as Notice; neither is dropped as "no notice was due".
-func TestReviewAnswerNoticeIsReadUnderEitherName(t *testing.T) {
+// A pod on an older image still reports what became of its notice ("notice",
+// or "relay" before that) and the monitor view's queue. Those fields are no
+// longer part of the answer; they are ignored rather than refused, so a store
+// or a read against a pod that has not restarted yet still succeeds.
+func TestAnOlderPodsNoticeFieldsAreIgnored(t *testing.T) {
 	for name, body := range map[string]string{
-		"current": `{` + noticeTurn + `,"notice":{"state":"pending","attempts":2}}`,
-		"old pod": `{` + noticeTurn + `,"relay":{"state":"pending","attempts":2}}`,
+		"current":    `{` + noticeTurn + `}`,
+		"notice pod": `{` + noticeTurn + `,"notice":{"state":"pending","attempts":2}}`,
+		"relay pod":  `{` + noticeTurn + `,"relay":{"state":"accepted","attempts":1}}`,
 	} {
-		c := noticePod(t, body, `{}`)
+		c := noticePod(t, body, `{"paired":true,"lane":{"observed":true},"queue":{"durable":true,"notices":[{"turn_id":3}]}}`)
 		stored, err := c.CreateReviewAnswer(context.Background(), "sess-n",
 			session.ReviewAnswerInput{ID: "a1", TaskID: "t1", Text: "승인", Author: "u"})
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
+		if err != nil || stored.Turn.ID != 7 || stored.Replayed {
+			t.Fatalf("%s: stored = %+v, %v", name, stored, err)
 		}
-		if stored.Notice == nil || stored.Notice.State != session.WorkNoticePending || stored.Notice.Attempts != 2 {
-			t.Fatalf("%s: notice = %+v", name, stored.Notice)
-		}
-	}
-	c := noticePod(t, `{`+noticeTurn+`}`, `{}`)
-	stored, err := c.CreateReviewAnswer(context.Background(), "sess-n",
-		session.ReviewAnswerInput{ID: "a1", TaskID: "t1", Text: "승인", Author: "u"})
-	if err != nil || stored.Notice != nil {
-		t.Fatalf("an answer with no notice = %+v, %v", stored.Notice, err)
-	}
-}
-
-// The monitor view's queue rows come back as "notices" from a current pod and
-// as "handovers" from an older one; both are the same rows.
-func TestMonitorViewNoticesAreReadUnderEitherName(t *testing.T) {
-	for name, key := range map[string]string{"current": "notices", "old pod": "handovers"} {
-		c := noticePod(t, `{}`, `{"paired":true,"queue":{"durable":true,"`+key+
-			`":[{"turn_id":3,"task_id":"t1","state":"delivered","outcome":"waiting","attempts":1}],"waiting":1,"total":1}}`)
 		view, err := c.WorkMonitor(context.Background(), "sess-n")
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		if view.Queue == nil || len(view.Queue.Notices) != 1 || view.Queue.Notices[0].TurnID != 3 {
-			t.Fatalf("%s: queue = %+v", name, view.Queue)
+		if err != nil || !view.Paired || view.Lane == nil || !view.Lane.Observed {
+			t.Fatalf("%s: view = %+v, %v", name, view, err)
 		}
 	}
 }

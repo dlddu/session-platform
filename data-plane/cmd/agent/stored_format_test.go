@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"database/sql"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -224,16 +223,25 @@ func TestStoredManagerWorkDatabaseV10StillServes(t *testing.T) {
 		t.Error("the recorded UID was claimed again under other coordinates")
 	}
 
-	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"]; v != int64(workSchemaVersionAnswerNotice) {
-		t.Errorf("schema version = %v, want %d", v, workSchemaVersionAnswerNotice)
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"]; v != int64(workSchemaVersionReviewSubject) {
+		t.Errorf("schema version = %v, want %d", v, workSchemaVersionReviewSubject)
+	}
+	// This file still carries the wake record, which later images stopped
+	// keeping under any name (2026-12-13). Serving it drops the table.
+	for _, table := range []string{"sp_work_review_answer_wake", "sp_work_review_answer_notice"} {
+		if n := workRow(t, s, "SELECT count(*) AS n FROM sqlite_master WHERE name=?", table)["n"]; n != int64(0) {
+			t.Errorf("%s survived opening a version 10 file", table)
+		}
 	}
 }
 
 // The same database at schema version 11, written by main 926433a on the day in
 // its name: a planned task, and a task whose review was answered through the
-// sidecar route with a monitor lane beside it — so the answer turn, its origin
-// and the review answer notice row under its version 11 name
-// (sp_work_review_answer_notice), delivered with the lane's receipt. Never
+// sidecar route with a monitor lane beside it — so the answer turn and its
+// origin, and the review answer notice row that image still kept
+// (sp_work_review_answer_notice). Later images send the notice once and keep no
+// record of it, so serving this file drops that table and moves the slot to the
+// current version; the answer itself is the turn and must survive. Never
 // regenerate or delete it; a new version adds a new fixture beside it.
 func TestStoredManagerWorkDatabaseV11StillServes(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("testdata", "formats", "manager-work-2026-12-13-v11.db"))
@@ -262,29 +270,21 @@ func TestStoredManagerWorkDatabaseV11StillServes(t *testing.T) {
 		t.Errorf("task_list = %v, want %v", got, want)
 	}
 
-	// The notice row is read under its name, as the sweep and the monitor view
-	// read it: delivered once, with the receipt the lane issued.
-	db, err := s.handle(context.Background())
-	if err != nil {
-		t.Fatal(err)
+	// The answer is the turn, and it is still there with the person's words.
+	turns := mustWork(t, s, "turn_list", map[string]any{"task_id": "task-review"})
+	list2, _ := turns["turns"].([]any)
+	var words any
+	for _, item := range list2 {
+		if turn := item.(map[string]any); turn["id"] == float64(2) {
+			words = turn["request"]
+		}
 	}
-	var row workNoticeRow
-	var found bool
-	if err := s.workTx(context.Background(), db, func(tx *sql.Tx) error {
-		var readErr error
-		row, found, readErr = readNoticeRow(context.Background(), tx, 2)
-		return readErr
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if !found || row.TaskID != "task-review" || row.SourceID != "app-answer-1" ||
-		row.State != workNoticeRowDelivered || row.Ticket != "run1-1" || row.Attempts != 1 {
-		t.Errorf("notice row = %+v (found %v)", row, found)
+	if words != "승인합니다" {
+		t.Errorf("answer turn words = %v, want the person's answer", words)
 	}
 
-	// The answer itself still replays: the same id and words return the turn it
-	// became rather than a second one.
-	stored, replayed, _, err := s.storeReviewAnswer(context.Background(), reviewAnswerBody{
+	// The same answer id and words still replay to the turn they became.
+	stored, replayed, err := s.storeReviewAnswer(context.Background(), reviewAnswerBody{
 		ID: "app-answer-1", TaskID: "task-review", Text: "승인합니다", Author: "user-1",
 	}, workClock())
 	if err != nil || !replayed || stored.ID != 2 {
@@ -292,7 +292,10 @@ func TestStoredManagerWorkDatabaseV11StillServes(t *testing.T) {
 	}
 	wantWorkCode(t, s, "task_delete", map[string]any{"id": "task-planned", "request_id": "req-planned", "expected_version": 1}, "conflict")
 
-	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"]; v != int64(workSchemaVersionAnswerNotice) {
-		t.Errorf("schema version = %v, want %d", v, workSchemaVersionAnswerNotice)
+	if n := workRow(t, s, "SELECT count(*) AS n FROM sqlite_master WHERE name='sp_work_review_answer_notice'")["n"]; n != int64(0) {
+		t.Error("sp_work_review_answer_notice survived opening a version 11 file")
+	}
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"]; v != int64(workSchemaVersionReviewSubject) {
+		t.Errorf("schema version = %v, want %d", v, workSchemaVersionReviewSubject)
 	}
 }

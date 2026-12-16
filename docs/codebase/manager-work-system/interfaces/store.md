@@ -21,7 +21,7 @@ DB를 열고, 호출 하나를 트랜잭션 하나로 감싸고, 도구 이름�
 - **방식**: 함수 호출
 - **코드 위치**: `session_work.go` `managerWorkDB.workTx(ctx, db, body func(*sql.Tx) error) error`
 - **소비 하위 영역**: 도구 분배(`managerWorkDB.work`)를 거치지 않는 쓰기·읽기 전부.
-    - 세션 밖 경로: `storeReviewAnswer`, `workTasksView`, `workTurnsView`, 답변 통지 행 claim·확인·반납, `workMonitorView`
+    - 세션 밖 경로: `storeReviewAnswer`, `workTasksView`, `workTurnsView`
     - 레인·인계: `lane_answer`의 `recordWorkerResult`
     - 결과 수거: `readCollectEvidence`, `captureLaneAssignment`, `directReplyContext`
     - 직접 진행: `directRefusesHandover`
@@ -48,7 +48,7 @@ DB를 열고, 호출 하나를 트랜잭션 하나로 감싸고, 도구 이름�
 | `task_cancel_backfill` | `backfillCancelledTasks` | [상태 전이·검토](transitions.md#backfillcancelledtasks) |
 | `task_direct_claim`·`release`·`get` | `runDirectTool` | [직접 진행](parent.md#rundirecttool) |
 | `monitor_get`·`list`·`put`·`delete` | `runMonitorTool` | [모니터 루프](monitor.md#runmonitortool) |
-| `monitor_round_*` 다섯 | `runRound` | [모니터 회차](monitor.md#runround) |
+| `monitor_round_*` 넷 | `runRound` | [모니터 회차](monitor.md#runround) |
 | `lane_ask`·`lane_answer` | `managerWorkDB.callLaneHandover` (트랜잭션 밖) | [레인·인계](lanes.md#calllanehandover) |
 | `reclaim_snapshot_workload_pod` | `managerWorkDB.callMonitorReclaim` (트랜잭션 밖) | [회수](monitor.md#callmonitorreclaim) |
 | `task_direct_reply_context` | `managerWorkDB.directReplyContext` (트랜잭션 밖) | [결과 수거](results.md#작업자-접수-색인) |
