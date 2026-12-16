@@ -692,7 +692,8 @@ the receipt in the same call. It names the turn in the worker by a key made
 from the assignment, kept on the dispatch record (`turn_key`) before the write
 leaves. A lost reply is answered by the same call again: a turn the worker
 already has runs once and answers with its first receipt (`replayed`). An
-archived session is refused and nothing is sent.
+archived session is refused and nothing is sent. `tool_approvals: true` asks
+for what `session_write`'s `toolApprovals` asks for.
 
 - The sidecar asks every open sent turn by its key and, once the worker's turn
   has ended, writes the final as `response` and the end as `worker_ended_at`.

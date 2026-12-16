@@ -178,7 +178,7 @@
 - **방식**: MCP 도구
 - **코드 위치**: `session_work_send.go` `turnSendDefinition`, `managerWorkDB.sendTurn`(트랜잭션 전의 쓰기), `recordSentTurn` · 결과 기록 `runTurnResults`, `recordTurnResults`
 - **소비**: `turn_collect`와 같다
-- **입력**: `{task_id, turn_id, claim_token}`. 버전과 `request_id`는 받지 않는다 — 다시 불러도 같은 턴이다
+- **입력**: `{task_id, turn_id, claim_token, tool_approvals?}`. `tool_approvals`는 `session_write`의 `toolApprovals`다. 버전과 `request_id`는 받지 않는다 — 다시 불러도 같은 턴이다
 - **출력**: `turn_collect`의 `accepted`와 같은 모양에 `turn_key`·`replayed`
 - **실패**: `conflict` — `turn_dispatch(intended)`가 없음, 토큰이 다름, 지시가 없음, 대상이 작업의 세션이 아님, 이미 `session_write`로 나감, 보낸 뒤 지시가 바뀜, 작업자가 받지 않음(보관된 세션 포함). 다시 불러도 되는지는 문장이 말한다
 - **지켜야 할 조건**:

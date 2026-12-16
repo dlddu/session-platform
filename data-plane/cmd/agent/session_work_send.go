@@ -49,6 +49,8 @@ func turnSendDefinition() map[string]any {
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 			"task_id": map[string]any{"type": "string"}, "turn_id": map[string]any{"type": "integer", "minimum": 1},
 			"claim_token": map[string]any{"type": "string"},
+			"tool_approvals": map[string]any{"type": "boolean",
+				"description": "true sends the turn the way session_write does with toolApprovals: each tool call the policy allows waits for the person's decision. Say it again when calling again."},
 		}, "required": []string{"task_id", "turn_id", "claim_token"}, "additionalProperties": false},
 	}
 }
@@ -67,6 +69,8 @@ type sentTurn struct {
 	Key    string
 	Ticket string
 	Seq    int
+	// AskTools is this call's own wish, not the record's.
+	AskTools bool
 }
 
 type sendEvidenceKey struct{}
@@ -104,6 +108,7 @@ func (s *managerWorkDB) sendTurn(ctx context.Context, caller workCaller, a workA
 	if err != nil {
 		return nil, err
 	}
+	sent.AskTools = a.ToolApprovals
 	if sent.Ticket != "" {
 		answer, err := s.readSentTurn(ctx, sent)
 		if err != nil || answer.State != turnKeyNotStarted {
@@ -164,8 +169,11 @@ func prepareSend(ctx context.Context, tx *sql.Tx, a workArgs) (sentTurn, error) 
 // told anything.
 func (s *managerWorkDB) writeTurn(ctx context.Context, sent sentTurn) context.Context {
 	var page workerToolPage
-	writeErr := callWorkerTool(ctx, s.workerEndpoint, workerWriteCall, "session_write",
-		map[string]any{"id": sent.SessionID, "payload": sent.Instruction, turnKeyParam: sent.Key}, &page)
+	args := map[string]any{"id": sent.SessionID, "payload": sent.Instruction, turnKeyParam: sent.Key}
+	if sent.AskTools {
+		args["toolApprovals"] = true
+	}
+	writeErr := callWorkerTool(ctx, s.workerEndpoint, workerWriteCall, "session_write", args, &page)
 	if writeErr == nil && page.Session.ID == sent.SessionID && page.Ticket != "" && page.AcceptedSeq > 0 {
 		sent.Ticket, sent.Seq = page.Ticket, page.AcceptedSeq
 		if page.TurnKey != sent.Key {

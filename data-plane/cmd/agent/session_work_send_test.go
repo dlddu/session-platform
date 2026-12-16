@@ -29,6 +29,7 @@ type sendBench struct {
 	fail func(tool string) (forward, reply bool)
 	// noKeys strips the key on the way, the way an image without keys ignores it.
 	noKeys bool
+	wrote  map[string]any
 	token  any
 	turn   any
 }
@@ -50,6 +51,9 @@ func newSendBench(t *testing.T, answer string) *sendBench {
 		}
 		_ = json.Unmarshal(body, &call)
 		forward, reply := b.fail(call.Params.Name)
+		if call.Params.Name == "session_write" {
+			b.wrote = call.Params.Arguments
+		}
 		if b.noKeys {
 			delete(call.Params.Arguments, turnKeyParam)
 			body, _ = json.Marshal(map[string]any{"id": call.ID, "method": "tools/call", "params": map[string]any{"name": call.Params.Name, "arguments": call.Params.Arguments}})
@@ -347,6 +351,24 @@ func TestAWorkerWithoutKeysIsNotSentToTwice(t *testing.T) {
 	b.finishRun()
 	if n := runCount(b.runner); n != 1 {
 		t.Fatalf("the instruction ran %d times", n)
+	}
+}
+
+// A turn whose tool calls a person decides must not go out as one that runs
+// them on its own.
+func TestSendCarriesTheAskForToolApprovals(t *testing.T) {
+	for _, ask := range []bool{true, false} {
+		b := newSendBench(t, "the answer")
+		b.intend("op")
+		args := map[string]any{"task_id": "task", "turn_id": b.turn, "claim_token": b.token}
+		if ask {
+			args["tool_approvals"] = true
+		}
+		mustWork(t, b.s, turnSendTool, args)
+		if got, named := b.wrote["toolApprovals"]; named != ask || (ask && got != true) {
+			t.Fatalf("tool_approvals=%v wrote %v", ask, b.wrote)
+		}
+		b.finishRun()
 	}
 }
 
