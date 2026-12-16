@@ -307,7 +307,7 @@ func newMiniMaxWorkloadFromEnv(logger *slog.Logger, restoreMode bool) (*claudeWo
 	if err := os.Setenv(miniMaxDisableEvalCaptureEnv, "1"); err != nil {
 		return nil, err
 	}
-	runTimeout, err := durationEnv("CLAUDE_CODE_RUN_TIMEOUT", defaultClaudeRunTimeout)
+	runTimeout, err := claudeRunTimeoutFromEnv()
 	if err != nil {
 		return nil, err
 	}
@@ -320,16 +320,17 @@ func newMiniMaxWorkloadFromEnv(logger *slog.Logger, restoreMode bool) (*claudeWo
 	cli.k3sProxyURL = endpoints.k3sProxy
 	cli.logger = logger
 	claude, err := newClaudeWorkload(claudeConfig{
-		StateDir:    stateDir,
-		Model:       model,
-		Binary:      env(miniMaxBinaryEnv, defaultMiniMaxBinary),
-		RestoreMode: restoreMode,
-		Runner:      execCommandRunner{},
-		Logger:      logger,
-		Redact:      miniMaxRedactionLiterals(),
-		RunTimeout:  runTimeout,
-		CLI:         cli,
-		Tools:       toolSurface{SessionMCP: endpoints.sessionMCP, SharedDir: env(sharedVolumeDirEnv, "")},
+		StateDir:       stateDir,
+		Model:          model,
+		Binary:         env(miniMaxBinaryEnv, defaultMiniMaxBinary),
+		RestoreMode:    restoreMode,
+		Runner:         execCommandRunner{},
+		Logger:         logger,
+		Redact:         miniMaxRedactionLiterals(),
+		RunTimeout:     runTimeout,
+		CLI:            cli,
+		Tools:          toolSurface{SessionMCP: endpoints.sessionMCP, SharedDir: env(sharedVolumeDirEnv, "")},
+		ScrollbackFile: scrollbackMirrorPath(stateDir),
 	})
 	if err != nil {
 		return nil, err

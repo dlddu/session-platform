@@ -29,14 +29,23 @@ type StubClient struct {
 	// WorkReads counts work pages served, so a test can show that reading the
 	// records never turned into something else.
 	WorkReads int
-	// WorkRequests is what callers stored, in arrival order, with the same
+	// ReviewAnswers is what callers stored, in arrival order, with the same
 	// id-idempotency and task-link rules the sidecar applies. Each one became a
 	// turn on its task, which is where a test looks for it.
-	WorkRequests []session.WorkRequestInput
+	ReviewAnswers []session.ReviewAnswerInput
+	// MonitorView is what this pod says about where its monitor lane stands
+	// (AC-N16). A test sets the parts it is about; Paired is not one of them —
+	// it comes from LanePaired, so the stub cannot describe a monitor on a pod
+	// it also says runs a single lane.
+	MonitorView session.WorkMonitorView
+	// MonitorReads counts those reads, so a test can show the view is passive:
+	// it answered and queued the lane nothing.
+	MonitorReads int
 
-	mu      sync.Mutex
-	bufs    map[string][]byte
-	steered map[string][]string
+	mu            sync.Mutex
+	bufs          map[string][]byte
+	steered       map[string][]string
+	steerRequests []StubSteer
 	// The lane half (AC-N11, stub_lane.go): one buffer and one write log per
 	// (pod, lane), and what this stub's pod says about itself.
 	laneBufs        map[laneKey][]byte
@@ -59,6 +68,13 @@ func (c *StubClient) Write(_ context.Context, pod, payload string) error {
 	return nil
 }
 
+// InstallGitHubCredentials reports a session whose K3s MCP sidecar holds no
+// token, as RefreshPlugins reports one with no marketplace: the stub has no
+// sidecar to issue one (AC-E10).
+func (c *StubClient) InstallGitHubCredentials(context.Context, string, session.GitHubCredentialsRequest) (session.GitHubCredentials, error) {
+	return session.GitHubCredentials{}, session.ErrGitHubCredentialsUnavailable
+}
+
 // RefreshPlugins reports a session with no marketplace: the stub has no
 // sidecar to clone one.
 func (c *StubClient) RefreshPlugins(context.Context, string) (session.PluginChanges, error) {
@@ -73,24 +89,48 @@ func (c *StubClient) PendingQuestions(context.Context, string) ([]session.Pendin
 // Steer records the message and reports it applied, so a test can see the
 // relay reach the pod. SteerOutcome lets a test ask for the rejection path
 // instead — the one the real agent gives when no turn is running.
-func (c *StubClient) Steer(_ context.Context, pod, text string) (session.Steered, error) {
+func (c *StubClient) Steer(_ context.Context, pod string, steer session.SteerRequest) (session.Steered, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.steered == nil {
 		c.steered = map[string][]string{}
 	}
-	c.steered[pod] = append(c.steered[pod], text)
+	c.steered[pod] = append(c.steered[pod], steer.Text)
+	c.steerRequests = append(c.steerRequests, StubSteer{Pod: pod, Request: steer})
 	if c.SteerOutcome != nil {
 		return *c.SteerOutcome, nil
 	}
-	return session.Steered{Status: session.SteerStatusApplied, TurnID: "stub-turn"}, nil
+	applied := session.Steered{Status: session.SteerStatusApplied, TurnID: "stub-turn"}
+	if steer.Targeted() {
+		// The stub stands in for a pod whose named turn is the one running, so
+		// that a test can tell the relay carrying the receipt from the relay
+		// losing it on the way.
+		applied.Ticket = steer.Ticket
+		applied.Target = &session.SteerTarget{Ticket: steer.Ticket, Epoch: "stub-run", Seq: steer.Seq, State: "running"}
+	}
+	return applied, nil
 }
 
-// Steered is what Steer was given for pod, in order.
+// Steered is the text Steer was given for pod, in order.
 func (c *StubClient) Steered(pod string) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return append([]string(nil), c.steered[pod]...)
+}
+
+// StubSteer is one relayed mid-turn message as the stub received it — the pod
+// it was for and the whole request, so a test can assert the receipt reached
+// the pod and not just the words.
+type StubSteer struct {
+	Pod     string
+	Request session.SteerRequest
+}
+
+// SteerRequests is every Steer this stub took, in order and across pods.
+func (c *StubClient) SteerRequests() []StubSteer {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]StubSteer(nil), c.steerRequests...)
 }
 
 // AnswerQuestion finds nothing waiting, for the same reason.
@@ -159,41 +199,47 @@ func (c *StubClient) latestTurnID(taskID string) (int64, bool) {
 	return turns[len(turns)-1].ID, true
 }
 
-// CreateWorkRequest stores one request the way the sidecar does: the id is the
+// CreateReviewAnswer stores one request the way the sidecar does: the id is the
 // idempotency key, the task has to be one this slot holds, a pick has to name
 // the task's latest turn, and what is stored is a *turn* on that task rather
 // than a row beside it.
-func (c *StubClient) CreateWorkRequest(
-	_ context.Context, _ string, in session.WorkRequestInput,
-) (session.WorkRequestStored, error) {
+func (c *StubClient) CreateReviewAnswer(
+	_ context.Context, _ string, in session.ReviewAnswerInput,
+) (session.ReviewAnswerStored, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for _, stored := range c.WorkRequests {
+	for _, stored := range c.ReviewAnswers {
 		if stored.ID != in.ID {
 			continue
 		}
 		if stored.TaskID != in.TaskID || stored.Text != in.Text {
-			return session.WorkRequestStored{}, fmt.Errorf("%w: request id already used with different content",
+			return session.ReviewAnswerStored{}, fmt.Errorf("%w: review answer id already used with different content",
 				session.ErrConflict)
 		}
 		// A replay answers with the turn it already became, found by the origin
 		// the slot recorded against it.
 		for _, turn := range c.WorkTurnRows[stored.TaskID] {
 			if turn.Request != nil && *turn.Request == stored.Text {
-				return session.WorkRequestStored{Turn: turn, Replayed: true}, nil
+				return session.ReviewAnswerStored{Turn: turn, Replayed: true}, nil
 			}
 		}
-		return session.WorkRequestStored{Replayed: true}, nil
+		return session.ReviewAnswerStored{Replayed: true}, nil
 	}
 	found := false
+	status := ""
 	for _, row := range c.WorkRows {
 		if row.Task.ID == in.TaskID {
-			found = true
+			found, status = true, row.Task.Status
 			break
 		}
 	}
 	if !found {
-		return session.WorkRequestStored{}, fmt.Errorf("%w: task not found", session.ErrNotFound)
+		return session.ReviewAnswerStored{}, fmt.Errorf("%w: task not found", session.ErrNotFound)
+	}
+	// Like the slot, only a task in review is waiting on an answer.
+	if status != "review" {
+		return session.ReviewAnswerStored{}, fmt.Errorf("%w: this task is %s and is not waiting on a review answer",
+			session.ErrConflict, status)
 	}
 	// The slot checks a pick on the way in, not only on the way out: a turn the
 	// task has moved past is refused, so a screen left open cannot act on a
@@ -201,7 +247,7 @@ func (c *StubClient) CreateWorkRequest(
 	if in.ChoiceTurnID != nil {
 		latest, ok := c.latestTurnID(in.TaskID)
 		if !ok || latest != *in.ChoiceTurnID {
-			return session.WorkRequestStored{}, fmt.Errorf("%w: that choice is no longer offered for this task",
+			return session.ReviewAnswerStored{}, fmt.Errorf("%w: that choice is no longer offered for this task",
 				session.ErrWorkChoiceStale)
 		}
 	}
@@ -221,13 +267,13 @@ func (c *StubClient) CreateWorkRequest(
 		ID: next, TaskID: in.TaskID, Request: &text,
 		Choices: []session.WorkChoice{}, Artifacts: []string{},
 		RequestedAt: "2026-11-20T00:00:00Z",
-		// app_request is what the slot records for a turn a person wrote
+		// review_answer is what the slot records for a turn a person wrote
 		// through this route, which is how a reader tells it from one the
 		// session wrote itself.
-		Origin: "app_request",
+		Origin: "review_answer",
 	}
 	c.WorkTurnRows[in.TaskID] = append(c.WorkTurnRows[in.TaskID], turn)
-	c.WorkRequests = append(c.WorkRequests, in)
+	c.ReviewAnswers = append(c.ReviewAnswers, in)
 	for i := range c.WorkRows {
 		if c.WorkRows[i].Task.ID != in.TaskID {
 			continue
@@ -236,7 +282,7 @@ func (c *StubClient) CreateWorkRequest(
 		stored := turn
 		c.WorkRows[i].LatestTurn = &stored
 	}
-	return session.WorkRequestStored{Turn: turn, Replayed: false}, nil
+	return session.ReviewAnswerStored{Turn: turn, Replayed: false}, nil
 }
 
 func (c *StubClient) WorkTasks(
@@ -275,11 +321,11 @@ func (c *StubClient) WorkTasks(
 }
 
 // WorkTurns pages WorkTurnRows the way the sidecar pages a task's turns: by
-// turn id, oldest first. A task the stub does not hold is not found rather than
-// an empty page — an empty page reads as "no turns yet" and would hide a wrong
-// id.
+// turn id, from whichever end the cursor names. A task the stub does not hold
+// is not found rather than an empty page — an empty page reads as "no turns
+// yet" and would hide a wrong id.
 func (c *StubClient) WorkTurns(
-	_ context.Context, _, taskID string, afterTurnID int64, limit int, openOnly bool,
+	_ context.Context, _, taskID string, cursor session.WorkTurnCursor, limit int, openOnly bool,
 ) (session.WorkTurnPage, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -302,8 +348,23 @@ func (c *StubClient) WorkTurns(
 	page := session.WorkTurnPage{
 		TaskID: taskID, TaskVersion: task.Version, Task: task, Turns: []session.WorkTurn{},
 	}
-	for _, turn := range c.WorkTurnRows[taskID] {
-		if turn.ID <= afterTurnID {
+	// The rows are held oldest first; a newest-first page walks them the other
+	// way, so both directions come off the same list in the order the slot
+	// would have returned them.
+	rows := c.WorkTurnRows[taskID]
+	if cursor.Newest {
+		page.Order = "desc"
+		rows = make([]session.WorkTurn, 0, len(c.WorkTurnRows[taskID]))
+		for i := len(c.WorkTurnRows[taskID]) - 1; i >= 0; i-- {
+			rows = append(rows, c.WorkTurnRows[taskID][i])
+		}
+	}
+	for _, turn := range rows {
+		if cursor.Newest {
+			if cursor.Before > 0 && turn.ID >= cursor.Before {
+				continue
+			}
+		} else if turn.ID <= cursor.After {
 			continue
 		}
 		if openOnly && (turn.Request == nil || turn.EndedAt != nil) {

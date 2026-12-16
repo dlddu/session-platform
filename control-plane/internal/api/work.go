@@ -12,15 +12,13 @@ import (
 	"strings"
 
 	"github.com/dlddu/session-platform/control-plane/internal/session"
+	"github.com/dlddu/session-platform/control-plane/internal/tenancy"
 )
 
 // listWorkTasks reads one keyset page of the slot's work tasks: the agreed task
 // columns, how many turns each has, its latest turn, and whether it came from
 // the ledger.
-func (a *API) listWorkTasks(w http.ResponseWriter, r *http.Request) {
-	if !a.authorizeSession(w, r) {
-		return
-	}
+func (a *API) listWorkTasks(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
 	limit, err := workLimit(r.URL.Query().Get("limit"))
 	if err != nil {
 		writeErr(w, err)
@@ -38,36 +36,59 @@ func (a *API) listWorkTasks(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, page)
 }
 
-// listWorkTurns reads one keyset page of one task's turns, oldest first: what a
-// person said, what went to the session doing the work, that session's own
-// answer, the parent's explanation, its question and choices, the artifacts and
-// the times. open=true narrows it to the turns that still need the parent.
-func (a *API) listWorkTurns(w http.ResponseWriter, r *http.Request) {
-	if !a.authorizeSession(w, r) {
-		return
-	}
-	limit, err := workLimit(r.URL.Query().Get("limit"))
+// listWorkTurns reads one keyset page of one task's turns: what a person said,
+// what went to the session doing the work, that session's own answer, the
+// parent's explanation, its question and choices, the artifacts and the times.
+// open=true narrows it to the turns that still need the parent.
+//
+// The page comes oldest first by default, which is the order a parent folding
+// the record walks. before_turn_id — present even as zero — asks for it newest
+// first instead, for a screen that puts the latest exchange on top: zero is
+// "from the newest turn", so that screen's first page is one call rather than a
+// walk to the end of the record.
+func (a *API) listWorkTurns(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
+	query := r.URL.Query()
+	limit, err := workLimit(query.Get("limit"))
 	if err != nil {
 		writeErr(w, err)
 		return
 	}
-	after := int64(0)
-	if raw := strings.TrimSpace(r.URL.Query().Get("after_turn_id")); raw != "" {
-		after, err = strconv.ParseInt(raw, 10, 64)
-		if err != nil || after < 0 {
+	var cursor session.WorkTurnCursor
+	if raw := strings.TrimSpace(query.Get("after_turn_id")); raw != "" {
+		cursor.After, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil || cursor.After < 0 {
 			writeErr(w, fmt.Errorf("%w: after_turn_id must be a nonnegative number", session.ErrInvalidInput))
 			return
 		}
 	}
+	if query.Has("before_turn_id") {
+		// Both bounds at once is refused rather than resolved: they pick
+		// opposite ends of the record, and picking one for the caller would
+		// answer a page it did not ask for.
+		if cursor.After != 0 {
+			writeErr(w, fmt.Errorf("%w: after_turn_id and before_turn_id cannot be used together",
+				session.ErrInvalidInput))
+			return
+		}
+		cursor.Newest = true
+		if raw := strings.TrimSpace(query.Get("before_turn_id")); raw != "" {
+			cursor.Before, err = strconv.ParseInt(raw, 10, 64)
+			if err != nil || cursor.Before < 0 {
+				writeErr(w, fmt.Errorf("%w: before_turn_id must be a nonnegative number",
+					session.ErrInvalidInput))
+				return
+			}
+		}
+	}
 	openOnly := false
-	if raw := strings.TrimSpace(r.URL.Query().Get("open")); raw != "" {
+	if raw := strings.TrimSpace(query.Get("open")); raw != "" {
 		openOnly, err = strconv.ParseBool(raw)
 		if err != nil {
 			writeErr(w, fmt.Errorf("%w: open must be true or false", session.ErrInvalidInput))
 			return
 		}
 	}
-	page, err := a.mgr.WorkTurns(r.Context(), r.PathValue("id"), r.PathValue("taskID"), after, limit, openOnly)
+	page, err := a.mgr.WorkTurns(r.Context(), r.PathValue("id"), r.PathValue("taskID"), cursor, limit, openOnly)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -75,9 +96,26 @@ func (a *API) listWorkTurns(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, page)
 }
 
-// createWorkRequestReq is one request to store. The task is in the path, so the
+// readWorkMonitor reads where the session's monitor lane stands (AC-N16):
+// whether it is working, what is still owed to it, and what became of each
+// request a person sent.
+//
+// It takes no parameters. The answer is about the one monitor lane of the
+// session in the path, and the route is scoped by that id like every other —
+// so there is nothing here that could aim the read at another person's session,
+// and nothing a caller could page or filter into asking a different question.
+func (a *API) readWorkMonitor(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
+	view, err := a.mgr.WorkMonitor(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, view)
+}
+
+// createReviewAnswerReq is one review answer to store. The task is in the path, so the
 // body cannot name a different one than the URL it was sent to.
-type createWorkRequestReq struct {
+type createReviewAnswerReq struct {
 	ID     string `json:"id"`
 	Text   string `json:"text"`
 	Author string `json:"author"`
@@ -88,30 +126,29 @@ type createWorkRequestReq struct {
 	ChoiceTurnID *int64 `json:"choice_turn_id"`
 }
 
-// createWorkRequest stores one person's request as the next turn of a task
+// createReviewAnswer stores one person's review answer as the next turn of a task
 // (AC-N10, the one write on the work path).
 //
 // It writes no task field: the slot appends a turn, so a request arriving while
 // the session is updating that same task cannot take the update out from under
-// it. It starts no turn of the session's own and wakes nothing — the answer says
-// the request is on the slot and waiting, never that it has been dealt with,
-// which only the parent can say by working the turn.
+// it. It starts no turn of the person's own conversation and restores no
+// snapshot. The answer never says the request has been dealt with — only the
+// turn ending says that — and it distinguishes a second thing from the first:
+// whether the slot was able to hand the task and turn to its monitor lane,
+// which it does when the task was waiting for a person's judgement.
 //
 // The author is the caller's own derivation from whatever boundary
 // authenticated the person; like a task's owner it is bookkeeping, and nothing
 // here grants a tool, an approval or a merge on the strength of it. Scoped like
 // every other session-id route, so another tenant's session answers exactly
 // like a missing one.
-func (a *API) createWorkRequest(w http.ResponseWriter, r *http.Request) {
-	if !a.authorizeSession(w, r) {
-		return
-	}
-	var body createWorkRequestReq
+func (a *API) createReviewAnswer(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
+	var body createReviewAnswerReq
 	if err := decodeRequestBody(r.Body, &body, true); err != nil {
 		writeErr(w, err)
 		return
 	}
-	stored, err := a.mgr.CreateWorkRequest(r.Context(), r.PathValue("id"), session.WorkRequestInput{
+	stored, err := a.mgr.CreateReviewAnswer(r.Context(), r.PathValue("id"), session.ReviewAnswerInput{
 		ID: body.ID, TaskID: r.PathValue("taskID"), Text: body.Text, Author: body.Author,
 		ChoiceTurnID: body.ChoiceTurnID,
 	})
@@ -119,7 +156,7 @@ func (a *API) createWorkRequest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	// 200 for a request this id already stored with the same words, 201 for a
+	// 200 for an answer this id already stored with the same words, 201 for a
 	// first store: a caller retrying an answer it never saw learns which of the
 	// two happened without having to compare the turn itself.
 	status := http.StatusCreated

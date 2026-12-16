@@ -6,6 +6,7 @@
 
   허브는 "원천"이 아니라 문서·mockup 인덱스의 반영물이다.
   문서나 mockup 이 늘거나 줄면 이 파일도 같은 커밋에서 함께 고친다.
+  마크다운 문서가 모두 여기서 보이는지는 CI 가 scripts/check-docs-hub.py 로 검사한다.
 
   링크 규칙:
     - 마크다운 문서 → reader.html?doc=<docs 기준 경로>   (직접 .md 로 걸면 raw 다운로드가 된다)
@@ -170,6 +171,18 @@
     <span class="links"><a href="reader.html?doc=values.md">읽기</a></span>
   </div>
   <div class="row">
+    <span class="name">제약</span>
+    <span class="meta">제약 7개 <code>C1</code>~<code>C7</code> · 넘으면 안 되는 경계 (가치를 참조하지 않는다)</span>
+    <span class="spacer"></span>
+    <span class="links"><a href="reader.html?doc=constraints.md">읽기</a></span>
+  </div>
+  <div class="row">
+    <span class="name">PRD 읽는 법</span>
+    <span class="meta">PRD 의 모양 · 본문은 지금의 계약만 · 번호 규칙 · 정리 전 원문(이력)</span>
+    <span class="spacer"></span>
+    <span class="links"><a href="reader.html?doc=prd/README.md">읽기</a></span>
+  </div>
+  <div class="row">
     <span class="name">PRD 세션 아키텍처 &amp; 격리</span>
     <span class="meta">PRD + 대응 테스트 문서</span>
     <span class="spacer"></span>
@@ -206,6 +219,12 @@
     <span class="links"><a href="reader.html?doc=prd/approval-gate.md">PRD</a> <a href="reader.html?doc=test/approval-gate.md">테스트</a></span>
   </div>
   <div class="row">
+    <span class="name">PRD 비공개 레포 접근</span>
+    <span class="meta">PRD + 대응 테스트 문서 · 허용 목록과 접근 요청(AC-H), 세션 MCP <code>git_clone</code></span>
+    <span class="spacer"></span>
+    <span class="links"><a href="reader.html?doc=prd/repo-access.md">PRD</a> <a href="reader.html?doc=test/repo-access.md">테스트</a></span>
+  </div>
+  <div class="row">
     <span class="name">PRD 세션 워크로드 — MiniMax Code CLI</span>
     <span class="meta">PRD + 대응 테스트 문서 · <code>minimax-code</code> 타입</span>
     <span class="spacer"></span>
@@ -216,6 +235,24 @@
     <span class="meta">PRD + 대응 테스트 문서 · <code>codex</code> 타입</span>
     <span class="spacer"></span>
     <span class="links"><a href="reader.html?doc=prd/codex-workload.md">PRD</a> <a href="reader.html?doc=test/codex-workload.md">테스트</a></span>
+  </div>
+  <div class="row">
+    <span class="name">PRD 세션 워크로드 — Codex 작업용</span>
+    <span class="meta">PRD + 대응 테스트 문서 · <code>codex-task</code> 타입</span>
+    <span class="spacer"></span>
+    <span class="links"><a href="reader.html?doc=prd/codex-task-workload.md">PRD</a> <a href="reader.html?doc=test/codex-task-workload.md">테스트</a></span>
+  </div>
+  <div class="row">
+    <span class="name">PRD 에이전트 인증 풀</span>
+    <span class="meta">PRD + 대응 테스트 문서 · 로그인 슬롯 풀(AC-N1~N5)과 <code>codex-manager</code> 슬롯의 매니저 작업 DB(AC-N6)</span>
+    <span class="spacer"></span>
+    <span class="links"><a href="reader.html?doc=prd/agent-auth-pool.md">PRD</a> <a href="reader.html?doc=test/agent-auth-pool.md">테스트</a></span>
+  </div>
+  <div class="row">
+    <span class="name">PRD 매니저 작업 체계</span>
+    <span class="meta">PRD + 대응 테스트 문서 + 설계(시퀀스 다이어그램·ERD) · 매니저 작업 DB 위의 작업 기록·두 레인·상태 전이·검토·답변 통지·직접 진행(AC-N7~N17)</span>
+    <span class="spacer"></span>
+    <span class="links"><a href="reader.html?doc=prd/manager-work-system.md">PRD</a> <a href="reader.html?doc=test/manager-work-system.md">테스트</a> <a href="reader.html?doc=design/manager-work-system.md">설계</a></span>
   </div>
   <div class="row">
     <span class="name">PRD 멀티테넌시</span>
@@ -254,6 +291,12 @@
     <span class="links"><a href="reader.html?doc=session-mcp-tool-surface.md">읽기</a></span>
   </div>
   <div class="row">
+    <span class="name">매니저 작업 체계 계약·설계</span>
+    <span class="meta"><code>codex-manager</code> 매니저 작업 DB의 작업 기록 계약 · 모니터 회차 · 모니터 분리 조사 · 부모 인계</span>
+    <span class="spacer"></span>
+    <span class="links"><a href="reader.html?doc=manager-work-system-contract.md">계약</a> <a href="reader.html?doc=monitor-task-round.md">모니터 회차</a> <a href="reader.html?doc=contracts/retire-task-book.md">기장 퇴역 계약</a> <a href="reader.html?doc=monitor-separation.md">모니터 분리</a> <a href="reader.html?doc=work-records-parent-handover.md">부모 인계</a></span>
+  </div>
+  <div class="row">
     <span class="name">CRIU 체크포인트/복원 검증</span>
     <span class="meta">역사 기록 — 2026-11-01 퇴역, 파일시스템 아카이브로 대체</span>
     <span class="spacer"></span>
@@ -276,6 +319,52 @@
     <span class="meta">백엔드 사슬 집계 · 디자인 문서 구조 상태</span>
     <span class="spacer"></span>
     <span class="links"><a href="reader.html?doc=doc-tracker/index.md">문서 체계</a> <a href="reader.html?doc=doc-structure-state.md">구조 상태</a></span>
+  </div>
+
+  <h2>코드베이스 문서</h2>
+  <p class="hint">코드를 근거로 한 이해 문서 — 6개 도메인의 관계와 도메인 사이 인터페이스, 데이터, 외부 의존성, 이해하기 어려운 지점. 모든 항목이 코드 위치를 가진다. 점검 커밋과 위험은 <a href="reader.html?doc=codebase/index.md">코드베이스 문서 허브</a> 가 갖는다.</p>
+
+  <div class="row">
+    <span class="name">코드베이스 문서 허브</span>
+    <span class="meta">문서 목록 · 마지막 점검 · 열린·수용된 위험</span>
+    <span class="spacer"></span>
+    <span class="links"><a href="reader.html?doc=codebase/index.md">읽기</a></span>
+  </div>
+  <div class="row">
+    <span class="name">도메인 관계도</span>
+    <span class="meta">도메인 6개 · 관계마다 근거 인터페이스</span>
+    <span class="spacer"></span>
+    <span class="links"><a href="reader.html?doc=codebase/domain-map.md">읽기</a></span>
+  </div>
+  <div class="row">
+    <span class="name">도메인 사이 인터페이스</span>
+    <span class="meta">제공하는 도메인 기준 6개 파일</span>
+    <span class="spacer"></span>
+    <span class="links"><a href="reader.html?doc=codebase/interfaces/entry.md">진입점·테넌시</a> <a href="reader.html?doc=codebase/interfaces/lifecycle.md">세션 수명주기</a> <a href="reader.html?doc=codebase/interfaces/workload.md">워크로드 실행</a> <a href="reader.html?doc=codebase/interfaces/sidecars.md">사이드카</a> <a href="reader.html?doc=codebase/interfaces/approval-gate.md">승인 게이트</a> <a href="reader.html?doc=codebase/interfaces/work.md">매니저 작업 체계</a></span>
+  </div>
+  <div class="row">
+    <span class="name">데이터 · 외부 의존성</span>
+    <span class="meta">저장 단위와 소유 도메인 · 레포 밖 시스템과 핵심 라이브러리</span>
+    <span class="spacer"></span>
+    <span class="links"><a href="reader.html?doc=codebase/data.md">데이터</a> <a href="reader.html?doc=codebase/external-dependencies.md">외부 의존성</a></span>
+  </div>
+  <div class="row">
+    <span class="name">용어집 · 복잡성</span>
+    <span class="meta">업무 이름 ↔ 코드 이름 · 잘못 고치기 쉬운 지점과 이유</span>
+    <span class="spacer"></span>
+    <span class="links"><a href="reader.html?doc=codebase/glossary.md">용어집</a> <a href="reader.html?doc=codebase/complexity.md">복잡성</a></span>
+  </div>
+  <div class="row">
+    <span class="name">매니저 작업 체계 확대판</span>
+    <span class="meta">도메인 안쪽 하위 영역 9개 · 용어 · 관계 · 데이터 · 외부 의존성 · 복잡성</span>
+    <span class="spacer"></span>
+    <span class="links"><a href="reader.html?doc=codebase/manager-work-system/index.md">허브</a> <a href="reader.html?doc=codebase/manager-work-system/domain-map.md">관계도</a> <a href="reader.html?doc=codebase/manager-work-system/glossary.md">용어집</a> <a href="reader.html?doc=codebase/manager-work-system/retired-terms.md">퇴역 용어</a> <a href="reader.html?doc=codebase/manager-work-system/data.md">데이터</a> <a href="reader.html?doc=codebase/manager-work-system/external-dependencies.md">외부 의존성</a> <a href="reader.html?doc=codebase/manager-work-system/complexity.md">복잡성</a></span>
+  </div>
+  <div class="row">
+    <span class="name">매니저 작업 체계 하위 영역 인터페이스</span>
+    <span class="meta">제공하는 하위 영역 기준 9개 파일</span>
+    <span class="spacer"></span>
+    <span class="links"><a href="reader.html?doc=codebase/manager-work-system/interfaces/store.md">저장소</a> <a href="reader.html?doc=codebase/manager-work-system/interfaces/records.md">작업·턴 기록</a> <a href="reader.html?doc=codebase/manager-work-system/interfaces/transitions.md">상태 전이</a> <a href="reader.html?doc=codebase/manager-work-system/interfaces/results.md">결과 수거</a> <a href="reader.html?doc=codebase/manager-work-system/interfaces/parent.md">부모 기장</a> <a href="reader.html?doc=codebase/manager-work-system/interfaces/lanes.md">레인·인계</a> <a href="reader.html?doc=codebase/manager-work-system/interfaces/outside.md">세션 밖 경로</a> <a href="reader.html?doc=codebase/manager-work-system/interfaces/monitor.md">모니터</a> <a href="reader.html?doc=codebase/manager-work-system/interfaces/scheduler.md">스케줄러</a></span>
   </div>
 
   <h2>사용자 여정</h2>
