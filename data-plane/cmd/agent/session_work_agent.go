@@ -21,46 +21,102 @@ import (
 	"strings"
 )
 
+// mountManagerWorkRoutes is the manager work system's one seam into an agent's
+// HTTP server (claude.go claudeRoutes). The workload calls it once and names
+// none of these handlers itself, so a route this domain adds or retires
+// changes this function and not the workload's server. monitor is the second
+// lane of a manager pod and nil everywhere else, as in claudeRoutes.
+func mountManagerWorkRoutes(mux *http.ServeMux, c, monitor *claudeWorkload) {
+	// Which conversations this pod runs. It is the pod's answer rather than a
+	// lane's, and it is passive: asking changes nothing and wakes nothing.
+	mux.HandleFunc("GET "+agentLanesPath, func(w http.ResponseWriter, _ *http.Request) {
+		serveManagerLanes(w, c, monitor)
+	})
+
+	// The sidecar's schedule count, relayed to the control plane's idle reaper
+	// (AC-P3, scheduler_agent.go).
+	mux.HandleFunc("GET "+agentSchedulerPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentScheduler(w, r, c)
+	})
+
+	// AC-N9/AC-N10: the agreed work records, relayed from the sidecar that
+	// mounts the slot's database. Read-only and passive — a read starts no turn,
+	// counts as no access and restores no snapshot.
+	mux.HandleFunc("GET "+agentWorkTasksPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentWorkTasks(w, r, c)
+	})
+	mux.HandleFunc("GET "+agentWorkTurnsPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentWorkTurns(w, r, c)
+	})
+
+	// AC-N16: where the monitor lane stands — what it is working on, what is
+	// still owed to it, and what became of each request. Read-only and passive
+	// like the two above, and it starts, cancels and re-sends nothing.
+	mux.HandleFunc("GET "+agentWorkMonitorPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentWorkMonitor(w, r, c)
+	})
+
+	// The one write: a person's review answer becomes the next turn of a task.
+	// It starts no turn of the session's own — the monitor picks it up from the
+	// notice or its next round.
+	mux.HandleFunc("POST "+agentReviewAnswersPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentReviewAnswers(w, r, c)
+	})
+}
+
 const (
 	// agentWorkTasksPath and agentWorkTurnsPath are the control plane's reads of
-	// the agreed work records, and agentWorkRequestsPath its one write. Keep in
+	// the agreed work records, and agentReviewAnswersPath its one write. Keep in
 	// sync with control-plane/internal/adapter/agent (WorkTasks, WorkTurns,
-	// CreateWorkRequest).
-	agentWorkTasksPath    = "/work/tasks"
-	agentWorkTurnsPath    = "/work/turns"
-	agentWorkRequestsPath = "/work/requests"
+	// CreateReviewAnswer).
+	agentWorkTasksPath     = "/work/tasks"
+	agentWorkTurnsPath     = "/work/turns"
+	agentReviewAnswersPath = "/work/review-answers"
+	// agentWorkMonitorPath is where the monitor lane's standing is read
+	// (AC-N16). It sits beside the work reads because it is read-only and
+	// passive in exactly the same way, and because the thing it is about — the
+	// lane that writes those records — is only meaningful next to them.
+	agentWorkMonitorPath = "/work/monitor"
 )
 
 func sessionWorkTasksURLFor(mcpURL string) string {
-	if mcpURL == "" {
-		return ""
-	}
-	return strings.TrimSuffix(mcpURL, sessionDBMCPPath) + sessionDBWorkTasksPath
+	return sessionWorkURLFor(mcpURL, managerWorkDBWorkTasksPath)
 }
 
 func sessionWorkTurnsURLFor(mcpURL string) string {
+	return sessionWorkURLFor(mcpURL, managerWorkDBWorkTurnsPath)
+}
+
+func sessionReviewAnswersURLFor(mcpURL string) string {
+	return sessionWorkURLFor(mcpURL, managerWorkDBReviewAnswersPath)
+}
+
+func sessionWorkMonitorURLFor(mcpURL string) string {
+	return sessionWorkURLFor(mcpURL, managerWorkDBWorkMonitorPath)
+}
+
+// sessionWorkURLFor keeps only the sidecar's host: a manager lane's MCP address
+// carries the lane in its path, and the work views are the slot's, not a lane's.
+func sessionWorkURLFor(mcpURL, path string) string {
 	if mcpURL == "" {
 		return ""
 	}
-	return strings.TrimSuffix(mcpURL, sessionDBMCPPath) + sessionDBWorkTurnsPath
-}
-
-func sessionWorkRequestsURLFor(mcpURL string) string {
-	if mcpURL == "" {
+	parsed, err := url.Parse(mcpURL)
+	if err != nil || parsed.Host == "" {
 		return ""
 	}
-	return strings.TrimSuffix(mcpURL, sessionDBMCPPath) + sessionDBWorkRequestsPath
+	return (&url.URL{Scheme: parsed.Scheme, Host: parsed.Host, Path: path}).String()
 }
 
-// serveAgentWorkRequests relays one stored request to the sidecar. It is a
+// serveAgentReviewAnswers relays one stored request to the sidecar. It is a
 // POST, and still passive: it starts no turn of the session's own and wakes
 // nothing — the parent picks the request up when it next reads the task's open
 // turns. The body is passed through unchanged and bounded, so the agent never
 // becomes a place where a request can be rewritten.
-func serveAgentWorkRequests(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
+func serveAgentReviewAnswers(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
 	target := ""
 	if reporter, ok := c.cli.(workReporter); ok {
-		target = sessionWorkRequestsURLFor(reporter.sessionDBMCPURL())
+		target = sessionReviewAnswersURLFor(reporter.managerWorkDBMCPURL())
 	}
 	if target == "" {
 		http.Error(w, "this session keeps no work records", http.StatusNotImplemented)
@@ -107,37 +163,59 @@ func serveAgentWorkRequests(w http.ResponseWriter, r *http.Request, c *claudeWor
 // serveAgentWorkTasks relays one page of this slot's work tasks.
 func serveAgentWorkTasks(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
 	relayWorkView(w, r, c, sessionWorkTasksURLFor,
-		[]string{"limit", "after_id", "status", "session_id"}, "the work task view")
+		[]string{"limit", "after_id", "status", "session_id"}, nil, "the work task view")
 }
 
 // serveAgentWorkTurns relays one page of one task's turns.
+//
+// before_turn_id is forwarded by presence, not by value: on the sidecar's view
+// the parameter being there at all — even empty — is what asks for the
+// newest-first page. Leaving it out of the relay made every newest-first read
+// silently come back oldest first without its order, which a reader rightly
+// refuses as a slot that cannot serve that page.
 func serveAgentWorkTurns(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
 	relayWorkView(w, r, c, sessionWorkTurnsURLFor,
-		[]string{"task_id", "after_turn_id", "limit", "open"}, "the work turn view")
+		[]string{"task_id", "after_turn_id", "limit", "open"}, []string{"before_turn_id"},
+		"the work turn view")
+}
+
+// serveAgentWorkMonitor relays where the monitor lane stands (AC-N16). It takes
+// no parameters: the answer is about this pod's one monitor lane, and there is
+// nothing for a caller to page through or point elsewhere.
+func serveAgentWorkMonitor(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
+	relayWorkView(w, r, c, sessionWorkMonitorURLFor, nil, nil, "the monitor lane view")
 }
 
 // relayWorkView is the one relay both work reads use. A workload that keeps no
-// session database says so with 501 rather than an empty page, which would
+// manager work database says so with 501 rather than an empty page, which would
 // claim the session has no work. The sidecar's own 200/400/404/409 pass
 // through — "no such task" and "the migration holds the database" are answers a
 // caller acts on differently — and anything else is reported as a bad gateway,
 // so a sidecar fault is never read as work data.
 func relayWorkView(
 	w http.ResponseWriter, r *http.Request, c *claudeWorkload,
-	targetOf func(string) string, forward []string, what string,
+	targetOf func(string) string, forward, forwardByPresence []string, what string,
 ) {
 	target := ""
 	if reporter, ok := c.cli.(workReporter); ok {
-		target = targetOf(reporter.sessionDBMCPURL())
+		target = targetOf(reporter.managerWorkDBMCPURL())
 	}
 	if target == "" {
 		http.Error(w, "this session keeps no work records", http.StatusNotImplemented)
 		return
 	}
+	incoming := r.URL.Query()
 	query := url.Values{}
 	for _, name := range forward {
-		if v := strings.TrimSpace(r.URL.Query().Get(name)); v != "" {
+		if v := strings.TrimSpace(incoming.Get(name)); v != "" {
 			query.Set(name, v)
+		}
+	}
+	// A parameter whose presence carries the meaning goes on even when empty;
+	// dropping an empty one would change which page the caller asked for.
+	for _, name := range forwardByPresence {
+		if incoming.Has(name) {
+			query.Set(name, strings.TrimSpace(incoming.Get(name)))
 		}
 	}
 	if len(query) > 0 {

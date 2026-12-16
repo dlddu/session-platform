@@ -219,3 +219,65 @@ func newHeldClaudeLane(t *testing.T) *claudeWorkload {
 	c, _ := newClaudeTestServer(t, runner, platformDefaultModel, false, nil)
 	return c
 }
+
+// TestAClaudeCodeReceiptCarriesItsTurnsFinalAnswer is the Claude Code lane's
+// half of the final answer a parent records as a worker's result: a codex lane
+// had one from its final_answer message, a Claude Code lane had none, so every
+// worker result from a Claude Code session was refused as "not the worker's
+// final_answer". The answer is the turn's last successful result record — the
+// last one because a turn that waits on background tasks prints one per
+// follow-up — and a turn that ends on a failed result has none.
+func TestAClaudeCodeReceiptCarriesItsTurnsFinalAnswer(t *testing.T) {
+	const secret = "hunter2-literal"
+	result := func(subtype string, isError bool, text string) string {
+		return fmt.Sprintf(`{"type":"result","subtype":%q,"is_error":%t,"result":%q}`, subtype, isError, text)
+	}
+	delta := func(text string) string {
+		return fmt.Sprintf(`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":%q}}}`, text)
+	}
+	turns := [][]string{
+		// A plain turn: partial text, then its result.
+		{delta("Checked it."), `{"type":"stream_event","event":{"type":"message_stop"}}`, result("success", false, "Checked it.")},
+		// A turn that waited on a background task: the follow-up's result is
+		// the answer, not the first one.
+		{result("success", false, "Started the build."), delta("The build passed."), result("success", false, "The build passed.")},
+		// A turn whose last result failed has no answer to stand behind.
+		{result("success", false, "first try"), result("error_during_execution", true, "")},
+		// The answer is redacted like the scrollback it came from.
+		{result("success", false, "token is "+secret)},
+	}
+	runner := newFakeClaudeRunner()
+	runner.output = func(index int, opts runnerOptions) {
+		for _, line := range turns[index] {
+			_, _ = fmt.Fprintln(opts.Stdout, line)
+		}
+	}
+	c, _ := newClaudeTestServer(t, runner, platformDefaultModel, false, []string{secret})
+
+	var tickets []string
+	for range turns {
+		ticket, err := c.enqueue("request", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tickets = append(tickets, ticket)
+	}
+	waitForIdleLane(t, c)
+
+	want := []string{"Checked it.", "The build passed.", "", "token is " + redactedLiteral}
+	for i, ticket := range tickets {
+		answer, err := c.answerTurnTicket(ticket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if answer.State != turnTicketDone {
+			t.Fatalf("receipt %d = %q, want %q", i, answer.State, turnTicketDone)
+		}
+		if answer.FinalAnswer != want[i] {
+			t.Errorf("receipt %d final_answer = %q, want %q", i, answer.FinalAnswer, want[i])
+		}
+		if strings.Contains(answer.FinalAnswer, secret) {
+			t.Errorf("receipt %d final_answer carries the redacted literal: %q", i, answer.FinalAnswer)
+		}
+	}
+}

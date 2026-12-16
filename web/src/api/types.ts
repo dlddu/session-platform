@@ -129,6 +129,22 @@ export interface WriteResult {
 }
 
 /** AC-J7 — what a codex-manager or codex-task session's plugin refresh changed. */
+/**
+ * AC-J7 + AC-N11 — one lane of the session's pod, as a refresh left it. A
+ * paired manager clones the marketplace once and installs it into both lanes,
+ * so a lane that is "skipped" or "failed" is still on its previous skill files
+ * while the session as a whole reports a successful refresh.
+ */
+export interface PluginLaneChanges {
+  role: string;
+  state: "ready" | "unconfigured" | "skipped" | "failed";
+  revision?: string;
+  added: string[];
+  updated: string[];
+  removed: string[];
+  error?: string;
+}
+
 export interface PluginRefreshResult {
   session: Session;
   path: string;
@@ -137,6 +153,8 @@ export interface PluginRefreshResult {
   added: string[];
   updated: string[];
   removed: string[];
+  /** Absent for a pod that runs one conversation; the fields above are then all of it. */
+  lanes?: PluginLaneChanges[];
 }
 
 /** AC-E2 — one AskUserQuestion call a claude-code turn waits on. */

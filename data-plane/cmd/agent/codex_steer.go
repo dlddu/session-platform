@@ -39,6 +39,11 @@ const (
 	// answers as soon as the app server does, so this only covers a runner
 	// that died between the write and the reply.
 	steerReplyTimeout = 30 * time.Second
+	// maxSteerRepliesKept bounds one turn's remembered deliveries. A resend
+	// follows its original within a call or two, so this is far more than the
+	// design uses; it exists so that a long turn steered many times cannot
+	// grow this map without end.
+	maxSteerRepliesKept = 64
 )
 
 var (
@@ -63,6 +68,16 @@ type steerOutcome struct {
 	Status string `json:"status"`
 	TurnID string `json:"turn_id,omitempty"`
 	Reason string `json:"reason,omitempty"`
+	// The receipt this delivery was for, when it named one (steer_target.go).
+	// It is the delivery's own account of where it went; the target's state
+	// travels separately, because a message that landed says nothing about
+	// whether the turn it landed in has ended.
+	Ticket string `json:"ticket,omitempty"`
+	Epoch  string `json:"epoch,omitempty"`
+	Seq    int    `json:"seq,omitempty"`
+	// Replayed marks an identical message for the same receipt answered from
+	// the first delivery's outcome instead of reaching the turn twice.
+	Replayed bool `json:"replayed,omitempty"`
 }
 
 func (o steerOutcome) applied() bool { return o.Status == steerStatusApplied }
@@ -76,16 +91,31 @@ type steerDesk struct {
 	in      io.Writer
 	waiting map[string]chan steerOutcome
 	seq     uint64
+	// ticket is the receipt of the turn this desk is open for, 0 for a turn
+	// that has none to be named by. A targeted write is checked against it
+	// under this lock, which is what makes "the turn I resolved" and "the turn
+	// I wrote to" the same turn (steer_target.go).
+	ticket uint64
+	// applied remembers, for this turn only, what each targeted message that
+	// landed came to, so a resend replays it rather than delivering twice. It
+	// goes with the turn: a message is only ever for the turn that is running.
+	applied map[string]steerOutcome
 	// writeMu keeps each steer line whole: an OS pipe interleaves concurrent
 	// writes larger than PIPE_BUF, and one line can be up to 8000 runes.
 	writeMu sync.Mutex
 }
 
 // open hands the desk the running turn's runner stdin.
-func (d *steerDesk) open(in io.Writer) {
+func (d *steerDesk) open(in io.Writer) { d.openFor(in, 0) }
+
+// openFor opens the desk for the turn a receipt names, so a targeted message
+// can be refused here rather than written into whatever turn came next.
+func (d *steerDesk) openFor(in io.Writer, ticket uint64) {
 	d.mu.Lock()
 	d.in = in
 	d.waiting = map[string]chan steerOutcome{}
+	d.applied = map[string]steerOutcome{}
+	d.ticket = ticket
 	d.mu.Unlock()
 }
 
@@ -94,12 +124,12 @@ func (d *steerDesk) open(in io.Writer) {
 // other Stdin through a goroutine that Cmd.Wait awaits even past WaitDelay, and
 // that goroutine only stops when the write end closes — which the worker does
 // after Run returns, so Run would never return (2026-11-18, seq=377 hang).
-func (d *steerDesk) openPipe() (*os.File, func(), error) {
+func (d *steerDesk) openPipe(ticket uint64) (*os.File, func(), error) {
 	stdin, in, err := os.Pipe()
 	if err != nil {
 		return nil, nil, err
 	}
-	d.open(in)
+	d.openFor(in, ticket)
 	return stdin, func() {
 		d.close()
 		_ = in.Close()
@@ -112,7 +142,7 @@ func (d *steerDesk) openPipe() (*os.File, func(), error) {
 func (d *steerDesk) close() {
 	d.mu.Lock()
 	waiting := d.waiting
-	d.in, d.waiting = nil, nil
+	d.in, d.waiting, d.applied, d.ticket = nil, nil, nil, 0
 	d.mu.Unlock()
 	for _, reply := range waiting {
 		select {
@@ -141,6 +171,12 @@ func (d *steerDesk) resolve(id string, outcome steerOutcome) {
 
 // steer hands text to the running turn and waits for the runner's verdict.
 func (d *steerDesk) steer(ctx context.Context, text string) (steerOutcome, error) {
+	return d.steerTo(ctx, text, 0)
+}
+
+// steerTo is steer for a named turn: want is the receipt the message is for,
+// or 0 for AC-J9's untargeted message, which goes to whatever turn is up.
+func (d *steerDesk) steerTo(ctx context.Context, text string, want uint64) (steerOutcome, error) {
 	if text == "" || utf8.RuneCountInString(text) > maxSteerTextRunes {
 		return steerOutcome{}, fmt.Errorf("%w: text must be 1..%d characters", errSteerInvalid, maxSteerTextRunes)
 	}
@@ -149,6 +185,19 @@ func (d *steerDesk) steer(ctx context.Context, text string) (steerOutcome, error
 	if d.in == nil {
 		d.mu.Unlock()
 		return steerOutcome{}, errSteerNoTurn
+	}
+	// The check and the write are under one lock on purpose: a turn that ends
+	// here must not be able to hand this line to its successor.
+	if want != 0 && d.ticket != want {
+		d.mu.Unlock()
+		return steerOutcome{}, errSteerTargetMoved
+	}
+	if want != 0 {
+		if prior, ok := d.applied[text]; ok {
+			d.mu.Unlock()
+			prior.Replayed = true
+			return prior, nil
+		}
 	}
 	d.seq++
 	id := fmt.Sprintf("steer-%d", d.seq)
@@ -173,6 +222,11 @@ func (d *steerDesk) steer(ctx context.Context, text string) (steerOutcome, error
 	defer timeout.Stop()
 	select {
 	case outcome := <-reply:
+		// Only a delivery that landed is remembered. A rejection is worth
+		// retrying — replaying it would turn one lost race into a permanent one.
+		if want != 0 && outcome.applied() {
+			d.remember(want, text, outcome)
+		}
 		return outcome, nil
 	case <-ctx.Done():
 		d.forget(id)
@@ -187,6 +241,19 @@ func (d *steerDesk) forget(id string) {
 	d.mu.Lock()
 	delete(d.waiting, id)
 	d.mu.Unlock()
+}
+
+// remember keeps one landed delivery for the turn it landed in. The turn check
+// is taken again because the turn can have ended while the runner answered —
+// and a turn that is gone must not leave its deliveries behind for the next one
+// to replay.
+func (d *steerDesk) remember(ticket uint64, text string, outcome steerOutcome) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.applied == nil || d.ticket != ticket || len(d.applied) >= maxSteerRepliesKept {
+		return
+	}
+	d.applied[text] = outcome
 }
 
 // steerReply is the runner's stdout line for one steered message.

@@ -51,6 +51,16 @@ func (r *refreshableCodexCLI) cli(t *testing.T) codexCLI {
 	return cli
 }
 
+// refreshOneHome is a refresh of a pod with one lane: fetch the marketplace
+// once and install it into that lane's HOME.
+func refreshOneHome(cli codexCLI, home string) (pluginRefresh, error) {
+	seed, err := cli.fetchPluginSeed()
+	if err != nil {
+		return pluginRefresh{}, err
+	}
+	return cli.installPluginSeed(home, seed)
+}
+
 func skillSeed(skills map[string]string) []miniMaxSeedPlugin {
 	files := map[string]string{}
 	var paths []string
@@ -75,7 +85,7 @@ func TestCodexRefreshPlugins(t *testing.T) {
 	}
 
 	sidecar.set(skillSeed(map[string]string{"keep": "v1\n", "edit": "v2\n", "new": "v1\n"}), "rev-2")
-	result, err := cli.refreshPlugins(home)
+	result, err := refreshOneHome(cli, home)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,13 +100,13 @@ func TestCodexRefreshPlugins(t *testing.T) {
 		t.Error("a skill the marketplace dropped is still installed")
 	}
 
-	if result, err := cli.refreshPlugins(home); err != nil || len(result.Added)+len(result.Updated)+len(result.Removed) != 0 || result.Added == nil {
+	if result, err := refreshOneHome(cli, home); err != nil || len(result.Added)+len(result.Updated)+len(result.Removed) != 0 || result.Added == nil {
 		t.Fatalf("a refresh with nothing new = %+v, %v; want empty lists", result, err)
 	}
 
 	sidecar.set(nil, "rev-3")
 	sidecar.probeErr = errors.New("seed timed out")
-	if _, err := cli.refreshPlugins(home); !errors.Is(err, errPluginRefreshFailed) {
+	if _, err := refreshOneHome(cli, home); !errors.Is(err, errPluginRefreshFailed) {
 		t.Fatalf("refresh with an unreadable seed = %v, want errPluginRefreshFailed", err)
 	}
 	if _, err := os.Stat(filepath.Join(codexSkillsDir(home), "p--keep", "SKILL.md")); err != nil {
@@ -104,12 +114,12 @@ func TestCodexRefreshPlugins(t *testing.T) {
 	}
 	sidecar.probeErr = nil
 	sidecar.refreshErr = errPluginRefreshRunning
-	if _, err := cli.refreshPlugins(home); !errors.Is(err, errPluginRefreshRunning) {
+	if _, err := refreshOneHome(cli, home); !errors.Is(err, errPluginRefreshRunning) {
 		t.Fatalf("refresh the sidecar refused = %v", err)
 	}
 
 	noProxy := codexCLI{logger: testLogger()}
-	if result, err := noProxy.refreshPlugins(home); err != nil || result.State != miniMaxSeedStateUnconfigured {
+	if result, err := refreshOneHome(noProxy, home); err != nil || result.State != miniMaxSeedStateUnconfigured {
 		t.Fatalf("refresh without a sidecar = %+v, %v", result, err)
 	}
 }

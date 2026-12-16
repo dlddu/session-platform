@@ -2,7 +2,7 @@
 // workload (docs/prd/claude-code-workload.md, AC-E2/E4). The agent runs
 //
 //   claude-runner [--model <model|platform-default>] [--effort <effort>]
-//                 [--k3s-mcp-url <url>] [--questions-url <url>]
+//                 [--k3s-mcp-url <url> [--github-credentials-agent <path>]] [--questions-url <url>]
 //                 [--approvals-url <url>] [--resume] -- <prompt>
 //
 // in the session workspace with HOME set to the session HOME, and projects the
@@ -152,6 +152,7 @@ async function main(argv) {
   const canUseTool = async (toolName, input, context = {}) => {
     const plan = planToolDecision(toolName, plugins, {
       k3s: Boolean(args.k3sMcpUrl),
+      github: Boolean(args.githubAgent),
       questions: Boolean(args.questionsUrl),
       approvals: Boolean(args.approvalsUrl),
     });
@@ -206,6 +207,7 @@ async function main(argv) {
               async ({ tool_name: toolName }) => {
                 const decision = approvalHookDecision(toolName, plugins, {
                   k3s: Boolean(args.k3sMcpUrl),
+                  github: Boolean(args.githubAgent),
                   questions: Boolean(args.questionsUrl),
                   approvals: true,
                 });
@@ -230,6 +232,7 @@ async function main(argv) {
     model: args.model,
     effort: args.effort,
     k3sMcpUrl: args.k3sMcpUrl,
+    githubAgent: args.githubAgent,
     cwd,
     claudeBin,
     plan,
