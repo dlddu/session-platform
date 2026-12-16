@@ -107,7 +107,7 @@
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [레인·인계](interfaces/lanes.md)
 - **코드 이름**: 도구 `lane_ask`·`lane_answer` (`data-plane/cmd/agent/session_work_lane.go`), `monitorLaneClient`, `MANAGER_MONITOR_WRITE_URL`
-- **혼동 주의**: 레인이 재시작하면 큐에 있던 요청은 사라지고 접수 번호는 `unknown_run`으로 답한다. 다시 보내는 것은 부모가 정한다. [직접 진행](#직접-진행-direct-hold) 중인 작업은 넘길 수 없다.
+- **혼동 주의**: 레인이 재시작하면 큐에 있던 요청은 사라지고 접수 번호는 `unknown_run`으로 답한다. 다시 보내는 것은 부모가 정한다. 새 작업은 인계하지 않고 부모가 `task_put`으로 바로 등록한다(AC-N11 12번). [직접 진행](#직접-진행-direct-hold) 중인 작업은 넘길 수 없다.
 
 ### 직접 진행 (Direct hold)
 

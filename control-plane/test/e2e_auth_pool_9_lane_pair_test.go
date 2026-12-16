@@ -539,15 +539,23 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 		t.Errorf("a receipt never issued = %v, want absent", absent)
 	}
 
-	// ---- the parent still may not write the records -----------------------
-	// Nothing is selected in this pod, which is the default: this lane writes no
-	// task's records. A write a selection *could* move is refused on the task
-	// and names the call that takes the selection (AC-N17).
+	// ---- the parent registers new work and changes nothing else -----------
+	registration := map[string]any{"session_id": nil, "title": "registered by the parent", "description": "d",
+		"completion_criteria": "c", "status": "planned"}
+	h.parent("task_put", map[string]any{"id": "e2e-parent-registered", "request_id": "e2e-parent-register-1",
+		"expected_version": 0, "task": registration})
+	registered := h.monitor("task_get", map[string]any{"id": "e2e-parent-registered"})["task"].(map[string]any)
+	if registered["status"] != "planned" || registered["title"] != registration["title"] {
+		t.Errorf("the monitor does not read the task the parent registered: %v", registered)
+	}
+	// Nothing is selected in this pod, which is the default: this lane changes no
+	// existing task, its own registration included. A write a selection *could*
+	// move is refused on the task and names the call that takes the selection
+	// (AC-N17).
 	_, refusal := laneMCP(t, ctx, cs, cfg, p.pod.Name, parentMCP, "tools/call", map[string]any{
 		"name": "task_put", "arguments": map[string]any{
-			"id": "e2e-parent-forbidden", "request_id": "e2e-parent-write-1", "expected_version": 0,
-			"task": map[string]any{"session_id": nil, "title": "t", "description": "d",
-				"completion_criteria": "c", "status": "planned"},
+			"id": "e2e-parent-registered", "request_id": "e2e-parent-write-1", "expected_version": registered["version"],
+			"task": registration,
 		},
 	})
 	for _, want := range []string{"monitor", "task_direct_claim", "lane_ask"} {
