@@ -281,3 +281,43 @@ func TestClaudeStreamProjectorDoesNotDuplicateFinalResult(t *testing.T) {
 		t.Fatalf("projected output = %q, want %q", got, want)
 	}
 }
+
+func TestClaudeStreamProjectorKeepsTheTurnsFinalAnswer(t *testing.T) {
+	oversized := strings.Repeat("x", workTurnTextMax+1)
+	for _, tc := range []struct {
+		name  string
+		lines []string
+		want  string
+	}{
+		{"no result", []string{`{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}}`}, ""},
+		{"success", []string{`{"type":"result","subtype":"success","is_error":false,"result":"done"}`}, "done"},
+		{"last success wins", []string{
+			`{"type":"result","subtype":"success","is_error":false,"result":"started"}`,
+			`{"type":"result","subtype":"success","is_error":false,"result":"finished"}`,
+		}, "finished"},
+		{"a failed last result clears it", []string{
+			`{"type":"result","subtype":"success","is_error":false,"result":"started"}`,
+			`{"type":"result","subtype":"error_during_execution","is_error":true}`,
+		}, ""},
+		{"an error flagged success is not an answer", []string{`{"type":"result","subtype":"success","is_error":true,"result":"API Error"}`}, ""},
+		{"a result without a subtype is not an answer", []string{`{"type":"result","result":"hello"}`}, ""},
+		{"an oversized result is not an answer", []string{`{"type":"result","subtype":"success","is_error":false,"result":"` + oversized + `"}`}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			projector := newClaudeStreamProjector(io.Discard)
+			for _, line := range tc.lines {
+				_, _ = io.WriteString(projector, line+"\n")
+			}
+			if err := projector.Close(); err != nil {
+				t.Fatal(err)
+			}
+			answer, reply, replyKnown := projector.turnFinal()
+			if answer != tc.want {
+				t.Errorf("final answer = %q, want %q", answer, tc.want)
+			}
+			if replyKnown || reply != (parentReplyContext{}) {
+				t.Errorf("a Claude Code turn named a parent reply context: %+v, %t", reply, replyKnown)
+			}
+		})
+	}
+}

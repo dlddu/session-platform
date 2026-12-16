@@ -101,7 +101,11 @@ func (a *fakeAgent) handler() http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"state":"ready","revision":"abc","added":["p--new"],"updated":[],"removed":["p--old"]}`))
+		// A paired manager pod answers per lane too (AC-N11): one clone, one
+		// install per lane, and a lane that did not take it says so.
+		_, _ = w.Write([]byte(`{"state":"ready","revision":"abc","added":["p--new"],"updated":[],"removed":["p--old"],` +
+			`"lanes":[{"role":"parent","state":"ready","revision":"abc","added":["p--new"],"updated":[],"removed":["p--old"]},` +
+			`{"role":"monitor","state":"failed","added":[],"updated":[],"removed":[],"error":"sync skills: not a directory"}]}`))
 	})
 	mux.HandleFunc("GET /questions", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -418,6 +422,22 @@ func TestHTTPClientRefreshPlugins(t *testing.T) {
 	}
 	if changes.State != "ready" || changes.Revision != "abc" || len(changes.Added) != 1 || changes.Removed[0] != "p--old" {
 		t.Fatalf("changes = %+v", changes)
+	}
+	// The per-lane detail reaches the caller unchanged. The client does not
+	// interpret it: which lanes a pod runs is the pod's own answer, and a lane
+	// that did not take the seed has to stay distinguishable from one that did
+	// — collapsing it into the session's overall state is the error the lane
+	// report exists to prevent (AC-J7 「레인이 둘인 파드」).
+	if len(changes.Lanes) != 2 {
+		t.Fatalf("lanes = %+v, want the pod's two", changes.Lanes)
+	}
+	parent, monitor := changes.Lanes[0], changes.Lanes[1]
+	if parent.Role != "parent" || parent.State != "ready" || parent.Revision != "abc" || parent.Removed[0] != "p--old" {
+		t.Errorf("parent lane = %+v", parent)
+	}
+	if monitor.Role != "monitor" || monitor.State != "failed" || monitor.Revision != "" ||
+		monitor.Error != "sync skills: not a directory" {
+		t.Errorf("monitor lane = %+v, want a named failure with no revision", monitor)
 	}
 	for _, tc := range []struct {
 		status int

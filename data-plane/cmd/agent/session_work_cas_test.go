@@ -12,7 +12,7 @@ import (
 // write and a bookkeeping write only *compared* the version and then touched
 // updated_at — so both writers won and the second silently overwrote the first.
 func TestWorkTurnWritesExcludeASecondParentAtTheSameVersion(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", nil)
 
 	// Both parents read the task and see the same version.
@@ -49,7 +49,10 @@ func TestWorkTurnWritesExcludeASecondParentAtTheSameVersion(t *testing.T) {
 // the approval scope cannot both replace it, because a full replacement by the
 // loser would drop whatever the winner had just recorded.
 func TestWorkBookkeepingWritesExcludeASecondParentAtTheSameVersion(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	read := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": "task-a"})
 	book := int64(read["book_version"].(float64))
@@ -77,7 +80,7 @@ func TestWorkBookkeepingWritesExcludeASecondParentAtTheSameVersion(t *testing.T)
 
 // turnCursor reads what a parent must hold to write a turn: the task's own
 // version and the turn lane's counter.
-func turnCursor(t *testing.T, s *sessionDB, taskID string) (int64, int64) {
+func turnCursor(t *testing.T, s *managerWorkDB, taskID string) (int64, int64) {
 	t.Helper()
 	got := mustWork(t, s, "task_get", map[string]any{"id": taskID})
 	return int64(got["task"].(map[string]any)["version"].(float64)), int64(got["turn_version"].(float64))
@@ -88,7 +91,7 @@ func turnCursor(t *testing.T, s *sessionDB, taskID string) (int64, int64) {
 // it; taking a turn somebody is already doing has to be refused on its own
 // terms.
 func TestWorkTurnCannotBeClaimedTwiceEvenAfterReReading(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	version, seq := turnCursor(t, s, "task-a")
 	appended := mustWork(t, s, "turn_append", map[string]any{
@@ -139,7 +142,7 @@ func TestWorkTurnCannotBeClaimedTwiceEvenAfterReReading(t *testing.T) {
 // refused without evidence the first never landed; and a turn that has ended
 // cannot dispatch anything further.
 func TestWorkTurnDispatchIsOwnedBoundedAndIdempotent(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	version, seq := turnCursor(t, s, "task-a")
 	turnID := int64(mustWork(t, s, "turn_append", map[string]any{
@@ -159,63 +162,61 @@ func TestWorkTurnDispatchIsOwnedBoundedAndIdempotent(t *testing.T) {
 		"operation_key": "op-1", "operation_target": "pull/1", "dispatch_state": "intended",
 	}, "conflict")
 
-	// Take it, then dispatch.
-	mustWork(t, s, "turn_patch", map[string]any{
-		"task_id": "task-a", "turn_id": turnID, "request_id": "claim",
-		"expected_version": version, "expected_turn_version": seq,
-		"turn": map[string]any{"started_at": "2026-11-19T00:00:00Z"},
-	})
-	_, seq = turnCursor(t, s, "task-a")
-	first := mustWork(t, s, "turn_dispatch", map[string]any{
-		"task_id": "task-a", "turn_id": turnID, "request_id": "d1",
-		"expected_version": version, "expected_turn_version": seq,
-		"operation_key": "op-1", "operation_target": "pull/1", "dispatch_state": "dispatched",
-	})
-	after := int64(first["turn_version"].(float64))
+	answer := dispatchFixtureTurnWithRetry(t, s, func(name string, args map[string]any) map[string]any { return mustWork(t, s, name, args) }, "task-a", "op-2", turnID, "작업 수행", func(target string) {
+		_, seq = turnCursor(t, s, "task-a")
+		first := mustWork(t, s, "turn_dispatch", map[string]any{
+			"task_id": "task-a", "turn_id": turnID, "request_id": "d1",
+			"expected_version": version, "expected_turn_version": seq,
+			"operation_key": "op-1", "operation_target": "pull/1", "dispatch_state": "dispatched",
+		})
+		after := int64(first["turn_version"].(float64))
 
-	// The same request_id replays the committed answer. It must not be a second
-	// permission: the counter does not move again, so the replay cannot be used
-	// to slip a further write in behind it.
-	replay := mustWork(t, s, "turn_dispatch", map[string]any{
-		"task_id": "task-a", "turn_id": turnID, "request_id": "d1",
-		"expected_version": version, "expected_turn_version": seq,
-		"operation_key": "op-1", "operation_target": "pull/1", "dispatch_state": "dispatched",
-	})
-	if int64(replay["turn_version"].(float64)) != after {
-		t.Fatalf("a replay moved the counter: %v vs %v", replay["turn_version"], after)
-	}
-	if replay["operation_key"] != "op-1" {
-		t.Fatalf("replay = %v", replay)
-	}
-	// A stale counter is refused even for the same key, so a retry that thinks
-	// it is first cannot act twice.
-	wantWorkCode(t, s, "turn_dispatch", map[string]any{
-		"task_id": "task-a", "turn_id": turnID, "request_id": "d1-again",
-		"expected_version": version, "expected_turn_version": seq,
-		"operation_key": "op-1", "operation_target": "pull/1", "dispatch_state": "dispatched",
-	}, "conflict")
+		// The same request_id replays the committed answer. It must not be a second
+		// permission: the counter does not move again, so the replay cannot be used
+		// to slip a further write in behind it.
+		replay := mustWork(t, s, "turn_dispatch", map[string]any{
+			"task_id": "task-a", "turn_id": turnID, "request_id": "d1",
+			"expected_version": version, "expected_turn_version": seq,
+			"operation_key": "op-1", "operation_target": "pull/1", "dispatch_state": "dispatched",
+		})
+		if int64(replay["turn_version"].(float64)) != after {
+			t.Fatalf("a replay moved the counter: %v vs %v", replay["turn_version"], after)
+		}
+		if replay["operation_key"] != "op-1" {
+			t.Fatalf("replay = %v", replay)
+		}
+		// A stale counter is refused even for the same key, so a retry that thinks
+		// it is first cannot act twice.
+		wantWorkCode(t, s, "turn_dispatch", map[string]any{
+			"task_id": "task-a", "turn_id": turnID, "request_id": "d1-again",
+			"expected_version": version, "expected_turn_version": seq,
+			"operation_key": "op-1", "operation_target": "pull/1", "dispatch_state": "dispatched",
+		}, "conflict")
 
-	// A different operation key needs evidence the first never landed.
-	_, seq = turnCursor(t, s, "task-a")
-	wantWorkCode(t, s, "turn_dispatch", map[string]any{
-		"task_id": "task-a", "turn_id": turnID, "request_id": "d2",
-		"expected_version": version, "expected_turn_version": seq,
-		"operation_key": "op-2", "operation_target": "pull/2", "dispatch_state": "intended",
-	}, "conflict")
-	mustWork(t, s, "turn_dispatch", map[string]any{
-		"task_id": "task-a", "turn_id": turnID, "request_id": "d3",
-		"expected_version": version, "expected_turn_version": seq,
-		"operation_key": "op-2", "operation_target": "pull/2", "dispatch_state": "intended",
-		"observed": "not_accepted",
-	})
+		// A different operation key needs evidence the first never landed.
+		_, seq = turnCursor(t, s, "task-a")
+		wantWorkCode(t, s, "turn_dispatch", map[string]any{
+			"task_id": "task-a", "turn_id": turnID, "request_id": "d2",
+			"expected_version": version, "expected_turn_version": seq,
+			"operation_key": "op-2", "operation_target": target, "dispatch_state": "intended",
+		}, "conflict")
+		mustWork(t, s, "turn_dispatch", map[string]any{
+			"task_id": "task-a", "turn_id": turnID, "request_id": "d3",
+			"expected_version": version, "expected_turn_version": seq,
+			"operation_key": "op-2", "operation_target": target, "dispatch_state": "intended",
+			"observed": "not_accepted",
+		})
 
+	})
+	answer.recordEnd()
 	// Finish the turn; dispatching for finished work is refused.
 	_, seq = turnCursor(t, s, "task-a")
 	mustWork(t, s, "turn_patch", map[string]any{
 		"task_id": "task-a", "turn_id": turnID, "request_id": "done",
 		"expected_version": version, "expected_turn_version": seq,
-		"turn": map[string]any{"response": "답", "explanation": "설명", "ended_at": "2026-11-19T01:00:00Z"},
+		"turn": map[string]any{"explanation": "설명"},
 	})
+	answer.close()
 	_, seq = turnCursor(t, s, "task-a")
 	wantWorkCode(t, s, "turn_dispatch", map[string]any{
 		"task_id": "task-a", "turn_id": turnID, "request_id": "d4",
@@ -232,50 +233,35 @@ func TestWorkTurnDispatchIsOwnedBoundedAndIdempotent(t *testing.T) {
 
 // The point of separate lanes: a cursor advance and a turn write must not
 // invalidate the choices a screen is showing. What makes a pick current is the
-// turn it was offered on still being the task's latest, which neither the
-// parent's bookkeeping nor a patch to that same turn changes.
+// turn the open review offered them on, which neither the parent's
+// bookkeeping nor a patch to that same turn changes. Choices exist only in
+// review (AC-N13), so the screen is a review card.
 func TestWorkBookkeepingAndTurnWritesKeepChoicesValid(t *testing.T) {
-	s, _ := newTestSessionDB(t)
-	ctx := context.Background()
-	newWorkTask(t, s, "task-a", "c1", nil)
-	version, seq := turnCursor(t, s, "task-a")
-	offered := mustWork(t, s, "turn_append", map[string]any{
-		"task_id": "task-a", "request_id": "r1", "expected_version": version,
-		"expected_turn_version": seq,
-		"turn": map[string]any{
-			"request":  "사람의 말",
-			"question": "어떻게 할까요?",
-			"choices": []any{
-				map[string]any{"label": "전부", "request_text": "전부 해 줘"},
-			},
-		},
-	})["turn"].(map[string]any)
-	choiceTurn := int64(offered["id"].(float64))
-
-	// The screen is showing that turn's choices, read the way a reader outside
-	// the session reads them.
+	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
+	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": "running"})
+	review := repoApproval()
+	review["question"] = "어떻게 할까요?"
+	review["choices"] = []any{map[string]any{"label": "전부", "request_text": "전부 해 줘"}}
+	openOneReview(t, s, "task-a", "offer", review)
+	version, _ := turnCursor(t, s, "task-a")
 	latest := mustWorkView(t, s, workArgs{})["tasks"].([]workTaskView)[0].LatestTurn
 	if latest == nil || len(latest.Choices) != 1 {
 		t.Fatalf("no choice to keep: %+v", latest)
 	}
+	choiceTurn := latest.ID
 
 	// A bookkeeping write (a cursor advance) and a patch to the same turn.
-	book := int64(mustWork(t, s, taskBookGetTool, map[string]any{"task_id": "task-a"})["book_version"].(float64))
-	mustWork(t, s, taskBookPutTool, map[string]any{
-		"task_id": "task-a", "request_id": "b1", "expected_book_version": book,
-		"record": map[string]any{
-			"stage": "implementation", "owner": "parent",
-			"sessions": []any{map[string]any{
-				"id": "w1", "ownership": "owned", "purpose": "p", "cleanup": "pending", "nextOffset": float64(4096),
-			}},
-			"details": map[string]any{"approval": "PR only"},
-		},
-	})
-	_, seq = turnCursor(t, s, "task-a")
+	details := taskBookDetails(t, s, "task-a")
+	details["approval"] = "PR only"
+	bookWithDetails(t, s, "task-a", "b1", details)
+	_, seq := turnCursor(t, s, "task-a")
 	mustWork(t, s, "turn_patch", map[string]any{
 		"task_id": "task-a", "turn_id": choiceTurn, "request_id": "p1",
 		"expected_turn_version": seq,
-		"turn":                  map[string]any{"instruction": "지시"},
+		"turn":                  map[string]any{"explanation": "권한이 필요해 물었다"},
 	})
 
 	// The task's version has not moved, and the pick a screen is holding still
@@ -283,33 +269,26 @@ func TestWorkBookkeepingAndTurnWritesKeepChoicesValid(t *testing.T) {
 	if nowVersion, _ := turnCursor(t, s, "task-a"); nowVersion != version {
 		t.Fatalf("a turn or bookkeeping write moved the task version: %d -> %d", version, nowVersion)
 	}
-	if stored, replayed, err := storeWorkRequest(t, s, "pick-1", "task-a", "전부 해 줘", &choiceTurn); err != nil {
+	if stored, replayed, err := storeReviewAnswer(t, s, "pick-1", "task-a", "전부 해 줘", &choiceTurn); err != nil {
 		t.Fatalf("a pick a screen was holding was refused after unrelated writes: %v (%v %v)", err, stored, replayed)
 	}
 
-	// A later turn is what makes the old screen old: the choices on the turn
-	// the person picked from are not what the task is asking any more.
-	_, seq = turnCursor(t, s, "task-a")
-	mustWork(t, s, "turn_append", map[string]any{
-		"task_id": "task-a", "request_id": "r2", "expected_version": version,
-		"expected_turn_version": seq,
-		"turn":                  map[string]any{"request": "다음 말"},
-	})
-	_, _, err := storeWorkRequest(t, s, "pick-2", "task-a", "전부 해 줘", &choiceTurn)
+	// The submission is what makes the old screen old: the choices on that
+	// turn have been answered, so the same pick again is not a current one.
+	_, _, err := storeReviewAnswer(t, s, "pick-2", "task-a", "전부 해 줘", &choiceTurn)
 	if err == nil {
-		t.Fatal("a pick from a turn the task has moved past was accepted")
+		t.Fatal("a pick from an answered review was accepted")
 	}
 	var known workError
 	if !asWorkError(err, &known) || known.Code != "stale_choice" {
 		t.Fatalf("refusal = %v, want stale_choice so the app can keep the words the person typed", err)
 	}
-	_ = ctx
 }
 
-// storeWorkRequest is the one write a reader outside the session has: a
+// storeReviewAnswer is the one write a reader outside the session has: a
 // person's words become the next turn of a task.
-func storeWorkRequest(
-	t *testing.T, s *sessionDB, id, taskID, text string, choiceTurn *int64,
+func storeReviewAnswer(
+	t *testing.T, s *managerWorkDB, id, taskID, text string, choiceTurn *int64,
 ) (workTurnView, bool, error) {
 	t.Helper()
 	ctx := context.Background()
@@ -321,7 +300,7 @@ func storeWorkRequest(
 	var replayed bool
 	var inner error
 	err = s.workTx(ctx, db, func(tx *sql.Tx) error {
-		view, replayed, inner = storeRequestAsTurn(ctx, tx, id, taskID, text, "user-1", choiceTurn, workClock())
+		view, replayed, inner = storeReviewAnswerAsTurn(ctx, tx, id, taskID, text, "user-1", choiceTurn, workClock())
 		if inner != nil {
 			// Roll the transaction back but report the refusal itself, not a
 			// commit error standing in for it.
@@ -339,7 +318,7 @@ func storeWorkRequest(
 // it read cannot be excluded from anything, so the call is refused rather than
 // admitted with a guess.
 func TestWorkWritesRequireTheirCASCounter(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	version, seq := turnCursor(t, s, "task-a")
 	turnID := int64(mustWork(t, s, "turn_append", map[string]any{
@@ -388,7 +367,7 @@ func TestWorkWritesRequireTheirCASCounter(t *testing.T) {
 
 // takeTurn claims a turn and returns its id and the claim token that holding it
 // means. Dispatch needs the token, not just the timestamp.
-func takeTurn(t *testing.T, s *sessionDB, taskID, requestID string, version int64) (int64, string) {
+func takeTurn(t *testing.T, s *managerWorkDB, taskID, requestID string, version int64) (int64, string) {
 	t.Helper()
 	_, seq := turnCursor(t, s, taskID)
 	appended := mustWork(t, s, "turn_append", map[string]any{
@@ -417,7 +396,7 @@ func takeTurn(t *testing.T, s *sessionDB, taskID, requestID string, version int6
 // admitted it. The claim token is what makes "only the parent that took it may
 // act" true.
 func TestWorkTurnDispatchNeedsTheClaimThatHoldsTheTurn(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	version, _ := turnCursor(t, s, "task-a")
 	id, token := takeTurn(t, s, "task-a", "r1", version)
@@ -483,7 +462,7 @@ func TestWorkTurnDispatchNeedsTheClaimThatHoldsTheTurn(t *testing.T) {
 // outside system deduplicates on, so it has to keep naming the same action, and
 // "handed over" cannot be unsaid.
 func TestWorkTurnDispatchKeyAndStateAreNotRewritten(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	version, _ := turnCursor(t, s, "task-a")
 	id, token := takeTurn(t, s, "task-a", "r1", version)

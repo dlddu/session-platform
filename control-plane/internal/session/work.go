@@ -16,7 +16,7 @@ import "errors"
 
 var (
 	// ErrWorkUnsupported is a session whose type keeps no work records. Only
-	// codex-chat gets a session database.
+	// codex-chat gets a manager work database.
 	ErrWorkUnsupported = errors.New("this workload keeps no work records")
 	// ErrWorkUnavailable is a session that keeps work records but has no live
 	// pod to read its slot through. It is distinct from empty work on purpose:
@@ -49,6 +49,14 @@ type WorkTask struct {
 	Version            int64   `json:"version"`
 	CreatedAt          *string `json:"created_at"`
 	UpdatedAt          *string `json:"updated_at"`
+	// StoredStatus is the word the slot actually holds, carried only when Status
+	// is not it — a word the slot's image does not know, answered as unknown.
+	// StatusBasis says why. Both are absent for every task written since, and
+	// neither is a column of the agreed record: they are here so that a
+	// resolution made about somebody's work can be checked rather than taken on
+	// trust (AC-N13).
+	StoredStatus string `json:"stored_status,omitempty"`
+	StatusBasis  string `json:"status_basis,omitempty"`
 }
 
 // WorkChoice is one sentence a turn offers for the next one. It is a sentence
@@ -56,6 +64,7 @@ type WorkTask struct {
 type WorkChoice struct {
 	Label       string `json:"label"`
 	RequestText string `json:"request_text"`
+	Action      string `json:"action,omitempty"`
 }
 
 // WorkTurn is one exchange on a task. Request is the person's words verbatim;
@@ -78,8 +87,9 @@ type WorkTurn struct {
 	StartedAt   *string      `json:"started_at"`
 	EndedAt     *string      `json:"ended_at"`
 	// Origin is where this turn came from: empty for one the session wrote,
-	// "user_request" for one migrated from a ledger request, "app_request" for
-	// one a person wrote through the request route after the cutover. It
+	// "user_request" for one migrated from a ledger request, "review_answer"
+	// for a person's answer to an open review, and "app_request" for one the
+	// app wrote through the same route before it took only review answers. It
 	// carries no claim token, operation key or dispatch state — what the parent
 	// handed to another system is its own bookkeeping.
 	Origin string `json:"origin,omitempty"`
@@ -105,18 +115,44 @@ type WorkTaskPage struct {
 	NextCursor string           `json:"next_cursor"`
 }
 
-// WorkTurnPage is one keyset page of one task's turns, oldest id first.
-// TaskVersion is the version those turns were read against, so a caller that
-// then writes holds the value the slot will check.
+// WorkTurnCursor says which page of a task's turns to read, and from which end.
+//
+// Turn ids rise across the whole database, so ordering by id is ordering by
+// when the turns happened and there is no second key to tie on — which is what
+// lets the same record be paged from either end without a page boundary
+// landing differently than the order on screen.
+type WorkTurnCursor struct {
+	// After is an exclusive lower bound for the oldest-first page: zero starts
+	// at the task's oldest turn. It is what a parent folding a record walks.
+	After int64
+	// Newest asks for the newest-first page instead, which is what a screen
+	// that puts the latest exchange on top reads. Before is then an exclusive
+	// *upper* bound, and zero means "from the task's newest turn" — so the
+	// latest page is one call, not a walk to find where it begins.
+	Newest bool
+	Before int64
+}
+
+// WorkTurnPage is one keyset page of one task's turns. TaskVersion is the
+// version those turns were read against, so a caller that then writes holds the
+// value the slot will check.
 type WorkTurnPage struct {
 	TaskID      string `json:"task_id"`
 	TaskVersion int64  `json:"task_version"`
 	// Task travels with its turns, so a reader showing one task has its
 	// description and completion criteria beside the exchanges rather than
 	// needing a second call that could land on a different version.
-	Task       WorkTask   `json:"task"`
-	Turns      []WorkTurn `json:"turns"`
-	NextCursor int64      `json:"next_cursor,omitempty"`
+	Task  WorkTask   `json:"task"`
+	Turns []WorkTurn `json:"turns"`
+	// NextCursor continues the page in the direction it was read: the newest
+	// id on an oldest-first page, the oldest id on a newest-first one. It is
+	// empty on the last page.
+	NextCursor int64 `json:"next_cursor,omitempty"`
+	// Order is "desc" on a newest-first page and empty on the original
+	// oldest-first one. A reader that asked for newest-first and got a page
+	// without it is talking to a slot that does not have the parameter, and
+	// must not read that page as if it were reversed.
+	Order string `json:"order,omitempty"`
 }
 
 // WorkPageLimit bounds one page of either kind, matching the work records' own
@@ -126,13 +162,15 @@ const (
 	WorkPageLimitMax     = 100
 )
 
-// WorkRequestTextMax bounds one request's words. It is a person's sentence
+// ReviewAnswerTextMax bounds one review answer's words. It is a person's sentence
 // about one task; the caller's own limit is expected to be smaller.
-const WorkRequestTextMax = 8192
+const ReviewAnswerTextMax = 8192
 
-// WorkRequestInput is one person's request to store. It becomes the next turn
-// of the task — a person's words are an exchange on the work, not a row beside
-// it, which is why there is no separate request record to read back.
+// ReviewAnswerInput is one person's answer to a task's open review. It becomes
+// the next turn of the task — a person's words are an exchange on the work, not
+// a row beside it, which is why there is no separate answer record to read
+// back. A task that is not in review takes no answer (not_in_review), and a
+// finished one none either (task_closed).
 //
 // ID is the caller's own stable id and the whole idempotency contract: the same
 // id with the same task and text stores nothing twice, and the same id with
@@ -141,7 +179,7 @@ const WorkRequestTextMax = 8192
 // Author is the caller's own derivation from whatever boundary authenticated
 // the person. It is bookkeeping, exactly like a task's owner: nothing here
 // grants a tool, an approval or a merge on the strength of it.
-type WorkRequestInput struct {
+type ReviewAnswerInput struct {
 	ID     string `json:"id"`
 	TaskID string `json:"task_id"`
 	Text   string `json:"text"`
@@ -158,18 +196,33 @@ type WorkRequestInput struct {
 	ChoiceTurnID *int64 `json:"choice_turn_id,omitempty"`
 }
 
-// WorkRequestStored is the answer to storing one: the turn the request became.
+// ReviewAnswerStored is the answer to storing one: the turn the review answer became.
 // Replayed is true when the id was already stored with the same content, which
 // is what makes a caller's retry of an answer it never saw safe.
-type WorkRequestStored struct {
+type ReviewAnswerStored struct {
 	Turn     WorkTurn `json:"turn"`
 	Replayed bool     `json:"replayed"`
 }
 
-// WorkStatuses is the task status domain, the ledger's own unchanged: a
-// migration that renamed a status would move work a person had already seen as
-// blocked or completed.
-var WorkStatuses = []string{"planned", "running", "blocked", "review", "completed", "unknown"}
+// WorkStatuses is the task status domain: the ledger's own, with the two
+// statuses that meant one thing folded into one and one genuinely new status
+// added. The two changes are independent and neither subsumes the other.
+//
+// `review` is where a task sits when a person has to settle something. The
+// older `blocked` said nothing `review` did not (AC-N13); it was folded into it
+// and then retired, so a filter that names it is refused like any word outside
+// this list.
+//
+// `cancelled` is a task that was called off and will not be finished (AC-N12).
+// It is kept apart from completed because the two answer different questions:
+// completed says the completion criteria were met, and a filter that cannot tell
+// them apart counts abandoned work as delivered. Adding it moves no work a
+// person had already seen, which is why it is additive where the fold is not.
+//
+// Keep in step with the slot's own domain (data-plane/cmd/agent/session_work.go,
+// workStatuses) — a status the slot writes and this filter refuses would be work
+// nobody out here can select.
+var WorkStatuses = []string{"planned", "running", "review", "completed", "cancelled", "unknown"}
 
 // IsWorkStatus reports whether raw is a status the work records use. A filter
 // outside the domain is refused rather than answered with an empty page, which
