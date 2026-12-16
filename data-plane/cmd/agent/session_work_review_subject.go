@@ -57,7 +57,6 @@ CREATE TABLE IF NOT EXISTS sp_work_task_settlement (
 );
 `
 
-// The index is what makes two open decisions on one task unrepresentable.
 const workReviewSubjectDDL = workReviewSubjectCreate + `
 CREATE UNIQUE INDEX IF NOT EXISTS sp_work_review_subject_open
 	ON sp_work_review_subject(task_id) WHERE closed_at IS NULL;
