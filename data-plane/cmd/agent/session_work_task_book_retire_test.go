@@ -95,8 +95,6 @@ func TestTaskBookPreflightNamesEveryBlockingRow(t *testing.T) {
 // table — a new or restarted database included.
 func TestTaskBookPreflightIsReadyWithNothingToCarry(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
-	// An existing slot still carries the retired bookkeeping until its
-	// owner converts it; the live schema does not build it any more.
 	unmigratedSlot(t, s)
 	mustWork(t, s, "task_list", map[string]any{})
 	db, err := s.handle(context.Background())
