@@ -64,7 +64,6 @@ func TestPluginRefreshEndpoint(t *testing.T) {
 			t.Errorf("%s: refresh = %d %s, want %d", tc.name, resp.StatusCode, body, tc.want)
 		}
 	}
-	// The operator sees every tenant's sessions, and may refresh them.
 	if resp, body := tenantCall(t, srv, http.MethodPost, "/api/v1/sessions/"+codex.ID+"/plugins/refresh", "", nil); resp.StatusCode != http.StatusOK {
 		t.Errorf("operator refresh = %d %s", resp.StatusCode, body)
 	}

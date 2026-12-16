@@ -10,14 +10,7 @@ import (
 	"time"
 )
 
-// AC-J7: a long-lived codex session takes a plugin update without losing its
-// conversation. Nothing refreshes on its own; the operator asks, between turns.
-// The sidecar clones the marketplace again and the agent syncs the managed
-// skills from it. The platform does not write into the conversation: the
-// refresh leaves a transcript line for the user, and an in-turn refresh_skills
-// call names the changes in its own tool result.
 const (
-	// pluginRefreshPath is the agent route the control plane calls.
 	pluginRefreshPath = "/plugins/refresh"
 	// pluginRefreshTurnPath is the loopback route the skills MCP's
 	// refresh_skills calls from inside a running turn (AC-J7).
@@ -30,8 +23,6 @@ const (
 	codexRevisionDisplayChars = 12
 )
 
-// pluginRefresh is what a refresh did, as the agent and the control plane
-// report it.
 type pluginRefresh struct {
 	State    string   `json:"state"`
 	Revision string   `json:"revision,omitempty"`

@@ -49,8 +49,6 @@ func (r *refreshableCodexCLI) cli(t *testing.T) codexCLI {
 	return cli
 }
 
-// refreshOneHome is a refresh of a pod with one lane: fetch the marketplace
-// once and install it into that lane's HOME.
 func refreshOneHome(cli codexCLI, home string) (pluginRefresh, error) {
 	seed, err := cli.fetchPluginSeed()
 	if err != nil {

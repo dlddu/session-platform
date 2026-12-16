@@ -8,8 +8,6 @@ import (
 	"testing"
 )
 
-// AC-M1: codex-task's config opens the sandbox and keeps the shell, and turns
-// off everything else codex-manager turns off.
 func TestRenderCodexTaskConfig(t *testing.T) {
 	doc := tomlCheck(t, string(renderCodexConfig(codexConfig{
 		task:        true,
