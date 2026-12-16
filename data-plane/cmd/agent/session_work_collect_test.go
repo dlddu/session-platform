@@ -108,7 +108,6 @@ func TestTypedResultsAreRefusedEverywhere(t *testing.T) {
 		"turn": map[string]any{"instruction": "do it"}})["turn"].(map[string]any)
 	wantWorkCode(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turn["id"], "request_id": "patch-response",
 		"turn": map[string]any{"response": "done"}}, "invalid_argument")
-	// Nobody was handed this turn and it is not a request: nothing to collect.
 	wantWorkCode(t, s, turnCollectTool, map[string]any{"task_id": id, "turn_id": turn["id"]}, "conflict")
 	if got := mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any); got["response"] != nil {
 		t.Fatalf("a typed response landed: %v", got)
