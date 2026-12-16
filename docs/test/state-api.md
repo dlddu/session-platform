@@ -124,5 +124,6 @@
 - **3.** pod 가 아직 있거나 상태를 읽지 못하면 원래 오류를 그대로 돌려주고 세션을 유지한다 — 일시적인 연결 실패로 세션을 지우지 않는다.
 - **4.** 사라진 파드가 자동 아카이브를 올렸으면 지우지 않는다 — 세션을 그 아카이브의 `snapshot` 으로 전이하고 read/write 는 복원 뒤의 결과로 답한다(AC-B5 8번).
 - **5.** 같은 판단을 유휴 리퍼가 주기 스캔마다 해서, 아무도 접근하지 않는 세션도 파드를 잃으면 곧 채택되거나 정리된다.
+- **6.** 파드가 없다는 것만으로는 잃은 것이 아니다 — 정리와 채택은 세션의 Lease 를 잡고 다시 읽은 기록이 **여전히 그 파드에서 돌고 있을 때만** 한다. 그 사이 동결됐거나, 다른 파드로 복원됐거나, 동결이 확정된 세션은 아무것도 바꾸지 않고 두며, read/write 는 지금 상태로 다시 시도한다.
 
-- **검증 방법**: 자동 아카이브가 없는 active 세션의 pod 를 control plane 을 거치지 않고 지운 뒤 read 와 write 가 각각 404 를 반환하고 레코드가 없어짐을 확인한다(자동 아카이브가 있을 때는 AC-B5). pod 가 살아 있는데 agent 호출만 실패하면 원래 오류가 나고 레코드가 남음을 확인한다. 자동화: Go 단위 `control-plane/internal/service/lost_pod_test.go`, 통합 `control-plane/test/client_orchestrator_gone_test.go`.
+- **검증 방법**: 자동 아카이브가 없는 active 세션의 pod 를 control plane 을 거치지 않고 지운 뒤 read 와 write 가 각각 404 를 반환하고 레코드가 없어짐을 확인한다(자동 아카이브가 있을 때는 AC-B5). pod 가 살아 있는데 agent 호출만 실패하면 원래 오류가 나고 레코드가 남음을 확인한다. 목록을 읽은 뒤 동결·복원된 세션과 동결이 확정된 채 끊긴 세션이 스캔에도 남음을 확인한다. 자동화: Go 단위 `control-plane/internal/service/lost_pod_test.go`, `control-plane/internal/service/lost_pod_stale_test.go`(6번), 통합 `control-plane/test/client_orchestrator_gone_test.go`.

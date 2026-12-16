@@ -430,14 +430,15 @@ func (s *Service) Read(ctx context.Context, id string, offset int64) (*session.R
 // archive when there is one (AC-B5), and the caller retries through restore;
 // otherwise it is terminated — freeing its auth slot — and reported as not
 // found, so a client opens a new session instead of retrying a dead one
-// forever (AC-C5). Any other failure, and a pod whose state cannot be read,
+// forever (AC-C5). A session that moved on from the pod since it was read is
+// retried as it now stands. Any other failure, and a pod whose state cannot be read,
 // returns the original error.
 func (s *Service) podLost(ctx context.Context, id string, sess *session.Session, cause error) (bool, error) {
 	outcome, err := s.handleLostPod(ctx, sess)
 	switch {
 	case err != nil:
 		return false, errors.Join(cause, err)
-	case outcome == lostPodAdopted:
+	case outcome == lostPodAdopted, outcome == lostPodSuperseded:
 		return true, nil
 	case outcome == lostPodTerminated:
 		return false, fmt.Errorf("%w: session %s lost its pod %s", session.ErrNotFound, id, sess.Pod)
@@ -1597,12 +1598,13 @@ func (s *Service) unlockBestEffort(id, token string) {
 // restore target into existence or remove metadata underneath a snapshot
 // transaction.
 func (s *Service) Terminate(ctx context.Context, id string) error {
-	return s.terminate(ctx, id, true)
+	return s.terminate(ctx, id, "")
 }
 
-// terminate is Terminate; recordAutoArchive is false for a session whose pod
-// is already gone without an archive.
-func (s *Service) terminate(ctx context.Context, id string, recordAutoArchive bool) (retErr error) {
+// terminate is Terminate when lostPod is empty. Otherwise the session goes
+// because lostPod is gone without an archive, and errPodSuperseded is returned
+// with nothing changed unless it still runs in that pod.
+func (s *Service) terminate(ctx context.Context, id, lostPod string) (retErr error) {
 	token, err := newID()
 	if err != nil {
 		return err
@@ -1627,6 +1629,9 @@ func (s *Service) terminate(ctx context.Context, id string, recordAutoArchive bo
 	if err != nil {
 		return err
 	}
+	if lostPod != "" && !stillRunsIn(sess, lostPod) {
+		return errPodSuperseded
+	}
 	if sess.SnapshotTransaction != nil {
 		expectedTxn := cloneSnapshotTransaction(sess.SnapshotTransaction)
 		claimedTxn := cloneSnapshotTransaction(expectedTxn)
@@ -1646,7 +1651,7 @@ func (s *Service) terminate(ctx context.Context, id string, recordAutoArchive bo
 		sourcePod = txn.SourcePod
 	}
 	signedIn := s.authSlotSignedIn(ctx, sess)
-	if recordAutoArchive {
+	if lostPod == "" {
 		s.recordAutoArchiveOnDelete(ctx, sess)
 	}
 	for _, ref := range sessionReclaimRefs(sess, sourcePod) {
