@@ -186,8 +186,8 @@ sequenceDiagram
     M->>SC: turn_collect {task_id, turn_id, close: true}
     SC->>AG: GET /turn?assignment= (영수증과 작업자의 턴)
     SC->>DB: final 원문 → response, 작업자 끝 시각 → worker_ended_at·ended_at
-    M->>SC: task_book_put {completion_verdict, criteria_met: true, remaining: []}
-    SC->>DB: 기장 갱신, 완료 판정 UPSERT (sp_work_completion_verdict)
+    M->>SC: task_completion_verdict_put {result_turn_id, completion_criteria, evidence}
+    SC->>DB: 완료 판정 UPSERT (sp_work_completion_verdict)
     M->>SC: task_put {status: completed}
     SC->>DB: 완료 판정 확인(지금 기준 인용), status=completed, version+1
     alt version이 그 사이 움직임
@@ -238,7 +238,7 @@ sequenceDiagram
     SC->>DB: 이전 검토를 details.review_history로 옮김 (from_status 기록)
     end
     opt 모니터가 결과를 판정함 (검토 답변은 판정의 근거)
-        M->>SC: task_book_put {completion_verdict, criteria_met: true, remaining: []}
+        M->>SC: task_completion_verdict_put {result_turn_id, completion_criteria, evidence}
         M->>SC: task_review_complete {completion_criteria, evidence}
         SC->>DB: 완료 판정 확인, status=completed, version+1, 리뷰 닫기
     end
@@ -675,7 +675,7 @@ erDiagram
 | criteria | TEXT | NOT NULL | 쓸 때 작업의 `completion_criteria`와 글자 그대로 같아야 한다 |
 | evidence | TEXT | NOT NULL | 판정 근거 |
 
-남은 일이 생겨 기장이 `criteria_met`·빈 `remaining`을 잃으면 지워지고, 판정한 턴이 다시 열리거나 반납되면 함께 지워진다. 버전 7 이하 슬롯은 옛 `sp_work_result_check`에서 증거가 있는 마지막 판정을 옮겨 온다.
+판정한 턴이 다시 열리거나 반납되면 지워진다. 버전 7 이하 슬롯은 옛 `sp_work_result_check`에서 증거가 있는 마지막 판정을 옮겨 온다.
 
 #### sp_work_direct — 직접 진행 (기존)
 
@@ -740,6 +740,7 @@ erDiagram
 | v0.7 | 2026-12-12 | 사용자 결정 반영 — `blocked` 별칭 퇴역. 입력은 거절, 저장된 옛 행은 `unknown` |
 | v0.8 | 2026-12-12 | 사용자 결정 반영(AC-N18) — 결과 관측을 걷고 수거로. 돌아온 결과는 `turn_collect`(모니터 레인 배정은 `lane_answer`)가 턴에 쓰고, 영수증·작업자 끝 시각은 발송 기록에, 완료 확인은 `sp_work_completion_check`에. 관측 묶음 일곱 테이블과 기준 복사 트리거 제거, 외래 키 하나, 스키마 버전 8 |
 | v0.9 | 2026-12-12 | 사용자 결정 반영(AC-N19) — 「완료 확인」을 「완료 판정」으로 부르고 완료의 조건으로 되살림. `task_put(completed)`·`task_review_complete` 가 판정을 요구하고, 검토 완료는 `accepted` 를 요구하지 않으며 사람의 선택을 읽지 않는다. 표 이름 `sp_work_completion_verdict`, 스키마 버전 9 |
+| v0.18 | 2026-12-15 | 완료 판정을 전용 호출로 옮긴 것 반영 — `task_completion_verdict_put`({result_turn_id, completion_criteria, evidence})이 판정을 남기고, 범용 기장 쓰기(`task_book_put`)의 `record.completion_verdict` 는 그 자리를 쓰지 않는다. 전환된 슬롯에서 범용 기장 읽기·쓰기는 퇴역 안내로 거절된다. 판정 조건(수거되고 닫힌 결과 턴·기준 글자 일치·미답 요청 우선)은 그대로다 |
 | v0.17 | 2026-12-15 | PRD 정리 반영 — PRD 는 AC 마다 설명·달성 가치·구체화 대상만 적고, 완료 조건(번호 항목)과 검증 방법은 [테스트 문서](../test/manager-work-system.md) 「AC 별 완료 조건」으로, 옛 본문·보완 단락·AC-N15 는 [PRD 이력](../prd/history/manager-work-system.md)으로 옮겼다. 1장 표의 「보완 단락」 참조와 AC-N9·N13 제목을 고쳤다. 설계 내용 변화 없음 |
 | v0.16 | 2026-12-15 | 정정 — 물리 삭제 범위를 `sp_work_round_item`과 그 전용 색인으로 좁히고 헤더 `sp_work_round`의 스키마·행·값을 보존한다(apply가 삭제 전후로 단언). 운영자가 실제로 부르는 단일 슬롯 경로를 사이드카 루프백에 추가했다 — `POST .../maintenance/round-item/backup`(run id 즉시 반환, 사본은 사이드카 안에서 계속), `GET .../runs/<id>`, `POST .../apply`. MCP 도구가 아니고 시작·배포는 DROP을 부르지 않는다. apply 직전 같은 트랜잭션에서 사본·스키마 버전·명단 행 수(옛 writer 재진입 감지)·헤더를 재검증하고 어긋나면 정지. 스키마 버전 11 유지 |
 | v0.15 | 2026-12-14 | 사용자 결정 반영 — 회차 명단 퇴역. 도구 `monitor_round_prepare`·`monitor_round_next`가 없어지고, 회차는 `task_list`(status=planned, 이어서 running)와 각 작업의 `turn_list`(open=true)를 각자의 커서로 순회한다. `monitor_round_inspect`는 예약 원장(`reserved`·`uncollected`·`reservations`)을 세대 구분 없이 읽고, `monitor_round_intent`는 명단 대신 살아 있는 작업·턴과 현재 상태를 본다. `sp_work_round_item`·`sp_work_round`과 전용 색인은 만들지도 읽지도 쓰지도 않으며(운영 스키마 21표·4색인), 남은 슬롯의 행은 보존하고 제거는 검증된 일관 백업을 요구하는 호출처 없는 2단계다. 끊긴 순회는 첫 페이지부터. 함께 퇴역: 명단의 「시작 안 한 검토 답변 턴 먼저」 우선순위 — 백스톱 순서는 작업 id·턴 id 순이고 빠른 길은 답변 통지다. 스키마 버전 11 유지 |

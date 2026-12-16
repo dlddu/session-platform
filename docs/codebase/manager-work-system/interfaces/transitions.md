@@ -78,13 +78,13 @@
 ## 완료 판정
 
 - **방식**: 함수 호출 (공유 데이터 `sp_work_completion_verdict`)
-- **코드 위치**: `session_work_completion.go` `workCompletionVerdictDDL`, `workCompletionVerdict`, `bookVerdict`, `recordCompletionVerdict`, `requireCompletionVerdict`, `noRemainingWork`
-- **소비 하위 영역**: 부모 기장(`putWorkLegacy`가 `completion_verdict`(또는 옛 `completion_check`)를 받으면 `recordCompletionVerdict`, `readWorkLegacy`가 마지막 판정을 기장 답에 싣는다), 작업·턴 기록(`putWorkTask`가 `completed`로 들어갈 때 `requireCompletionVerdict`), 이 영역(`closeTaskReview`의 완료), 결과 수거(`requireCollectedResult`·`currentResultTurn`·`terminalDecisionResult`)
+- **코드 위치**: `session_work_completion.go` `workCompletionVerdictDDL`, `workCompletionVerdict`, `bookVerdict`, `recordCompletionVerdict`, `requireCompletionVerdict`, `noRemainingWork` · `session_work_completion_record.go` `taskCompletionVerdictTool`, `putCompletionVerdict`, `requireJudgeableResult`
+- **소비 하위 영역**: 전용 호출(`putCompletionVerdict` — 도구 `task_completion_verdict_put`), 부모 기장(`putWorkLegacy`가 `completion_verdict`(또는 옛 `completion_check`)를 받으면 `recordCompletionVerdict` — 미전환 슬롯의 옛 길), 작업·턴 기록(`putWorkTask`가 `completed`로 들어갈 때 `requireCompletionVerdict`), 이 영역(`closeTaskReview`의 완료), 결과 수거(`requireCollectedResult`·`currentResultTurn`·`terminalDecisionResult`)
 - **지켜야 할 조건**:
-    - 완료 판정은 결과 턴·기준·근거를 모두 요구하고, 기장의 `criteria_met: true`와 빈 `remaining`이 함께 있어야 한다.
+    - 완료 판정은 결과 턴·기준·근거를 모두 요구한다 — 전용 호출 `task_completion_verdict_put` 은 `result_turn_id`·`completion_criteria`·`evidence`를 받고, 미전환 슬롯의 옛 기장 쓰기만 `details.criteria_met: true`와 빈 `remaining`을 함께 요구한다.
     - 결과 턴은 이 작업의 수거되고 닫힌 것이어야 하고, 마지막 결과보다 나중에 온 사람의 요청이 답해지지 않은 채 남아 있으면 거절된다.
     - 기준은 작업에 **지금** 적힌 완료 기준과 글자 그대로 같아야 한다. 수거 시점의 기준을 복사해 두지 않는다(버전 8).
-    - 작업마다 한 행이고 새 판정이 덮어쓴다. 기장이 남은 일을 말하면 지운다.
+    - 작업마다 한 행이고 새 판정이 덮어쓴다. 판정한 결과 턴이 다시 열리거나 반납되면 지운다.
     - 판정할 결과는 이 작업의 수거되고 닫힌 결과 턴이면 된다. 사람의 `accept` 결정이 가리키는 결과로 좁히지 않는다(AC-N19).
     - 완료로 들어가는 쓰기는 판정 행이 있고 그 기준이 쓰기 뒤 작업에 남을 기준과 같아야 한다(`requireCompletionVerdict`). 이미 `completed`인 작업의 갱신은 묻지 않는다.
 - **사용 용어**: [완료 판정](../glossary.md#완료-판정-completion-verdict)
