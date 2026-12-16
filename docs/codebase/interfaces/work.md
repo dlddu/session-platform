@@ -23,7 +23,7 @@
     5. `task_put {status: "running"}`을 부른다. 서버는 version만 본다.
 4. **수거** — 작업자가 끝나면 [turn_collect](#turn_collect)를 다시 부른다. 사이드카가 final 원문을 `response`에 쓰고, `close: true`면 작업자의 끝 시각으로 턴을 닫는다. 모델은 이 값을 넘기지 않는다(AC-N18).
 5. **완료 또는 검토**:
-    - 사람의 판단이 필요 없으면 [task_book_put](#task_book_gettask_book_put)에 완료 판정을 쓰고 `task_put {status: "completed"}`(`complete`)를 부른다. 판정이 없으면 완료 쓰기는 `conflict`다.
+    - 사람의 판단이 필요 없으면 [task_completion_verdict_put](#task_completion_verdict_put)에 완료 판정을 쓰고 `task_put {status: "completed"}`(`complete`)를 부른다. 판정이 없으면 완료 쓰기는 `conflict`다.
     - 사람이 판단해야 하면 [task_review_open](#task_review_opentask_review_resumetask_review_complete)으로 `review`에 넣고, 질문과 선택지를 내놓는다(`ask`).
 6. **[검토 답변](../manager-work-system/glossary.md#검토-답변-review-answer)** — 앱이 [POST /work/review-answers](#post-workreview-answers)로 사람의 답을 저장한다. `review`인 작업만 받는다. 한 트랜잭션에서 다음이 일어난다.
     - 새 턴이 생긴다.
@@ -190,15 +190,30 @@
 - **방식**: MCP 도구
 - **코드 위치**: `session_work_parent.go` `readWorkLegacy`, `putWorkLegacy`, 완료 판정 `session_work_completion.go` `recordCompletionVerdict`·`bookVerdict`
 - **소비**: 읽기는 모든 레인. 쓰기는 모니터 레인과 레인 하나인 매니저, 직접 진행 중이면 부모 레인도 쓴다
-- **입력**: `task_book_get {task_id}` · `task_book_put {task_id, request_id, expected_book_version, record{stage, owner, sessions[], details{}, completion_verdict?}}` — 옛 필드 이름 `completion_check`도 받는다
-- **출력**: `{task_id, stage, owner, sessions, details, task_version, book_version, completion_verdict?, action_intents?}` — 이관이 남긴 사본에서 오던 `kind`·`legacy_status`는 2026-12-13 에 뺐다
+- **입력**: `task_book_get {task_id}` · `task_book_put {task_id, request_id, expected_book_version, record{stage, owner, sessions[], details{}, completion_verdict?}}` — 옛 필드 이름 `completion_check`도 받는다. 전환된 슬롯에서는 두 호출이 모두 퇴역 안내로 거절된다(전환 전 슬롯은 종전대로 동작한다)
+- **출력**: `{task_id, stage, owner, sessions, details, task_version, book_version, completion_verdict?, action_intents?}` — 이관이 남긴 사본에서 오던 `kind`·`legacy_status`는 2026-12-13 에 뺐다. 전환된 슬롯에서는 읽기가 퇴역 안내로 거절된다
 - **지켜야 할 조건**:
   - 기장은 합의된 작업·턴에 없는 부모의 부기를 담는다 — 승인 범위, 세션 관계와 커서(`nextOffset`·`seq`·`end_seq`), 보존 상태, 취소 진술, 열린 검토와 그 이력.
   - 쓰기는 전체 교체다. 다만 열린 검토(`details.review`)와 그 이력은 쓰기에서 빠져도 보존된다(`preserveOpenDecision`).
   - JSON으로 읽을 수 없는 기장은 그대로 두고, 그 위에 쓰는 것을 거절한다.
-  - `completion_verdict {result_turn_id, completion_criteria, evidence}`는 모니터의 완료 판정이다. `details.criteria_met=true`와 `details.remaining=[]`를 함께 써야 받아들여지고, 완료로 들어가는 쓰기가 이것을 요구한다. 두 이름이 함께 와서 다르면 `invalid_argument`다.
+  - `completion_verdict {result_turn_id, completion_criteria, evidence}`는 모니터의 완료 판정이다. 전용 호출 [task_completion_verdict_put](#task_completion_verdict_put)이 이 판정을 남기고, 완료로 들어가는 쓰기가 그것을 요구한다. 기장 쓰기로 남기는 옛 길(`details.criteria_met=true`와 `details.remaining=[]`를 함께 쓰는 것)은 미전환 슬롯에서만 살아 있고, 두 이름이 함께 와서 다르면 `invalid_argument`다.
   - 녹취·자격 증명·로그인 코드는 넣지 않는다(`docs/manager-work-system-contract.md`).
 - **사용 용어**: [부모 기장](../manager-work-system/glossary.md#부모-기장-task-book), [완료 판정](../manager-work-system/glossary.md#완료-판정-completion-verdict)
+
+## task_completion_verdict_put
+
+- **방식**: MCP 도구
+- **코드 위치**: `session_work_completion_record.go` `taskCompletionVerdictTool`, `taskCompletionVerdictDefinition`, `putCompletionVerdict`, `requireJudgeableResult` · 완료 조건 `session_work_completion.go` `requireCompletionVerdict`
+- **소비**: 모니터 레인과 레인 하나인 매니저
+- **입력**: `task_completion_verdict_put {task_id, request_id, expected_book_version, result_turn_id, completion_criteria, evidence}`
+- **출력**: `{task_id, verdict, book_version}`
+- **지켜야 할 조건**:
+  - 판정은 수거되고 닫힌 결과 턴을 가리켜야 하고, `completion_criteria`는 작업에 **지금** 적힌 완료 기준과 글자 그대로 같아야 한다(다르면 `conflict` — 다시 읽고 인용한다).
+  - 사람의 요청이 마지막 결과보다 나중에 와서 아직 답해지지 않았으면 거절된다.
+  - `expected_book_version`은 `task_get`이 그 작업과 함께 내는 `book_version`이다 — 비교·교환은 그 카운터에서 일어나고, 작업 `version`과 턴 레인의 `version`은 움직이지 않는다.
+  - 판정은 작업마다 한 행이고 새 판정이 덮어쓴다. 판정한 결과 턴이 다시 열리거나 반납되면 지워진다.
+  - 이 호출이 범용 기장 쓰기(`task_book_put`)의 `record.completion_verdict` 자리를 대신한다 — 범용 기장 쓰기는 전환된 슬롯에서 퇴역 안내로 거절된다.
+- **사용 용어**: [완료 판정](../manager-work-system/glossary.md#완료-판정-completion-verdict)
 
 ## task_review_open·task_review_resume·task_review_complete
 

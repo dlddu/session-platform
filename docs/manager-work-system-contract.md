@@ -646,7 +646,7 @@ to be on record (AC-N19, 2026-12-12): every write into `completed` — `task_put
 or `task_review_complete` — needs the monitor's **completion verdict** (below),
 quoting the criteria the task will carry after the write. Without one, or with
 one quoting other criteria, the write is a `conflict` that names
-`record.completion_verdict`. A write that leaves an already completed task
+`task_completion_verdict_put`. A write that leaves an already completed task
 completed (a corrected title) is not a way in and is not asked. A person's
 review answer is what the monitor judges from; the platform does not read it
 as a condition.
@@ -697,24 +697,23 @@ This replaced a separate record of what the platform had observed
 was compared on every write. With one writer there is nothing to compare.
 
 **Record the completion verdict.** After judging a collected result, call
-`task_book_put` with the current `expected_book_version`, preserving the rest of
-the book. Set `record.completion_verdict.result_turn_id` to the result judged,
-`completion_criteria` inside it to the task's criterion verbatim, and
-`evidence` to what you judged on. In `record.details` set `criteria_met=true`
-and `remaining=[]`. The verdict is validated when it is written — it has to
-name a collected and closed result turn of this task, quote the task's
-completion criteria **as they are now**, and carry `criteria_met=true` with
-`remaining=[]`; it is refused while a person's request newer than the latest
-result is unanswered. Which result meets the criteria is yours to judge: the
-platform no longer limits it to the result a person's `accept` pick named. No
-earlier copy of the criteria is kept, so a verdict quoting criteria the task
-has since reworded is refused. One verdict per task is kept
-(`sp_work_completion_verdict`), and it is dropped when the book says work
-remains or when its result turn is reopened or handed back — completing then
-needs a fresh one. `completion_check`, the former name, is still read on input;
-sending both names with different values is `invalid_argument`, and
-`task_book_get` answers `completion_verdict` only. Replaying the committed
-request returns its original response.
+`task_completion_verdict_put` with the task's `expected_book_version` (the
+`book_version` `task_get` returns beside the task), the `result_turn_id` of
+the result judged, the task's `completion_criteria` quoted verbatim, and the
+`evidence` you judged on. The verdict is validated when it is written — it has
+to name a collected and closed result turn of this task, quote the task's
+completion criteria **as they are now**, and carry a non-empty `evidence`; it
+is refused while a person's request newer than the latest result is unanswered.
+Which result meets the criteria is yours to judge: the platform no longer
+limits it to the result a person's `accept` pick named. No earlier copy of the
+criteria is kept, so a verdict quoting criteria the task has since reworded is
+refused. One verdict per task is kept (`sp_work_completion_verdict`), and it
+is dropped when its result turn is reopened or handed back — completing then
+needs a fresh one. The generic bookkeeping write `task_book_put` no longer
+records the verdict: on a converted slot it is refused outright, and the
+former `completion_check` name is still read on input only for slots that have
+not been converted. Replaying the committed request returns its original
+response.
 
 **Provider handoff.** The control-plane write/read routes and the manager's
 MCP provider must preserve the same structured receipt across their boundary.
