@@ -91,7 +91,7 @@
 - **코드 위치**: `data-plane/cmd/agent/session_work_tasks.go` `readWorkTask`, `listWorkTasks`, 상태 해석 `session_work_review.go` `resolveWorkTaskAnswer`
 - **소비**: 모든 레인
 - **입력**: `task_get {id}` · `task_list {status?, session_id?, after_id?, limit?}`. `session_id: "none"`은 배정되지 않은 작업이다. 영역 밖 상태(퇴역한 `blocked` 포함)는 `invalid_argument`로 거절한다
-- **출력**: `task_get` → `{task, turns_total, turn_version, book_version, latest_turn?, action_intents?, original_title?}` · `task_list` → `{tasks, next_cursor}`
+- **출력**: `task_get` → `{task, turns_total, turn_version, book_version, preserved_records?, preserved_obligations?, preserved_observations?, latest_turn?, action_intents?, original_title?}` · `task_list` → `{tasks, next_cursor}`
 - **지켜야 할 조건**:
   - `task.status`는 **표시 상태**다. 이 이미지가 모르는 값으로 저장된 행(옛 `blocked` 포함)은 `unknown`으로 답하고, 그때만 `stored_status`·`status_basis`가 붙는다.
   - 상태 필터는 해석한 **뒤에** 자른다. 그래서 짧은 쪽에도 커서가 올 수 있으니, 빈 커서가 나올 때까지 읽는다. 쪽은 스냅샷이 아니므로 id로 중복을 걸러 낸다.
@@ -330,6 +330,7 @@
 - **입력**: `{session_id, name, uid, node}` — 스냅샷된 작업자 세션의 잔류 파드 좌표
 - **지켜야 할 조건**:
   - 보내기 전에 이 슬롯의 기록으로 그 작업자의 결과가 모두 수거됐는지 확인한다(`verifyWorkerResults`). 관련 작업이 모두 `completed`·`review`이고, 작업자 턴마다 발송 기록·claim·관측 final·끝 시각이 맞아야 한다.
+  - 두 거절이 이 확인에서 먼저 난다 — 그 작업자와 그 세션을 묶는 **보유 세션 홀드**가 남았으면 `task <id> has a retained session hold for <session>` 로, 그리고 그 작업에 **보존 의무**가 서 있으면 `task <id> is under a preservation duty (<field> at <source_path>) that forbids <forbids>; nothing about this worker was changed` 로 거절한다. 둘 다 이 슬롯의 기록을 고치지 않은 상태에서 난다 — 회수가 시작되지 않는다.
   - 네트워크를 부르기 전에 회수 기록(`sp_work_reclaim_claims`, 키는 UID)을 `pending`으로 먼저 커밋한다. 같은 UID를 다른 좌표로 부르면 거절된다.
   - control plane 쪽의 [모니터 파드 회수 내부 API](entry.md#모니터-파드-회수-내부-api)가 다시 확인한다 — 파드 토큰, 불변 grant ConfigMap, 슬롯 PVC 마운트, Lease 보유자.
   - 파드가 실제로 사라졌는지는 따로 확인해야 한다.

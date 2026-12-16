@@ -178,6 +178,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
     - 취소 진술 `cancelled`·`cancellation`
     - 완료 여부 `criteria_met`·`remaining`(완료 판정을 쓸 때 함께 요구된다)
     - 회차 비수락 증거 `round_nonacceptance`
+    - 보존 기록 `preservation` — [보존 기록과 의무](#보존-기록과-의무)의 세 갈래(기록·관측·의무)로 옮겨진다
     - 옛 슬롯의 `direct_execution`·`lifecycle.*`
   - `sp_work_task_origin`은 옛 원장에서 옮겨 온 작업을 `ledger`로 표시한다. 보기의 `migrated`가 이 값을 읽는다.
 - **지켜야 할 조건**:
@@ -185,6 +186,24 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
   - JSON으로 읽을 수 없는 `details`는 그대로 두고, 그 위에 쓰는 것을 거절한다.
   - 기장 쓰기는 작업 `version`을 움직이지 않는다.
   - 녹취·자격 증명·로그인 코드를 넣지 않는다.
+
+### 보존 기록과 의무
+
+- **테이블**:
+  - `sp_work_preserved_record (task_id, seq, state, target, source, basis, result_text, role, derived_from, source_path, recorded_at)` — 기본 키 `(task_id, seq)` — 부모 기장의 보존 기록이 말한 사실(상태·대상·출처·근거)과 그 기록이 이름 아래에 적은 문장
+  - `sp_work_preserved_observation (task_id, seq, category, field, source_path, value_kind, text_value, bool_value, int_value, derived_from, recorded_at)` — 기본 키 `(task_id, seq)` — 그때 본 사실(범주·필드·값의 종류와 값)
+  - `sp_work_preserved_obligation (task_id, seq, forbids, field, target, basis, source_path, derived_from, recorded_at)` — 기본 키 `(task_id, seq)` — 지금 서 있는 의무(무엇을 하지 말라·어느 필드가 말했는지·누가 묶였는지·무엇을 근거로)
+  - `sp_work_session_hold (task_id, session_id, task_status, retained, had_cursor, recorded_at)` — 기본 키 `(task_id, session_id)` — 그 작업과 그 작업자 세션의 관계. `retained` 이 1 이면 그 세션은 아직 그 일을 붙들고 있고, 파드 회수는 그 세션을 건드리지 않는다
+- **스키마 위치**: `session_work_preserved_record.go` `workPreservedRecordDDL` · `session_work_preserved_observation.go` `workPreservedObservationDDL`·`workPreservedObligationDDL` · `session_work_session_hold.go` `workSessionHoldDDL`. `session_work.go` `workSchemaLive` 가 네 DDL 을 기본 테이블에 더한다 — 스키마 버전을 올리지 않는다
+- **소유 도메인**: 매니저 작업 체계. 이관(`carryPreservedRecords`·`carryPreservedObligations`)과 재도출(`reconcilePreservedRecords`·`reconcilePreservedObligations`)은 슬롯 전환 경로의 일이고, 읽기는 db MCP 도구가 한다
+- **담는 것**: 부모 기장 `sp_work_task_book.details.preservation` 의 내용을 세 갈래로 옮긴 것이다 — **기록**(무엇을 보존했는지)·**관측**(그때 본 사실)·**의무**(지금 서 있는 금지). `task_get` 은 이 셋을 세 배열로 답한다
+- **지켜야 할 조건**:
+  - 관측 범주(`remote`·`local`·`artifact`·`closing`)와 값의 종류(`text`·`bool`·`int`·`list`)는 닫힌 집합이다 — 어떤 이름으로도 담지 못하는 필드는 버리지 않고 이름으로 거절한다
+  - `false`·`0`·없음은 세 문장이다 — `stated_null` 과 `[]` 도 값으로 남는다
+  - 자격 증명 이름의 필드는 값을 읽지 않는다 — 「기록되었다」는 관측만 남는다
+  - 의무는 명시된 예 아니면 옮기지 않는다 — 대상을 말하지 않은 의무는 이름으로 거절한다
+  - 보존 의무가 서 있으면 파드 회수는 그 작업을 건드리지 않는다(`monitor_reclaim.go` `workReclaimForbidden`)
+- **보존·삭제**: 이관과 재도출은 **이 코드가 만든 행만** 지우고 바꾼다(`derived_from`) — 스스로 기록된 행은 남긴다. 지우는 코드가 없다
 
 ### 수거와 완료 판정
 
