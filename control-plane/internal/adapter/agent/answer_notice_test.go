@@ -17,8 +17,6 @@ import (
 	"github.com/dlddu/session-platform/control-plane/internal/session"
 )
 
-// noticePod answers the review answer write and the monitor view with fixed
-// bodies, the way a pod on one image or another would.
 func noticePod(t *testing.T, stored, monitor string) *agent.HTTPClient {
 	t.Helper()
 	mux := http.NewServeMux()
