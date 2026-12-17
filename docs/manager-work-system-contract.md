@@ -15,9 +15,11 @@
 > from outside is [Reading the work from outside the session](#reading-the-work-from-outside-the-session).
 
 The `db` MCP on the codex-manager loopback sidecar offers the **work records** —
-`task_*` and `turn_*`, the parent's bookkeeping beside a task
+`task_*` and `turn_*`, and the parent's bookkeeping beside a task
 (`task_book_get`/`task_book_put`, on a slot whose bookkeeping has not been
-retired yet) and its monitoring loops (`monitor_*`). Once a slot is converted
+retired yet). There is no row about the monitor's own loop: `monitor_*` was
+removed at schema version 13, and whether a loop is registered is the
+scheduler's `schedule_list`. Once a slot is converted
 the pair is left out of `tools/list`; a client that calls it from an older list
 is still told where each fact went.
 Which of them a lane may call is the lane's (AC-N11, AC-N17): a paired
@@ -1226,8 +1228,8 @@ move: `work_migrate`, `work_migration_report` and `work_rollback_export` went
 with the ledger itself (AC-N10), and `work_retire`, the snapshot pair
 `work_backups`/`work_backups_prune` and the state report `work_state` are
 removed now that no slot can be mid-move. **Nothing replaces them, under this
-name or any other.** The surface is the agreed records, the parent's own
-bookkeeping beside a task, and its monitoring loops — and that is all it is.
+name or any other.** The surface is the agreed records and the parent's own
+bookkeeping beside a task — and that is all it is.
 
 A call to one of the removed names is still answered rather than met with
 "unknown tool", so a parent holding an older `tools/list` learns the change on

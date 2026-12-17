@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 |---|---|
-| 상태 | 초안 (v0.19) |
+| 상태 | 초안 (v0.20) |
 | 작성자 | Claude |
 | 최종 수정 | 2026-12-17 |
 | 기준 PRD | [prd/manager-work-system.md](../prd/manager-work-system.md) (AC-N7~N19·N22·N23) |
@@ -363,7 +363,7 @@ sequenceDiagram
 **단계 설명**
 
 2~4. 쥔 직접 진행이 하나라는 보장은 Go 검사가 아니라 `sp_work_direct_one_held` 제약이다. 토큰 재발급으로 모니터의 옛 토큰은 그 턴에 더는 행동하지 못하고, `turn_dispatch`가 토큰을 요구하므로 둘 중 정확히 하나만 그 배정에 대해 행동한다.
-6~7. 옮겨 가는 것은 작업 하나를 쓰는 호출이다(`directUnlockedWrites`): `task_put`·`turn_append`·`turn_patch`·`turn_dispatch`·`turn_send`·`turn_collect`·`task_book_put`·`task_completion_verdict_put` 과 검토 세 호출(2026-12-16). `task_delete`·모니터 행·취소 백필은 옮기지 않고, 인자 앞의 레인 가드가 거절한다.
+6~7. 옮겨 가는 것은 작업 하나를 쓰는 호출이다(`directUnlockedWrites`): `task_put`·`turn_append`·`turn_patch`·`turn_dispatch`·`turn_send`·`turn_collect`·`task_book_put`·`task_completion_verdict_put` 과 검토 세 호출(2026-12-16). `task_delete`·취소 백필은 옮기지 않고, 인자 앞의 레인 가드가 거절한다.
 8~9. 다른 작업은 그대로 모니터가 쓰고 부모는 못 쓴다.
 10~11. 지목과 넘기기를 함께 하면 일이 두 번 된다. 작업을 대지 않은 넘기기와 다른 작업의 넘기기는 그대로 동작한다.
 12~14. 반납은 직접 진행 자신의 version에 대한 CAS다. 다음 지목은 generation을 올려 새 행을 덧붙이므로, 누가 언제부터 언제까지 쥐었고 왜 놓았는지가 남는다.
@@ -774,7 +774,7 @@ erDiagram
 - **밖으로 나가는 개체는 작업과 턴 둘뿐이다.** claim 토큰·operation key·발송 상태·부모 기장은 어떤 읽기 경로에도 나가지 않는다. 기장에는 녹취·자격 증명·로그인 코드를 넣지 않는다.
 - **쓰기 응답과 은퇴 id에는 TTL이 없다.** 지우는 코드가 없고 슬롯의 저장 예산을 함께 쓴다.
 - **스키마 버전.** 새 슬롯은 9로 만든다. 2는 전환 기록 테이블을 지우고 3으로, 3·4·5는 전이 펜스를 지우고, 6은 검토 답변 이름으로 바꾸고, 7 이하는 결과 관측 묶음을 발송 기록·턴·완료 판정으로 옮기고 지운 뒤 9로 한 번 올린다. 8은 `sp_work_completion_check`를 행째 `sp_work_completion_verdict`로 바꿔 9가 된다(둘 다 있으면 거절). 옛 원장(`sp_ledger_*`)이 하나라도 남은 슬롯과 모르는 버전은 거절한다. `sp_work_direct`는 버전을 올리지 않고 `CREATE TABLE IF NOT EXISTS`로 덧붙였다.
-- **범위 밖.** 모니터 루프·회차 테이블(`sp_work_monitor`, `sp_work_round*`)은 [모니터 회차](../monitor-task-round.md)의 것이라 이 ERD에 넣지 않았다. 파드 회수 기록(`sp_work_reclaim_claims`)도 같은 이유로 넣지 않았다. 레인 인계 기억(`lane_ask`의 `request_id` → 접수 번호)과 레인의 최근 활동은 메모리에만 있어 DB 엔티티가 아니다.
+- **범위 밖.** 모니터 회차 테이블(`sp_work_round*`)은 [모니터 회차](../monitor-task-round.md)의 것이라 이 ERD에 넣지 않았다. 파드 회수 기록(`sp_work_reclaim_claims`)도 같은 이유로 넣지 않았다. 레인 인계 기억(`lane_ask`의 `request_id` → 접수 번호)과 레인의 최근 활동은 메모리에만 있어 DB 엔티티가 아니다.
 
 ---
 
@@ -801,6 +801,7 @@ erDiagram
 | v0.7 | 2026-12-12 | 사용자 결정 반영 — `blocked` 별칭 퇴역. 입력은 거절, 저장된 옛 행은 `unknown` |
 | v0.8 | 2026-12-12 | 사용자 결정 반영(AC-N18) — 결과 관측을 걷고 수거로. 돌아온 결과는 `turn_collect`(모니터 레인 배정은 `lane_answer`)가 턴에 쓰고, 영수증·작업자 끝 시각은 발송 기록에, 완료 확인은 `sp_work_completion_check`에. 관측 묶음 일곱 테이블과 기준 복사 트리거 제거, 외래 키 하나, 스키마 버전 8 |
 | v0.9 | 2026-12-12 | 사용자 결정 반영(AC-N19) — 「완료 확인」을 「완료 판정」으로 부르고 완료의 조건으로 되살림. `task_put(completed)`·`task_review_complete` 가 판정을 요구하고, 검토 완료는 `accepted` 를 요구하지 않으며 사람의 선택을 읽지 않는다. 표 이름 `sp_work_completion_verdict`, 스키마 버전 9 |
+| v0.20 | 2026-12-17 | 사용자 결정 반영 — 모니터 행 퇴역. 표 `sp_work_monitor`와 도구 `monitor_get`·`monitor_list`·`monitor_put`·`monitor_delete`가 없어지고(스키마 버전 13, 열릴 때 지운다), 그 행을 조건으로 삼던 `monitor_round_intent`도 함께 없어졌다. 예약의 유무·주기는 스케줄러가, 할 일은 작업·턴이 답한다. 옛 이미지가 남긴 예약(`sp_work_round_effect`·`_permit`)은 `monitor_round_inspect`로 읽고, 다시 보내려면 받는 쪽의 거절 증거가 필요하다 |
 | v0.19 | 2026-12-17 | PRD 를 사람이 겪는 장면으로 다시 쓴 것 반영 — AC 이름 교체, 구조를 고른 이유를 1.1 로 옮김. 직접 진행에 작업자 이벤트와 보조 예약(AC-N22)·범위와 멈춤선(AC-N23)을 더하고, 옮겨 가는 호출을 지금 코드에 맞춤 |
 | v0.18 | 2026-12-17 | 사용자 결정 반영(AC-N18 11~14번) — 배정은 `turn_send` 하나로 보내고, 결과는 플랫폼이 턴의 키로 물어 적는다. 답 없이 끝난 턴(`failed`)과 작업자가 잃은 턴(`lost`)도 닫힌다. 발송 기록에 `turn_key` |
 | v0.17 | 2026-12-15 | PRD 정리 반영 — PRD 는 AC 마다 설명·달성 가치·구체화 대상만 적고, 완료 조건(번호 항목)과 검증 방법은 [테스트 문서](../test/manager-work-system.md) 「AC 별 완료 조건」으로, 옛 본문·보완 단락·AC-N15 는 [PRD 이력](../prd/history/manager-work-system.md)으로 옮겼다. 1장 표의 「보완 단락」 참조와 AC-N9·N13 제목을 고쳤다. 설계 내용 변화 없음 |

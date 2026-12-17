@@ -24,7 +24,7 @@
 
 - `task_get` 응답의 `turn_version` · `book_version` — **그대로 유지**
 - `turn_dispatch` 의 `expected_turn_version` · `expected_book_version` — **그대로**
-- `monitor_round_intent` 의 `task_version` · `expected_turn_version` · `expected_book_version` — **그대로**
+- `monitor_round_intent` 의 `task_version` · `expected_turn_version` · `expected_book_version` — **그대로** (이 도구는 2026-12-17 에 퇴역했다)
 - `task_review_*` · `task_put` 의 `expected_version` — **그대로**
 
 → 소비자 fixture 에서 CAS 인자 변경 없음.

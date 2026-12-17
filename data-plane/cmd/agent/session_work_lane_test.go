@@ -61,8 +61,7 @@ func TestLaneSurfaceSplitsReadsFromWrites(t *testing.T) {
 	monitorTools := laneNames(t, db, monitor)
 
 	// Slot-wide operations and deletion stay on the monitor.
-	writes := []string{"task_delete", monitorPutTool, monitorDeleteTool,
-		taskCancelBackfillTool}
+	writes := []string{"task_delete", taskCancelBackfillTool}
 	for _, name := range writes {
 		if containsString(parentTools, name) {
 			t.Errorf("the parent lane is offered %s; the monitor lane owns writing the records", name)
@@ -97,7 +96,7 @@ func TestLaneSurfaceSplitsReadsFromWrites(t *testing.T) {
 	if !containsString(monitorTools, directGetTool) || !containsString(parentTools, directGetTool) {
 		t.Error("both lanes read the selection: the parent to find it, the monitor to skip it")
 	}
-	reads := []string{"task_get", "task_list", "turn_list", taskBookGetTool, monitorGetTool, monitorListTool}
+	reads := []string{"task_get", "task_list", "turn_list", taskBookGetTool}
 	for _, name := range reads {
 		if !containsString(parentTools, name) {
 			t.Errorf("the parent lane cannot read %s; it reads the records directly", name)

@@ -223,8 +223,8 @@ func TestStoredManagerWorkDatabaseV10StillServes(t *testing.T) {
 		t.Error("the recorded UID was claimed again under other coordinates")
 	}
 
-	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"]; v != int64(workSchemaVersionReviewSubject) {
-		t.Errorf("schema version = %v, want %d", v, workSchemaVersionReviewSubject)
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"]; v != int64(workSchemaVersionNoMonitorRow) {
+		t.Errorf("schema version = %v, want %d", v, workSchemaVersionNoMonitorRow)
 	}
 	// This file still carries the wake record, which later images stopped
 	// keeping under any name (2026-12-13). Serving it drops the table.
@@ -295,7 +295,7 @@ func TestStoredManagerWorkDatabaseV11StillServes(t *testing.T) {
 	if n := workRow(t, s, "SELECT count(*) AS n FROM sqlite_master WHERE name='sp_work_review_answer_notice'")["n"]; n != int64(0) {
 		t.Error("sp_work_review_answer_notice survived opening a version 11 file")
 	}
-	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"]; v != int64(workSchemaVersionReviewSubject) {
-		t.Errorf("schema version = %v, want %d", v, workSchemaVersionReviewSubject)
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"]; v != int64(workSchemaVersionNoMonitorRow) {
+		t.Errorf("schema version = %v, want %d", v, workSchemaVersionNoMonitorRow)
 	}
 }

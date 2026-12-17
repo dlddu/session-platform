@@ -68,7 +68,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 - **스키마 위치**: `session_work.go` `workSchemaLive`. 기본 테이블에 다음 DDL을 더한 것이다 — `workRoundDDL`(`session_work_round.go`), `workCompletionVerdictDDL`(`session_work_completion.go`), `workReviewDecisionDDL`(`session_work_open_decision.go`), `workDirectDDL`(`session_work_direct.go`)
 - **소유 도메인**: 매니저 작업 체계. 파일을 여는 것은 사이드카 프로세스뿐이고, 워크로드 컨테이너는 마운트하지 않는다
 - **읽는 도메인**: 워크로드 실행은 [db MCP](interfaces/work.md#db-mcp)로만, 세션 수명주기·진입점은 [작업 기록 조회·요청 API](interfaces/work.md#작업-기록-조회요청-api)로만 닿는다
-- **담는 것**: 채팅 슬롯의 [작업 기록](manager-work-system/glossary.md#작업-기록-work-records)(task·turn)과 그 옆의 부기 — 쓰기 응답(쓰기 멱등성), 파드 회수 기록, 턴 claim·발송 기록(수거한 작업자 접수 번호 포함), [부모 기장](manager-work-system/glossary.md#부모-기장-task-book), 완료 판정, [직접 진행](manager-work-system/glossary.md#직접-진행-direct-hold), [모니터 루프](manager-work-system/glossary.md#모니터-루프-monitor-row), [모니터 회차](manager-work-system/glossary.md#모니터-회차-monitor-round), [답변 통지](manager-work-system/glossary.md#검토-답변-통지-review-answer-notice) 행
+- **담는 것**: 채팅 슬롯의 [작업 기록](manager-work-system/glossary.md#작업-기록-work-records)(task·turn)과 그 옆의 부기 — 쓰기 응답(쓰기 멱등성), 파드 회수 기록, 턴 claim·발송 기록(수거한 작업자 접수 번호 포함), [부모 기장](manager-work-system/glossary.md#부모-기장-task-book), 완료 판정, [직접 진행](manager-work-system/glossary.md#직접-진행-direct-hold), [모니터 회차](manager-work-system/glossary.md#모니터-회차-monitor-round), [답변 통지](manager-work-system/glossary.md#검토-답변-통지-review-answer-notice) 행
 - **지켜야 할 조건**:
   - DB는 세션이 아니라 **슬롯**의 것이다. 채팅 세션을 지우고 다시 만들어도 같은 슬롯에 앉으면 같은 DB를 이어 쓴다(AC-N6).
   - 밖으로 나가는 개체는 task와 turn 둘뿐이다(AC-N9).
@@ -210,26 +210,26 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 - **지켜야 할 조건**: `held`는 슬롯 전체에서 하나뿐이다. 놓아도 행은 남고, 다음 claim은 세대를 올려 새 행을 덧붙인다.
 - **보존·삭제**: 지우는 코드가 없다
 
-### 모니터 루프와 회차
+### 모니터 회차
 
 - **테이블**:
-  - `sp_work_monitor (id, title, state, note, version, updated_at)` — 부모의 감시 루프(`session_work_monitor.go`)
+  - 없어짐: `sp_work_monitor`. 2026-12-17 스키마 버전 13부터 이 이미지는 모니터 자신에 대한 행을 두지 않는다. 버전 2~12 슬롯은 열릴 때 이 표를 지운다(`session_work.go` `workMonitorRowDrop`). 옮기는 값은 없다
   - 접근하지 않음: `sp_work_round_item`과 `sp_work_round`, 그리고 그 전용 색인. 2026-12-14부터 이 이미지는 **만들지도 읽지도 쓰지도 않는다.** 남아 있는 슬롯은 행째 보존한다
   - 물리 제거 대상은 **`sp_work_round_item`과 그 전용 색인뿐**이다(`sp_work_round_order`, 정산 시절의 `_pending`·`_waiting`·`_history`). 헤더 `sp_work_round`는 스키마·행·값을 보존한다. 제거는 그 슬롯의 검증된 일관 백업을 요구하는, 운영자가 손으로 부르는 별도 경로다(`session_work_round_retire.go`, `session_work_round_maintenance.go`)
-  - `sp_work_round_effect (task, turn, action, target, operation_key)` — 예약된 바깥 행동. `task_get`·`task_book_get`의 `action_intents`로 보인다
-  - `sp_work_round_permit` — 키를 발급할 때의 모니터·작업·기장 버전
+  - `sp_work_round_effect (task, turn, action, target, operation_key)` — 옛 이미지의 회차가 예약한 바깥 행동. 이 이미지는 새로 쓰지 않는다. `task_get`·`task_book_get`의 `action_intents`로 보인다
+  - `sp_work_round_permit` — 그 키를 발급할 때의 모니터·작업·기장 버전과, 실제로 묶인 턴(`linked_turn`)
   - `sp_work_round_retry (operation_key, proof_id, book_version)` — 비수락 증거를 한 번만 쓰게 하는 기록
-  - `sp_work_round_scope (id=1, scope)` — 실행 키에 섞는 슬롯별 난수(`hex(randomblob(16))`)
+  - `sp_work_round_scope (id=1, scope)` — 옛 이미지가 실행 키에 섞던 슬롯별 난수. 읽지도 쓰지도 않는다
 - **스키마 위치**: `session_work_round.go` `workRoundDDL`
 - **소유 도메인**: 매니저 작업 체계 (모니터 레인)
 - **지켜야 할 조건**:
   - 회차는 자기 행을 남기지 않는다. 작업·턴·검토 선택지를 만들지 않고, 순회는 아무것도 쓰지 않는다.
   - 남는 것은 예약 원장뿐이다(`_effect`의 실행 키, `_permit`의 발급 당시 권한, `_retry`의 비수락 증거). 중단 지점을 남기는 체크포인트는 없다.
-- **보존·삭제**: 루프 행은 끝나면 `monitor_delete`로 지운다. 회차 행은 지우는 코드가 없다
+- **보존·삭제**: 예약 원장을 지우는 코드는 없다
 
 ### 현재 스키마 (스키마 버전 11)
 
-이 이미지의 `migrateWork`로 빈 파일에 새 매니저 작업 DB를 만들고 `sqlite_master`에서 뽑은 것이다. `sp_work_` 접두의 테이블 21개, 인덱스 4개, 트리거 2개로, 아래 세 표의 행 수와 같다(2026-12-14 실측 — 같은 날 회차 명단 `sp_work_round_item`·`sp_work_round`과 전용 색인이 빠져 23/5에서 줄었다. 남은 슬롯은 그 표를 아직 들고 있지만 이 이미지는 닿지 않는다). 원문 DDL은 [스키마 위치](#매니저-작업-db-sqlite)의 상수들에 있다. 트리거 본문은 처음 만들어질 때의 텍스트로 DB에 남는다.
+이 이미지의 `migrateWork`로 빈 파일에 새 매니저 작업 DB를 만들고 `sqlite_master`에서 뽑은 것이다. `sp_work_` 접두의 테이블 21개, 인덱스 4개, 트리거 2개로, 아래 세 표의 행 수와 같다(2026-12-14 실측 — 같은 날 회차 명단 `sp_work_round_item`·`sp_work_round`과 전용 색인이 빠져 23/5에서 줄었다. 남은 슬롯은 그 표를 아직 들고 있지만 이 이미지는 닿지 않는다). 원문 DDL은 [스키마 위치](#매니저-작업-db-sqlite)의 상수들에 있다. 트리거 본문은 처음 만들어질 때의 텍스트로 DB에 남는다. 그 뒤 2026-12-17 버전 13에서 `sp_work_monitor`가 빠졌고 아래 표에서도 뺐다.
 
 표기: 컬럼 타입은 모두 `TEXT` 또는 `INTEGER`다. `!`는 `NOT NULL`, `='[]'`는 기본값이다. JSON 필드(`choices`, `artifacts`, `sessions`, `details`, `evidence` 등)도 `TEXT`로 저장된다. 연결이 `foreign_keys(1)`이라 아래 외래 키는 실제로 검사된다.
 
@@ -253,11 +253,10 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 | `sp_work_task_title_original` | [부모 기장](#부모-기장) | task_id | `task_id TEXT`, `title TEXT!`, `recorded_at TEXT!` | — |
 | `sp_work_completion_verdict` | [수거와 완료 판정](#수거와-완료-판정) | task_id | `task_id TEXT`, `result_turn_id INTEGER!`, `criteria TEXT!`, `evidence TEXT!` | — |
 | `sp_work_direct` | [직접 진행](#직접-진행) | task_id, generation | `task_id TEXT!`, `generation INTEGER!`, `selection_id TEXT!`, `holder_lane TEXT!`, `holder_incarnation TEXT!`, `basis TEXT!`, `version INTEGER!`, `state TEXT!`, `opened_at TEXT!`, `released_at TEXT`, `release_reason TEXT`, `release_next_action TEXT` | — |
-| `sp_work_monitor` | [모니터 회차](#모니터-루프와-회차) | id | `id TEXT`, `title TEXT!`, `state TEXT!`, `note TEXT!`, `version INTEGER!`, `updated_at TEXT!` | — |
-| `sp_work_round_effect` | [모니터 회차](#모니터-루프와-회차) | task, turn, action | `task TEXT!`, `turn INTEGER!`, `action TEXT!`, `target TEXT!`, `operation_key TEXT!` | — |
-| `sp_work_round_permit` | [모니터 회차](#모니터-루프와-회차) | operation_key | `operation_key TEXT`, `monitor TEXT!`, `generation INTEGER!`, `run TEXT!`, `monitor_version INTEGER!`, `task_version INTEGER!`, `book_version INTEGER!`, `linked_turn INTEGER` | — |
-| `sp_work_round_retry` | [모니터 회차](#모니터-루프와-회차) | operation_key, proof_id | `operation_key TEXT!`, `proof_id TEXT!`, `book_version INTEGER!` | — |
-| `sp_work_round_scope` | [모니터 회차](#모니터-루프와-회차) | id | `id INTEGER`, `scope TEXT!` | CHECK(id=1) |
+| `sp_work_round_effect` | [모니터 회차](#모니터-회차) | task, turn, action | `task TEXT!`, `turn INTEGER!`, `action TEXT!`, `target TEXT!`, `operation_key TEXT!` | — |
+| `sp_work_round_permit` | [모니터 회차](#모니터-회차) | operation_key | `operation_key TEXT`, `monitor TEXT!`, `generation INTEGER!`, `run TEXT!`, `monitor_version INTEGER!`, `task_version INTEGER!`, `book_version INTEGER!`, `linked_turn INTEGER` | — |
+| `sp_work_round_retry` | [모니터 회차](#모니터-회차) | operation_key, proof_id | `operation_key TEXT!`, `proof_id TEXT!`, `book_version INTEGER!` | — |
+| `sp_work_round_scope` | [모니터 회차](#모니터-회차) | id | `id INTEGER`, `scope TEXT!` | CHECK(id=1) |
 
 외래 키는 하나뿐이다(턴 → 작업). 나머지 부기 테이블은 `task_id`·`turn_id`를 값으로만 들고 있고, 함께 지우는 일은 코드(`deleteWorkTask`)가 맡는다.
 

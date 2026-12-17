@@ -6,7 +6,7 @@
 
 ## 테이블
 
-영역 이름 줄임: 저장소 · 기록(작업·턴 기록) · 전이(상태 전이·검토·종단) · 결과(결과 수거) · 기장(부모 기장·직접 진행) · 밖(세션 밖 경로·답변 통지) · 모니터(모니터 루프·회차·회수).
+영역 이름 줄임: 저장소 · 기록(작업·턴 기록) · 전이(상태 전이·검토·종단) · 결과(결과 수거) · 기장(부모 기장·직접 진행) · 밖(세션 밖 경로·답변 통지) · 모니터(회차·회수).
 
 ### 작업과 턴
 
@@ -71,15 +71,12 @@
 |---|---|---|---|---|---|
 | `sp_work_direct` | 기장 | 기장 | — | 모니터(`roundDirectOwner`) | [직접 진행](../data.md#직접-진행) |
 
-### 모니터 루프와 회차
+### 모니터 회차
 
 | 테이블 | 정의 | 쓰기 | 지우기 | 읽기 | 상세 |
 |---|---|---|---|---|---|
-| `sp_work_monitor` | 저장소 | 모니터 | 모니터 | 모니터 | [모니터 루프와 회차](../data.md#모니터-루프와-회차) |
-| `sp_work_round`·`_item`·`_scope`·`_effect`·`_permit` | 모니터 | 모니터 | — | 모니터. `_effect`는 기장·기록이 `roundEffects`·`guardRoundDispatch`로 읽는다 | 같음 |
+| `sp_work_round`·`_item`·`_scope`·`_effect`·`_permit` | 모니터 | 새 행은 쓰지 않는다. `_permit`의 `linked_turn`만 모니터 | — | 모니터. `_effect`는 기장·기록이 `roundEffects`·`guardRoundDispatch`로 읽는다 | [모니터 회차](../data.md#모니터-회차) |
 | `sp_work_round_retry` | 모니터 | 모니터 | — | 읽지 않는다. `INSERT OR IGNORE`의 반영 행 수로 "이 증거를 이미 썼는가"만 판정한다(`consumeRoundRefusal`) | 같음 |
-
-- `sp_work_monitor`는 저장소의 `workSchemaLive`에 정의돼 있지만, 쓰고 읽는 코드는 모니터 영역뿐이다.
 
 ### 이관 흔적
 
