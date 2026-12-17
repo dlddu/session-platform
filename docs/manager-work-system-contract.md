@@ -634,6 +634,10 @@ is a word in the domain (`planned`, `running`, `review`, `completed`,
 move to make, and what has to have happened first, is the monitor's convention.
 What still holds, because it is not about events:
 
+- **Entering `review` is `task_review_open`.** `task_put` neither creates a task
+  at `review` nor moves one there (`conflict`): it has no field for the question,
+  so the person would be shown a review with nothing to answer. Correcting a task
+  already shown as `review` is allowed (AC-N13 14번).
 - **Leaving `review` is the person's request.** A task shown as `review` becomes
   `planned` in the transaction that stores their request (AC-N7 6번); no
   `task_put` and no review call takes it off `review` (AC-N7 7번·AC-N13).
