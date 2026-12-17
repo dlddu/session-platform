@@ -2,9 +2,9 @@
 // by DATA_PLANE_WORKLOAD (default "shell"). The switch in main lists them, and
 // each mode's contract lives with its own code: shell here (AC-D1~D3) and its
 // archive in checkpoint.go (AC-D4),
-// claude-code and approval-gated in claude.go (AC-E2~E5) with their tool
-// surfaces in agentToolSurface below, mcp in session_mcp.go, credential-proxy
-// in credential_proxy.go.
+// claude-code in claude.go (AC-E2~E5) with its tool surface in
+// agentToolSurface below, minimax-code in minimax_code.go on the same runner,
+// mcp in session_mcp.go, credential-proxy in credential_proxy.go.
 package main
 
 import (
@@ -34,7 +34,6 @@ const (
 	workloadEnv             = "DATA_PLANE_WORKLOAD"
 	workloadShell           = "shell"
 	workloadClaudeCode      = "claude-code"
-	workloadApprovalGated   = "approval-gated"
 	workloadSessionMCP      = "mcp"
 	workloadCredentialProxy = "credential-proxy"
 
@@ -75,6 +74,9 @@ const (
 )
 
 func main() {
+	if code, handled := runAgentSubcommand(os.Args[1:], os.Stdin, os.Stdout, os.Stderr); handled {
+		os.Exit(code)
+	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 
 	addr := env("DATA_PLANE_AGENT_ADDR", defaultAddr)
@@ -92,9 +94,12 @@ func main() {
 			os.Exit(1)
 		}
 		a.stateDir = stateDir
-		if restoreMode {
+		if awaitsRestore(restoreMode, stateDir) {
 			logger.Info("shell agent started in restore mode; awaiting archive", "addr", addr, "state_dir", stateDir)
 		} else {
+			if restoreMode {
+				logger.Info("restore already applied before this container restart; starting a shell on the restored home", "state_dir", stateDir)
+			}
 			if err := os.MkdirAll(a.homeDir(), 0o700); err != nil {
 				logger.Error("failed to create shell home", "home", a.homeDir(), "err", err)
 				os.Exit(1)
@@ -107,41 +112,115 @@ func main() {
 			a.adopt(sh)
 			logger.Info("session shell started", "shell", a.shellPath, "pid", sh.pid, "addr", addr, "home", a.homeDir())
 		}
-	case workloadClaudeCode, workloadApprovalGated:
-		tools, err := agentToolSurface(workload)
+	case workloadClaudeCode:
+		auth, err := claudeAuthFromEnv(workload)
+
 		if err != nil {
 			logger.Error("unsafe agent credential configuration", "workload", workload, "err", err)
 			os.Exit(1)
 		}
-		runTimeout, err := durationEnv("CLAUDE_CODE_RUN_TIMEOUT", defaultClaudeRunTimeout)
+		platform, err := claudePlatformFromEnv(logger)
+		if err != nil {
+			logger.Error("unsafe agent credential configuration", "workload", workload, "err", err)
+			os.Exit(1)
+		}
+		runTimeout, err := claudeRunTimeoutFromEnv()
 		if err != nil {
 			logger.Error("invalid claude-code run timeout", "err", err)
 			os.Exit(1)
 		}
+		otel, err := claudeOTelFromEnv(logger)
+		if err != nil {
+			logger.Error("invalid claude-code telemetry configuration", "err", err)
+			os.Exit(1)
+		}
 		claude, err := newClaudeWorkload(claudeConfig{
-			StateDir:    env("CLAUDE_CODE_STATE_DIR", defaultClaudeStateDir),
-			Model:       env("CLAUDE_CODE_MODEL", platformDefaultModel),
-			Binary:      env("CLAUDE_CODE_BIN", defaultClaudeBinary),
-			RestoreMode: restoreMode,
-			Runner:      execCommandRunner{},
-			Logger:      logger,
-			Redact:      credentialLiteralsFromEnv(),
-			RunTimeout:  runTimeout,
-			Tools:       tools,
+			StateDir:       env("CLAUDE_CODE_STATE_DIR", defaultClaudeStateDir),
+			Model:          env("CLAUDE_CODE_MODEL", platformDefaultModel),
+			Binary:         env(claudeRunnerBinaryEnv, defaultClaudeRunnerBinary),
+			RestoreMode:    restoreMode,
+			Runner:         execCommandRunner{},
+			Logger:         logger,
+			Redact:         normaliseRedactionLiterals(append(credentialLiteralsFromEnv(), claudeOTelRedactionLiterals(otel)...)),
+			RunTimeout:     runTimeout,
+			Tools:          auth.tools,
+			CLI:            claudeCLI{effort: auth.effort, platform: platform, agentURL: loopbackAgentURL(addr), agentBinary: agentExecutable()},
+			RunEnv:         otel.claudeRunEnv(os.Getenv(sessionIDEnv)),
+			ScrollbackFile: scrollbackMirrorPath(env("CLAUDE_CODE_STATE_DIR", defaultClaudeStateDir)),
 		})
 		if err != nil {
 			logger.Error("failed to initialise agent workload", "workload", workload, "err", err)
 			os.Exit(1)
 		}
 		a.claude = claude
-		if workload == workloadApprovalGated {
-			// AC-F3's wait marker (session_mcp_notice_tail.go). Only this type
-			// has a gate to report on and a helper pod to ask.
-			tailer := newNoticeTailer(tools.SessionMCP, claude, logger)
-			go tailer.run(claude.ctx)
-		}
 		logger.Info("agent workload started", "workload", workload, "addr", addr,
-			"model", claude.model, "state_dir", claude.stateDir, "restore_mode", restoreMode)
+			"model", claude.model, "state_dir", claude.stateDir, "restore_mode", restoreMode,
+			"auth_mode", auth.mode, "effort", auth.effort)
+	case workloadCodexManager, legacyWorkloadCodexChat, workloadCodexTask:
+		// Taken out of the environment before any lane exists: whichever
+		// runner the monitor uses, no process but its own may inherit it.
+		monitorToken := takeManagerMonitorClaudeToken()
+		parentLane := managerLane{}
+		paired, err := managerPairEnabled(workload)
+		if err != nil {
+			logger.Error("invalid manager lane configuration", "workload", workload, "err", err)
+			os.Exit(1)
+		}
+		if paired {
+			// Both lanes are built before either starts serving: a pod that can
+			// only start one of them is a pod whose person-facing chat would
+			// hand work to a lane that is not there, so it fails to start
+			// instead (AC-N11).
+			incarnation, err := newLaneIncarnation()
+			if err != nil {
+				logger.Error("failed to mint this run's lane identity", "workload", workload, "err", err)
+				os.Exit(1)
+			}
+			slot, err := newAuthSlotFromEnv(codexAuthFile, codexAuthHomeRel, logger)
+			if err != nil {
+				logger.Error("unsafe agent credential configuration", "workload", workload, "err", err)
+				os.Exit(1)
+			}
+			parentLane = managerLane{role: laneParent, incarnation: incarnation, slot: slot}
+		}
+		claude, err := newCodexWorkloadFromEnv(workload, logger, restoreMode, parentLane)
+		if err != nil {
+			logger.Error("failed to initialise agent workload", "workload", workload, "err", err)
+			os.Exit(1)
+		}
+		a.claude = claude
+		logger.Info("agent workload started", "workload", workload, "addr", addr,
+			"model", claude.model, "state_dir", claude.stateDir, "restore_mode", restoreMode,
+			"lane", parentLane.role)
+		if paired {
+			monitorIncarnation, err := newLaneIncarnation()
+			if err != nil {
+				logger.Error("failed to mint this run's lane identity", "workload", workload, "err", err)
+				os.Exit(1)
+			}
+			// The monitor lane is never in restore mode: its conversation is
+			// not in the archive, so there is nothing for it to wait for, and
+			// waiting would leave the work unattended for the whole restore.
+			// What it recovers is in the slot's database (session_work_relay.go).
+			monitor, err := newManagerMonitorFromEnv(workload, logger, monitorToken, managerLane{
+				role:        laneMonitor,
+				incarnation: monitorIncarnation,
+				stateDir:    managerMonitorStateDir(claude.stateDir),
+				slot:        parentLane.slot,
+			})
+			if err != nil {
+				logger.Error("failed to initialise the monitor lane", "workload", workload, "err", err)
+				os.Exit(1)
+			}
+			a.monitor = monitor
+			// Both lanes know the pair before either serves anything, so a
+			// plugin refresh can never reach one HOME and call that the pod's
+			// (manager_lane.go).
+			pairManagerLanes(claude, monitor)
+			logger.Info("monitor lane started", "workload", workload, "model", monitor.model,
+				"state_dir", monitor.stateDir, "path_prefix", managerLanePathPrefix)
+		}
+		startProcessMemorySampler(workload, parentLane.role, claude.stateDir, a.monitor, logger)
 	case workloadMiniMaxCode:
 		claude, err := newMiniMaxWorkloadFromEnv(logger, restoreMode)
 		if err != nil {
@@ -175,7 +254,10 @@ func main() {
 			}
 		}
 		drop := newDropClient(os.Getenv(dropURLEnv), os.Getenv(dropTokenFileEnv))
-		handler = sessionMCPRoutes(logger, newSessionMCPConfig(gateway, shared, repoAccess, k3sProxyMCP, drop))
+		handler = withAutoArchiveRelay(
+			sessionMCPRoutes(logger, newSessionMCPConfig(gateway, shared, repoAccess, k3sProxyMCP, drop)),
+			newAutoArchiveRelay(os.Getenv(autoArchiveURLBaseEnv), &http.Client{}, logger),
+		)
 		logger.Info("session MCP started", "addr", addr, "gated", gateway != nil, "shared_dir", shared,
 			"repo_access", repoAccess != nil, "k3s_mcp_proxy", k3sProxyMCP != "", "drop", drop != nil)
 	case workloadCredentialProxy:
@@ -220,6 +302,88 @@ func main() {
 		if proxy.seeder != nil {
 			go proxy.seeder.run(context.Background())
 		}
+		// A codex-manager sidecar also serves the manager work DB from its slot (AC-N6).
+		if dir := os.Getenv(managerWorkDBDirEnv); dir != "" {
+			rawSQL, err := managerWorkDBRawSQLFromEnv()
+			if err != nil {
+				logger.Error("invalid manager work database raw SQL setting", "err", err)
+				os.Exit(1)
+			}
+			db, err := newManagerWorkDB(dir, rawSQL, logger)
+			if err != nil {
+				logger.Error("invalid manager work database directory", "err", err)
+				os.Exit(1)
+			}
+			defer db.Close()
+			path, _ := k3sMCPPath(os.Getenv(k3sMCPURLEnv))
+			db.workerEndpoint = loopbackAgentURL(addr) + path
+			go db.runTurnResults(context.Background())
+			if raw := os.Getenv(schedulerAgentURLEnv); raw != "" {
+				db.parentAgent, err = newAgentLoopbackClient(raw, false)
+				if err != nil {
+					logger.Error("invalid parent agent address", "err", err)
+					os.Exit(1)
+				}
+			}
+			// How the parent lane gets work done: it hands the request to
+			// this sidecar, which puts it on the monitor lane's own queue and
+			// returns the receipt that lane issued (AC-N11,
+			// session_work_lane.go).
+			writeURL, err := monitorWriteURLFromEnv(os.Getenv)
+			if err != nil {
+				logger.Error("invalid monitor lane write URL", "err", err)
+				os.Exit(1)
+			}
+			paired, err := managerPairOptIn()
+			if err != nil {
+				logger.Error("invalid manager lane configuration", "err", err)
+				os.Exit(1)
+			}
+			// The opt-in decides whether the handover exists; the address is
+			// only where it lands. An unpaired pod has an address and no second
+			// lane, which is simply no handover — but a paired pod with no
+			// address would offer the parent a call that could reach nothing,
+			// so it fails to start rather than look like a working pair.
+			if paired && writeURL == "" {
+				logger.Error("the manager pair is on but this sidecar has no monitor lane address to hand work to",
+					"env", managerMonitorWriteURLEnv)
+				os.Exit(1)
+			}
+			if paired {
+				db.monitorLane = newMonitorLaneClient(writeURL)
+				if db.parentAgent != nil {
+					db.directChanged = make(chan struct{}, 1)
+					db.directEndpoint = db.workerEndpoint
+					go db.runDirectEvents(context.Background(), db.directEndpoint)
+				}
+				db.reclaimURL = os.Getenv("MONITOR_RECLAIM_URL")
+				db.reclaimTokenFile = "/run/session-monitor-control/token"
+				logger.Info("manager lane handover enabled", "write_url", writeURL)
+			}
+			handler = withManagerWorkDBMCP(proxy, db)
+			logger.Info("manager work db mcp enabled", "path", managerWorkDBMCPPath, "raw_sql", rawSQL)
+		}
+		// A codex sidecar also keeps the session's schedules (AC-P1~P4). The
+		// pair's opt-in is read again here rather than carried from above,
+		// because it is read here for a different question — which
+		// conversations this sidecar has to run a round in (AC-P4) — and a
+		// sidecar whose database is not mounted still keeps schedules.
+		if raw := os.Getenv(schedulerAgentURLEnv); raw != "" {
+			paired, err := managerPairOptIn()
+			if err != nil {
+				logger.Error("invalid manager lane configuration", "err", err)
+				os.Exit(1)
+			}
+			agent, err := newAgentLoopbackClient(raw, paired)
+			if err != nil {
+				logger.Error("invalid scheduler agent URL", "err", err)
+				os.Exit(1)
+			}
+			sched := newScheduler(agent, logger)
+			go sched.run(context.Background())
+			handler = withScheduler(handler, sched)
+			logger.Info("scheduler mcp enabled", "path", schedulerMCPPath)
+		}
 		logger.Info("k3s mcp proxy started", "addr", addr, "configured", token != "",
 			"session_id_header", k3sMCPFixedHeaders(os.Getenv(sessionIDEnv)) != nil)
 	default:
@@ -228,6 +392,20 @@ func main() {
 	}
 	if handler == nil {
 		handler = routes(logger, a)
+		run := &autoArchiveRunner{
+			target:  newAutoArchiveTarget(os.Getenv(autoArchiveURLBaseEnv)),
+			produce: a.autoArchiveTo,
+			client:  &http.Client{},
+			logger:  logger,
+			now:     time.Now,
+		}
+		if a.claude != nil {
+			run.produce = a.claude.autoArchiveTo
+		}
+		if workload == workloadMiniMaxCode {
+			run.relay = os.Getenv(sessionMCPURLEnv)
+		}
+		handler = withAutoArchive(handler, run)
 	}
 
 	srv := &http.Server{
@@ -251,6 +429,9 @@ func main() {
 		if a.claude != nil {
 			a.claude.Close()
 		}
+		if a.monitor != nil {
+			a.monitor.Close()
+		}
 		if sh := a.current(); sh != nil {
 			// A paused tree would hold SIGHUP pending until the kill timeout.
 			a.resumePaused()
@@ -270,6 +451,10 @@ type agent struct {
 	shellPath string
 	stateDir  string
 	claude    *claudeWorkload
+	// monitor is the second lane of a manager pod: its own conversation,
+	// queue and cursor, served under managerLanePathPrefix (AC-N11,
+	// manager_lane.go). Nil for every workload that is the only one in its pod.
+	monitor *claudeWorkload
 
 	mu     sync.Mutex
 	sh     *shellProc
@@ -317,6 +502,9 @@ type scrollback struct {
 	mu      sync.Mutex
 	buf     []byte
 	changed chan struct{}
+	// mirror, when set, keeps a copy of buf on the pod's own disk so that a
+	// container restart picks the scrollback up again (scrollback_mirror.go).
+	mirror *scrollbackMirror
 }
 
 func (b *scrollback) Append(p []byte) {
@@ -325,6 +513,14 @@ func (b *scrollback) Append(p []byte) {
 	if len(p) == 0 {
 		return
 	}
+	b.appendLocked(p)
+}
+
+// appendLocked is the one way bytes join the buffer. The mirror is written
+// first: a byte a reader can see is then already on disk, so a restart never
+// comes back with less than a reader was given.
+func (b *scrollback) appendLocked(p []byte) {
+	b.mirror.write(p)
 	b.buf = append(b.buf, p...)
 	b.notifyLocked()
 }
@@ -344,17 +540,16 @@ func (b *scrollback) appendClaudeBoundedAt(p []byte, limit int, markerText strin
 		dataLimit = 0
 	}
 	if len(b.buf)+len(p) <= dataLimit {
-		b.buf = append(b.buf, p...)
-		b.notifyLocked()
+		b.appendLocked(p)
 		return false
 	}
+	var tail []byte
 	if remaining := dataLimit - len(b.buf); remaining > 0 {
 		prefix := min(remaining, len(p))
 		prefix = validUTF8PrefixAtMost(p, prefix)
-		b.buf = append(b.buf, p[:prefix]...)
+		tail = append(tail, p[:prefix]...)
 	}
-	b.buf = append(b.buf, marker...)
-	b.notifyLocked()
+	b.appendLocked(append(tail, marker...))
 	return true
 }
 
@@ -395,6 +590,31 @@ func (b *scrollback) Since(offset int) ([]byte, int) {
 	return out, n
 }
 
+// size is the current accumulated length, which is also the offset the next
+// append will start at. A turn's receipt records this before and after its own
+// output so the receipt can be resolved to exactly that turn's bytes later
+// (turn_ticket.go).
+func (b *scrollback) size() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.buf)
+}
+
+// slice returns a copy of one recorded span. Within a run the buffer is
+// append-only, so a span taken earlier still names the same bytes; a span that
+// a restore has invalidated is clamped away rather than returning a later
+// turn's words.
+func (b *scrollback) slice(from, to int) []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if from < 0 || to > len(b.buf) || from >= to {
+		return nil
+	}
+	out := make([]byte, to-from)
+	copy(out, b.buf[from:to])
+	return out
+}
+
 // snapshot returns a copy of the full accumulated buffer, for serialization into
 // a checkpoint archive (/checkpoint).
 func (b *scrollback) snapshot() []byte {
@@ -410,6 +630,7 @@ func (b *scrollback) snapshot() []byte {
 func (b *scrollback) restore(p []byte) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.mirror.replace(p)
 	b.buf = append(b.buf[:0], p...)
 	b.notifyLocked()
 }
@@ -545,7 +766,13 @@ var upgrader = websocket.Upgrader{
 
 func routes(logger *slog.Logger, a *agent) http.Handler {
 	if a.claude != nil {
-		return claudeRoutes(logger, a.claude)
+		parent := claudeRoutes(logger, a.claude, a.monitor)
+		if a.monitor == nil {
+			return parent
+		}
+		// The monitor lane's conversation goes beside the parent's on the same
+		// port, and only its conversation (manager_lane.go).
+		return withManagerMonitorLane(parent, claudeRoutes(logger, a.monitor, nil), logger)
 	}
 	mux := http.NewServeMux()
 
@@ -675,23 +902,62 @@ func durationEnv(k string, def time.Duration) (time.Duration, error) {
 	return duration, nil
 }
 
-// agentToolSurface validates the credential wiring of a one-shot agent workload
-// and reports the platform-managed tool surface it must run with. The two agent
-// types share an execution model and differ only here.
+// claudeRunTimeoutFromEnv reads AC-E2's optional wall-clock cap on one
+// invocation, for every workload that runs turns through the claude worker.
+// Unset or empty means no cap — the turn runs until its own work, the user's
+// interruption or shutdown ends it. A set value must be a positive duration:
+// nonsense fails the boot rather than quietly installing a cap of its own.
+func claudeRunTimeoutFromEnv() (time.Duration, error) {
+	return durationEnv(claudeRunTimeoutEnv, 0)
+}
+
+// claudeAuth is how a Claude Code workload reaches its provider and what it
+// may use: the tool surface, AC-E7's auth mode, and AC-E8's effort.
+type claudeAuth struct {
+	tools  toolSurface
+	mode   string
+	effort string
+}
+
+// claudeAuthFromEnv validates claude-code's credential wiring under AC-E7's
+// mode.
+func claudeAuthFromEnv(workload string) (claudeAuth, error) {
+	mode, err := claudeAuthModeFromEnv()
+	if err != nil {
+		return claudeAuth{}, err
+	}
+	effort, err := claudeEffortFromEnv()
+	if err != nil {
+		return claudeAuth{}, err
+	}
+	if mode == claudeAuthModeGateway {
+		tools, err := agentToolSurface(workload)
+		return claudeAuth{tools: tools, mode: mode, effort: effort}, err
+	}
+	if err := validateClaudeSubscriptionClientEnv(); err != nil {
+		return claudeAuth{}, err
+	}
+	plugins, err := claudePluginsFromEnv()
+	if err != nil {
+		return claudeAuth{}, err
+	}
+	return claudeAuth{tools: toolSurface{Plugins: plugins}, mode: mode, effort: effort}, nil
+}
+
+// agentToolSurface validates the credential wiring of a gateway-mode Claude CLI
+// workload and reports the platform-managed tool surface it must run with.
+// minimax-code validates its own (validateMiniMaxClientEnv).
 func agentToolSurface(workload string) (toolSurface, error) {
 	switch workload {
 	case workloadClaudeCode:
 		if err := validateClaudeProxyClientEnv(); err != nil {
 			return toolSurface{}, err
 		}
-		return toolSurface{Plugin: true}, nil
-	case workloadApprovalGated:
-		mcpURL, err := validateApprovalGatedClientEnv()
+		plugins, err := claudePluginsFromEnv()
 		if err != nil {
 			return toolSurface{}, err
 		}
-		// The same volume the MCP container spills into (AC-F5).
-		return toolSurface{SessionMCP: mcpURL, SharedDir: env(sharedVolumeDirEnv, "")}, nil
+		return toolSurface{Plugins: plugins}, nil
 	default:
 		return toolSurface{}, fmt.Errorf("workload %q has no agent tool surface", workload)
 	}

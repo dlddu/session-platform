@@ -1,0 +1,422 @@
+# kind e2e ONLY: an in-cluster stand-in for the Anthropic provider endpoint.
+#
+# mock-exception: CLAUDE-PROVIDER — 실 provider(Anthropic API)는 클러스터 안에 실물을 세울 수
+# 없다. MinIO 를 EXT 에서 뺀 근거(S3 의 실물 구현이 배포 가능하다)가 여기엔 해당하지 않는다 —
+# 구현이 공개돼 있지 않고 모델 가중치가 그 서비스의 본체다. 등재: docs/test/e2e.md
+# 「e2e 충실도 허용목록」의 `CLAUDE-PROVIDER`(EXT).
+#
+# 이것이 무엇을 대신하고 무엇을 대신하지 **않는지**:
+#   - 대신하는 것은 **응답을 만드는 주체** 하나뿐이다. 자격 증명 격리(AC-E6)의 왕복은 전부
+#     실물이다 — 세션 pod 의 credential-proxy 가 프로덕션 코드 그대로 헤더 허용목록을 적용하고
+#     플랫폼 토큰을 주입하며, 여기에 **TLS 를 검증하고** 붙는다(아래 사설 CA). 대역이 bearer 를
+#     검사해 틀리면 401 을 내므로 그 주입이 실제로 일어났는지도 대역 쪽에서 확인된다.
+#   - 대신하지 **않는** 것: 실 provider 의 오류·토큰 회계 계약과 응답의 **의미**. 기본 응답은
+#     여전히 결정적 상수이고, 실 Claude CLI 의 프롬프트 루프가 이 표면으로 만족되는지는 이
+#     배선이 단언하지 않는다(등재 행의 '잔여' 칸에 명시).
+#
+# 응답 **형태**는 프롬프트가 고른다(2026-09-10). 프롬프트에
+# `e2e-reply:<label>:<runes>:<deltas>[:<delayMs>]` 지시자가 있으면 그 label 을 앞에 단 다중바이트
+# 본문을 `deltas` 개의 델타로 나눠 내고, 없으면 아래 `REPLY` 상수 경로 그대로다 — 지시자를 쓰지
+# 않는 호출자에게는 이 배선이 부모와 구별되지 않는다. 상수 하나만 낼 수 있었을 때 등재 행이 자기
+# 잔여로 적어 둔 두 가지 중 **한 invocation 이 내는 델타가 1 개**라는 쪽이 이것으로 풀린다(응답이
+# 프롬프트의 *의미*를 반영하지 않는다는 쪽은 그대로 남는다 — 그건 실 모델이라야 한다). 지시자를
+# 프롬프트로 나르는 이유는 그것이 테스트에서 이 대역까지 닿는 유일한 채널이기 때문이고, 그래서
+# 새 env 도 새 엔드포인트도 늘지 않는다.
+#
+# **도구 호출도 같은 채널로 고른다**(2026-09-11). 프롬프트에 `e2e-tool:<도구명>:<JSON 입력>` 이
+# 있으면 대역은 text 대신 `tool_use` content block 하나를 내고 `stop_reason` 도 `tool_use` 로
+# 답한다. 그 전까지 이 대역이 낼 수 있는 content 는 text 한 블록뿐이라 **모델이 도구를 부르는
+# 갈래가 이 표면에서 시작되지 않았고**, 승인 왕복(`approval-gate.md#시나리오 3`)은
+# 게이트웨이 대역과 제품 경로가 전 구간 실재하는데도 진입 자체가 불가능했다. 도구명과 입력을
+# 지시자가 **축자로** 나르므로 대역은 세션이 어떤 MCP 도구를 등록했는지 몰라도 된다 — 그 목록은
+# `data-plane/cmd/agent/session_mcp_tools.go` 에 있고, 여기에 이름 표를 두면 제품이 움직일 때마다
+# 대역이 따라가야 한다. 도구 결과를 되돌려 보내는 턴은 `content` 가 `tool_result` 뿐이라 아래
+# `lastUserText()` 가 빈 문자열을 돌려주고, 그래서 지시자 없는 호출로 떨어져 상수 응답 +
+# `end_turn` 으로 턴이 닫힌다 — 루프를 끝내려고 새 상태를 들이지 않는다.
+#
+# 넷째 칸 `delayMs` 는 **응답이 걸리는 시간**을 고르는 선택 항이다(2026-09-11, 생략하면 0 이라
+# 기존 호출자에게는 부모와 글자 그대로 같은 경로다). 크기로는 시간을 살 수 없다는 것이 측정으로
+# 확인됐기 때문에 들였다 — `claude-code-workload.md#시나리오 3` 저작 슬라이스가 이 대역이 허용하는
+# **최대 응답**(200000 룬 = 600013 바이트, 64 델타)을 지시하고도 첫 invocation 이 **둘째 write 의
+# 왕복 안에서 이미 끝나** 있는 것을 배포 SUT 에서 관측했다(버퍼 600148 바이트 = 두 응답 모두 완료).
+# 그 시나리오의 전제는 「첫 실행이 끝나기 전에 둘째 write」이므로, 겹칠 창을 만들 수단이 없으면
+# 저작해도 그 전제를 살 수 없다. 델타 사이에만 쉬므로 프레임의 모양은 바뀌지 않는다.
+#
+# test-only 라는 말이 붙는 것은 이 대역 자체다. `deploy/overlays/e2e/minio.yaml` 과 달리
+# 프로덕션과 같은 코드 경로가 도는 실물이 아니다.
+#
+# 왜 HTTPS 인가: 선택이 아니다. credential-proxy 는 upstream 스킴을 https 로 강제한다
+# (data-plane/cmd/agent/credential_proxy.go 의 parseCredentialProxyUpstream). 그래서 대역은
+# 사설 CA 로 서명한 인증서로 TLS 를 종단하고, 그 CA 를 플랫폼 ConfigMap 의 optional `ca-cert`
+# 키로 프록시 컨테이너에만 넘긴다. 프로덕션 base(deploy/base/)는 그 키가 없어 시스템 풀 그대로다.
+#
+# 아래 키 자료는 이 레포 전용 일회용이다 — 실 자격 증명이 아니고, 실 호스트를 위한 것도
+# 아니며(SAN 은 인클러스터 이름과 loopback 뿐), 외부에서 신뢰되지 않는다.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: anthropic-fake-tls
+  labels:
+    app: anthropic-fake
+type: kubernetes.io/tls
+stringData:
+  tls.crt: |
+    -----BEGIN CERTIFICATE-----
+    MIICdzCCAhygAwIBAgIIU1BFMkVDQTIwCgYIKoZIzj0EAwIwRjEpMCcGA1UEAwwg
+    c2Vzc2lvbi1wbGF0Zm9ybSBlMmUgcHJvdmlkZXIgQ0ExGTAXBgNVBAoMEHNlc3Np
+    b24tcGxhdGZvcm0wIBcNMjYwOTA0MTUxMTE4WhgPMjA5NTAyMTQxNTExMThaMDQx
+    FzAVBgNVBAMMDmFudGhyb3BpYy1mYWtlMRkwFwYDVQQKDBBzZXNzaW9uLXBsYXRm
+    b3JtMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEA+e0SERgLxD42Bp6LnJEpAU/
+    RuXV+sqwQOPGp3i+9eJn/mAgJ7/KchPAAyy14Cmfp5SSOcR/0IIAMLgpq91Qb6OC
+    AQIwgf8wDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCBaAwEwYDVR0lBAwwCgYI
+    KwYBBQUHAwEwgYkGA1UdEQSBgTB/gg5hbnRocm9waWMtZmFrZYIWYW50aHJvcGlj
+    LWZha2UuZGVmYXVsdIIaYW50aHJvcGljLWZha2UuZGVmYXVsdC5zdmOCKGFudGhy
+    b3BpYy1mYWtlLmRlZmF1bHQuc3ZjLmNsdXN0ZXIubG9jYWyCCWxvY2FsaG9zdIcE
+    fwAAATAdBgNVHQ4EFgQUuqaNSPXl76N+PLE+1kqnNdhdAVYwHwYDVR0jBBgwFoAU
+    tse64tPfpRHvLTh7N7BBtKniZyQwCgYIKoZIzj0EAwIDSQAwRgIhAPE/ffq2yb9N
+    tBJLf2QabRzW0VhjnTQ6CsPhqi570fb/AiEA91g4nCmLec2vbI8mlI0UoD8kFoW3
+    1er0aDFjIhvj48o=
+    -----END CERTIFICATE-----
+  tls.key: |
+    -----BEGIN EC PRIVATE KEY-----
+    MHcCAQEEIEmKo4gCv5MudJ52qpUWW44KKzY0BWRpMr858HAsfPELoAoGCCqGSM49
+    AwEHoUQDQgAEA+e0SERgLxD42Bp6LnJEpAU/RuXV+sqwQOPGp3i+9eJn/mAgJ7/K
+    chPAAyy14Cmfp5SSOcR/0IIAMLgpq91Qbw==
+    -----END EC PRIVATE KEY-----
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: anthropic-fake
+  labels:
+    app: anthropic-fake
+data:
+  server.js: |
+    // A deterministic Anthropic Messages endpoint over TLS. Two shapes only:
+    // a buffered JSON reply and the SSE event sequence, because the platform
+    // contract this SUT exercises (data-plane/cmd/agent/credential_proxy.go and
+    // credential_proxy_stream*.go) distinguishes exactly those two — a buffered
+    // body under the 64 MiB cap, and chunks that must reach the client before
+    // EOF. Everything else the real provider does is out of this stand-in's
+    // scope and is recorded as unverified in the allowlist row.
+    const https = require("https");
+    const fs = require("fs");
+
+    const PORT = Number(process.env.PORT || 8443);
+    const EXPECTED_BEARER = process.env.EXPECTED_BEARER || "";
+    // The marker the e2e asserts on. It exists nowhere else in the tree, so
+    // seeing it in a session pod proves the bytes came from this deployment and
+    // not from a cached or default response somewhere along the way.
+    const REPLY = "session-platform-e2e-provider-ok";
+    const MODEL = process.env.REPLY_MODEL || "claude-e2e-model";
+
+    // A shaped reply is opt-in and keyed off the prompt, the only channel a test
+    // has into this process. Everything about the shape is in the directive, so
+    // the deployment carries no test knobs of its own.
+    const SHAPE_RE = /e2e-reply:([a-z][a-z0-9-]*):(\d+):(\d+)(?::(\d+))?/;
+    // A tool call is opt-in on the same channel and for the same reason. The
+    // input is the rest of the line from its opening brace, not a colon-separated
+    // field, because the one argument this session's tool takes is a URL and a
+    // URL is full of colons. The closing brace is deliberately not part of the
+    // match: a directive that names a tool must be honoured or rejected out loud,
+    // and requiring one here would make an unterminated input fall through to the
+    // text reply instead — the one outcome a test could mistake for success.
+    const TOOL_RE = /e2e-tool:([A-Za-z0-9_][A-Za-z0-9_.-]*):(\{.*)$/m;
+    // Three bytes per rune. The point of a multi-byte body is that a cut at a
+    // fixed byte offset lands *inside* a character, which is what makes the
+    // platform's code-point back-off observable instead of vacuous.
+    const FILLER = "가";
+    const MAX_RUNES = 200000;
+    const MAX_DELTAS = 64;
+    // The pause between deltas, and the only way a test can make one invocation
+    // outlast another's write round trip — size cannot do it, which the header
+    // records as a measurement rather than a guess. Capped per delta, so the
+    // longest reply this stand-in can be asked for is MAX_DELTAS * MAX_DELAY_MS.
+    const MAX_DELAY_MS = 250;
+
+    // `--continue` replays the whole conversation, so an earlier directive is
+    // still in the history on every later invocation. Only the newest user turn
+    // decides the shape.
+    function lastUserText(msg) {
+      const list = msg && Array.isArray(msg.messages) ? msg.messages : [];
+      for (let i = list.length - 1; i >= 0; i--) {
+        const m = list[i];
+        if (!m || m.role !== "user") continue;
+        if (typeof m.content === "string") return m.content;
+        if (Array.isArray(m.content)) {
+          return m.content
+            .filter((b) => b && b.type === "text" && typeof b.text === "string")
+            .map((b) => b.text)
+            .join("\n");
+        }
+        return "";
+      }
+      return "";
+    }
+
+    // Unique within this process: a conversation may call a tool more than once
+    // and the client matches each tool_result back to the id it was given.
+    let toolUseSeq = 0;
+
+    function replyShape(msg) {
+      const prompt = lastUserText(msg);
+      const called = TOOL_RE.exec(prompt);
+      if (called) {
+        let input;
+        try {
+          input = JSON.parse(called[2]);
+        } catch (e) {
+          // A directive that names a tool but carries unparsable input is a bug
+          // in the test that wrote it. Falling back to the constant reply would
+          // bury that behind whatever the caller asserts next, so it is answered
+          // where it happened.
+          return { kind: "invalid", detail: "the e2e-tool directive's input is not JSON" };
+        }
+        toolUseSeq += 1;
+        return {
+          kind: "tool_use",
+          id: "toolu_e2e" + String(toolUseSeq).padStart(18, "0"),
+          name: called[1],
+          input,
+        };
+      }
+      const found = SHAPE_RE.exec(prompt);
+      if (!found) return { kind: "text", text: REPLY, deltas: 1, delayMs: 0 };
+      const runes = Math.min(Number(found[2]), MAX_RUNES);
+      const deltas = Math.min(Math.max(Number(found[3]), 1), MAX_DELTAS);
+      // Absent fourth field -> 0, which skips the await entirely below rather
+      // than awaiting a zero timer: an omitted directive field must leave the
+      // emit sequence exactly as it was before this field existed.
+      const delayMs = found[4] === undefined ? 0 : Math.min(Number(found[4]), MAX_DELAY_MS);
+      return { kind: "text", text: found[1] + ":" + FILLER.repeat(runes), deltas, delayMs };
+    }
+
+    const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+    // Split on character boundaries: a delta's `text` is a JSON string, so a
+    // fragment ending mid-rune could not be encoded here at all. The mid-rune
+    // split this SUT exercises happens further down, where the agent chunks the
+    // accumulated byte buffer.
+    function splitText(text, parts) {
+      const runes = Array.from(text);
+      const per = Math.ceil(runes.length / parts);
+      const out = [];
+      for (let i = 0; i < runes.length; i += per) out.push(runes.slice(i, i + per).join(""));
+      return out.length ? out : [""];
+    }
+
+    function send(res, status, payload) {
+      const body = JSON.stringify(payload);
+      res.writeHead(status, {
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(body),
+      });
+      res.end(body);
+    }
+
+    function contentBlocks(shape) {
+      if (shape.kind === "tool_use") {
+        return [{ type: "tool_use", id: shape.id, name: shape.name, input: shape.input }];
+      }
+      return [{ type: "text", text: shape.text }];
+    }
+
+    function messageBody(shape) {
+      return {
+        id: "msg_e2e0000000000000000000000",
+        type: "message",
+        role: "assistant",
+        model: MODEL,
+        content: contentBlocks(shape),
+        // A turn that ends in a tool call has to say so, or the client has no
+        // reason to run the tool and hand a result back.
+        stop_reason: shape.kind === "tool_use" ? "tool_use" : "end_turn",
+        stop_sequence: null,
+        usage: { input_tokens: 1, output_tokens: 1 },
+      };
+    }
+
+    // Written out one event at a time and flushed, so a client that buffers the
+    // whole body would look different from one that streams. That difference is
+    // the thing the proxy's stream tests care about.
+    async function streamMessage(res, shape) {
+      res.writeHead(200, {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-store",
+        Connection: "keep-alive",
+      });
+      const emit = (event, data) => {
+        res.write("event: " + event + "\n");
+        res.write("data: " + JSON.stringify(data) + "\n\n");
+      };
+      const message = messageBody(shape);
+      emit("message_start", {
+        type: "message_start",
+        message: { ...message, content: [], stop_reason: null, usage: { input_tokens: 1, output_tokens: 0 } },
+      });
+      if (shape.kind === "tool_use") {
+        emit("content_block_start", {
+          type: "content_block_start",
+          index: 0,
+          content_block: { type: "tool_use", id: shape.id, name: shape.name, input: {} },
+        });
+        // One fragment, deliberately. `deltas` exists so a reply body can be cut
+        // at a byte offset that lands inside a character; a tool input has no
+        // such question to answer, because the client concatenates every
+        // partial_json before parsing it and a cut leaves no trace in this SUT.
+        emit("content_block_delta", {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "input_json_delta", partial_json: JSON.stringify(shape.input) },
+        });
+      } else {
+        emit("content_block_start", { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
+        for (const fragment of splitText(shape.text, shape.deltas)) {
+          if (shape.delayMs) await sleep(shape.delayMs);
+          emit("content_block_delta", {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "text_delta", text: fragment },
+          });
+        }
+      }
+      emit("content_block_stop", { type: "content_block_stop", index: 0 });
+      emit("message_delta", {
+        type: "message_delta",
+        delta: { stop_reason: message.stop_reason, stop_sequence: null },
+        usage: { output_tokens: 1 },
+      });
+      emit("message_stop", { type: "message_stop" });
+      res.end();
+    }
+
+    const server = https.createServer(
+      {
+        cert: fs.readFileSync("/etc/anthropic-fake-tls/tls.crt"),
+        key: fs.readFileSync("/etc/anthropic-fake-tls/tls.key"),
+      },
+      (req, res) => {
+        const path = (req.url || "").split("?")[0];
+        if (req.method === "GET" && path === "/healthz") {
+          res.writeHead(200, { "Content-Type": "text/plain" });
+          return res.end("ok\n");
+        }
+        // The credential proxy injects the platform token as a bearer. Rejecting
+        // anything else keeps the substitute honest about the injection step it
+        // stands behind, instead of answering every caller.
+        if (EXPECTED_BEARER && req.headers.authorization !== "Bearer " + EXPECTED_BEARER) {
+          return send(res, 401, { type: "error", error: { type: "authentication_error", message: "unauthorized" } });
+        }
+        if (req.method !== "POST") {
+          return send(res, 404, { type: "error", error: { type: "not_found_error", message: "not found" } });
+        }
+        const chunks = [];
+        req.on("data", (c) => chunks.push(c));
+        req.on("end", () => {
+          let msg = {};
+          try {
+            msg = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+          } catch (e) {
+            return send(res, 400, {
+              type: "error",
+              error: { type: "invalid_request_error", message: "could not parse body" },
+            });
+          }
+          if (path === "/v1/messages/count_tokens") {
+            return send(res, 200, { input_tokens: 1 });
+          }
+          if (path !== "/v1/messages") {
+            return send(res, 404, { type: "error", error: { type: "not_found_error", message: "not found" } });
+          }
+          const shape = replyShape(msg);
+          if (shape.kind === "invalid") {
+            return send(res, 400, {
+              type: "error",
+              error: { type: "invalid_request_error", message: shape.detail },
+            });
+          }
+          if (msg && msg.stream === true) {
+            // streamMessage only became async so a delta gap could be awaited;
+            // with delayMs 0 it never suspends and the whole body still runs in
+            // this tick. A rejection can only be a dead socket, so drop it.
+            return streamMessage(res, shape).catch(() => res.destroy());
+          }
+          return send(res, 200, messageBody(shape));
+        });
+      },
+    );
+
+    server.listen(PORT, "0.0.0.0", () => {
+      console.log("anthropic-fake listening on " + PORT);
+    });
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: anthropic-fake
+  labels:
+    app: anthropic-fake
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: anthropic-fake
+  template:
+    metadata:
+      labels:
+        app: anthropic-fake
+    spec:
+      containers:
+        # The data-plane image already carries the Node 22 runtime and
+        # scripts/e2e/up.sh has already loaded it into kind, so the stand-in
+        # costs no extra build and no pull.
+        - name: server
+          image: session-platform/data-plane:dev
+          imagePullPolicy: IfNotPresent
+          command: ["node", "/opt/anthropic-fake/server.js"]
+          env:
+            - name: PORT
+              value: "8443"
+            # The very token the credential proxy injects, read from the same
+            # Secret key the proxy container reads.
+            - name: EXPECTED_BEARER
+              valueFrom:
+                secretKeyRef:
+                  name: claude-code-credentials
+                  key: auth-token
+          ports:
+            - containerPort: 8443
+              name: https
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8443
+              scheme: HTTPS
+            initialDelaySeconds: 1
+            periodSeconds: 2
+          volumeMounts:
+            - name: script
+              mountPath: /opt/anthropic-fake
+            - name: tls
+              mountPath: /etc/anthropic-fake-tls
+      volumes:
+        - name: script
+          configMap:
+            name: anthropic-fake
+        - name: tls
+          secret:
+            secretName: anthropic-fake-tls
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: anthropic-fake
+  labels:
+    app: anthropic-fake
+spec:
+  selector:
+    app: anthropic-fake
+  ports:
+    - name: https
+      port: 8443
+      targetPort: 8443

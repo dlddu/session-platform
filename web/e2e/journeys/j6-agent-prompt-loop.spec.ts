@@ -8,10 +8,10 @@ import { expect, test } from "@playwright/test";
 // 넉넉한 타임아웃의 containment 다 — 정확 일치가 아니다.
 
 // 트리 어디에도 이 문자열이 없으므로, 콘솔에 뜨면 그 바이트는 배포된 대역에서 온 것이다
-// (deploy/e2e-anthropic-fake.yaml).
+// (deploy/overlays/e2e/e2e-anthropic-fake.yaml).
 const PROVIDER_REPLY = "session-platform-e2e-provider-ok";
 
-// 배포 오버레이가 심는 카탈로그의 둘째 항목(deploy/claude-code.yaml).
+// 배포 오버레이가 심는 카탈로그의 둘째 항목(deploy/overlays/e2e/claude-code.yaml).
 const ALTERNATE_MODEL = "claude-e2e-alternate";
 
 type CreatedSession = {
@@ -32,7 +32,7 @@ async function createAgentSession(
       workloadType: "claude-code",
       ...(model ? { model } : {}),
     },
-    // 플러그인 설치가 선행하므로(PLUGIN-CRED) 기본 타임아웃으로는 모자란다.
+    // 생성은 파드가 Ready 가 될 때까지(사이드카 둘 포함) 돌아오지 않아 기본 타임아웃으로는 모자란다.
     timeout: 180_000,
   });
   expect(response.status()).toBe(201);

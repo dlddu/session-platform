@@ -7,6 +7,7 @@ package session
 import (
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -52,9 +53,6 @@ const (
 	// WorkloadTypeClaudeCode — the Claude Code CLI workload
 	// (docs/prd/claude-code-workload.md, AC-E2~E6).
 	WorkloadTypeClaudeCode WorkloadType = "claude-code"
-	// WorkloadTypeApprovalGated — the approval-gated agent workload
-	// (docs/prd/approval-gated-workload.md, AC-F1~F6).
-	WorkloadTypeApprovalGated WorkloadType = "approval-gated"
 
 	// PlatformDefaultModel is the stable session-level alias for the model
 	// selected by the platform's optional ConfigMap configuration (falling back to
@@ -75,7 +73,8 @@ var modelNamePattern = regexp.MustCompile(`^(~[A-Za-z0-9][A-Za-z0-9._:/-]{0,126}
 // default. Use that on the way in and this to reject explicit garbage.
 func (w WorkloadType) Valid() bool {
 	switch w {
-	case WorkloadTypeShell, WorkloadTypeClaudeCode, WorkloadTypeApprovalGated, WorkloadTypeMiniMaxCode:
+	case WorkloadTypeShell, WorkloadTypeClaudeCode, WorkloadTypeMiniMaxCode,
+		WorkloadTypeCodexManager, WorkloadTypeCodexTask:
 		return true
 	default:
 		return false
@@ -89,9 +88,19 @@ func (w WorkloadType) Valid() bool {
 // It doubles as the read path for stored sessions: records written before the
 // type axis existed carry no workloadType, so decoding them yields "" — which
 // this resolves to shell, the only type those sessions could have been.
+//
+// "codex-chat" folds to codex-manager here, so a create request or a tenant
+// grant may still name it (AC-J1): the callers and the deployed tenant set were
+// written before the 2026-11-17 rename and are not changed by it. The older
+// "codex" is still refused on both paths — every caller left that name behind
+// in 2026-11-07 — and survives only in stored records, read through
+// NormalizeStoredWorkloadType.
 func NormalizeWorkloadType(w WorkloadType) (WorkloadType, error) {
 	if w == "" {
 		return WorkloadTypeShell, nil
+	}
+	if w == legacyWorkloadTypeCodexChat {
+		return WorkloadTypeCodexManager, nil
 	}
 	if !w.Valid() {
 		return "", ErrInvalidInput
@@ -99,13 +108,23 @@ func NormalizeWorkloadType(w WorkloadType) (WorkloadType, error) {
 	return w, nil
 }
 
+// NormalizeStoredWorkloadType is NormalizeWorkloadType for a decoded session
+// record. Records written before the codex split carry "codex", which is
+// codex-manager (AC-J1); refusing it would fail every List that meets one.
+func NormalizeStoredWorkloadType(w WorkloadType) (WorkloadType, error) {
+	if w == legacyWorkloadTypeCodex {
+		return WorkloadTypeCodexManager, nil
+	}
+	return NormalizeWorkloadType(w)
+}
+
 // NormalizeModel validates the workload-specific model setting (AC-E6).
 // Shell sessions do not have a model and reject one rather than silently
 // accepting a meaningless immutable setting. The agent types resolve an omitted
 // model to PlatformDefaultModel; concrete model identifiers are kept verbatim
 // after trimming and are passed to the CLI as a single argv element.
-// approval-gated shares this contract unchanged — AC-F1 states the model field
-// follows AC-E6 exactly, so the two agent types must not drift apart here.
+// minimax-code shares this contract unchanged (AC-G1 → AC-E6), so the agent
+// types must not drift apart here.
 func NormalizeModel(workload WorkloadType, model string) (string, error) {
 	model = strings.TrimSpace(model)
 	switch workload {
@@ -114,7 +133,8 @@ func NormalizeModel(workload WorkloadType, model string) (string, error) {
 			return "", ErrInvalidInput
 		}
 		return "", nil
-	case WorkloadTypeClaudeCode, WorkloadTypeApprovalGated, WorkloadTypeMiniMaxCode:
+	case WorkloadTypeClaudeCode, WorkloadTypeMiniMaxCode,
+		WorkloadTypeCodexManager, WorkloadTypeCodexTask:
 		if model == "" {
 			return PlatformDefaultModel, nil
 		}
@@ -125,6 +145,73 @@ func NormalizeModel(workload WorkloadType, model string) (string, error) {
 	default:
 		return "", ErrInvalidInput
 	}
+}
+
+// MaxSessionPlugins bounds a create request's plugin list (AC-L1). A plugin is
+// installed on every boot and restore, so the bound keeps one request from
+// turning pod start into an unbounded marketplace walk.
+const MaxSessionPlugins = 16
+
+// pluginNamePattern is a marketplace plugin name: one path segment the data
+// plane can use as a directory name and Claude Code as the left half of
+// "<plugin>@<marketplace>".
+var pluginNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// NormalizePlugins validates the session's marketplace plugin selection
+// (AC-L1). nil means unspecified: the session gets its workload type's
+// platform-default plugins, exactly as before the field existed. A non-nil list
+// replaces that default outright, so it must be non-empty, free of duplicates
+// and made of valid names. Only the types whose agent loads marketplace plugins
+// take one; shell rejects it rather than storing a setting
+// nothing would honour. The returned slice is a copy in request order.
+func NormalizePlugins(workload WorkloadType, plugins []string) ([]string, error) {
+	if plugins == nil {
+		return nil, nil
+	}
+	if !TakesPlugins(workload) {
+		return nil, ErrInvalidInput
+	}
+	if len(plugins) == 0 || len(plugins) > MaxSessionPlugins {
+		return nil, ErrInvalidInput
+	}
+	seen := make(map[string]bool, len(plugins))
+	out := make([]string, 0, len(plugins))
+	for _, name := range plugins {
+		if !pluginNamePattern.MatchString(name) || seen[name] {
+			return nil, ErrInvalidInput
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	return out, nil
+}
+
+// TakesPlugins reports whether a create request may carry plugins for the
+// workload type (AC-L1).
+func TakesPlugins(workload WorkloadType) bool {
+	switch workload {
+	case WorkloadTypeClaudeCode, WorkloadTypeMiniMaxCode, WorkloadTypeCodexManager, WorkloadTypeCodexTask:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeReasoningEffort validates the session's reasoning effort (AC-E8).
+// Empty means unset — the CLI's own default — and is valid for every type; a
+// value is valid only when the type's catalog entry lists it, so the catalog
+// is the one place a type's efforts are declared. Callers that must reject an
+// explicitly empty value (the create API) do so before calling this.
+func NormalizeReasoningEffort(workload WorkloadType, effort string) (string, error) {
+	if effort == "" {
+		return "", nil
+	}
+	for _, info := range workloadTypeCatalog {
+		if info.Type == workload && slices.Contains(info.ReasoningEfforts, effort) {
+			return effort, nil
+		}
+	}
+	return "", ErrInvalidInput
 }
 
 // MaxIdle is the maximum idle duration before a session is snapshotted.
@@ -144,6 +231,9 @@ type Checkpoint struct {
 	SizeBytes int64     `json:"sizeBytes"`           // checkpoint image size
 	CreatedAt time.Time `json:"createdAt"`           // when the snapshot was taken
 	Reclaimed string    `json:"reclaimed,omitempty"` // human-readable reclaimed resources, e.g. "2 vCPU · 4 GB"
+	// Writer names who wrote the archive at Ref (ArchiveWriter); the object
+	// carries the same name, so a later overwrite of the key shows (AC-B5).
+	Writer string `json:"writer,omitempty"`
 	// AbortToken identifies the in-flight data-plane archive generation. It is
 	// intentionally transient: the service only needs it until the source pod is
 	// reclaimed, and it must never become API or durable session metadata.
@@ -186,13 +276,30 @@ type Session struct {
 	// NormalizeWorkloadType.
 	WorkloadType WorkloadType `json:"workloadType,omitempty"`
 	// Model is meaningful only for the agent workload types (claude-code and
-	// approval-gated) and, like the workload type, is fixed at creation.
+	// minimax-code) and, like the workload type, is fixed at creation.
 	// "platform-default" delegates selection to the platform-managed ConfigMap and
-	// then the Claude Code installation fallback (AC-E6, reused verbatim by
-	// AC-F1).
+	// then the CLI's installation fallback (AC-E6, reused verbatim by AC-G1).
 	Model string `json:"model,omitempty"`
-	Name  string `json:"name"`
-	State State  `json:"state"`
+	// Plugins is the session's marketplace plugin selection (AC-L1), fixed at
+	// creation and carried across snapshot/restore. Absent means the workload
+	// type's platform default; present, it is the exact set the agent loads.
+	Plugins []string `json:"plugins,omitempty"`
+	// ReasoningEffort is the session's reasoning effort for the types whose
+	// catalog entry lists efforts (AC-E8, AC-M4). Empty leaves it to the CLI;
+	// like the model it is fixed at creation and carried across a restore.
+	ReasoningEffort string `json:"reasoningEffort,omitempty"`
+	// MemoryMultiplier is the session's memory tier (MemoryMultipliers): the
+	// workload container's memory request/limit is the platform default times
+	// it. It is set at creation and carried across snapshot/restore; unlike
+	// Model and ReasoningEffort, a restore from snapshot may change it
+	// (RestoreOptions), since that is when a new pod starts. Absent means 1.
+	MemoryMultiplier int `json:"memoryMultiplier,omitempty"`
+	// Tenant is the tenant that owns the session (docs/prd/multitenancy.md,
+	// AC-K2), fixed at creation. Empty means operator-owned: sessions created
+	// before tenancy existed, or by the operator without naming a tenant.
+	Tenant string `json:"tenant,omitempty"`
+	Name   string `json:"name"`
+	State  State  `json:"state"`
 	// Pod is the session's dedicated *workload* pod — the one running the
 	// workload its type selects. It is the 1:1 subject of AC-A2 and is empty
 	// when the session is snapshotted/reclaimed.
@@ -202,8 +309,8 @@ type Session struct {
 	// AC-F4's helper pod is the first of them). They are session-exclusive,
 	// share the workload pod's lifetime, and are reclaimed with it (AC-A3) —
 	// so this is empty exactly when Pod is. shell and claude-code provision
-	// none, leaving it absent from the wire; approval-gated provisions exactly
-	// one — its helper pod.
+	// none, leaving it absent from the wire; a type behind the approval gate
+	// (HasApprovalGate) provisions exactly one — its helper pod.
 	AuxiliaryPods []string    `json:"auxiliaryPods,omitempty"`
 	CreatedAt     time.Time   `json:"createdAt"`
 	LastAccess    time.Time   `json:"lastAccess"`           // last read/write; drives idle/snapshot timing (AC-B1)
@@ -243,7 +350,10 @@ var (
 	ErrNotFound     = errors.New("session not found")
 	ErrInvalidState = errors.New("session in invalid state for operation")
 	ErrConflict     = errors.New("session state changed concurrently")
-	ErrInvalidInput = errors.New("invalid input")
+	// ErrAlreadyExists is a recovery's refusal of an id that is still a live
+	// session (AC-B4): nothing raced, there is just nothing to bring back.
+	ErrAlreadyExists = errors.New("session already exists")
+	ErrInvalidInput  = errors.New("invalid input")
 	// ErrRequestBodyTooLarge reports the public HTTP wire-body limit.
 	ErrRequestBodyTooLarge = errors.New("request body exceeds size limit")
 	// ErrWorkloadPromptTooLarge reports the per-write prompt byte limit.
@@ -258,4 +368,26 @@ var (
 	// live pod behind synthetic metadata. Callers may retry after the workload's
 	// real snapshot strategy is enabled.
 	ErrCheckpointDisabled = errors.New("checkpoint strategy is disabled")
+	// ErrUnauthenticated and ErrForbidden are the tenancy boundary's errors
+	// (AC-K1, AC-K3): a bearer token that does not prove a ServiceAccount, and
+	// a proven caller asking for something its tenant may not have.
+	// ErrWorkloadBusy reports an operation that runs only between turns —
+	// a plugin refresh (AC-J7) — asked for while one runs or waits.
+	ErrWorkloadBusy = errors.New("workload is busy")
+	// ErrPluginRefreshFailed reports a plugin marketplace the session could not
+	// fetch again; the skills it had are kept (AC-J7).
+	ErrPluginRefreshFailed = errors.New("plugin refresh failed")
+	// ErrGitHubCredentialsUnavailable reports a session whose K3s MCP sidecar
+	// cannot issue GitHub tokens — it holds no token (AC-E10).
+	ErrGitHubCredentialsUnavailable = errors.New("session cannot issue GitHub credentials")
+	// ErrGitHubCredentialsFailed reports a K3s MCP that was asked and did not
+	// issue a token; nothing was written (AC-E10).
+	ErrGitHubCredentialsFailed = errors.New("GitHub credentials were not issued")
+	// ErrAuthPoolExhausted reports that every login slot of the session type's
+	// auth pool is held, so no pod was made; a restore leaves the session
+	// frozen (AC-N2).
+	ErrAuthPoolExhausted = errors.New("auth pool exhausted")
+
+	ErrUnauthenticated = errors.New("unauthenticated")
+	ErrForbidden       = errors.New("forbidden")
 )

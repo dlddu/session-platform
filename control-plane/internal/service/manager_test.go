@@ -137,7 +137,7 @@ type abortTrackingCheckpointer struct {
 
 func (*abortTrackingCheckpointer) Enabled() bool { return true }
 
-func (c *abortTrackingCheckpointer) CheckpointWithGeneration(ctx context.Context, _ k8s.PodRef, generation string) (*session.Checkpoint, error) {
+func (c *abortTrackingCheckpointer) CheckpointWithGeneration(ctx context.Context, sessionID string, _ k8s.PodRef, generation string) (*session.Checkpoint, error) {
 	c.checkpointCalls++
 	c.checkpointGeneration = generation
 	if c.onCheckpoint != nil {
@@ -683,10 +683,12 @@ func TestCanceledSnapshotUsesFreshUnlockContext(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The reaper's round is the one a cancellation still reaches: an explicit
+	// Snapshot outlives its caller (TestSnapshotOutlivesTheCallersContext).
 	snapshotCtx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() {
-		_, snapshotErr := svc.Snapshot(snapshotCtx, created.ID)
+		_, _, snapshotErr := svc.SnapshotIfIdle(snapshotCtx, created.ID, time.Now().Add(time.Hour))
 		done <- snapshotErr
 	}()
 	<-entered
@@ -1104,6 +1106,9 @@ type failingAgent struct{ err error }
 func (f failingAgent) Write(context.Context, string, string) error { return f.err }
 func (f failingAgent) Stream(context.Context, string, int64) (io.ReadCloser, error) {
 	return nil, f.err
+}
+func (f failingAgent) RefreshPlugins(context.Context, string) (session.PluginChanges, error) {
+	return session.PluginChanges{}, f.err
 }
 func (f failingAgent) Read(context.Context, string, int64) (string, int64, error) {
 	return "", 0, f.err

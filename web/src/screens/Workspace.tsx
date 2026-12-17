@@ -1,20 +1,30 @@
 // mockup: docs/mockups/workspace.html, docs/mockups/agent-workspace.html, docs/mockups/gated-workspace.html
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { api } from "../api/client";
+import { api, ApiError } from "../api/client";
 import type {
   OutputStreamEvent,
   OutputStreamResetEvent,
   OutputStreamState,
+  PendingQuestion,
+  PluginRefreshResult,
   Session,
 } from "../api/types";
 import { renderAgentTranscript } from "../app/agentTranscript";
 import { DeleteSessionDialog } from "../app/DeleteSessionDialog";
+import { QuestionCard } from "../app/QuestionCard";
 import { StateBadge } from "../app/StateBadge";
 import { useToast } from "../app/Toast";
-import { isAgentWorkload, isGatedWorkload } from "../app/workloadKind";
+import {
+  isAgentWorkload,
+  isCodexWorkload,
+  isGatedWorkload,
+} from "../app/workloadKind";
 
 const SHELL_READ_DELAYS_MS = [250, 700] as const;
+// AC-E2 — how often the workspace asks whether a claude-code turn waits on a
+// person. A question waits minutes, so a couple of seconds is quick enough.
+const QUESTION_POLL_MS = 2_000;
 const STREAM_RECONNECT_BASE_MS = 250;
 const STREAM_RECONNECT_MAX_MS = 5_000;
 const STREAM_STATE_LABEL: Record<OutputStreamState, string> = {
@@ -50,12 +60,33 @@ function isCursor(value: unknown): value is number {
   );
 }
 
+function pluginRefreshSummary(result: PluginRefreshResult): string {
+  if (result.state === "unconfigured") {
+    return "This session has no plugin marketplace to refresh";
+  }
+  // 한 파드가 레인 둘을 돌리면 새로고침 하나가 두 설치본을 건드린다(AC-N11).
+  // 받지 못한 레인은 이전 스킬 파일에 그대로 있으므로, 세션 전체를 성공으로만
+  // 알리면 그 레인이 낡은 규칙을 읽고 있다는 유일한 신호가 사라진다.
+  const missed = (result.lanes ?? []).filter(
+    (lane) => lane.state !== "ready" && lane.state !== "unconfigured",
+  );
+  const warning = missed.length
+    ? ` — ${missed.map((lane) => `${lane.role} lane not installed (${lane.error ?? lane.state})`).join(", ")}`
+    : "";
+  const changed = result.added.length + result.updated.length + result.removed.length;
+  if (changed === 0) return `Plugin skills are already up to date${warning}`;
+  return (
+    `Plugin skills refreshed — ${result.added.length} added, ` +
+    `${result.updated.length} updated, ${result.removed.length} removed${warning}`
+  );
+}
+
 function displayModel(model?: string): string {
   return !model || model === "platform-default" ? "platform default" : model;
 }
 
 // 한 화면이 workloadType 으로 상호작용 모델을 갈라 쓴다 — shell 은 커서 read 루프,
-// 에이전트 계열은 SSE 다(AC-E3). approval-gated 가 claude-code 와 갈리는 것은 실행을
+// 에이전트 계열은 SSE 다(AC-E3). 승인 게이트 뒤의 타입이 갈리는 것은 실행을
 // 「모는 방식」이 아니라 그 둘레뿐이라(AC-F3), 커서 규약은 손대지 않는다.
 export function Workspace() {
   const { id = "" } = useParams();
@@ -69,6 +100,9 @@ export function Workspace() {
     useState<OutputStreamState>("connecting");
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [archiving, setArchiving] = useState(false);
+  const [refreshingPlugins, setRefreshingPlugins] = useState(false);
+  const [questions, setQuestions] = useState<PendingQuestion[]>([]);
+  const [questionPoll, setQuestionPoll] = useState(0);
   const offsetRef = useRef(0);
   const readQueueRef = useRef<Promise<void>>(Promise.resolve());
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -440,6 +474,32 @@ export function Workspace() {
     };
   }, [appendSys, id, navigate, readDelta]);
 
+  // AC-E2 — a claude-code turn's AskUserQuestion waits here for an answer.
+  const asksQuestions =
+    sess?.workloadType === "claude-code" && sess.state !== "snapshot" && !archiving;
+  useEffect(() => {
+    if (!asksQuestions) {
+      setQuestions([]);
+      return;
+    }
+    let disposed = false;
+    let timer: number | null = null;
+    const poll = async () => {
+      try {
+        const pending = await api.listQuestions(id);
+        if (!disposed) setQuestions(pending);
+      } catch {
+        // The next poll tries again; the transcript still shows the question.
+      }
+      if (!disposed) timer = window.setTimeout(() => void poll(), QUESTION_POLL_MS);
+    };
+    void poll();
+    return () => {
+      disposed = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [asksQuestions, id, questionPoll]);
+
   useEffect(() => {
     const element = termRef.current;
     if (element) element.scrollTop = element.scrollHeight;
@@ -565,6 +625,31 @@ export function Workspace() {
     }
   }
 
+  // AC-J7 — the agent leaves its own line in the transcript; this reports the
+  // outcome where the button was pressed.
+  async function refreshPlugins() {
+    if (!sess || refreshingPlugins) return;
+    const generation = generationRef.current;
+    setRefreshingPlugins(true);
+    try {
+      const result = await api.refreshPlugins(id);
+      if (generationRef.current !== generation) return;
+      setSess(result.session);
+      toast(pluginRefreshSummary(result));
+    } catch (refreshError) {
+      if (generationRef.current !== generation) return;
+      const busy = refreshError instanceof ApiError && refreshError.status === 409;
+      toast(
+        busy
+          ? "Plugin skills refresh between turns — try again when the reply finishes"
+          : `Could not refresh plugin skills: ${refreshError}`,
+        "warm",
+      );
+    } finally {
+      if (generationRef.current === generation) setRefreshingPlugins(false);
+    }
+  }
+
   function handleDeleted(deleted: Session) {
     stopStreamRef.current?.();
     toast('Session "' + deleted.name + '" deleted');
@@ -610,7 +695,7 @@ export function Workspace() {
           <div className="console-bar">
             <span>
               {gated
-                ? "approval-gated session"
+                ? `${sess.workloadType} session · approval gate`
                 : isAgent
                   ? `${sess.workloadType} session`
                   : "session shell"}
@@ -669,7 +754,7 @@ export function Workspace() {
             {term === "" ? (
               <span className="term-empty">
                 {gated
-                  ? "// ready — responses stream here; anything leaving the pod waits for your approval"
+                  ? "// ready — responses stream here; external calls wait for approval"
                   : isAgent
                     ? "// ready — agent responses stream here automatically"
                     : "// attached — the shell's output since session start appears here"}
@@ -680,6 +765,22 @@ export function Workspace() {
               term
             )}
           </div>
+          {questions.map((pending) => (
+            <QuestionCard
+              key={pending.id}
+              sessionId={id}
+              pending={pending}
+              onAnswered={() => {
+                setQuestions((current) => current.filter((q) => q.id !== pending.id));
+                setQuestionPoll((n) => n + 1);
+              }}
+              onGone={(message) => {
+                toast(message, "warm");
+                setQuestions((current) => current.filter((q) => q.id !== pending.id));
+                setQuestionPoll((n) => n + 1);
+              }}
+            />
+          ))}
           <form
             className="input-row"
             onSubmit={(event) => {
@@ -700,7 +801,9 @@ export function Workspace() {
                   : isAgent
                     ? sess.workloadType === "minimax-code"
                       ? "send a prompt — runs mcode exec once in the session pod"
-                      : "send a prompt — streams one claude -p response"
+                      : isCodexWorkload(sess.workloadType)
+                        ? "send a prompt — runs one Codex turn in the session pod"
+                        : "send a prompt — streams one claude -p response"
                     : "run a command — executes in the session shell (bash)"
               }
               spellCheck={isAgent}
@@ -730,6 +833,13 @@ export function Workspace() {
               </button>
             ) : null}
           </form>
+          {isCodexWorkload(sess.workloadType) && !frozen ? (
+            <div className="agent-hint" data-testid="ws-codex-login-hint">
+              {sess.workloadType === "codex-task"
+                ? "If this session's login slot is empty, the first prompt signs it in to ChatGPT — watch the transcript for a link and code."
+                : "First prompt signs this session in to ChatGPT — watch the transcript for a link and code."}
+            </div>
+          ) : null}
         </div>
 
         <div>
@@ -747,6 +857,14 @@ export function Workspace() {
                 <span>Model</span>
                 <strong>{modelLabel}</strong>
               </div>
+              {sess.reasoningEffort ? (
+                <div className="workload-kv">
+                  <span>Reasoning effort</span>
+                  <strong data-testid="ws-reasoning-effort">
+                    {sess.reasoningEffort}
+                  </strong>
+                </div>
+              ) : null}
               {gated ? (
                 <div className="workload-kv">
                   <span>Helper pod</span>
@@ -790,6 +908,24 @@ export function Workspace() {
           <div className="panel">
             <h4>Actions</h4>
             <div className="action-stack">
+              {isCodexWorkload(sess.workloadType) ? (
+                <button
+                  className="btn btn-ghost"
+                  type="button"
+                  data-testid="ws-refresh-plugins"
+                  onClick={() => void refreshPlugins()}
+                  disabled={
+                    frozen ||
+                    archiving ||
+                    refreshingPlugins ||
+                    pendingSubmissions > 0
+                  }
+                  aria-busy={refreshingPlugins}
+                  title="Fetch the platform plugin skills again — the conversation is kept"
+                >
+                  {refreshingPlugins ? "Refreshing skills…" : "Refresh plugin skills"}
+                </button>
+              ) : null}
               <button
                 className="btn btn-ghost"
                 type="button"

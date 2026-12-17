@@ -122,16 +122,16 @@ func TestStateArchiveWithoutSharedLeavesVolumeAlone(t *testing.T) {
 }
 
 // newSharedClaudeServer serves a Claude-family workload that mounts a shared
-// volume, as approval-gated (and minimax-code) pods do.
+// volume, as gated (minimax-code) pods do.
 func newSharedClaudeServer(t *testing.T, stateDir, sharedDir string, restoreMode bool) *httptest.Server {
 	t.Helper()
 	c, err := newClaudeWorkload(claudeConfig{
 		StateDir:    stateDir,
-		Binary:      defaultClaudeBinary,
+		Binary:      defaultClaudeRunnerBinary,
 		RestoreMode: restoreMode,
 		Runner:      newFakeClaudeRunner(),
 		Logger:      testLogger(),
-		Tools:       toolSurface{Plugin: true, SharedDir: sharedDir},
+		Tools:       toolSurface{Plugins: []string{testClaudePlugin}, SharedDir: sharedDir},
 	})
 	if err != nil {
 		t.Fatalf("new claude workload: %v", err)

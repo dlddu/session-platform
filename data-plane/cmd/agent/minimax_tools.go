@@ -10,11 +10,12 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 )
 
-// minimax-code runs behind approval-gated's boundary (AC-G6): its workload pod
+// minimax-code runs behind the approval gate's boundary (AC-G6): its workload pod
 // reaches nothing but its session's helper pod, which serves the provider
 // proxy, the session MCP and the K3s MCP proxy. This file is the agent's side
 // of that arrangement — the three addresses it is given, and the MCP servers it
@@ -119,6 +120,10 @@ func k3sProxyMCPURL(proxyBase string) (string, error) {
 	return strings.TrimRight(proxyBase, "/") + path, nil
 }
 
+// sessionMCPToolTimeout outlasts the longest gated call: the approval wait plus
+// the slowest approved operation, with a minute for the round trips around them.
+const sessionMCPToolTimeout = defaultApprovalTimeout + cloneTimeout + time.Minute
+
 // stageMiniMaxPlugins writes the proxy's bundle into seedDir, replacing
 // whatever an earlier boot left there, and returns the MCP servers the session
 // registers with mcode: the session MCP, then every bundled server re-pointed
@@ -153,10 +158,19 @@ func stageMiniMaxPlugins(seedDir, sessionMCPURL, k3sProxyURL string, bundle []mi
 			return nil, fmt.Errorf("seed plugin %s: %w", plugin.Name, err)
 		}
 		for name, server := range taken {
-			if _, ok := servers[name]; ok {
-				return nil, fmt.Errorf("seed plugin %s: MCP server %s is already registered", plugin.Name, name)
+			existing, ok := servers[name]
+			switch {
+			case !ok:
+				servers[name] = server
+			case name == sessionMCPServerName:
+				return nil, fmt.Errorf("seed plugin %s: MCP server %s is the platform's own", plugin.Name, name)
+			case reflect.DeepEqual(existing, server):
+				// A session that picks several plugins (AC-L1) commonly gets the
+				// same K3s server from each; one registration serves them all.
+			default:
+				logger.Warn("dropping a marketplace MCP server another selected plugin already registered differently",
+					"plugin", plugin.Name, "server", name)
 			}
-			servers[name] = server
 		}
 	}
 	return servers, nil

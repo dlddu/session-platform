@@ -1,7 +1,7 @@
 //go:build e2e
 
 // The approver's side of the approval gate, played against the real PocketAide
-// that deploy/e2e-pocket-aide.yaml stands. Everything here goes through the
+// that deploy/overlays/e2e/e2e-pocket-aide.yaml stands. Everything here goes through the
 // same user API the app calls; nothing reaches into PocketAide's store.
 package e2e_test
 
@@ -42,7 +42,7 @@ const (
 	// ServiceAccount as a caller and so owns, and decides, every request.
 	approverSubject = "e2e-approver"
 	// The helper pod's identity — client_orchestrator.go's
-	// SessionMCPServiceAccountName, written out for the reason e2e_f1 gives.
+	// SessionMCPServiceAccountName, written out for the reason harness_approval_gate_test.go gives.
 	sessionMCPServiceAccount = "session-mcp"
 	// Also client_orchestrator.go's, same reason: ApprovalGatewayTokenAudience
 	// and the token file the session MCP container reads.

@@ -41,6 +41,12 @@ type fakeAgent struct {
 	abortCalls          int
 	abortStatus         int // non-200 to force an abort error
 	abortCheckpointID   string
+	refreshStatus       int // non-200 to force a plugin refresh error
+	refreshCalls        int
+	schedulerBody       string // GET /scheduler response; empty answers 503
+	answerStatus        int    // non-200 to force an answer error
+	answerPath          string
+	answerBody          string
 }
 
 func (a *fakeAgent) handler() http.Handler {
@@ -87,6 +93,41 @@ func (a *fakeAgent) handler() http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"status":"aborted"}`))
+	})
+	mux.HandleFunc("POST /plugins/refresh", func(w http.ResponseWriter, r *http.Request) {
+		a.refreshCalls++
+		if a.refreshStatus != 0 && a.refreshStatus != http.StatusOK {
+			http.Error(w, "refresh refused", a.refreshStatus)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		// A paired manager pod answers per lane too (AC-N11): one clone, one
+		// install per lane, and a lane that did not take it says so.
+		_, _ = w.Write([]byte(`{"state":"ready","revision":"abc","added":["p--new"],"updated":[],"removed":["p--old"],` +
+			`"lanes":[{"role":"parent","state":"ready","revision":"abc","added":["p--new"],"updated":[],"removed":["p--old"]},` +
+			`{"role":"monitor","state":"failed","added":[],"updated":[],"removed":[],"error":"sync skills: not a directory"}]}`))
+	})
+	mux.HandleFunc("GET /questions", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"questions":[{"id":"q_1","askedAt":"2026-11-14T00:00:00Z","questions":[{"question":"Which?","header":"H","multiSelect":true,"options":[{"label":"A","description":"a"},{"label":"B","description":"b"}]}]}]}`))
+	})
+	mux.HandleFunc("POST /questions/{id}/answer", func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		a.answerPath = r.URL.Path
+		a.answerBody = string(body)
+		if a.answerStatus != 0 && a.answerStatus != http.StatusOK {
+			http.Error(w, "refused", a.answerStatus)
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"answered"}`))
+	})
+	mux.HandleFunc("GET /scheduler", func(w http.ResponseWriter, r *http.Request) {
+		if a.schedulerBody == "" {
+			http.Error(w, "scheduler unreachable", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(a.schedulerBody))
 	})
 	mux.HandleFunc("GET /stream", func(w http.ResponseWriter, r *http.Request) {
 		a.streamOffset = r.URL.Query().Get("offset")
@@ -368,5 +409,101 @@ func TestHTTPClientWritePreservesAdmissionErrors(t *testing.T) {
 				t.Fatalf("write error = %v, want errors.Is(_, %v)", err, tc.want)
 			}
 		})
+	}
+}
+
+// AC-J7: the client relays the agent's refresh and keeps its refusals apart —
+// busy between turns, the marketplace unreachable, no plugins at all.
+func TestHTTPClientRefreshPlugins(t *testing.T) {
+	c, fa := harness(t, "sess-cx")
+	changes, err := c.RefreshPlugins(context.Background(), "sess-cx")
+	if err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	if changes.State != "ready" || changes.Revision != "abc" || len(changes.Added) != 1 || changes.Removed[0] != "p--old" {
+		t.Fatalf("changes = %+v", changes)
+	}
+	// The per-lane detail reaches the caller unchanged. The client does not
+	// interpret it: which lanes a pod runs is the pod's own answer, and a lane
+	// that did not take the seed has to stay distinguishable from one that did
+	// — collapsing it into the session's overall state is the error the lane
+	// report exists to prevent (AC-J7 「레인이 둘인 파드」).
+	if len(changes.Lanes) != 2 {
+		t.Fatalf("lanes = %+v, want the pod's two", changes.Lanes)
+	}
+	parent, monitor := changes.Lanes[0], changes.Lanes[1]
+	if parent.Role != "parent" || parent.State != "ready" || parent.Revision != "abc" || parent.Removed[0] != "p--old" {
+		t.Errorf("parent lane = %+v", parent)
+	}
+	if monitor.Role != "monitor" || monitor.State != "failed" || monitor.Revision != "" ||
+		monitor.Error != "sync skills: not a directory" {
+		t.Errorf("monitor lane = %+v, want a named failure with no revision", monitor)
+	}
+	for _, tc := range []struct {
+		status int
+		want   error
+	}{
+		{http.StatusConflict, session.ErrWorkloadBusy},
+		{http.StatusBadGateway, session.ErrPluginRefreshFailed},
+		{http.StatusNotFound, session.ErrInvalidState},
+	} {
+		fa.refreshStatus = tc.status
+		if _, err := c.RefreshPlugins(context.Background(), "sess-cx"); !errors.Is(err, tc.want) {
+			t.Errorf("agent %d: error = %v, want %v", tc.status, err, tc.want)
+		}
+	}
+	if fa.refreshCalls != 4 {
+		t.Errorf("refresh calls = %d, want 4", fa.refreshCalls)
+	}
+}
+
+// docs/prd/session-scheduler.md AC-P3: the client reads the agent's schedule
+// count, and anything it cannot read is an error the service treats as "no
+// hold".
+func TestHTTPClientActiveSchedules(t *testing.T) {
+	c, fa := harness(t, "sess-cx")
+	fa.schedulerBody = `{"active":2}`
+	if n, err := c.ActiveSchedules(context.Background(), "sess-cx"); err != nil || n != 2 {
+		t.Fatalf("active = %d, %v; want 2", n, err)
+	}
+	for _, body := range []string{"", `{}`, `not json`} {
+		fa.schedulerBody = body
+		if _, err := c.ActiveSchedules(context.Background(), "sess-cx"); err == nil {
+			t.Errorf("body %q: no error", body)
+		}
+	}
+}
+
+// AC-E2: the client lists a turn's questions and relays a person's answer,
+// mapping the agent's refusals onto the session errors the API answers with.
+func TestHTTPClientQuestions(t *testing.T) {
+	c, fa := harness(t, "sess-q")
+	questions, err := c.PendingQuestions(context.Background(), "sess-q")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(questions) != 1 || questions[0].ID != "q_1" || !questions[0].Questions[0].MultiSelect ||
+		len(questions[0].Questions[0].Options) != 2 || questions[0].AskedAt.IsZero() {
+		t.Fatalf("questions = %+v", questions)
+	}
+
+	if err := c.AnswerQuestion(context.Background(), "sess-q", "q_1", map[string]string{"Which?": "A, B"}); err != nil {
+		t.Fatal(err)
+	}
+	if fa.answerPath != "/questions/q_1/answer" || fa.answerBody != `{"answers":{"Which?":"A, B"}}` {
+		t.Fatalf("agent got %s %s", fa.answerPath, fa.answerBody)
+	}
+	for status, want := range map[int]error{
+		http.StatusBadRequest: session.ErrInvalidInput,
+		http.StatusNotFound:   session.ErrQuestionNotFound,
+	} {
+		fa.answerStatus = status
+		if err := c.AnswerQuestion(context.Background(), "sess-q", "q_1", map[string]string{"Which?": "A"}); !errors.Is(err, want) {
+			t.Errorf("agent %d: err = %v, want %v", status, err, want)
+		}
+	}
+	fa.answerStatus = http.StatusInternalServerError
+	if err := c.AnswerQuestion(context.Background(), "sess-q", "q_1", map[string]string{"Which?": "A"}); err == nil {
+		t.Error("an agent failure must be an error")
 	}
 }

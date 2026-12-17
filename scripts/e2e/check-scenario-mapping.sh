@@ -38,7 +38,7 @@
 #
 # Scenario identifier = `<문서 파일명>#시나리오 <N>` where `<N>` is the heading's own
 # number token — including sub-numbers such as `2-1`, which really occur
-# (approval-gated-workload.md, architecture.md). Copy it from the heading; do not
+# (approval-gate.md, architecture.md). Copy it from the heading; do not
 # renumber.
 #
 # Runs anywhere — no cluster, no toolchain beyond coreutils.
@@ -65,7 +65,7 @@ for doc in docs/test/*.md; do
 	base=$(basename "$doc")
 	# `### 시나리오 <N>: …` — <N> is `2` or `2-1`. The colon is required so prose
 	# mentioning a scenario in a heading cannot enter the set.
-	grep -oE '^### 시나리오 [0-9]+(-[0-9]+)?:' "$doc" |
+	{ grep -oE '^### 시나리오 [0-9]+(-[0-9]+)?:' "$doc" || true; } |
 		sed -E "s|^### 시나리오 ([0-9]+(-[0-9]+)?):|$base#시나리오 \1|" >>"$tmp/scenarios"
 done
 sort -u "$tmp/scenarios" -o "$tmp/scenarios"

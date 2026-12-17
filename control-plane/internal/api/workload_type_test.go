@@ -92,30 +92,30 @@ func TestCreateSessionWorkloadType(t *testing.T) {
 		}
 	})
 
-	t.Run("approval-gated defaults to platform model", func(t *testing.T) {
-		status, s := createRaw(t, srv.URL, map[string]any{"name": "wt-ag", "workloadType": "approval-gated"})
+	t.Run("minimax-code defaults to platform model", func(t *testing.T) {
+		status, s := createRaw(t, srv.URL, map[string]any{"name": "wt-mm", "workloadType": "minimax-code"})
 		if status != http.StatusCreated {
 			t.Fatalf("status = %d, want 201", status)
 		}
-		if s.WorkloadType != session.WorkloadTypeApprovalGated {
-			t.Errorf("workloadType = %q, want %q", s.WorkloadType, session.WorkloadTypeApprovalGated)
+		if s.WorkloadType != session.WorkloadTypeMiniMaxCode {
+			t.Errorf("workloadType = %q, want %q", s.WorkloadType, session.WorkloadTypeMiniMaxCode)
 		}
-		// AC-F1: the model contract is AC-E6's, unchanged.
+		// AC-G1: the model contract is AC-E6's, unchanged.
 		if s.Model != session.PlatformDefaultModel {
 			t.Errorf("model = %q, want %q", s.Model, session.PlatformDefaultModel)
 		}
-		if got := orch.WorkloadFor(s.ID); got != session.WorkloadTypeApprovalGated {
-			t.Errorf("orchestrator workload = %q, want %q", got, session.WorkloadTypeApprovalGated)
+		if got := orch.WorkloadFor(s.ID); got != session.WorkloadTypeMiniMaxCode {
+			t.Errorf("orchestrator workload = %q, want %q", got, session.WorkloadTypeMiniMaxCode)
 		}
 		if got := orch.ModelFor(s.ID); got != session.PlatformDefaultModel {
 			t.Errorf("orchestrator model = %q, want %q", got, session.PlatformDefaultModel)
 		}
 	})
 
-	t.Run("explicit approval-gated model", func(t *testing.T) {
-		const model = "anthropic/claude-opus-4-6"
+	t.Run("explicit minimax-code model", func(t *testing.T) {
+		const model = "MiniMax-M3.1-Flash"
 		status, s := createRaw(t, srv.URL, map[string]any{
-			"name": "wt-ag-model", "workloadType": "approval-gated", "model": model,
+			"name": "wt-mm-model", "workloadType": "minimax-code", "model": model,
 		})
 		if status != http.StatusCreated {
 			t.Fatalf("status = %d, want 201", status)
@@ -127,7 +127,9 @@ func TestCreateSessionWorkloadType(t *testing.T) {
 
 	t.Run("unknown type is rejected", func(t *testing.T) {
 		before := orch.RunningCount()
-		for _, bad := range []any{"foo", "SHELL", "claude_code", "approval_gated", "APPROVAL-GATED", " approval-gated", "", nil, 42} {
+		// approval-gated was a type until the approval gate became a capability
+		// of other types (docs/prd/approval-gate.md); it is now unknown like any other.
+		for _, bad := range []any{"foo", "SHELL", "claude_code", "approval-gated", "approval_gated", "MINIMAX-CODE", " minimax-code", "", nil, 42} {
 			status, _ := createRaw(t, srv.URL, map[string]any{"name": "wt-bad", "workloadType": bad})
 			if status != http.StatusBadRequest {
 				t.Errorf("workloadType=%v: status = %d, want 400", bad, status)
@@ -147,10 +149,10 @@ func TestCreateSessionWorkloadType(t *testing.T) {
 			{"name": "model-number", "workloadType": "claude-code", "model": 42},
 			{"name": "model-space", "workloadType": "claude-code", "model": "bad model"},
 			{"name": "model-option", "workloadType": "claude-code", "model": "--danger"},
-			// AC-F1: same model contract, so the same inputs are refused.
-			{"name": "model-ag-empty", "workloadType": "approval-gated", "model": ""},
-			{"name": "model-ag-null", "workloadType": "approval-gated", "model": nil},
-			{"name": "model-ag-space", "workloadType": "approval-gated", "model": "bad model"},
+			// AC-G1: same model contract, so the same inputs are refused.
+			{"name": "model-mm-empty", "workloadType": "minimax-code", "model": ""},
+			{"name": "model-mm-null", "workloadType": "minimax-code", "model": nil},
+			{"name": "model-mm-space", "workloadType": "minimax-code", "model": "bad model"},
 		}
 		for _, body := range cases {
 			status, _ := createRaw(t, srv.URL, body)
@@ -256,5 +258,37 @@ func TestModelSurvivesSnapshotRestoreOverHTTP(t *testing.T) {
 	}
 	if got := orch.ModelFor(created.ID); got != model {
 		t.Errorf("restored orchestrator model = %q, want %q", got, model)
+	}
+}
+
+// AC-E2: every claude-code turn runs in auto. A write cannot choose another
+// permission mode — the request body has no such field, so naming one is an
+// unknown field and the write is refused.
+func TestWriteRefusesPermissionMode(t *testing.T) {
+	srv, _, _ := newServerWithOrchestrator()
+	defer srv.Close()
+
+	status, claude := createRaw(t, srv.URL, map[string]any{"name": "pm-claude", "workloadType": "claude-code"})
+	if status != http.StatusCreated {
+		t.Fatalf("create claude-code status = %d, want 201", status)
+	}
+
+	write := func(body map[string]any) int {
+		t.Helper()
+		b, _ := json.Marshal(body)
+		resp, err := http.Post(srv.URL+"/api/v1/sessions/"+claude.ID+"/write", "application/json", bytes.NewReader(b))
+		if err != nil {
+			t.Fatalf("write: %v", err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+	if got := write(map[string]any{"payload": "a"}); got != http.StatusOK {
+		t.Fatalf("write without permissionMode status = %d, want 200", got)
+	}
+	for _, mode := range []any{"auto", "acceptEdits", "default", ""} {
+		if got := write(map[string]any{"payload": "a", "permissionMode": mode}); got != http.StatusBadRequest {
+			t.Fatalf("write with permissionMode %q status = %d, want 400", mode, got)
+		}
 	}
 }

@@ -2,14 +2,14 @@
 
 > 이 문서는 **프론트엔드/디자인 측 사슬**(`가치 → 사용자 여정 → mockup ↔ 디자인 시스템`)의 상태를 추적합니다.
 > 백엔드 측 사슬(`가치 → PRD → AC → 테스트`)은 별도 문서 `doc-tracker/`에서 추적합니다.
-> 두 문서가 공유하는 단일 진실 원천은 가치 문서(`values.md`, V1~V5·V8)입니다.
+> 두 문서가 공유하는 단일 진실 원천은 가치 문서(`values.md`, V1~V5·V8·V9)입니다.
 
 > 📌 **식별자 전환 (2026-08-30)**: 여정·단계 식별자가 순번(`J1`, `J1-S1`)에서 슬러그(`JRN-…`, `STP-…`)로 바뀌었습니다.
 > 구↔신 매핑표는 [`user-journeys/README.md`](./user-journeys/README.md#구-식별자-매핑-2026-08-30-전환)에 있습니다.
 > 아래 "변경 이력"의 과거 항목은 당시 기록이므로 옛 식별자를 그대로 둡니다.
 
-- **마지막 검증 시점**: 2026-10-24 (`JRN-repo-access` 신설 — 여정 10 · 단계 37 · mockup 7 · `docs/journeys/` **9 / 9**)
-- **직전 검증 시점**: 2026-09-03 (12) (여정 mockup agent 클러스터 3종 신설 — `docs/journeys/` 5 → **8 / 8**)
+- **마지막 검증 시점**: 2026-11-05 (`approval-gated` 타입 제거 — 승인 게이트를 타입의 능력으로. 수치 변화 없음: 여정 10 · 단계 37 · mockup 7 · `docs/journeys/` 9 / 9. `JRN-approval-gated-work`의 달성 가치 V8 → V1)
+- **직전 검증 시점**: 2026-11-05 (`codex` 타입·멀티테넌시 반영 — 여정·단계·mockup 수 불변, 여정 10 · 단계 37 · mockup 7 · `docs/journeys/` **9 / 9**)
 - **검증 범위**: 상류(product-doc 사슬)에서 세 번째 워크로드 타입(AC-F1~F6)이 확정되어, 여정
   `JRN-approval-gated-work`(4단계)와 mockup `gated-workspace.html`을 신설하고 `new-session.html`·`index.html`의
   타입 분기를 3종으로 확장했다. 여정 8→9, 단계 29→33, mockup 5→6. **가치는 변하지 않았다**(V8 상속).
@@ -23,7 +23,7 @@
 
 ## 현재 상태 요약
 
-- 정의된 가치: **6개** (V1~V5·V8, `values.md` — 참조 전용)
+- 정의된 가치: **7개** (V1~V5·V8·V9, `values.md` — 참조 전용). V9는 아직 여정과 화면이 없다
 - 사용자 여정: **10개** — 전부 가치에 연결됨 (고아 여정 0). `JRN-session-deletion`은 **연결이 부분적**(아래 위험 참고)
 - 여정 단계: **37개** (session-creation 3 · idle-resume 4 · multi-session-switch 4 · concurrent-access 3 ·
   shell-interaction 4 · agent-prompt-loop 5 · manual-freeze 3 · session-deletion 3 · approval-gated-work 4 · repo-access 4)
@@ -31,8 +31,8 @@
 - 여정 mockup 페이지: **9개 / 판정 대상 9개** (`journeys/`: `JRN-session-creation`, `JRN-shell-interaction`, `JRN-idle-resume`, `JRN-manual-freeze`, `JRN-session-deletion`, `JRN-multi-session-switch`, `JRN-agent-prompt-loop`, `JRN-approval-gated-work`, `JRN-repo-access`) — 여정 하나 = 페이지 하나 층위. 화면 단위 mockup 7개와 **다른 지표**이며 매핑은 같은 `mockups/README.md`의 "여정 → 여정 mockup 페이지 매핑" 표. 마크업 규약 `journeys/README.md`, 집행은 CI `docs-journey-mockup`
 - 디자인 시스템: **정의됨 — 정본은 코드** (`web/src/design/tokens.css` 토큰·프리미티브, `web/src/app/shell.css` 컴포넌트·패턴 약 45종, 색인 `web/src/design/README.md`). mockup 7개는 아직 **미연결**
 - 주입형 스킬(`.claude/skills/`): **설치됨** — `ui-with-design-system`, `screen-with-mockup-and-design-system`
-- **건강 상태**: 🟡 **가치 측 위험 0 · 시각화 없는 가치 0**이나, **문서화가 구현보다 뒤처진 영역이 드러남**.
-  V1~V5·V8은 전부 여정과 mockup에 연결됩니다. 다만 2026-08-30 재작성에서 세션 삭제·수동 동결이
+- **건강 상태**: 🟡 **가치 측 위험 0 · 시각화 없는 가치 1(V9)**이며, **문서화가 구현보다 뒤처진 영역이 드러남**.
+  V1~V5·V8은 전부 여정과 mockup에 연결됩니다. V9는 2026-12-17 신설되어 여정이 없습니다. 또 2026-08-30 재작성에서 세션 삭제·수동 동결이
   **구현에는 있고 여정·mockup에는 없던** 상태였음이 확인되어, 여정은 채웠고 mockup은 결정 대기로 남았습니다.
 
 ## 연결 매트릭스
@@ -40,12 +40,13 @@
 ### 가치 ↔ 여정
 | 가치 | 여정 | 상태 |
 |------|------|------|
-| V1 세션 격리 | `JRN-session-creation`, `JRN-repo-access` | ✅ |
+| V1 세션 격리 | `JRN-session-creation`, `JRN-repo-access`, `JRN-approval-gated-work` | ✅ |
 | V2 유휴 자원 회수 | `JRN-idle-resume`, `JRN-manual-freeze`, `JRN-session-deletion`(부분) | ✅ |
 | V3 끊김 없는 세션 연속성 | `JRN-idle-resume`, `JRN-multi-session-switch`, `JRN-concurrent-access`, `JRN-shell-interaction`, `JRN-agent-prompt-loop`, `JRN-manual-freeze`, `JRN-approval-gated-work` | ✅ |
 | V4 자유로운 멀티세션 전환 | `JRN-multi-session-switch` | ✅ |
 | V5 일관된 세션 상태 | `JRN-session-creation`, `JRN-concurrent-access` | ✅ |
-| V8 목적에 맞는 작업 환경 선택 | `JRN-agent-prompt-loop`, `JRN-approval-gated-work`, `JRN-repo-access` | ✅ |
+| V8 목적에 맞는 작업 환경 선택 | `JRN-agent-prompt-loop`, `JRN-repo-access` | ✅ |
+| V9 맡긴 일의 파악과 결정 | 없음 | ❌ 여정 없음 |
 
 ### 여정 단계 ↔ mockup
 표기: ✅ 전용 화면 · ⚠️ 부분/암시 · ❌ 없음 · ⚪ 의도적 비시각화
@@ -93,7 +94,7 @@
 | V5 일관된 상태 | new-session | ✅ (생성 몫; 동시성 몫은 비시각화) |
 | V8 작업 환경 선택 | new-session(타입 카드 3종·모델 선택), agent-workspace, gated-workspace, repo-access | ✅ |
 
-> **시각화 없는 가치 0.**
+> **시각화 없는 가치 1** — V9.
 
 ### mockup ↔ 디자인 시스템
 - **디자인 시스템 정본(2026-08-08 (4) 신설)**: `web/src/design/` — 토큰·프리미티브 `tokens.css`, 컴포넌트·패턴 `web/src/app/shell.css`, 색인 `web/src/design/README.md`. 사용자 결정에 따라 **코드가 정본이고 문서는 얇은 색인**이다. 발견 가능성은 루트 `README.md`가 이 위치를 가리키는 것으로 확보(주입형 스킬이 "README가 가리키는 위치"로 정본을 찾는다).
@@ -149,7 +150,7 @@
   다음 검증 때 `shell.css` 밖 인라인 스타일·하드코딩 hex 유무를 점검할 필요가 있다.
 
 ### 🟠 인접 사슬에서 인지된 항목 (이 스킬 관할 밖, 참고용)
-- **고아 가치(소유자 미지정)**: V1~V5·V8 전부 소유자 미지정 — `doc-tracker/`/`values.md` 참고.
+- **고아 가치(소유자 미지정)**: V1~V5·V8·V9 전부 소유자 미지정 — `doc-tracker/`/`values.md` 참고.
 - **세션 삭제·수동 동결의 가치 연결**: V2의 서술이 "유휴 세션의 자동 회수"에 한정되어 사용자 주도 종료·동결을
   담지 못한다. V2 서술 확장 또는 새 가치 신설 여부는 product-doc-engineer 판단.
 - **mockup의 명시 model 예시**: `new-session.html`의 `model-a`/`model-b`는 soft catalog 상태의 자리표시자다.
@@ -189,7 +190,11 @@
 
 | 시점 | 변경 내용 | 이전 상태 | 이후 상태 |
 |------|-----------|-----------|-----------|
+| 2026-12-17 | 상류에서 **V9(맡긴 일의 파악과 결정) 신설**. 대응하는 여정·mockup 이 없어 **시각화 없는 가치 1개** 발생 | 가치 6 | 가치 7 |
+| 2026-11-05 | **`approval-gated` 타입 제거의 하류 반영 — 승인 게이트는 타입의 능력**. 상류 PRD가 `approval-gate.md`(AC-F1 폐기, AC-F2~F6 유지, 적용 타입 `minimax-code`)로 바뀐 것을 하류에 맞췄다. 여정 `JRN-approval-gated-work`는 식별자를 유지한 채 「게이트가 걸린 세션」의 여정 v0.2로 재작성(달성 가치 V8 → V1 — 타입 선택은 `JRN-agent-prompt-loop`의 `STP-workload-choice`가 계속 담는다), `JRN-agent-prompt-loop`·`JRN-repo-access`는 갈래 서술만 고쳤다. mockup은 `new-session.html`의 `approval-gated` 카드를 걷고 `minimax-code` 카드를 게이트 타입으로, `index.html`·`gated-workspace.html`·`repo-access.html`의 예시 세션을 `minimax-code`로 바꿨다. 여정 페이지 3종(`JRN-approval-gated-work`·`JRN-agent-prompt-loop`·`JRN-session-creation`)의 타입 선택지도 같다. 구현(SPA)은 같은 변경에서 `GET /config`의 `approvalGate`를 따르게 됐다. | 여정 10 · 단계 37 · mockup 7 · 페이지 9/9 | 같음(수치 변화 없음) |
 | 2026-11-01 | **CRIU 퇴역의 하류 반영 (AC-D4 개정)**. 상류에서 모든 타입의 동결이 파일시스템 아카이브로 통일되고 쉘의 보존 대상이 「홈 디렉터리 파일 + 출력 이력, 복원은 새 쉘」로 좁아져, 그 계약을 말하던 하류 표면을 맞췄다: 여정 문서 `JRN-shell-interaction`(v0.3 — `STP-shell-state-carry`·분기표·지표)·`JRN-idle-resume`(v0.3 — 완료 기준·`STP-restore-resume`)·`JRN-multi-session-switch`(v0.3 — 완료 기준 단서)와 README 열린 결정(바쁜 쉘 동결은 이제 작업 중단을 뜻함), 여정 mockup 페이지 넷(`JRN-idle-resume`·`JRN-manual-freeze`·`JRN-multi-session-switch`·`JRN-shell-interaction`의 보존/비보존 카피), 화면 mockup 여섯의 CRIU·「exactly where it froze」 카피(`mockups/README.md` 2026-11-01 항목), SPA `Restore.tsx`·`SessionCard.tsx`. **단계 식별자·분기 행 수·여정·단계·mockup 수와 커버리지 합계는 변하지 않는다** — 바뀐 것은 무엇이 보존되는가의 서술뿐이다. 가치도 변하지 않는다. | 여정 10 · 단계 37 · mockup 7 · 여정 페이지 9/9 | 동일 (내용만 갱신) |
+| 2026-11-05 | **`codex` 수동 플러그인 새로고침(AC-J7)의 하류 반영**. 새 여정·단계 없이 `JRN-agent-prompt-loop`(v0.4)의 `STP-conversation-carry`에 분기 1행 — 오래 쓰는 Codex 세션에서 플랫폼 스킬이 바뀌면 `Refresh plugin skills`로 대화를 유지한 채 받는다 — 을 더했다. 여정 페이지 `journeys/JRN-agent-prompt-loop/`에 같은 분기와 안내 배너(`info`)를, 화면 구현 `Workspace`의 Actions 패널에 `codex` 세션 전용 버튼을 두었다(기존 `.btn-ghost`). **가치는 변하지 않았다** — V3 상속. | 여정 10, 단계 37, mockup 7, 여정 페이지 9/9 | 같음 (분기 +1) |
+| 2026-11-05 | **`codex` 워크로드(AC-J1~J6)·멀티테넌시(AC-K1~K5)의 하류 반영**. 새 여정·단계 없이 기존 단계에 얹었다 — `STP-workload-choice`에 Codex 선택지와 운영자의 테넌트 선택, `STP-response-watch`에 첫 프롬프트의 ChatGPT device code 로그인 분기, `STP-session-list`에 테넌트 필터·태그. mockup `new-session.html`·`index.html`·`agent-workspace.html`과 여정 페이지 `journeys/JRN-agent-prompt-loop/`(분기 2행)를 함께 고쳤고, 화면 구현(`NewSession`·`Sessions`·`Workspace`)과 문구를 맞췄다. **가치는 변하지 않았다** — V8·V1 상속. 하네스의 폐기 식별자 검사가 새 AC 식별자 `AC-J1`을 옛 여정 `J1`로 잡던 것을 `AC-` 접두를 빼고 보도록 고쳤다. | 여정 10, 단계 37, mockup 7, 여정 페이지 9/9 | 같음 (분기 +2 · 터치포인트 갱신) |
 | 2026-10-24 | **`JRN-repo-access` 신설 — 비공개 레포 허용 목록과 접근 요청의 하류 반영**. 상류에 PRD `repo-access`(AC-H1~H5)가 생기면서, 에이전트의 접근 요청 → control plane 레포 접근 화면에서의 검토·허락 → 호출 승인을 거친 비공개 클론을 여정(4단계)으로 세우고, 화면 단위 mockup `repo-access.html`(대기 요청·허용 목록·로그인 안내)과 여정 페이지 `journeys/JRN-repo-access/`를 함께 신설했다. 사용자 결정으로 **화면 구현에 앞서 mockup을 먼저** 만들었으므로 `repo-access.html`은 「구현이 없는 mockup」에 구현 신호 `RepoAccess`로 등재했다. 요청·비공개 클론 두 단계는 기존 `gated-workspace.html` 콘솔이 같은 자리라 ⚠️로 남겼다. **가치는 변하지 않았다** — V8·V1 상속. 두 신설 파일을 토큰 복제 원장에 `DUP`로 스스로 등재했다. | 여정 9, 단계 33, mockup 6, 여정 페이지 8/8, ✅18 / ⚠️5 | 여정 10, 단계 37, mockup 7, 여정 페이지 9/9, ✅20 / ⚠️7, 구현 없는 mockup 1종 |
 | 2026-09-05 | **`approval-gated` 하류 구현 착지 — mockup 6종이 전부 구현에 대응된다**. SPA가 `workloadType === "claude-code"` 라는 **이진 분기**로 타입을 갈라 왔기 때문에, 프로덕션에서 타입이 켜진 뒤 만들어질 `approval-gated` 세션은 카드에 `$ shell`로 표시되고 셸 터미널로 렌더될 상태였다 — 세 번째 값이 조용히 기본 갈래로 떨어지는 형태의 결함이다. 분기 판정을 `app/workloadKind.ts` 한 곳으로 모아 **에이전트 계열(claude-code · approval-gated)** 과 **게이트 고유 표면**을 나눠, 생성 화면의 세 번째 타입 카드 · 카드 태그 · SSE 루프 · 복원 카피 · `Egress` 패널이 타입을 따라간다. `gated-workspace.html`이 「구현이 없는 mockup」 표에서 `Workspace.tsx`의 1:N 대응으로 이동했고, 패널 차집합 상한이 10 → 15가 됐다(정합성 악화가 아니라 **대조 대상이 하나 는 것**). 남은 mockup-only `Approvals`는 **의도적 보류** — AC-F3이 승인 대기·판정을 별도 event type 없이 in-band 마커로만 흘리기로 해 패널이 읽을 구조화된 소스가 API에 없다. | 구현 없는 mockup 1종, `Workspace.tsx` 1:2, 패널 차집합 10 | 구현 없는 mockup 0종, `Workspace.tsx` 1:3, 패널 차집합 15 |
 | 2026-09-03 (12) | **여정 mockup agent 클러스터 3종 신설 — 여정 페이지 층위가 8 / 8 로 닫혔다**. `JRN-multi-session-switch`(4단계) · `JRN-agent-prompt-loop`(5단계) · `JRN-approval-gated-work`(4단계) 페이지를 한 슬라이스로 신설했다 — 앞의 둘은 분기표가 서로를 가리켜 쪼개면 되열어야 하고, 셋을 함께 착지시키면 비예외 미승급 링크가 0이 되기 때문이다. `JRN-session-creation`의 마지막 미승급 링크 1건을 실링크로 승급했다. `STP-approval-decide`는 **여정 페이지 층위에서** 세션 콘솔과 외부 게이트웨이를 요청 식별자로 잇는 한 화면으로 그려 해소했고, 화면 단위 mockup 신설 여부는 자매 모델 소관으로 남겼다. 신설 3파일을 `web/src/design/README.md`의 「토큰 복제 원장」에 `DUP`(공유 17 · 값 불일치 0)로 **스스로 등재**하고 유지비 문구를 게이트 계산값으로 갱신했다. 이 문서가 들고 있던 토큰 중복 숫자 사본은 원장 포인터로 교체했다 — 손으로 쓴 사본은 반드시 다시 낡는다. **화면 단위 mockup 6종·그 커버리지 집계는 변하지 않는다** — 다른 층위다. | 여정 페이지 5/8, 비예외 미승급 링크 1, 토큰 중복 숫자 사본 4곳 | 여정 페이지 8/8, 비예외 미승급 링크 0, 숫자 사본 0(원장 포인터) |

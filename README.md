@@ -21,12 +21,12 @@ between sessions.
 > (`/session/state/home`) plus its scrollback — a restored shell is a fresh shell
 > started in that home, so running processes, environment and shell variables,
 > cwd and open descriptors are not kept (AC-D4); `claude-code` and
-> `minimax-code` keep workspace, CLI home, conversation and output;
-> `approval-gated` keeps the same plus the contents of the session's shared RWX
-> volume (`/shared`, AC-F5). Each type sits behind its own data-transfer gate
+> `minimax-code` keep workspace, CLI home, conversation and output, and a type
+> behind the approval gate (`minimax-code`) also keeps the contents of the
+> session's shared RWX volume (`/shared`, AC-F5 in `docs/prd/approval-gate.md`).
+> Each type sits behind its own data-transfer gate
 > because the archive leaves the cluster: `SHELL_ARCHIVE_ENABLED`,
-> `CLAUDE_CODE_ARCHIVE_ENABLED`, `MINIMAX_CODE_ARCHIVE_ENABLED` and
-> `APPROVAL_GATED_ARCHIVE_ENABLED`. All four default off in code and are turned
+> `CLAUDE_CODE_ARCHIVE_ENABLED` and `MINIMAX_CODE_ARCHIVE_ENABLED`. All three default off in code and are turned
 > on in the production manifest and the kind e2e overlay. A reaper candidate whose workload gate is off
 > stays live and an explicit snapshot returns service unavailable: the platform
 > never deletes a pod behind synthetic checkpoint metadata. The plain 60-minute reaper exists;
@@ -69,7 +69,11 @@ web/                  React + Vite + TS SPA
 data-plane/           multi-workload agent selected by DATA_PLANE_WORKLOAD
   cmd/agent/            PTY shell, agent CLI runners, state archive, and credential proxy
   Dockerfile            agent + Claude Code / MiniMax Code CLI runtime (no CRIU)
-deploy/               kind config + control-plane manifests (2-replica e2e overlay)
+deploy/
+  base/                 production manifests (Deployment, Service, RBAC, NetworkPolicy)
+  overlays/prod/        what Flux applies from the `deploy` branch (base + namespace)
+  overlays/preview/     what PR preview environments apply (base as is)
+  overlays/e2e/         kind config + the kind e2e SUT (2 control-plane replicas, fixtures)
 docs/                 value / PRD·AC / journeys / mockups / retired CRIU verification record
 ```
 
@@ -85,9 +89,14 @@ docs/                 value / PRD·AC / journeys / mockups / retired CRIU verifi
   the default 15-second Lease every 5 seconds; private snapshot transactions are
   owner-fenced. Read/Write/Switch dispatch on state (AC-C2/C3/C4).
 - **Workloads**: `shell` (default) runs one PTY shell; `claude-code` runs one
-  CLI process per prompt through a bounded serial queue. Claude is invoked with
-  `--permission-mode auto` and partial `stream-json` output
-  enabled; the data plane incrementally redacts and UTF-8-normalizes assistant
+  Claude Agent SDK turn per prompt (`claude-runner`, which drives the pinned
+  Claude Code CLI) through a bounded serial queue. Each turn resumes the SDK
+  session id it recorded and always runs in the `auto` permission mode (the
+  CLI's model classifier decides what the settings rules leave open); a write
+  cannot choose another mode. Tool requests that would ask a person go to the SDK's `canUseTool`
+  callback, where the platform allows its built-in tools and the session's own
+  plugin tools and denies the rest; partial messages are
+  enabled and the data plane incrementally redacts and UTF-8-normalizes assistant
   text deltas and diagnostic stderr before appending them to the session
   scrollback. Type and Claude model are immutable session
   metadata. For the `platform-default` alias, the pod projects the optional
@@ -98,13 +107,14 @@ docs/                 value / PRD·AC / journeys / mockups / retired CRIU verifi
   default. The required `base-url` (ConfigMap) and `auth-token` (credentials
   Secret) keys remain isolated in a
   hardened localhost proxy sidecar that accepts one configured HTTPS upstream.
-  For Claude workloads, the data-plane entrypoint uses the required
-  `K3S_MCP_TOKEN` to mint a repository-scoped, read-only GitHub App token from
-  K3s MCP, installs `session-platform@dlddu-plugins` from the private
-  `dlddu/plugin-marketplace` into a runtime seed, and only then starts the
-  agent. The GitHub token is not inherited by the agent; `K3S_MCP_TOKEN` is
-  exposed only to the tool-running container and redacted from streamed/read
-  output.
+  As for codex, the optional K3s MCP token lives only in a loopback
+  `k3s-mcp-proxy` sidecar: it mints a repository-scoped, read-only GitHub App
+  token from K3s MCP, clones the private `dlddu/plugin-marketplace` and serves
+  the session's selected plugins as a seed; the agent installs that seed as a
+  local `dlddu-plugins` marketplace and registers the K3s MCP itself (the
+  runner's `k3s` server on the sidecar's loopback address). The tool-running
+  container holds neither token. Without the key, the session runs with no K3s
+  MCP tools and no plugins.
   A separate optional `models` ConfigMap key is an ordered UI soft catalog, not
   an API allowlist. The Deployment projects the public `model` and `models`
   keys into the control plane as `CLAUDE_CODE_DEFAULT_MODEL` and
@@ -124,11 +134,47 @@ docs/                 value / PRD·AC / journeys / mockups / retired CRIU verifi
   plugin bootstrap; its archive sits behind its own
   `MINIMAX_CODE_ARCHIVE_ENABLED` gate. See
   [`docs/prd/minimax-code-workload.md`](docs/prd/minimax-code-workload.md).
+  `codex` runs Codex (the pinned `@openai/codex` binary's app server, driven
+  by a small Node runner) on that same one-shot runner, queue, cursor and
+  archive (AC-J1~J8). There is no provider
+  Secret: each session signs in to ChatGPT itself — its first prompt prints a
+  device-code URL and one-time code into the transcript, and the resulting
+  `~/.codex/auth.json` is part of the session state, so it survives
+  snapshot/restore behind its own `CODEX_ARCHIVE_ENABLED` gate. Its tool
+  surface is conversation, the platform plugin's skills (served to the model
+  by a stdio `skills` MCP, since it has no shell) and the K3s MCP through a
+  loopback `k3s-mcp-proxy` sidecar that alone holds the optional token; shell,
+  file-edit, web-search and image tools are off, writes are blocked by a
+  read-only sandbox, and the runner aborts a turn on any shell/file/web item.
+  Sub-agents the model starts keep running after its answer: the turn waits
+  for them (10 minutes at most) and the main agent then reports their results
+  in a follow-up turn (AC-J8). A long-lived session takes a plugin update without losing its conversation
+  through the workspace's `Refresh plugin skills` button
+  (`POST /api/v1/sessions/{id}/plugins/refresh`, AC-J7); nothing refreshes on
+  its own. See [`docs/prd/codex-workload.md`](docs/prd/codex-workload.md).
+- **Per-session plugins** (AC-L1, [`docs/prd/session-plugins.md`](docs/prd/session-plugins.md)):
+  `POST /api/v1/sessions` takes an optional `plugins` list of plugin names from
+  the platform marketplace for `claude-code`, `codex` and `minimax-code`.
+  Omitted, the session runs without plugins — no type has a platform
+  default (AC-A5); given, the list is all the session gets and is fixed for
+  the session's lifetime, snapshot/restore included. It reaches the `k3s-mcp-proxy` seeder of every type as
+  `PLUGIN_SEED_PLUGINS`, and claude-code's workload container as
+  `CLAUDE_CODE_PLUGINS` too (agent install + managed settings). `GET /api/v1/config` reports
+  `takesPlugins` per type.
+- **Tenancy** (AC-K1~K5, [`docs/prd/multitenancy.md`](docs/prd/multitenancy.md)):
+  a request carrying `Authorization: Bearer <ServiceAccount token>` (audience
+  `session-platform`, proven by TokenReview) speaks for the tenant that lists
+  that ServiceAccount; it sees and operates only its own sessions (others are
+  404) and creates only the workload types its tenant is granted (403). A
+  request with no bearer token is the operator — the Authelia-fronted SPA — and
+  sees every session, can filter by `?tenant=` and create on a tenant's behalf.
+  Tenants come from the optional `session-platform-tenants` ConfigMap
+  (`SESSION_PLATFORM_TENANTS`); without it nothing changes for the operator.
 - **Lifecycle**: 60-min max idle → workload snapshot + pod reclaim (AC-B1);
   access → restore into a new pod (AC-B2). Every type uses the agent's
   filesystem archive behind its own explicit data-transfer gate
   (`SHELL_ARCHIVE_ENABLED`, `CLAUDE_CODE_ARCHIVE_ENABLED`,
-  `MINIMAX_CODE_ARCHIVE_ENABLED`, `APPROVAL_GATED_ARCHIVE_ENABLED`); the restore
+  `MINIMAX_CODE_ARCHIVE_ENABLED`); the restore
   target pod carries the `session-platform.dev/restore-archive` annotation. A
   disabled gate returns a service-unavailable snapshot error and preserves the
   live pod. Archives use a CP-owned generation and durable owner-fenced
@@ -204,7 +250,7 @@ gitignored.
 | ---------------------------- | ------------------------------ | ------ |
 | `GET  /config`               | non-sensitive runtime UI config | E6     |
 | `POST /sessions`             | create (provision pod, active) | A1, A2 |
-| `GET  /sessions`             | list                           | V5     |
+| `GET  /sessions`             | list (`?tenant=` operator filter) | V5, K2 |
 | `GET  /sessions/{id}`        | get one                        | V5     |
 | `DELETE /sessions/{id}`       | delete and reclaim live pod    | A3     |
 | `POST /sessions/{id}/read`   | read (state-branched)          | C2     |
@@ -212,6 +258,7 @@ gitignored.
 | `GET  /sessions/{id}/stream` | passive live output SSE        | E3     |
 | `POST /sessions/{id}/switch` | switch (restore if snapshot)   | C4     |
 | `POST /sessions/{id}/snapshot` | archive now and reclaim pod       | B1, A3 |
+| `POST /sessions/{id}/recover` | bring a deleted session back from its last archive | B4, K2 |
 
 ## Testing
 
@@ -223,7 +270,7 @@ gitignored.
   happy-path scenarios from `docs/test/architecture.md` driven **in-process**
   (handlers mounted in a test server) with the stub adapters.
 - **E2E** (kind-deployed SUT): builds the combined image, loads it into a kind
-  cluster (`deploy/`, 2 control-plane replicas), and runs a Go API suite + a
+  cluster (`deploy/overlays/e2e/`, 2 control-plane replicas), and runs a Go API suite + a
   Playwright browser suite against the deployed control-plane (reachable at
   `http://localhost:8080` via a NodePort). Covers create/list/get/switch·read·write,
   real-pod provisioning (AC-A1/A2), and cross-replica state consistency over the
@@ -257,37 +304,47 @@ gitignored.
 
 ## CI
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) is the single CI entry
-point (push to `main`, every PR, `workflow_dispatch`). A `changes` job decides
-which path-scoped jobs apply; the rest always run:
+PRs run [`.github/workflows/pr.yml`](.github/workflows/pr.yml); `main` branch
+protection needs only its `pr-gate` check (plus `review/manual-approval`,
+[docs/review-policy.md](docs/review-policy.md)). A `changes` job decides which
+path-scoped jobs apply:
 
-- **every run** — the static docs ↔ code gates (e2e fidelity allowlist, render
+- **image** — [`image.yml`](.github/workflows/image.yml) publishes both images
+  for the PR head SHA (see Deployment).
+- **test** — [`test.yml`](.github/workflows/test.yml), every PR, no image
+  needed: the static docs ↔ code gates (e2e fidelity allowlist, render
   fidelity, comment-policy ledger, scenario ↔ e2e mapping), lint + unit (Go),
   typecheck + build (web), the in-process integration harness, the
-  real-apiserver envtest conflict suite, and the GHCR image publish (see
-  Deployment).
-- **e2e** — calls the reusable
-  [`.github/workflows/e2e.yml`](.github/workflows/e2e.yml) (kind SUT, Go API +
-  Playwright) on PRs touching `control-plane/`, `data-plane/`, `web/`,
-  `deploy/`, `k8s/`, `scripts/e2e/`, `Makefile`, or the workflows, and on
-  `workflow_dispatch`; Playwright reports/traces upload as artifacts.
-- **journey prototype** — the user-journey ↔ mockup gate (`tools/`), on changes
-  to `docs/journeys/`, `docs/user-journeys/`, `docs/mockups/README.md`,
-  `docs/index.html`, `docs/doc-structure-state.md`, `tools/`, or the workflow.
+  real-apiserver envtest conflict suite, and — on changes to
+  `docs/journeys/`, `docs/user-journeys/`, `docs/mockups/README.md`,
+  `docs/index.html`, `docs/doc-structure-state.md` or `tools/` — the
+  user-journey ↔ mockup gate.
+- **e2e** — [`e2e.yml`](.github/workflows/e2e.yml) (kind SUT, Go API +
+  Playwright) running the images `image` publishes — it starts beside `image`,
+  brings kind up meanwhile and waits for the tags in the job — on PRs
+  touching `control-plane/`, `data-plane/`, `web/`, `deploy/`, `scripts/e2e/`,
+  `Makefile`, or the image/e2e/PR workflows; Playwright reports/traces upload
+  as artifacts.
+- **pr-gate** — fails unless every job above succeeded (a path-filtered e2e
+  counts as passed).
 
-Path-scoped jobs that do not apply show as *skipped* rather than missing.
+Pushes to `main` run only `image.yml` (publish + pin, when the merge touches
+the images or the production manifests) — the commit already passed `pr-gate`.
 
 ## Deployment
 
 The cluster runs this via GitOps (Flux) from the `flux-cd-apps` repo.
 
-- The image jobs in [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
-  publish the combined control-plane image as
+- [`.github/workflows/image.yml`](.github/workflows/image.yml)
+  publishes the combined control-plane image as
   `ghcr.io/dlddu/session-platform:<sha>` and the multi-workload agent as
   `ghcr.io/dlddu/session-platform-data-plane:<sha>` for every PR (head SHA, used
-  by preview environments) and every push to `main`; on `main` the `pin` job
-  then commits that SHA into `k8s/deployment.yaml`. There is no `latest` tag.
-- [`k8s/`](k8s/) holds the cluster manifests Flux applies: the `control-plane`
+  by preview environments) and every push to `main` that touches the images or production manifests; on
+  `main` the `pin` job then pins that SHA in `deploy/base/deployment.yaml` and
+  force-pushes the result to the `deploy` branch, which Flux tracks (`main` is
+  never rewritten). There is no `latest` tag.
+- [`deploy/base/`](deploy/base/) holds the cluster manifests Flux applies (through
+  [`deploy/overlays/prod/`](deploy/overlays/prod/), from the `deploy` branch): the `control-plane`
   Deployment + Service (port 80 → 8080), control-plane RBAC (pods + configmaps
   + leases), and the data-plane ServiceAccount with a cluster-wide built-in
   `view` binding. The latter is read-only and deliberately cannot read Secrets.
@@ -300,14 +357,13 @@ Before creating Claude Code sessions, provision the Secret named by
 ConfigMap named by `CLAUDE_CODE_CONFIG_CONFIGMAP` (default
 `claude-code-config`). The Secret holds credentials only: its required
 `auth-token` key is exposed only to the credential-proxy sidecar, and its
-required `k3s-mcp-token` key is exposed only to the Claude tool-running
-container as `K3S_MCP_TOKEN`. Every other key below lives in the ConfigMap; its
+optional `k3s-mcp-token` key is exposed only to the loopback `k3s-mcp-proxy`
+sidecar as `K3S_MCP_TOKEN`. Every other key below lives in the ConfigMap; its
 required `base-url` key, like `auth-token`, is exposed only to the
-credential-proxy sidecar. Its entrypoint uses that
-token to obtain short-lived read access to the private plugin marketplace and
-bootstrap `session-platform@dlddu-plugins`; the running plugin then uses the
-same K3s MCP credential. The agent redacts its literal value from read/SSE
-output. The ConfigMap's `model` key is optional: a non-empty value selects
+credential-proxy sidecar. The K3s MCP sidecar uses its token to obtain
+short-lived read access to the private plugin marketplace and seed the
+session's selected plugins, which the agent installs; the session reaches the
+K3s MCP through the same sidecar, which injects the token. The ConfigMap's `model` key is optional: a non-empty value selects
 the model for `platform-default` sessions, while a missing or empty value falls
 back to the installed Claude CLI default. A concrete model supplied when the
 session is created always wins. Non-empty `model` values are validated against
@@ -349,9 +405,58 @@ control-plane process's startup environment, so either display change requires
 a Deployment rollout. During the interval before that rollout, a newly started
 `platform-default` session may already use the new ConfigMap model while the UI
 still shows the prior snapshot. See
-[`k8s/claude-code-credentials-secret.example.yaml`](k8s/claude-code-credentials-secret.example.yaml)
+[`deploy/base/claude-code-credentials-secret.example.yaml`](deploy/base/claude-code-credentials-secret.example.yaml)
 and
-[`k8s/claude-code-config-configmap.example.yaml`](k8s/claude-code-config-configmap.example.yaml).
+[`deploy/base/claude-code-config-configmap.example.yaml`](deploy/base/claude-code-config-configmap.example.yaml).
 
-The [`deploy/`](deploy/) directory remains the local `kind` setup for the
-integration harness; `k8s/` is the deployed-cluster source of truth.
+Codex sessions need `DATA_PLANE_CODEX_IMAGE` (the same data-plane image) and,
+optionally, the `codex-credentials` Secret (`k3s-mcp-token`) and `codex-config`
+ConfigMap (`model`, `models`, `k3s-mcp-url`, `plugin-marketplace-url`); see the
+`deploy/base/codex-*.example.yaml` files. `codex-manager` also needs at least one slot in
+its pool (`CODEX_CHAT_AUTH_SLOTS`, with `CODEX_CHAT_AUTH_STORAGE_CLASS` /
+`_STORAGE_SIZE`, default `1Gi`): each slot PVC holds the ChatGPT login and the
+session's SQLite database, which the sidecar serves as the `db` MCP server
+(`ledger_get`, `ledger_list`, `ledger_put`, `ledger_delete`; the `raw_query`
+and `raw_exec` debug pair only where `manager-work-db-raw-sql: debug` opts that
+deployment in, and then only on the parent lane — never the monitor).
+See [session ledger contracts and storage migration](docs/manager-work-system-contract.md). Tenancy needs the
+`session-platform-tenants` ConfigMap
+([example](deploy/base/session-platform-tenants-configmap.example.yaml)) and a
+`system:auth-delegator` ClusterRoleBinding for the control-plane
+ServiceAccount, kept outside this base for the reason `deploy/base/rbac.yaml` gives.
+
+The [`deploy/overlays/e2e/`](deploy/overlays/e2e/) directory remains the local `kind` setup for the
+integration harness; `deploy/base/` is the deployed-cluster source of truth.
+
+### Monitor-scoped recovery of a leftover workload pod
+
+A paired manager serves `reclaim_snapshot_workload_pod` on its monitor's manager work DB MCP.
+The manager runner authenticates that lane to its slot sidecar. The shared
+memory volume carries a SHA-256 verifier readable by the sidecar UID. The
+runner retains the random bearer value in its own process environment. A separate pod-bound
+service account token in the sidecar authenticates the internal control-plane request.
+The old public session route is retired. Existing manager pods need the new pod spec
+and agent image before their monitor can use the operation.
+
+For a legacy worker without an immutable parent reference, the control plane reads an
+operator-owned immutable ConfigMap named `monitor-reclaim-<pod UID>` in the platform
+namespace. Its string data fields are `owner` (manager SID), `slot` (codex-manager
+slot number), `workerTenant`, `session` (worker SID), `pod`, `uid` and `node`.
+After verifying the immutable data, an operator pins the Kubernetes-assigned ConfigMap UID
+in the reviewed production overlay as `MONITOR_RECLAIM_GRANT_UID`. The control plane
+refuses all grants without this pin, including same-name replacements with a new UID.
+Creating a ConfigMap alone therefore grants no authority. Its slot PVC, current lease holder, current manager
+pod and the individual target must all match. Keep live grant data out of the repository.
+
+The monitor checks the slot's associated work and observed finals before submission.
+Unverifiable legacy assignments stay pending review. The tool stays available on a sidecar
+opted into `manager-work-db-raw-sql: debug`: that switch opens raw SQL to the parent lane only,
+and the parent is the slot's administrator, so its rows count like any other write. An ambiguous transport outcome
+retains the intent under the UID. Subsequent calls return the stored receipt and
+the normal round verifies disappearance independently.
+
+Under the worker lifecycle lease, the control plane checks the committed checkpoint
+against its manifest and reads the archive object's writer metadata. A missing
+writer, an overwritten object or an unavailable verification keeps the pod in place.
+The monitor separately verifies the target pod's results and workspace artifacts
+when several pod incarnations share the same session archive key.

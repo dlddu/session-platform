@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/dlddu/session-platform/control-plane/internal/adapter/agent"
@@ -40,6 +41,24 @@ func main() {
 	if err == nil {
 		err = validateMiniMaxSecret(cfg.miniMax, cfg.claudeCredentialsSecret, cfg.claudeConfigConfigMap)
 	}
+	if err == nil {
+		others := map[string]string{
+			"CLAUDE_CODE_CREDENTIALS_SECRET":  cfg.claudeCredentialsSecret,
+			"CLAUDE_CODE_CONFIG_CONFIGMAP":    cfg.claudeConfigConfigMap,
+			"MINIMAX_CODE_CREDENTIALS_SECRET": cfg.miniMax.credentialsSecret,
+			"MINIMAX_CODE_CONFIG_CONFIGMAP":   cfg.miniMax.configConfigMap,
+		}
+		err = validateCodexTaskConfig(cfg.codexTask, map[string]string{
+			"CODEX_CREDENTIALS_SECRET": cfg.codex.credentialsSecret,
+			"CODEX_CONFIG_CONFIGMAP":   cfg.codex.configConfigMap,
+		})
+		if err == nil {
+			err = validateCodexTaskConfig(cfg.codexTask, others)
+		}
+		if err == nil {
+			err = validateCodexConfig(cfg.codex, others)
+		}
+	}
 	if err != nil {
 		logger.Error("invalid runtime configuration", "err", err)
 		os.Exit(1)
@@ -57,17 +76,23 @@ func main() {
 		"addr", cfg.addr,
 		"namespace", namespace,
 		"shell_archive_enabled", cfg.shellArchiveEnabled,
-		"approval_gated_archive_enabled", cfg.approvalGatedArchiveEnabled,
 		"data_plane_image", cfg.dataPlaneImage,
 		"data_plane_claude_code_image", cfg.dataPlaneClaudeCodeImage,
-		"data_plane_approval_gated_image", cfg.dataPlaneApprovalGatedImage,
 		"data_plane_minimax_code_image", cfg.miniMax.image,
+		"data_plane_codex_image", cfg.codex.image,
+		"data_plane_codex_task_image", cfg.codexTask.image,
+		"codex_chat_auth_slots", cfg.codex.pool.slots,
+		"codex_task_auth_slots", cfg.codexTask.pool.slots,
+		"claude_code_auth_mode", cfg.claudeAuth.mode,
+		"tenants", len(cfg.tenancy.tenants.Tenants()),
 		"approval_gateway_url", cfg.approvalGatewayURL,
 		"data_plane_shell", cfg.dataPlaneShell,
 		"claude_code_default_model", cfg.claudeCodeDefaultModel,
 		"claude_code_models", len(cfg.claudeCodeModels),
 		"repo_access_enabled", cfg.repoAccess.enabled,
 		"drop_url", cfg.dropURL,
+		"high_memory_node_selector", cfg.highMemoryNodeSelector,
+		"high_memory_tolerations", len(cfg.highMemoryTolerations),
 	)
 	if cfg.dataPlaneImage == "" {
 		// The in-code fallback image has no session agent, so session pods will
@@ -76,19 +101,33 @@ func main() {
 		logger.Warn("DATA_PLANE_IMAGE is not set; falling back to a placeholder image that cannot run session shells")
 	}
 
+	// The store is built below; pods are only built once it is set.
+	var autoArchiveStore *checkpointstore.S3
 	orch := k8s.NewClientOrchestrator(client, namespace,
+		k8s.WithAutoArchive(func(sessionID, pod string) (string, error) {
+			if autoArchiveStore == nil {
+				return "", errors.New("automatic archive needs the S3 checkpoint store")
+			}
+			return autoArchiveStore.AutoArchiveBase(context.Background(), sessionID, pod)
+		}, cfg.autoArchiveTypes()...),
 		k8s.WithImage(cfg.dataPlaneImage), k8s.WithShell(cfg.dataPlaneShell),
 		// Per-type image (AC-E1); empty is a no-op — see the config fields.
 		k8s.WithWorkloadImage(session.WorkloadTypeClaudeCode, cfg.dataPlaneClaudeCodeImage),
-		// Same for approval-gated (AC-F1).
-		k8s.WithWorkloadImage(session.WorkloadTypeApprovalGated, cfg.dataPlaneApprovalGatedImage),
 		k8s.WithWorkloadImage(session.WorkloadTypeMiniMaxCode, cfg.miniMax.image),
 		k8s.WithClaudeCredentialsSecret(cfg.claudeCredentialsSecret),
 		k8s.WithClaudeConfigConfigMap(cfg.claudeConfigConfigMap),
 		k8s.WithMiniMaxCredentialsSecret(cfg.miniMax.credentialsSecret),
 		k8s.WithMiniMaxConfigConfigMap(cfg.miniMax.configConfigMap),
+		k8s.WithWorkloadImage(session.WorkloadTypeCodexManager, cfg.codex.image),
+		k8s.WithCodexCredentialsSecret(cfg.codex.credentialsSecret),
+		k8s.WithCodexConfigConfigMap(cfg.codex.configConfigMap),
+		k8s.WithWorkloadImage(session.WorkloadTypeCodexTask, cfg.codexTask.image),
+		k8s.WithCodexTaskCredentialsSecret(cfg.codexTask.credentialsSecret),
+		k8s.WithCodexTaskConfigConfigMap(cfg.codexTask.configConfigMap),
+		k8s.WithClaudeCodeAuthMode(cfg.claudeAuth.mode),
 		k8s.WithApprovalGatewayURL(cfg.approvalGatewayURL),
 		k8s.WithSharedVolume(cfg.sharedVolumeStorageClass, cfg.sharedVolumeSize),
+		k8s.WithHighMemoryPlacement(cfg.highMemoryNodeSelector, cfg.highMemoryTolerations),
 		k8s.WithRepoAccess(cfg.repoAccess.helperURL(namespace)),
 		k8s.WithDropURL(cfg.dropURL))
 	store := configmap.NewStore(client, namespace)
@@ -99,8 +138,8 @@ func main() {
 
 	// Snapshot archives may contain workspace and conversation data. They are
 	// sent to the configured durable store only behind an explicit mechanism
-	// gate per workload type: SHELL_ARCHIVE_ENABLED, CLAUDE_CODE_ARCHIVE_ENABLED,
-	// APPROVAL_GATED_ARCHIVE_ENABLED and MINIMAX_CODE_ARCHIVE_ENABLED.
+	// gate per workload type: SHELL_ARCHIVE_ENABLED, CLAUDE_CODE_ARCHIVE_ENABLED
+	// and MINIMAX_CODE_ARCHIVE_ENABLED.
 	var cstore archive.CheckpointStore
 	if cfg.anyArchiveEnabled() {
 		cstore, err = buildCheckpointStore(cfg)
@@ -129,15 +168,6 @@ func main() {
 		))
 		logger.Info("claude-code filesystem archive enabled", "store", cfg.checkpointStoreDesc())
 	}
-	approvalGatedArchive, err := approvalGatedArchiveOption(cfg, agentClient, cstore)
-	if err != nil {
-		logger.Error("approval-gated archive misconfigured", "err", err)
-		os.Exit(1)
-	}
-	if approvalGatedArchive != nil {
-		serviceOpts = append(serviceOpts, approvalGatedArchive)
-		logger.Info("approval-gated filesystem archive enabled", "store", cfg.checkpointStoreDesc())
-	}
 	miniMaxArchive, err := miniMaxArchiveOption(cfg.miniMax, agentClient, cstore)
 	if err != nil {
 		logger.Error("minimax-code archive misconfigured", "err", err)
@@ -147,6 +177,38 @@ func main() {
 		serviceOpts = append(serviceOpts, miniMaxArchive)
 		logger.Info("minimax-code filesystem archive enabled", "store", cfg.checkpointStoreDesc())
 	}
+	codexArchive, err := codexArchiveOption(cfg.codex, agentClient, cstore)
+	if err != nil {
+		logger.Error("codex archive misconfigured", "err", err)
+		os.Exit(1)
+	}
+	if codexArchive != nil {
+		serviceOpts = append(serviceOpts, codexArchive)
+		logger.Info("codex filesystem archive enabled", "store", cfg.checkpointStoreDesc())
+	}
+	codexTaskArchive, err := codexTaskArchiveOption(cfg.codexTask, agentClient, cstore)
+	if err != nil {
+		logger.Error("codex-task archive misconfigured", "err", err)
+		os.Exit(1)
+	}
+	if codexTaskArchive != nil {
+		serviceOpts = append(serviceOpts, codexTaskArchive)
+		logger.Info("codex-task filesystem archive enabled", "store", cfg.checkpointStoreDesc())
+	}
+	poolOpts, err := authPoolOptions(cfg, client, namespace)
+	if err != nil {
+		logger.Error("auth pool misconfigured", "err", err)
+		os.Exit(1)
+	}
+	serviceOpts = append(serviceOpts, poolOpts...)
+	if manifests, ok := cstore.(service.SessionManifests); ok {
+		serviceOpts = append(serviceOpts, service.WithSessionManifests(manifests))
+	}
+	if s3store, ok := cstore.(*checkpointstore.S3); ok && len(cfg.autoArchiveTypes()) > 0 {
+		autoArchiveStore = s3store
+		serviceOpts = append(serviceOpts, service.WithAutoArchives(s3store))
+		logger.Info("automatic archive on pod termination enabled (AC-B5)", "types", cfg.autoArchiveTypes())
+	}
 	mgr := service.New(orch, store, shellCkpt, agentClient, serviceOpts...)
 	snapshotEnabled := cfg.anyArchiveEnabled()
 
@@ -155,11 +217,13 @@ func main() {
 	reaper := service.NewIdleReaper(mgr, session.MaxIdle, cfg.idleScanInterval, nil, logger)
 
 	mux := http.NewServeMux()
+	claudeDefaultModel, claudeModels := cfg.claudeAuth.claudeCodeModelConfig(cfg.claudeCodeDefaultModel, cfg.claudeCodeModels)
 	api.New(mgr,
-		api.WithClaudeCodeModelConfig(cfg.claudeCodeDefaultModel, cfg.claudeCodeModels),
-		// approval-gated reads the same ConfigMap's model keys (AC-F6 → AC-E6).
-		api.WithWorkloadModelConfig(session.WorkloadTypeApprovalGated, cfg.claudeCodeDefaultModel, cfg.claudeCodeModels),
+		api.WithClaudeCodeModelConfig(claudeDefaultModel, claudeModels),
+		api.WithWorkloadModelConfig(session.WorkloadTypeCodexManager, cfg.codex.defaultModel, cfg.codex.models),
+		api.WithWorkloadModelConfig(session.WorkloadTypeCodexTask, cfg.codexTask.defaultModel, cfg.codexTask.models),
 		api.WithOfferedWorkloadTypes(cfg.offeredWorkloadTypes()...),
+		cfg.tenancy.apiOption(client),
 	).Routes(mux)
 	repoAccess, err := openRepoAccess(context.Background(), cfg.repoAccess)
 	if err != nil {
@@ -168,6 +232,7 @@ func main() {
 	}
 	defer repoAccess.close()
 	repoAccess.routes(mux, client, namespace, mgr, logger)
+	api.RegisterMonitorReclaim(mux, client, namespace, mgr, os.Getenv("MONITOR_RECLAIM_GRANT_UID"))
 	mux.Handle("/", static.Handler())
 
 	srv := &http.Server{
@@ -210,29 +275,30 @@ type config struct {
 	// sessions (AC-E1). Unset means the type is not deployable here: creating
 	// such a session fails loudly rather than getting a shell pod.
 	dataPlaneClaudeCodeImage string
-	// dataPlaneApprovalGatedImage is the image for `workloadType=approval-gated`
-	// sessions and their helper pods (AC-F1/AC-F4). Unset means the type is not
-	// deployable here.
-	dataPlaneApprovalGatedImage string
 	// approvalGatewayURL is the PocketAide approval API the helper pod's MCP
-	// container asks (AC-F3). Unset leaves approval-gated sessions without tools.
+	// container asks (AC-F3). Unset leaves gated sessions without tools.
 	approvalGatewayURL string
 	// sharedVolumeStorageClass and sharedVolumeSize size the ReadWriteMany claim
-	// an approval-gated session's two pods share (AC-F5; see WithSharedVolume).
+	// a gated session's two pods share (AC-F5; see WithSharedVolume).
 	// An empty class leaves the volume off: only a deployment that knows which
 	// of its classes serves ReadWriteMany can ask for one that will bind.
 	sharedVolumeStorageClass string
 	sharedVolumeSize         resource.Quantity
+	// highMemoryNodeSelector and highMemoryTolerations place a session whose
+	// memory tier is above 1 (see WithHighMemoryPlacement). Empty leaves every
+	// tier scheduling like tier 1.
+	highMemoryNodeSelector map[string]string
+	highMemoryTolerations  []corev1.Toleration
 	// claudeArchiveEnabled explicitly permits workspace/conversation/output
 	// archives to be written to CHECKPOINT_S3_* (default false).
 	claudeArchiveEnabled bool
-	// approvalGatedArchiveEnabled is approval-gated's own gate: its archive also
-	// carries the AC-F5 shared volume's contents (default false).
-	approvalGatedArchiveEnabled bool
 	// shellArchiveEnabled permits a shell's home directory and scrollback to
 	// be archived to CHECKPOINT_S3_* (default false). A restored shell is a
 	// fresh process started in that home directory.
-	shellArchiveEnabled     bool
+	shellArchiveEnabled bool
+	// autoArchiveEnabled has pods of every archive-gated type upload their own
+	// archive when terminated (AC-B5).
+	autoArchiveEnabled      bool
 	claudeCredentialsSecret string
 	claudeConfigConfigMap   string
 	// claudeCodeDefaultModel is the effective, public default shown by the SPA.
@@ -256,6 +322,10 @@ type config struct {
 	checkpointS3SessionName string
 	checkpointS3Endpoint    string
 	miniMax                 miniMaxConfig
+	codex                   codexConfig
+	codexTask               codexTaskConfig
+	claudeAuth              claudeAuthConfig
+	tenancy                 tenancyConfig
 	repoAccess              repoAccessConfig
 	dropURL                 string // drop's in-cluster URL for helper pods (docs/prd/drop-file-share.md AC-I2)
 }
@@ -263,13 +333,35 @@ type config struct {
 // GET /config lists only these, so clients never offer a type whose create would fail.
 func (c config) offeredWorkloadTypes() []session.WorkloadType {
 	types := []session.WorkloadType{session.WorkloadTypeShell}
-	for w, image := range map[session.WorkloadType]string{
-		session.WorkloadTypeClaudeCode:    c.dataPlaneClaudeCodeImage,
-		session.WorkloadTypeApprovalGated: c.dataPlaneApprovalGatedImage,
-		session.WorkloadTypeMiniMaxCode:   c.miniMax.image,
+	for w, offered := range map[session.WorkloadType]bool{
+		session.WorkloadTypeClaudeCode:   c.dataPlaneClaudeCodeImage != "",
+		session.WorkloadTypeMiniMaxCode:  c.miniMax.image != "",
+		session.WorkloadTypeCodexManager: c.codex.offered(),
+		session.WorkloadTypeCodexTask:    c.codexTask.offered(),
 	} {
-		if image != "" {
+		if offered {
 			types = append(types, w)
+		}
+	}
+	return types
+}
+
+// autoArchiveTypes are the types AC-B5 covers: every type whose archive gate
+// is on, since an automatic archive restores through the same checkpointer.
+func (c config) autoArchiveTypes() []session.WorkloadType {
+	if !c.autoArchiveEnabled {
+		return nil
+	}
+	var types []session.WorkloadType
+	for t, on := range map[session.WorkloadType]bool{
+		session.WorkloadTypeShell:        c.shellArchiveEnabled,
+		session.WorkloadTypeClaudeCode:   c.claudeArchiveEnabled,
+		session.WorkloadTypeMiniMaxCode:  c.miniMax.archiveEnabled,
+		session.WorkloadTypeCodexManager: c.codex.archiveEnabled,
+		session.WorkloadTypeCodexTask:    c.codexTask.archiveEnabled,
+	} {
+		if on {
+			types = append(types, t)
 		}
 	}
 	return types
@@ -279,23 +371,8 @@ func (c config) offeredWorkloadTypes() []session.WorkloadType {
 // which is what makes the durable store and the idle reaper necessary.
 func (c config) anyArchiveEnabled() bool {
 	return c.shellArchiveEnabled || c.claudeArchiveEnabled ||
-		c.approvalGatedArchiveEnabled || c.miniMax.archiveEnabled
-}
-
-// approvalGatedArchiveOption returns the service option that installs the
-// filesystem-archive checkpointer for approval-gated, or nil when the gate is
-// off. Like claude-code's gate it needs the type's image to be meaningful.
-func approvalGatedArchiveOption(cfg config, client *agent.HTTPClient, store archive.CheckpointStore) (service.Option, error) {
-	if !cfg.approvalGatedArchiveEnabled {
-		return nil, nil
-	}
-	if cfg.dataPlaneApprovalGatedImage == "" {
-		return nil, errors.New("APPROVAL_GATED_ARCHIVE_ENABLED needs DATA_PLANE_APPROVAL_GATED_IMAGE")
-	}
-	return service.WithWorkloadCheckpointer(
-		session.WorkloadTypeApprovalGated,
-		archive.NewAgentCheckpointer(client, store),
-	), nil
+		c.miniMax.archiveEnabled || c.codex.archiveEnabled ||
+		c.codexTask.archiveEnabled
 }
 
 // buildCheckpointStore builds the checkpoint archive backend.
@@ -341,34 +418,65 @@ func loadConfig() (config, error) {
 	if err != nil {
 		return config{}, fmt.Errorf("SESSION_SHARED_VOLUME_SIZE: %w", err)
 	}
+	// Like the volume size, a bad placement fails startup: a session landing
+	// on interruptible nodes it was meant to avoid would go unnoticed.
+	highMemoryNodeSelector, err := parseNodeSelector(os.Getenv("SESSION_HIGH_MEMORY_NODE_SELECTOR"))
+	if err != nil {
+		return config{}, fmt.Errorf("SESSION_HIGH_MEMORY_NODE_SELECTOR: %w", err)
+	}
+	highMemoryTolerations, err := parseTolerations(os.Getenv("SESSION_HIGH_MEMORY_TOLERATIONS"))
+	if err != nil {
+		return config{}, fmt.Errorf("SESSION_HIGH_MEMORY_TOLERATIONS: %w", err)
+	}
+	codex, err := loadCodexConfig()
+	if err != nil {
+		return config{}, err
+	}
+	codexTask, err := loadCodexTaskConfig()
+	if err != nil {
+		return config{}, err
+	}
+	claudeAuth, err := loadClaudeAuthConfig()
+	if err != nil {
+		return config{}, err
+	}
+	tenants, err := loadTenancyConfig()
+	if err != nil {
+		return config{}, err
+	}
 	return config{
 		addr:           env("CP_ADDR", ":8080"),
 		dataPlaneImage: env("DATA_PLANE_IMAGE", ""),
 		// Propagated into session pods; the agent launches
 		// ${DATA_PLANE_SHELL:-/bin/bash} on a PTY (AC-D1).
-		dataPlaneShell:              env("DATA_PLANE_SHELL", ""),
-		dataPlaneClaudeCodeImage:    env("DATA_PLANE_CLAUDE_CODE_IMAGE", ""),
-		dataPlaneApprovalGatedImage: env("DATA_PLANE_APPROVAL_GATED_IMAGE", ""),
-		approvalGatewayURL:          env("APPROVAL_GATEWAY_URL", ""),
-		sharedVolumeStorageClass:    env("SESSION_SHARED_VOLUME_STORAGE_CLASS", ""),
-		sharedVolumeSize:            sharedVolumeSize,
-		claudeArchiveEnabled:        envBool("CLAUDE_CODE_ARCHIVE_ENABLED", false),
-		approvalGatedArchiveEnabled: envBool("APPROVAL_GATED_ARCHIVE_ENABLED", false),
-		claudeCredentialsSecret:     env("CLAUDE_CODE_CREDENTIALS_SECRET", "claude-code-credentials"),
-		claudeConfigConfigMap:       env("CLAUDE_CODE_CONFIG_CONFIGMAP", "claude-code-config"),
-		claudeCodeDefaultModel:      claudeCodeDefaultModel,
-		claudeCodeModels:            claudeCodeModels,
-		shellArchiveEnabled:         envBool("SHELL_ARCHIVE_ENABLED", false),
-		idleScanInterval:            envDuration("IDLE_SCAN_INTERVAL", time.Minute),
-		checkpointS3Endpoint:        env("CHECKPOINT_S3_ENDPOINT", ""),
-		checkpointS3Bucket:          env("CHECKPOINT_S3_BUCKET", ""),
-		checkpointS3RoleARN:         env("CHECKPOINT_S3_ROLE_ARN", ""),
-		checkpointS3Region:          env("CHECKPOINT_S3_REGION", env("AWS_REGION", "")),
-		checkpointS3Prefix:          env("CHECKPOINT_S3_PREFIX", "checkpoints"),
-		checkpointS3SessionName:     env("CHECKPOINT_S3_SESSION_NAME", ""),
-		miniMax:                     loadMiniMaxConfig(),
-		repoAccess:                  loadRepoAccessConfig(),
-		dropURL:                     env("DROP_URL", ""),
+		dataPlaneShell:           env("DATA_PLANE_SHELL", ""),
+		dataPlaneClaudeCodeImage: env("DATA_PLANE_CLAUDE_CODE_IMAGE", ""),
+		approvalGatewayURL:       env("APPROVAL_GATEWAY_URL", ""),
+		sharedVolumeStorageClass: env("SESSION_SHARED_VOLUME_STORAGE_CLASS", ""),
+		sharedVolumeSize:         sharedVolumeSize,
+		highMemoryNodeSelector:   highMemoryNodeSelector,
+		highMemoryTolerations:    highMemoryTolerations,
+		claudeArchiveEnabled:     envBool("CLAUDE_CODE_ARCHIVE_ENABLED", false),
+		claudeCredentialsSecret:  env("CLAUDE_CODE_CREDENTIALS_SECRET", "claude-code-credentials"),
+		claudeConfigConfigMap:    env("CLAUDE_CODE_CONFIG_CONFIGMAP", "claude-code-config"),
+		claudeCodeDefaultModel:   claudeCodeDefaultModel,
+		claudeCodeModels:         claudeCodeModels,
+		shellArchiveEnabled:      envBool("SHELL_ARCHIVE_ENABLED", false),
+		autoArchiveEnabled:       envBool("AUTO_ARCHIVE_ENABLED", false),
+		idleScanInterval:         envDuration("IDLE_SCAN_INTERVAL", time.Minute),
+		checkpointS3Endpoint:     env("CHECKPOINT_S3_ENDPOINT", ""),
+		checkpointS3Bucket:       env("CHECKPOINT_S3_BUCKET", ""),
+		checkpointS3RoleARN:      env("CHECKPOINT_S3_ROLE_ARN", ""),
+		checkpointS3Region:       env("CHECKPOINT_S3_REGION", env("AWS_REGION", "")),
+		checkpointS3Prefix:       env("CHECKPOINT_S3_PREFIX", "checkpoints"),
+		checkpointS3SessionName:  env("CHECKPOINT_S3_SESSION_NAME", ""),
+		miniMax:                  loadMiniMaxConfig(),
+		codex:                    codex,
+		codexTask:                codexTask,
+		claudeAuth:               claudeAuth,
+		tenancy:                  tenants,
+		repoAccess:               loadRepoAccessConfig(),
+		dropURL:                  env("DROP_URL", ""),
 	}, nil
 }
 

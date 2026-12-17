@@ -1,0 +1,79 @@
+# RBAC for the control plane to manage data plane pods AND session state in its
+# own namespace (AC-A1/A2/A3, AC-C1). The client-go orchestrator creates one pod
+# per session, polls it to Ready (get), and deletes it on terminate/snapshot.
+# The ConfigMap/Lease state store keeps one ConfigMap per session (session
+# metadata) and one Lease per session (occupancy lock), so the Role also grants
+# configmaps and coordination.k8s.io/leases. Namespaced Role (not ClusterRole):
+# session pods, ConfigMaps, and Leases all live in the control plane's own
+# namespace. Workload snapshot/restore needs no extra RBAC either — it is
+# agent-driven in-pod (the control plane talks to the pod's agent over HTTP and
+# streams the filesystem archive to the checkpoint store).
+#
+# Applied by Flux alongside deployment.yaml into the session-platform namespace
+# (cluster/session-platform.yaml). The namespace is intentionally omitted so the
+# objects land in the kustomization's target namespace.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: control-plane
+  labels:
+    app: control-plane
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: control-plane-pods
+  labels:
+    app: control-plane
+rules:
+  # Data plane pods: one dedicated pod per session (AC-A1/A2/A3).
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  # Session state store: one ConfigMap per session holds the session metadata;
+  # CompareAndSwapState reads + updates it under optimistic concurrency (AC-C1).
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+  # Per-session occupancy locks: one Lease per session, created/taken-over and
+  # released around snapshot/restore (AC-C1).
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
+  # Gated sessions only (session.HasApprovalGate): the egress allowlist for the workload pod and
+  # the ingress restriction on its helper pod (AC-F2). No update/patch — a
+  # session's boundary is written once with its pods and never edited — and no
+  # delete either: the policies carry an owner reference to that session's
+  # helper pod, so Kubernetes garbage collection reclaims them when the pod
+  # under `pods` above is deleted.
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["create", "get", "list", "watch"]
+  # Gated sessions only: the ReadWriteMany claim the session's workload
+  # pod and its helper pod's MCP container share (AC-F5). Create only, for the
+  # same reason as the policies above — the claim carries an owner reference to
+  # that session's helper pod, so garbage collection reclaims it with the pod.
+  - apiGroups: [""]
+    resources: ["persistentvolumeclaims"]
+    verbs: ["create", "get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: control-plane-pods
+  labels:
+    app: control-plane
+subjects:
+  - kind: ServiceAccount
+    name: control-plane
+roleRef:
+  kind: Role
+  name: control-plane-pods
+  apiGroup: rbac.authorization.k8s.io
+#
+# Repo access (docs/prd/repo-access.md, AC-H3) additionally needs TokenReview,
+# a cluster-scoped grant (ClusterRoleBinding to system:auth-delegator). It is
+# deliberately not in this base: the binding's name is cluster-wide, so every
+# consumer of the base (production and each PR preview) would fight over one
+# object. The deployment that opts in with REPO_ACCESS_ENABLED adds its own —
+# production's is in flux-cd-apps next to that env.

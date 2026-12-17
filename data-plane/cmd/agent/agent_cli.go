@@ -1,6 +1,9 @@
 package main
 
-import "io"
+import (
+	"errors"
+	"io"
+)
 
 // agentCLI is everything that differs between the one-shot agent CLIs that run
 // on claudeWorkload. The execution model around it — bounded serial queue,
@@ -24,22 +27,62 @@ type agentCLI interface {
 	validateState(root string) error
 }
 
-// claudeCLI is the Claude Code CLI shared by claude-code and approval-gated.
-// It is the default when a config names no CLI, so those two types run exactly
-// as they did before the seam existed.
-type claudeCLI struct{}
+// claudeCLI is what claude-code runs: claude-runner, which drives the pinned
+// Claude Code CLI through the Claude Agent SDK (data-plane/claude-runner). It
+// is the default when a config names no CLI.
+type claudeCLI struct {
+	// effort is the session's effort (AC-E8); empty leaves the CLI default.
+	effort string
+	// platform is the K3s MCP proxy sidecar's offer (AC-E6); nil runs with
+	// neither the K3s MCP nor plugins.
+	platform *claudePlatform
+	// agentURL is this agent on loopback, where the runner relays an
+	// AskUserQuestion to a person and puts a tool call to the session owner
+	// (AC-E2); empty denies the question and leaves the policy to decide the
+	// call on its own.
+	agentURL string
+	// agentBinary is this binary, which the runner registers as the GitHub
+	// credentials MCP next to the K3s MCP (AC-E9); empty leaves it out.
+	agentBinary string
+}
 
 func (claudeCLI) workloadName() string { return workloadClaudeCode }
 
-func (claudeCLI) argv(binary, model, prompt string, resume bool) []string {
-	return claudeArgv(binary, model, prompt, resume)
+func (c claudeCLI) argv(binary, model, prompt string, resume bool) []string {
+	return claudeRunnerArgv(binary, model, c.effort, c.platform.mcpURL(), c.agentBinary, c.agentURL, "", prompt, resume)
 }
+
+var errToolApprovalsUnsupported = errors.New("this workload cannot put its tool calls to the session owner")
+
+var _ toolApprovalRelay = claudeCLI{}
+
+// argvWithToolApprovals builds the invocation for a write that asked for the
+// owner's decision. The approvals go to this agent on loopback, the same place
+// a question goes; the permission mode stays the runner's own auto.
+func (c claudeCLI) argvWithToolApprovals(binary, model, prompt string, resume bool) []string {
+	return claudeRunnerArgv(binary, model, c.effort, c.platform.mcpURL(), c.agentBinary, c.agentURL, c.agentURL, prompt, resume)
+}
+
+var _ questionAsker = claudeCLI{}
+
+// asksQuestions is true when the runner has somewhere to relay a question.
+func (c claudeCLI) asksQuestions() bool { return c.agentURL != "" }
+
+// relaysToolApprovals is true when the runner has somewhere to put a tool call
+// to the session owner — the same loopback agent that takes its questions.
+func (c claudeCLI) relaysToolApprovals() bool { return c.agentURL != "" }
 
 func (claudeCLI) newProjector(dst io.Writer) io.WriteCloser {
 	return newClaudeStreamProjector(dst)
 }
 
-func (claudeCLI) ensureHome(homeDir string, tools toolSurface) error {
+// ensureHome installs what the sidecar seeded, once per pod, and enables the
+// selected plugins it could install.
+func (c claudeCLI) ensureHome(homeDir string, tools toolSurface) error {
+	if c.platform != nil {
+		c.platform.prepare(tools.Plugins)
+		tools.Plugins = c.platform.enabled(tools.Plugins)
+	}
 	return ensureClaudeManagedSettings(homeDir, tools)
 }
 

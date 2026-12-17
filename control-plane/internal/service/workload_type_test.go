@@ -62,19 +62,6 @@ func TestCreateAppliesWorkloadType(t *testing.T) {
 			want:      session.WorkloadTypeClaudeCode,
 			wantModel: "claude-sonnet-4-5",
 		},
-		{
-			name:      "approval-gated defaults to platform model",
-			requested: session.WorkloadTypeApprovalGated,
-			want:      session.WorkloadTypeApprovalGated,
-			wantModel: session.PlatformDefaultModel,
-		},
-		{
-			name:      "explicit approval-gated model",
-			requested: session.WorkloadTypeApprovalGated,
-			model:     "claude-sonnet-4-5",
-			want:      session.WorkloadTypeApprovalGated,
-			wantModel: "claude-sonnet-4-5",
-		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, orch, store := newServiceWithOrch()
@@ -208,6 +195,47 @@ func TestWorkloadTypeSurvivesSnapshotRestore(t *testing.T) {
 	}
 }
 
+// The memory tier is fixed at creation and must reach the restored pod's
+// spec exactly like model and workload type do.
+func TestMemoryTierSurvivesSnapshotRestore(t *testing.T) {
+	ctx := context.Background()
+	svc, orch, _ := newServiceWithOrch()
+
+	sess, err := svc.Create(ctx, session.CreateRequest{Name: "big-mem", MemoryMultiplier: 8})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if sess.MemoryTier() != 8 {
+		t.Fatalf("created session tier = %d, want 8", sess.MemoryTier())
+	}
+	if _, err := svc.Snapshot(ctx, sess.ID); err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	restored, err := svc.Restore(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	if restored.MemoryTier() != 8 {
+		t.Errorf("restored session tier = %d, want 8", restored.MemoryTier())
+	}
+	if got := orch.SpecFor(sess.ID).MemoryMultiplier; got != 8 {
+		t.Errorf("restore provisioned with MemoryMultiplier = %d, want 8", got)
+	}
+}
+
+// A tier outside session.MemoryMultipliers is refused before a pod exists.
+func TestCreateRefusesAnUnknownMemoryTier(t *testing.T) {
+	svc, orch, _ := newServiceWithOrch()
+	for _, m := range []int{-1, 3, 16} {
+		if _, err := svc.Create(context.Background(), session.CreateRequest{Name: "odd", MemoryMultiplier: m}); !errors.Is(err, session.ErrInvalidInput) {
+			t.Errorf("tier %d: err %v, want %v", m, err, session.ErrInvalidInput)
+		}
+	}
+	if n := orch.RunningCount(); n != 0 {
+		t.Fatalf("refused creates started %d pods", n)
+	}
+}
+
 func TestOversizedClaudePromptIsRejectedBeforeRestore(t *testing.T) {
 	ctx := context.Background()
 	svc, orch, _ := newServiceWithOrch()
@@ -297,37 +325,6 @@ func TestLegacySessionRecordRestoresAsShell(t *testing.T) {
 	}
 }
 
-// With APPROVAL_GATED_ARCHIVE_ENABLED off, an approval-gated session has no
-// archive strategy. It must refuse to freeze rather than fall through to the
-// shell's checkpointer: that would reclaim the pod pair behind an archive that
-// cannot restore the workload — the exact data-loss shape checkpointerFor
-// exists to prevent.
-func TestSnapshotIsRefusedForApprovalGated(t *testing.T) {
-	ctx := context.Background()
-	svc, orch, _ := newServiceWithOrch()
-
-	sess, err := svc.Create(ctx, session.CreateRequest{
-		Name: "ag-no-archive", WorkloadType: session.WorkloadTypeApprovalGated,
-	})
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
-	if _, err := svc.Snapshot(ctx, sess.ID); !errors.Is(err, session.ErrCheckpointDisabled) {
-		t.Fatalf("snapshot err = %v, want ErrCheckpointDisabled", err)
-	}
-	// The session keeps its pods: a refused freeze reclaims nothing.
-	if n := orch.RunningCount(); n == 0 {
-		t.Error("refused snapshot reclaimed the session pods")
-	}
-	after, err := svc.Get(ctx, sess.ID)
-	if err != nil {
-		t.Fatalf("get: %v", err)
-	}
-	if after.State == session.StateSnapshot {
-		t.Errorf("state = %q after a refused snapshot, want it unchanged", after.State)
-	}
-}
-
 // generationCountingCheckpointer records each generation-fenced checkpoint
 // so a test can prove a workload type reached its own strategy through the
 // durable snapshot transaction.
@@ -336,19 +333,18 @@ type generationCountingCheckpointer struct {
 	generations []string
 }
 
-func (g *generationCountingCheckpointer) CheckpointWithGeneration(ctx context.Context, ref k8s.PodRef, generation string) (*session.Checkpoint, error) {
+func (g *generationCountingCheckpointer) CheckpointWithGeneration(ctx context.Context, sessionID string, ref k8s.PodRef, generation string) (*session.Checkpoint, error) {
 	g.generations = append(g.generations, generation)
-	return g.StubCheckpointer.CheckpointWithGeneration(ctx, ref, generation)
+	return g.StubCheckpointer.CheckpointWithGeneration(ctx, sessionID, ref, generation)
 }
 
-// Every workload type — shell and approval-gated included — freezes through the
+// Every workload type — shell included — freezes through the
 // same generation-fenced archive transaction and restores with its own type.
 func TestEveryWorkloadSnapshotsThroughTheArchiveTransaction(t *testing.T) {
 	ctx := context.Background()
 	for _, workload := range []session.WorkloadType{
 		session.WorkloadTypeShell,
 		session.WorkloadTypeClaudeCode,
-		session.WorkloadTypeApprovalGated,
 		session.WorkloadTypeMiniMaxCode,
 	} {
 		workload := workload
@@ -397,31 +393,6 @@ func TestEveryWorkloadSnapshotsThroughTheArchiveTransaction(t *testing.T) {
 	}
 }
 
-// approval-gated now carries the same control-plane prompt bound as the other
-// agent workloads, so an oversized prompt never thaws its snapshot.
-func TestOversizedApprovalGatedPromptIsRejectedBeforeRestore(t *testing.T) {
-	ctx := context.Background()
-	orch := k8s.NewStubOrchestrator("sessions")
-	store := configmap.NewStore(fake.NewSimpleClientset(), "sessions")
-	ckpt := archive.NewStubCheckpointer(true)
-	svc := service.New(orch, store, ckpt, agent.NewStubClient(),
-		service.WithWorkloadCheckpointer(session.WorkloadTypeApprovalGated, ckpt))
-
-	sess, err := svc.Create(ctx, session.CreateRequest{Name: "ag-limited", WorkloadType: session.WorkloadTypeApprovalGated})
-	if err != nil {
-		t.Fatalf("create: %v", err)
-	}
-	if _, err := svc.Snapshot(ctx, sess.ID); err != nil {
-		t.Fatalf("snapshot: %v", err)
-	}
-	if _, err := svc.Write(ctx, sess.ID, strings.Repeat("x", session.MaxClaudePromptBytes+1)); !errors.Is(err, session.ErrWorkloadPromptTooLarge) {
-		t.Fatalf("write error = %v, want %v", err, session.ErrWorkloadPromptTooLarge)
-	}
-	if got := orch.RunningCount(); got != 0 {
-		t.Fatalf("oversized write restored %d pods, want 0", got)
-	}
-}
-
 // A shell takes raw stdin: the prompt bound does not apply to it.
 func TestShellWriteIsNotPromptBounded(t *testing.T) {
 	ctx := context.Background()
@@ -432,5 +403,76 @@ func TestShellWriteIsNotPromptBounded(t *testing.T) {
 	}
 	if _, err := svc.Write(ctx, sess.ID, strings.Repeat("x", session.MaxClaudePromptBytes+1)); err != nil {
 		t.Fatalf("shell write: %v", err)
+	}
+}
+
+// A restore from snapshot may change the memory tier: the restored pod runs
+// at the asked tier and the session keeps it for later restores.
+func TestRestoreChangesTheMemoryTier(t *testing.T) {
+	ctx := context.Background()
+	svc, orch, _ := newServiceWithOrch()
+	four, one := 4, 1
+
+	sess, err := svc.Create(ctx, session.CreateRequest{Name: "grow"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := svc.Snapshot(ctx, sess.ID); err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	raised, err := svc.Switch(ctx, sess.ID, session.RestoreOptions{MemoryMultiplier: &four})
+	if err != nil {
+		t.Fatalf("switch raising the tier: %v", err)
+	}
+	if raised.MemoryTier() != 4 || orch.SpecFor(sess.ID).MemoryMultiplier != 4 {
+		t.Fatalf("raised: session %d, pod %d; want 4, 4", raised.MemoryTier(), orch.SpecFor(sess.ID).MemoryMultiplier)
+	}
+
+	if _, err := svc.Snapshot(ctx, sess.ID); err != nil {
+		t.Fatalf("second snapshot: %v", err)
+	}
+	kept, err := svc.Restore(ctx, sess.ID)
+	if err != nil {
+		t.Fatalf("plain restore: %v", err)
+	}
+	if kept.MemoryTier() != 4 || orch.SpecFor(sess.ID).MemoryMultiplier != 4 {
+		t.Fatalf("plain restore after raising: session %d, pod %d; want 4, 4", kept.MemoryTier(), orch.SpecFor(sess.ID).MemoryMultiplier)
+	}
+
+	if _, err := svc.Snapshot(ctx, sess.ID); err != nil {
+		t.Fatalf("third snapshot: %v", err)
+	}
+	lowered, err := svc.Switch(ctx, sess.ID, session.RestoreOptions{MemoryMultiplier: &one})
+	if err != nil {
+		t.Fatalf("switch lowering the tier: %v", err)
+	}
+	if lowered.MemoryTier() != 1 || lowered.MemoryMultiplier != 0 || orch.SpecFor(sess.ID).MemoryMultiplier != 1 {
+		t.Fatalf("lowered: session %d (stored %d), pod %d; want 1 (0), 1", lowered.MemoryTier(), lowered.MemoryMultiplier, orch.SpecFor(sess.ID).MemoryMultiplier)
+	}
+}
+
+// A session that holds a pod cannot change its memory tier: asking for the
+// other tier is refused and starts nothing, asking for its own is a no-op.
+func TestLiveSessionRefusesAMemoryTierChange(t *testing.T) {
+	ctx := context.Background()
+	svc, orch, _ := newServiceWithOrch()
+	two, one := 2, 1
+
+	sess, err := svc.Create(ctx, session.CreateRequest{Name: "live"})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	before := orch.RunningCount()
+	if _, err := svc.Switch(ctx, sess.ID, session.RestoreOptions{MemoryMultiplier: &two}); !errors.Is(err, session.ErrInvalidState) {
+		t.Fatalf("switch to the other tier on a live session: err %v, want %v", err, session.ErrInvalidState)
+	}
+	if got, _ := svc.Get(ctx, sess.ID); got.MemoryTier() != 1 {
+		t.Fatalf("refused change was stored")
+	}
+	if after := orch.RunningCount(); after != before {
+		t.Fatalf("refused change started pods: %d -> %d", before, after)
+	}
+	if _, err := svc.Switch(ctx, sess.ID, session.RestoreOptions{MemoryMultiplier: &one}); err != nil {
+		t.Fatalf("switch to the tier it already has: %v", err)
 	}
 }
