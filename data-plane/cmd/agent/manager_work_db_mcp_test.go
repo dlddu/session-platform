@@ -86,7 +86,7 @@ func managerWorkDBLaneHandler(db *managerWorkDB, caller workCaller) http.Handler
 // answered with what is true instead rather than being listed.
 //
 // The order says what each group is: the agreed records first, then the
-// parent's own bookkeeping beside a task, then its monitoring loops, then the
+// parent's own bookkeeping beside a task, then the
 // three review calls for the one status a person's judgement owns
 // (session_work_review.go, AC-N13), and last the one-off that writes the
 // cancelled status onto tasks whose cancellation only that bookkeeping
@@ -94,7 +94,6 @@ func managerWorkDBLaneHandler(db *managerWorkDB, caller workCaller) http.Handler
 const workToolNames = "task_get,task_list,task_put,task_delete," +
 	"turn_append,turn_patch,turn_list,turn_dispatch,turn_send,turn_collect," +
 	"task_completion_verdict_put," +
-	"monitor_get,monitor_list,monitor_put,monitor_delete," +
 	"task_review_open,task_review_resume,task_review_complete," +
 	"task_cancel_backfill"
 

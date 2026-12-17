@@ -482,7 +482,7 @@ func TestWorkRegistrationSynthesizesNoExecutionGate(t *testing.T) {
 		"sp_work_tasks": 1, "sp_work_write_replies": 1,
 		"sp_work_task_book": 0, "sp_work_task_guard": 0, "sp_work_task_origin": 0,
 		"sp_work_turns": 0, "sp_work_turn_claim": 0, "sp_work_turn_admin": 0,
-		"sp_work_turn_origin": 0, "sp_work_monitor": 0, "sp_work_retired": 0,
+		"sp_work_turn_origin": 0, "sp_work_retired": 0,
 		"sp_work_reclaim_claims": 0,
 	} {
 		if got := workRow(t, s, "SELECT count(*) AS n FROM "+table)["n"].(int64); got != want {
@@ -1287,7 +1287,7 @@ func TestWorkLegacyBlockedSurvivesReopeningTheSlot(t *testing.T) {
 	})
 	before := mustWork(t, first, "task_list", map[string]any{"limit": 100})
 	versionBefore := workRow(t, first, "SELECT version AS v FROM sp_work_meta")["v"]
-	if versionBefore != int64(workSchemaVersionReviewSubject) {
+	if versionBefore != int64(workSchemaVersionNoMonitorRow) {
 		t.Fatalf("after v3 migration: schema %v", versionBefore)
 	}
 	first.Close()
