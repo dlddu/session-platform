@@ -240,3 +240,47 @@ func TestAttachmentsRefusedOnWorkloadsThatDoNotTakeThem(t *testing.T) {
 		t.Fatalf("unsupported status = %d, want 422", got)
 	}
 }
+
+// A message may be photos with no words. Nothing in the queue rejects an empty
+// prompt, so the turn is queued and the runner's input carries only the image
+// items — this asserts that end of it, since a rejection here would make
+// "attachments only" unsendable however well the runner assembles input.
+func TestAttachmentOnlyMessageIsQueued(t *testing.T) {
+	w := codexAttachmentWorkload(t)
+	w.mu.Lock()
+	w.ready = true
+	w.accepting = true
+	w.mu.Unlock()
+
+	stored, err := w.attachmentStore().Put(bytes.NewReader(syntheticPNG(1024)))
+	if err != nil {
+		t.Fatalf("put: %v", err)
+	}
+	resolved, err := w.attachmentStore().Resolve([]string{stored.Digest})
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+
+	receipt, err := w.enqueueEvent("", false, "", "", resolved...)
+	if err != nil {
+		t.Fatalf("an attachment-only message must queue: %v", err)
+	}
+	if receipt.Status != "queued" {
+		t.Fatalf("status = %q, want queued", receipt.Status)
+	}
+
+	// The queued job carries the attachment, so the turn that runs it shows the
+	// photo rather than an empty message.
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.queue.Len() != 1 {
+		t.Fatalf("queue length = %d, want 1", w.queue.Len())
+	}
+	job := w.queue.Front().Value.(promptJob)
+	if job.prompt != "" {
+		t.Fatalf("prompt = %q, want empty", job.prompt)
+	}
+	if len(job.attachments) != 1 || job.attachments[0].Digest != stored.Digest {
+		t.Fatalf("queued attachments = %+v, want the one that was named", job.attachments)
+	}
+}
