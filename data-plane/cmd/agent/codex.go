@@ -185,21 +185,35 @@ func (c codexCLI) argv(binary, model, prompt string, resume bool) []string {
 	return append(argv, "--", prompt)
 }
 
-// argvWithAttachments is argv plus this turn's images (AC-J5). Each `--image`
-// is a path this agent minted in the session's own attachment directory, so
-// the runner builds `{"type":"localImage","path":…}` input items from paths
-// the model never chose and cannot substitute — the reason this is an input
-// path and not a restored `view_image` tool.
+// argvWithAttachments is argv plus this turn's attachments (AC-J5).
+//
+// Each `--image` is a path this agent minted in the session's own attachment
+// directory, so the runner builds `{"type":"localImage","path":…}` input items
+// from paths the model never chose and cannot substitute — the reason this is
+// an input path and not a restored `view_image` tool.
+//
+// Each `--document` is a path to text this agent already extracted, which the
+// runner turns into one more `text` input item. A document takes that route
+// because the model has no way to read a PDF itself and giving it one would be
+// the surface change this whole design avoids (codex_documents.go).
 func (c codexCLI) argvWithAttachments(binary, model, prompt string, resume bool, attachments []resolvedAttachment) []string {
 	argv := c.argv(binary, model, prompt, resume)
-	// The prompt is the single positional after `--`, so the images go in
+	// The prompt is the single positional after `--`, so the attachments go in
 	// front of it rather than being appended.
 	cut := len(argv) - 2
-	images := make([]string, 0, len(attachments)*2)
+	flags := make([]string, 0, len(attachments)*2)
 	for _, a := range attachments {
-		images = append(images, "--image", a.Path)
+		if a.IsDocument() {
+			// A document reaches the model as text, so the runner is handed the
+			// file holding that text rather than the document itself. The agent
+			// wrote it; the runner only reads it and makes it an input item,
+			// which is why this adds no tool to the model's surface.
+			flags = append(flags, "--document", a.TextPath)
+			continue
+		}
+		flags = append(flags, "--image", a.Path)
 	}
-	return append(append(append([]string{}, argv[:cut]...), images...), argv[cut:]...)
+	return append(append(append([]string{}, argv[:cut]...), flags...), argv[cut:]...)
 }
 
 func (c codexCLI) schedulerStateURL() string {

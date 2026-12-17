@@ -50,6 +50,7 @@ export function parseArgs(argv) {
   let resume = false;
   let printCodexBin = false;
   const images = [];
+  const documents = [];
   const value = (i, flag) => {
     if (i + 1 >= argv.length || argv[i + 1] === "") {
       throw new UsageError(`${flag} needs a value`);
@@ -63,7 +64,7 @@ export function parseArgs(argv) {
       if (rest.length !== 1) {
         throw new UsageError("expected exactly one prompt argument after --");
       }
-      return { model, mode, effort, resume, prompt: rest[0], printCodexBin, images };
+      return { model, mode, effort, resume, prompt: rest[0], printCodexBin, images, documents };
     }
     if (arg === "--model") {
       model = value(i++, "--model");
@@ -82,6 +83,11 @@ export function parseArgs(argv) {
       // paths in the session's own attachment directory (AC-J5) — the model
       // never names a path, so nothing here widens what it can read.
       images.push(value(i++, "--image"));
+    } else if (arg === "--document") {
+      // Repeatable: one per document of this turn. The value is a file the
+      // agent wrote holding the text that document is shown as — the runner
+      // reads it, the model is never given a path to it (AC-J5).
+      documents.push(value(i++, "--document"));
     } else if (arg === "--resume") {
       resume = true;
     } else if (arg === "--print-codex-bin") {
@@ -91,7 +97,7 @@ export function parseArgs(argv) {
     }
   }
   if (printCodexBin) {
-    return { model, mode, effort, resume, prompt: null, printCodexBin, images };
+    return { model, mode, effort, resume, prompt: null, printCodexBin, images, documents };
   }
   throw new UsageError("missing -- <prompt>");
 }
@@ -214,15 +220,51 @@ export function parseSteerLine(line) {
 // `detail` is deliberately not set: the protocol's default is what codex picks
 // for the image, and choosing `low`/`high`/`original` here would be this
 // platform guessing at a cost/quality trade-off the deployment has not made.
-export function userInput(text, images = []) {
+export function userInput(text, images = [], documentTexts = []) {
   const input = [];
   if (text) {
     input.push({ type: "text", text, text_elements: [] });
+  }
+  // A document's text is its own item rather than being glued onto the prompt,
+  // so the person's words stay their words: a model reading one block cannot
+  // tell where the question ended and the contract began.
+  for (const documentText of documentTexts) {
+    if (documentText) {
+      input.push({ type: "text", text: documentText, text_elements: [] });
+    }
   }
   for (const path of images) {
     input.push({ type: "localImage", path });
   }
   return input;
+}
+
+// readDocumentTexts reads what the agent extracted for this turn's documents.
+//
+// The runner reads these files; the model never sees their paths. That is the
+// whole reason a document can reach the turn without `view_image`, a shell or
+// any other tool being switched on (AC-J5) — the reading happens in the process
+// that assembles the turn, not in the model's surface.
+//
+// A file that cannot be read is skipped with a notice rather than failing the
+// turn: the agent refuses a document it could not extract at upload time, so
+// reaching here and finding nothing means the state tree changed underneath,
+// and losing one attachment is better than losing the message.
+export function readDocumentTexts(paths, readFile, onNotice) {
+  const out = [];
+  for (const path of paths || []) {
+    try {
+      const text = readFile(path);
+      if (text && text.trim()) {
+        out.push(text);
+        continue;
+      }
+      onNotice?.(`첨부 문서의 본문을 읽지 못해 이 턴에서 제외했습니다.`);
+    } catch {
+      onNotice?.(`첨부 문서의 본문을 읽지 못해 이 턴에서 제외했습니다.`);
+    }
+  }
+  return out;
 }
 
 // steerParams is `turn/steer` as the app server takes it (Codex 0.166.0
