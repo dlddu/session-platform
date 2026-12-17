@@ -100,6 +100,7 @@ func (a *API) Routes(mux *http.ServeMux) {
 	a.sessionRoute(mux, "POST /api/v1/sessions/{id}/snapshot", a.snapshotSession)
 	a.sessionRoute(mux, "POST /api/v1/sessions/{id}/plugins/refresh", a.refreshPlugins)
 	a.sessionRoute(mux, "POST /api/v1/sessions/{id}/github-credentials", a.installGitHubCredentials)
+	a.sessionRoute(mux, "POST /api/v1/sessions/{id}/attachments", a.uploadAttachment)
 	a.sessionRoute(mux, "GET /api/v1/sessions/{id}/questions", a.listQuestions)
 	a.sessionRoute(mux, "POST /api/v1/sessions/{id}/questions/{questionId}/answer", a.answerQuestion)
 	a.sessionRoute(mux, "GET /api/v1/sessions/{id}/tool-approvals", a.listToolApprovals)
@@ -174,6 +175,12 @@ type writeReq struct {
 	// writes where it always did.
 	Lane    string `json:"lane"`
 	TurnKey string `json:"turnKey"`
+	// Attachments are digests from POST /sessions/{id}/attachments that this
+	// turn shows the model (AC-J5). They name files this session's own pod
+	// stored: a digest another session uploaded is unknown there, and a path,
+	// URI or URL is not a digest and is refused, so a write can only show the
+	// model what was uploaded to this session.
+	Attachments []string `json:"attachments"`
 }
 
 type readReq struct {
@@ -544,7 +551,7 @@ func (a *API) writeSession(w http.ResponseWriter, r *http.Request, _ tenancy.Cal
 		return
 	}
 	res, err := a.mgr.WriteTurn(r.Context(), r.PathValue("id"), req.Payload,
-		session.WriteOptions{ToolApprovals: req.ToolApprovals, Lane: lane, TurnKey: req.TurnKey})
+		session.WriteOptions{ToolApprovals: req.ToolApprovals, Lane: lane, TurnKey: req.TurnKey, Attachments: req.Attachments})
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -653,6 +660,46 @@ type githubCredentialsResp struct {
 // short-lived GitHub token for its git and gh (AC-E10). The token is issued
 // and written inside that session's pod; neither this API nor its caller sees
 // it.
+// attachmentManager is the manager capability behind a chat message's images
+// (AC-J5). It is not part of session.Manager, so a deployment whose manager
+// lacks it refuses rather than pretending to have stored the photo.
+type attachmentManager interface {
+	UploadAttachment(ctx context.Context, id string, body io.Reader) (*session.AttachmentResult, error)
+}
+
+// maxAttachmentUploadBytes mirrors the pod's per-file ceiling
+// (data-plane/cmd/agent maxAttachmentBytes). Kept in step deliberately rather
+// than shared: the pod's copy is the one that decides what is stored, and this
+// one only stops an unbounded body at the edge.
+const maxAttachmentUploadBytes = 10 * 1024 * 1024
+
+// uploadAttachment takes one image's bytes for a session's next message
+// (AC-J5). The body is the raw file, streamed to the session's own pod, which
+// is where the magic-byte and size rules live; the answer is the digest a
+// write uses to name it, and never the content.
+//
+// The upload is a separate call from the write because the turn does not exist
+// yet when the bytes arrive, and it is content-addressed because a retried
+// message sends the same bytes again — the second upload resolves to the same
+// stored file, so one turn cannot be shown the same photo twice.
+func (a *API) uploadAttachment(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
+	uploader, ok := a.mgr.(attachmentManager)
+	if !ok {
+		writeErr(w, session.ErrAttachmentsUnsupported)
+		return
+	}
+	// One byte past the pod's ceiling: enough for the pod to tell "exactly at
+	// the limit" from "over it", and a bound on what this process relays.
+	body := http.MaxBytesReader(w, r.Body, maxAttachmentUploadBytes+1)
+	defer func() { _ = body.Close() }()
+	res, err := uploader.UploadAttachment(r.Context(), r.PathValue("id"), body)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (a *API) installGitHubCredentials(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
 	var in session.GitHubCredentialsRequest
 	if err := decodeRequestBody(r.Body, &in, false); err != nil {
@@ -996,6 +1043,11 @@ func writeErr(w http.ResponseWriter, err error) {
 		status = http.StatusBadGateway
 	case errors.Is(err, session.ErrGitHubCredentialsUnavailable):
 		status = http.StatusServiceUnavailable
+	case errors.Is(err, session.ErrAttachmentsUnsupported):
+		// The session exists and answers; its turns just have no conversation
+		// input for a photo (AC-J5). 501 says that, where 404 would say the
+		// session is not there and 200 would be an attachment the model never sees.
+		status = http.StatusNotImplemented
 	case errors.Is(err, session.ErrWorkUnsupported):
 		status = http.StatusNotImplemented
 	case errors.Is(err, session.ErrLanesUnsupported):
