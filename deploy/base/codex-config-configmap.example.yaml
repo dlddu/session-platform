@@ -45,6 +45,16 @@
 #                           when the parent hands it a message — otherwise the
 #                           handovers would be stored and nothing would run
 #                           them. One key, read the same way on both.
+#   manager-monitor-runner  Which CLI the monitor lane runs (AC-N11), projected
+#                           as MANAGER_MONITOR_RUNNER. Omit it or set `codex` for
+#                           Codex; `claude` runs Claude Code, signed in with the
+#                           claude-code Secret's `oauth-token`. The parent lane is
+#                           Codex either way. Any other value, or `claude` with no
+#                           token, fails the pod's start.
+#   manager-monitor-claude-model   The Claude monitor's model; omit it for Claude
+#                           Code's own default. `model` is the parent's alone.
+#   manager-monitor-claude-effort  The Claude monitor's effort (low, medium, high,
+#                           xhigh or max); omit it for the CLI's own default.
 #
 # Named by CODEX_CONFIG_CONFIGMAP (default `codex-config`). EXAMPLE-ONLY, not in
 # kustomization.yaml.

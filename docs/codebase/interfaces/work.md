@@ -471,6 +471,7 @@
 - **지켜야 할 조건**:
   - 레인 경로가 받는 것은 그 대화에 속한 것뿐이다. 체크포인트·복원·인증 슬롯·작업 보기처럼 파드나 슬롯 단위인 것은 레인 주소가 없다.
   - 짝은 codex-manager에만 있다(`MANAGER_MONITOR_LANE=1`, codex ConfigMap 키 `manager-monitor-lane`). 다른 타입에서 켜면 시작 오류다. `0`·`1`·빈 값이 아닌 값은 오타로 보고 거절한다.
+  - 모니터 레인의 CLI는 `MANAGER_MONITOR_RUNNER`(ConfigMap 키 `manager-monitor-runner`)가 고른다 — 없거나 `codex`면 Codex, `claude`면 Claude Code(`manager_monitor_claude.go`). 부모 레인은 항상 Codex다. 두 러너의 스트림 투사기는 `turnRecorder`를 구현해 접수 기록과 공개 이벤트를 같은 모양으로 남긴다 — 새 러너가 이것을 빠뜨리면 모니터가 일을 맡기고도 결과를 수거하지 못한다.
   - 레인이 없는 타입에는 `session.ErrLanesUnsupported`(501)를 돌려준다.
 - **사용 용어**: [레인](../manager-work-system/glossary.md#레인-lane)
 
