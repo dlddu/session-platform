@@ -56,7 +56,6 @@ type StubClient struct {
 
 var _ Client = (*StubClient)(nil)
 
-// NewStubClient returns an empty stub.
 func NewStubClient() *StubClient {
 	return &StubClient{bufs: map[string][]byte{}}
 }
@@ -111,7 +110,6 @@ func (c *StubClient) Steer(_ context.Context, pod string, steer session.SteerReq
 	return applied, nil
 }
 
-// Steered is the text Steer was given for pod, in order.
 func (c *StubClient) Steered(pod string) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
