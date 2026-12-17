@@ -300,8 +300,6 @@ func writeWorkView(w http.ResponseWriter, s *managerWorkDB, what string, result 
 			writeWorkViewError(w, status, known.Code, known.ErrorText)
 			return
 		}
-		// A SQLite message can name the database file; the reader outside the
-		// session gets the class only, and the detail stays in the log.
 		s.logger.Info(what+" failed", "err", err)
 		writeWorkViewError(w, http.StatusInternalServerError, "storage_error", "the work records could not be read")
 		return

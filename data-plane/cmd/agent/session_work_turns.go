@@ -66,7 +66,6 @@ func loadWorkTurn(ctx context.Context, tx *sql.Tx, taskID string, turnID int64) 
 	return turn, err
 }
 
-// workTurnTail is how many turns a task has and its last one.
 func workTurnTail(ctx context.Context, tx *sql.Tx, taskID string) (int64, *workTurn, error) {
 	var total int64
 	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM sp_work_turns WHERE task_id=?", taskID).Scan(&total); err != nil {
