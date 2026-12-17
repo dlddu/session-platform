@@ -423,7 +423,7 @@ func (s *managerWorkDB) callTool(ctx context.Context, caller workCaller, params 
 	if caller.lane == laneParent && isLaneOnlyLedgerWrite(call.Name) {
 		return nil, &jsonRPCError{Code: jsonRPCInvalidParams, Message: call.Name +
 			" is the monitor lane's to call, and a selection does not move it: this manager's parent lane reads the work records, " +
-			"writes only the one task a person selected for it (" + directClaimTool + "), and never this call. " +
+			"creates planned tasks, writes the one task a person selected for it (" + directClaimTool + "), and never makes this call. " +
 			"Hand the request to the monitor with " + laneAskTool + " and read what came of it with " + laneAnswerTool}
 	}
 	// Taking and handing back a selection are the parent's own: the monitor is

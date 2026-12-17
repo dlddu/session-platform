@@ -1186,7 +1186,7 @@ func (s *managerWorkDB) work(ctx context.Context, caller workCaller, name string
 	// already refused the calls no selection can move (manager_work_db_mcp.go); this
 	// is the one that knows *which* task was named (session_work_direct.go).
 	if isWorkLedgerWrite(name) {
-		if err = checkDirectWrite(ctx, tx, caller, name, workNamedTask(name, a)); err != nil {
+		if err = checkDirectWrite(ctx, tx, caller, name, a); err != nil {
 			return nil, err
 		}
 	}

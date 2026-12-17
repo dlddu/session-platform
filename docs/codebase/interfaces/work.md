@@ -13,8 +13,8 @@
 
 작업 하나가 처음부터 끝까지 어느 인터페이스를 지나는지 순서대로 적는다. 각 단계의 계약은 링크한 절에 있다.
 
-1. **인계** — 부모 레인이 사람의 요청을 [lane_ask](#lane_asklane_answer)로 모니터 레인 큐에 넣고 [접수 번호](../glossary.md#접수-번호-turn-ticket)를 받는다. 나중에 `lane_answer`로 그 턴의 답을 묻는다.
-2. **등록** — 모니터가 [task_put](#task_puttask_delete)(`expected_version: 0`)으로 `planned` 작업을 만들고, [turn_append](#turn_appendturn_patchturn_list)로 첫 턴(`request`)을 쓴다.
+1. **등록** — 부모 레인이 [task_put](#task_puttask_delete)(`expected_version: 0`)으로 사람이 맡긴 일을 `planned` 작업으로 만든다. 모니터는 다음 회차의 `planned` 순회에서 찾는다. 모니터도 같은 호출로 작업을 만들 수 있다.
+2. **인계** — 새 작업이 아닌 요청은 부모 레인이 [lane_ask](#lane_asklane_answer)로 모니터 레인 큐에 넣고 [접수 번호](../glossary.md#접수-번호-turn-ticket)를 받는다. 나중에 `lane_answer`로 그 턴의 답을 묻는다.
 3. **배정** — 모니터가 다음을 차례로 한다.
     1. `turn_patch`로 `instruction`과 `started_at`을 쓴다. 이때 `claim_token`이 발급된다.
     2. [turn_dispatch](#turn_dispatch)로 `intended`를 기록한다.
@@ -52,14 +52,14 @@
 | 주소 | 호출자 | 받는 도구 |
 |---|---|---|
 | `/manager-work-db/mcp` | 레인 하나인 매니저 (`lane=""`) | 작업 기록 도구 전부 — 읽기·쓰기·기장·모니터 행·검토 3종·취소 백필. 회차·직접 진행·인계 도구는 없다. 부모 에이전트 주소가 있으면 `task_direct_reply_context`, 디버그 사이드카면 `raw_query`·`raw_exec` |
-| `/manager-work-db/mcp/lane/parent/<run>` | 부모 레인 | 읽기, 직접 진행 3종, 직접 진행이 여는 쓰기 5종(목록에는 보이지만 직접 진행 중인 작업에만 통과), `lane_ask`·`lane_answer`, 기장·모니터 행 읽기. 부모 에이전트 주소가 있으면 `task_direct_reply_context`. 디버그 사이드카면 `raw_query`·`raw_exec` |
+| `/manager-work-db/mcp/lane/parent/<run>` | 부모 레인 | 읽기, 직접 진행 3종, 직접 진행이 여는 쓰기(목록에는 보이지만 직접 진행 중인 작업에만 통과. `task_put`은 새 `planned` 작업을 만들 때도 통과), `lane_ask`·`lane_answer`, 기장·모니터 행 읽기. 부모 에이전트 주소가 있으면 `task_direct_reply_context`. 디버그 사이드카면 `raw_query`·`raw_exec` |
 | `/manager-work-db/mcp/lane/monitor/<run>` | 모니터 레인 | 작업 기록 도구 전부, 회차 5종, `task_direct_get`. 인증된 모니터에만 `reclaim_snapshot_workload_pod` |
 
 - **지켜야 할 조건**:
   - 이 DB는 채팅 **슬롯**의 장부이지 플랫폼 세션 목록이 아니다.
   - 어떤 도구도 세션 생성·삭제, 푸시, 턴 시작을 하지 않는다. 턴을 여는 것은 `lane_ask`와 답변 통지 경로뿐이고, 둘 다 같은 파드 안 레인의 큐에 프롬프트를 넣는다.
   - codex-task·Claude 작업자는 이 DB를 받지 않는다.
-  - 쓰기의 기본 주인은 모니터 레인이다. 부모 레인은 직접 진행으로 한 작업만 넘겨받는다(AC-N11·N17).
+  - 쓰기의 기본 주인은 모니터 레인이다. 부모 레인은 새 `planned` 작업을 만들고, 있는 작업은 직접 진행으로 하나만 넘겨받는다(AC-N11·N17).
 - **사용 용어**: [작업 기록](../manager-work-system/glossary.md#작업-기록-work-records), [레인](../manager-work-system/glossary.md#레인-lane), [직접 진행](../manager-work-system/glossary.md#직접-진행-direct-hold), [모니터 회차](../manager-work-system/glossary.md#모니터-회차-monitor-round)
 
 ## db MCP 공통 계약
@@ -102,7 +102,7 @@
 
 - **방식**: MCP 도구 (쓰기)
 - **코드 위치**: `session_work_tasks.go` `putWorkTask`, `deleteWorkTask`, 검토 이탈 가드 `refuseToLeaveReviewWithoutTheAnswer`
-- **소비**: 모니터 레인과 레인 하나인 매니저. `task_put`은 직접 진행 중인 작업에 한해 부모 레인도 쓴다. `task_delete`는 부모 레인이 부를 수 없다
+- **소비**: 모니터 레인과 레인 하나인 매니저. 부모 레인은 새 작업을 `planned`로 만들 때(`registersWorkTask`)와 직접 진행 중인 작업에 `task_put`을 쓴다. `task_delete`는 부모 레인이 부를 수 없다
 - **입력**: `task_put {id, request_id, expected_version, task{session_id, title, description, completion_criteria, status}}` — 전체 교체라서 다섯 필드가 모두 필수이고, `expected_version: 0`이 생성이다. `task_delete {id, request_id, expected_version}`
 - **출력**: `task_put` → `{task}` · `task_delete` → `{id, version, deleted: true}`
 - **실패**:
@@ -111,7 +111,7 @@
   - 표시상 `review`인 작업을 떠나는 쓰기는 모두 거절된다. `planned`·`unknown`으로 가는 쓰기도 마찬가지다(`refuseToLeaveReviewWithoutTheAnswer`).
   - `task_put`에 기장(`record`)을 함께 실으면 거절된다.
 - **지켜야 할 조건**:
-  - 상태는 version CAS 아래 쓴 값 그대로다. 서버는 영역 안의 낱말(`workStatuses`)인지만 본다. 새 작업도 어느 상태로든 만들 수 있다.
+  - 상태는 version CAS 아래 쓴 값 그대로다. 서버는 영역 안의 낱말(`workStatuses`)인지만 본다. 새 작업도 어느 상태로든 만들 수 있다. 다만 부모 레인이 지목 없이 만드는 작업은 `planned`여야 한다(`invalid_argument`).
   - 열린 검토 기록이 있는 작업은 `running`·`completed`로 옮길 수 없다. 검토 호출이 닫는다.
   - 표시된 상태를 그대로 다시 쓰면 디스크의 옛 바이트(이 이미지가 모르는 값)를 지키고, 답은 표시 상태로 한다.
   - `task_delete`는 턴과 완료 판정을 지우고 id를 은퇴시킨다. 기장·턴 옆 부기·쓰기 응답은 지우지 않는다([데이터](../data.md#작업과-턴)).
