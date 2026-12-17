@@ -69,8 +69,10 @@ interactive shell and Claude Code workloads.
   The turn's input stays open after its result while background tasks it
   started are still running, so they finish inside the turn and the model sees
   their completion. The runner sets no wait of its own and writes nothing
-  after the prompt: only the agent's turn timeout (`CLAUDE_CODE_RUN_TIMEOUT`)
-  ends a turn whose work keeps running. Closing earlier would kill the task
+  after the prompt: a turn whose work keeps running ends when that work ends,
+  when the user interrupts it, when the agent shuts down, or — only where a
+  deployment configured one — at `CLAUDE_CODE_RUN_TIMEOUT`.
+  Closing earlier would kill the task
   and make the next resumed turn open with a "stopped" notice glued to its
   prompt.
   `CLAUDE_CODE_EFFORT` (`low`, `medium`, `high`, `xhigh` or `max`, AC-E8) adds
@@ -86,9 +88,13 @@ interactive shell and Claude Code workloads.
   continues the most recent one, and a record whose transcript is gone starts
   over with a notice. A non-empty concrete
   `CLAUDE_CODE_MODEL` adds `--model` with that value as one argv element;
-  an empty value or the `platform-default` sentinel omits the model flag. Each
-  invocation is limited to 30 minutes by default; set
-  `CLAUDE_CODE_RUN_TIMEOUT` to another positive Go duration when needed. One
+  an empty value or the `platform-default` sentinel omits the model flag. An
+  invocation carries no wall-clock limit by default — a healthy turn runs
+  until its own work finishes, until the user interrupts it, or until the
+  agent shuts down. Set `CLAUDE_CODE_RUN_TIMEOUT` to a positive Go duration to
+  cap one; the capped turn is killed and reported `status=timeout`. Unset or
+  empty means no cap; a zero, negative or unparsable value refuses to start
+  rather than quietly installing a cap of its own. One
   prompt is limited to 1 MiB; an oversized write is not queued and returns 413.
   The pending queue is bounded to 64 prompts and 8 MiB; a new write that would
   exceed either bound returns 429 while already accepted prompts keep draining.
@@ -151,7 +157,9 @@ interactive shell and Claude Code workloads.
   job executes `codex-runner --model MODEL [--resume] -- PROMPT`
   (`CODEX_RUNNER_BIN`, default `/usr/local/bin/codex-runner`, a shim for
   `node /opt/codex-runner/runner.mjs`). `MODEL` is `CODEX_MODEL` or
-  `platform-default`, which lets codex pick its own default. The runner
+  `platform-default`, which lets codex pick its own default. A manager's
+  monitor lane never passes `--resume`: it starts every turn on a fresh
+  conversation (AC-N11 11). The runner
   (`codex-runner/`, the `@openai/codex` binary pinned to 0.166.0 by its
   lockfile) first checks `codex login status`. If the session is not signed in, it runs
   `codex login --device-auth` and forwards the ChatGPT verification URL and
@@ -184,8 +192,9 @@ interactive shell and Claude Code workloads.
   for them. The wait is `CODEX_RUNNER_BACKGROUND_WAIT_MS` (default 10
   minutes); agents still running then are interrupted and reported as
   stopped.
-  All of it is one job, so the whole invocation, waits included, stays
-  under `CLAUDE_CODE_RUN_TIMEOUT`, and the next prompt waits in the queue.
+  All of it is one job, so the whole invocation, waits included, runs under
+  whatever `CLAUDE_CODE_RUN_TIMEOUT` the deployment set — by default none —
+  and the next prompt waits in the queue.
   The agent projects notices, finished `agent_message` text, a
   `· server.tool` line per MCP call (plus an `error:` line if it fails) and
   `error:` lines for failed turns, and drops everything else, including
@@ -243,7 +252,21 @@ interactive shell and Claude Code workloads.
   with `POST /write` — the registered prompt as it is, with nothing added.
   `GET /scheduler` relays the sidecar's schedule count; the control plane's
   idle reaper holds a codex session while it is above zero (AC-P3).
-  The pod has no provider credential: `K3S_MCP_PROXY_URL` must be
+  On a paired manager (`MANAGER_MONITOR_LANE=1`) the monitor lane can run
+  Claude Code instead (AC-N11): `MANAGER_MONITOR_RUNNER=claude`, with
+  `MANAGER_MONITOR_CLAUDE_MODEL`, `MANAGER_MONITOR_CLAUDE_EFFORT` and
+  `MANAGER_MONITOR_CLAUDE_OAUTH_TOKEN`. Each turn is
+  `claude-monitor-runner --mode monitor ... -- PROMPT` (`CLAUDE_MONITOR_RUNNER_BIN`),
+  always a new conversation. That is `claude-runner`'s code on the newer Agent
+  SDK and CLI pinned in `claude-monitor-runner/`: Claude Opus 5.5 refuses a CLI
+  older than 2.1.280, and `claude-code` sessions keep the image's own. It
+  gets the same MCP servers at the same lane addresses and the same plugin
+  skills, installed as `$HOME/.claude/skills/<plugin>--<name>/`; its only
+  built-in tools are `Skill`, `ToolSearch` and a `Read` confined to those skills
+  and to tool results the CLI saved for being too long. The agent removes the
+  token from its own environment at start, so only that lane's runner has it.
+  The parent lane is Codex either way.
+  Apart from that token the pod has no provider credential: `K3S_MCP_PROXY_URL` must be
   `http://<loopback IP>:8093` (the `k3s-mcp-proxy` sidecar, AC-J6), and the
   agent refuses to start if `OPENAI_API_KEY`, `CODEX_API_KEY`,
   `CODEX_ACCESS_TOKEN`, `K3S_MCP_TOKEN`, any `ANTHROPIC_*` key, `GITHUB_TOKEN`

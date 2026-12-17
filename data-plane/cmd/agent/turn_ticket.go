@@ -25,7 +25,7 @@
 //     scrollback is append-only within a run, so those bounds keep meaning the
 //     same bytes however many turns follow.
 //   - **A restart.** The receipt carries the run that issued it (agentEpoch,
-//     scheduler_agent.go). A lane that restarted has a new epoch and an empty
+//     below). A lane that restarted has a new epoch and an empty
 //     table, and the counter starts again from 1 — so yesterday's receipt would
 //     otherwise name today's first turn. Checking the epoch first turns that
 //     into `unknown_run`, which is a different answer from `absent` because the
@@ -38,18 +38,34 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
 	// agentTurnPath answers one receipt. It is a lane path (manager_lane.go)
 	// and loopback-only, because the only caller is the sidecar beside it.
 	agentTurnPath = "/turn"
+
+	// agentTurnsPath answers this run's recent prompts without naming a
+	// receipt, which is what a reader asking "what has this lane been doing"
+	// needs: one call instead of one per receipt it would have to know about
+	// first. It is a lane path and loopback-only for the same reason
+	// agentTurnPath is — the caller is the sidecar beside it, assembling the
+	// monitor lane's standing (session_work_monitor_view.go).
+	agentTurnsPath = "/turns"
+
+	// turnTicketsReported bounds one answer of that route. The table keeps
+	// turnTicketsKept, which is far more than a reader shows; what is left out
+	// is said rather than silently trimmed, because a bounded page that looks
+	// complete is how "this is everything the lane did" becomes a false claim.
+	turnTicketsReported = 20
 
 	// turnTicketsKept bounds the table. A manager's parent asks about a
 	// receipt within a turn or two of handing it over, so this is far more
@@ -70,6 +86,12 @@ const (
 	turnTicketExpired = "expired"
 )
 
+// agentEpoch is this agent process's run. It changes when the process
+// restarts, which empties every lane's queue and receipt book, so it is the
+// first half of every receipt. The scheduler sidecar reads it from GET /queue
+// for the same fact: a run it was waiting on is over.
+var agentEpoch = strconv.FormatInt(time.Now().UnixNano(), 36)
+
 // turnTicket is one queued prompt as the lane tracks it.
 type turnTicket struct {
 	n     uint64
@@ -79,14 +101,22 @@ type turnTicket struct {
 	// conversation and a holder of a receipt are talking about the same turn.
 	seq int
 	// status is the turn's end status: ok, error, timeout or canceled.
-	status string
+	status      string
+	finalAnswer string
+	reply       parentReplyContext
 	// from and to bound this turn's answer in the scrollback. from is set when
 	// the turn begins — just after its input marker, so the request is not in
 	// its own answer — and to when it ends, before the end marker.
-	from, to int
-	queuedAt string
+	from, to, pageEnd int
+	queuedAt          string
 	startedAt,
 	endedAt string
+	// public is what this turn did, in the few facts a reader outside the
+	// session may see (turn_public_events.go). publishes says this turn's lane
+	// was writing them down at all — without it an empty list would read as a
+	// quiet turn rather than as a turn nobody recorded.
+	public    turnPublicEventLog
+	publishes bool
 }
 
 // turnTicketBook is a lane's receipts. It is in memory on purpose: a receipt is
@@ -121,6 +151,12 @@ func (b *turnTicketBook) issue(now string) uint64 {
 	return n
 }
 
+func (b *turnTicketBook) withdraw(n uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.byNum, n)
+}
+
 func (b *turnTicketBook) begin(n uint64, seq, from int, now string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -129,12 +165,147 @@ func (b *turnTicketBook) begin(n uint64, seq, from int, now string) {
 	}
 }
 
-func (b *turnTicketBook) end(n uint64, to int, status, now string) {
+// turnFinalSource is a projector that knows the final answer of the turn it
+// projected: the codex projector from its final_answer message, the Claude
+// Code projector from the turn's last result record. replyKnown is false when
+// the projector cannot name a single parent reply context for the turn.
+type turnFinalSource interface {
+	turnFinal() (answer string, reply parentReplyContext, replyKnown bool)
+}
+
+// Publish the end marker and its outcome together. Otherwise a reader could
+// advance its cursor past the marker just before the ticket becomes visible.
+func (c *claudeWorkload) finishTicket(n uint64, seq int, status string, p turnFinalSource) {
+	b := c.tickets
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if t := b.byNum[n]; t != nil {
-		t.state, t.to, t.status, t.endedAt = turnTicketDone, to, status, now
+	outputEnd := c.out.size()
+	ended := c.timestamp()
+	marker := claudeTurnMarker("end", seq, "status="+status, "at="+ended)
+	c.appendTurnBlock(marker)
+	pageEnd := c.out.size()
+	t := b.byNum[n]
+	if t == nil {
+		return
 	}
+	t.state, t.to, t.pageEnd, t.status, t.endedAt = turnTicketDone, outputEnd, pageEnd, status, ended
+	if status != "ok" || p == nil || !bytes.HasSuffix(c.out.slice(outputEnd, pageEnd), []byte(marker)) {
+		return
+	}
+	answer, reply, replyKnown := p.turnFinal()
+	if answer == "" {
+		return
+	}
+	final := c.redactString(answer)
+	if len(final) > workTurnTextMax {
+		return
+	}
+	t.finalAnswer = final
+	if replyKnown {
+		t.reply = reply
+	}
+}
+
+// A cursor-only MCP client can collect concurrent tickets in one read.
+func (b *turnTicketBook) turnsInPage(offset, next int) []turnTicketAnswer {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var turns []turnTicketAnswer
+	for n := b.oldest + 1; n <= b.next; n++ {
+		t := b.byNum[n]
+		if t == nil {
+			continue
+		}
+		if t.state == turnTicketRunning && t.from <= next {
+			turns = append(turns, turnTicketAnswer{Ticket: formatTurnTicket(n), Epoch: agentEpoch, Seq: t.seq, State: t.state})
+			continue
+		}
+		if t.state != turnTicketDone || t.status != "ok" || t.finalAnswer == "" || t.pageEnd <= offset || t.pageEnd > next {
+			continue
+		}
+		turns = append(turns, turnTicketAnswer{Ticket: formatTurnTicket(n), Epoch: agentEpoch, Seq: t.seq, State: t.state, Status: t.status, EndedAt: t.endedAt, FinalAnswer: t.finalAnswer})
+	}
+	return turns
+}
+
+// laneTurnSummary is one prompt of this run of a lane as a reader outside the
+// pod gets it: what became of it, not what it said.
+//
+// No output and no final answer. That is not an oversight and not a size
+// limit — it is the same rule the work views keep: the record is the one copy.
+// A turn's words live in the lane's own conversation, which is already readable
+// from outside under its own lane parameter, and what the monitor decided lives
+// in the work records it writes. A third copy here could disagree with either,
+// and the question this shape answers is "what became of the request", which
+// the state, the end status and the three timestamps answer completely.
+type laneTurnSummary struct {
+	Ticket string `json:"ticket"`
+	State  string `json:"state"`
+	// Seq is the turn in the conversation, so a reader of this summary and a
+	// reader of the lane's scrollback are talking about the same turn. It is 0
+	// before the turn started.
+	Seq int `json:"seq"`
+	// Status is the turn's end status — ok, error, timeout or canceled — and is
+	// absent until the turn has ended. A turn that ended badly is a result, not
+	// a missing one, which is why this is carried rather than folded into State.
+	Status    string `json:"status,omitempty"`
+	QueuedAt  string `json:"queued_at,omitempty"`
+	StartedAt string `json:"started_at,omitempty"`
+	EndedAt   string `json:"ended_at,omitempty"`
+}
+
+// laneTurnPage is this run's recent prompts. The epoch travels with them
+// because that is what makes them *this run's*: an answer without it could be
+// read as the lane's history, and the lane has no history across a restart —
+// the table is in memory and starts empty (turnTicketBook).
+type laneTurnPage struct {
+	Epoch string            `json:"epoch"`
+	Turns []laneTurnSummary `json:"turns"`
+	// Kept is how many prompts this run still holds, so a reader can tell a
+	// page that is all of them from one that is a window onto more.
+	Kept      int  `json:"kept"`
+	Truncated bool `json:"truncated"`
+}
+
+// recent is this run's most recent prompts, newest first. Newest first because
+// a reader asking what the lane is doing is asking about now, and the one entry
+// that is certainly interesting — a turn still running — is the latest.
+func (b *turnTicketBook) recent(limit int) laneTurnPage {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	page := laneTurnPage{Epoch: agentEpoch, Turns: []laneTurnSummary{}}
+	for n := b.oldest + 1; n <= b.next; n++ {
+		if b.byNum[n] != nil {
+			page.Kept++
+		}
+	}
+	for n := b.next; n >= b.oldest+1; n-- {
+		t := b.byNum[n]
+		if t == nil {
+			continue
+		}
+		if len(page.Turns) == limit {
+			// More are held than this page carries. Said out loud for the reason
+			// the handover sweep says what it left behind: a window that reads as
+			// the whole is the one way a bound becomes a wrong answer.
+			page.Truncated = true
+			break
+		}
+		page.Turns = append(page.Turns, laneTurnSummary{
+			Ticket: formatTurnTicket(n), State: t.state, Seq: t.seq, Status: t.status,
+			QueuedAt: t.queuedAt, StartedAt: t.startedAt, EndedAt: t.endedAt,
+		})
+	}
+	return page
+}
+
+func serveAgentTurns(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
+	if !fromLoopback(r) {
+		http.Error(w, "a lane's receipts are only for the sidecar beside it", http.StatusForbidden)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(c.tickets.recent(turnTicketsReported))
 }
 
 // lookup resolves a receipt within this run. The bool reports whether there is
@@ -175,23 +346,53 @@ func parseTurnTicket(raw string) (n uint64, thisRun bool, err error) {
 
 // turnTicketAnswer is what a receipt resolves to.
 type turnTicketAnswer struct {
-	Ticket string `json:"ticket"`
-	State  string `json:"state"`
-	Epoch  string `json:"epoch"`
+	PendingApprovalIDs []string `json:"pending_approval_ids,omitempty"`
+	TurnKey            string   `json:"turn_key,omitempty"`
+	Ticket             string   `json:"ticket"`
+	State              string   `json:"state"`
+	Epoch              string   `json:"epoch"`
 	// Seq is the turn in the conversation, 0 before it started.
 	Seq int `json:"seq"`
 	// Status is the turn's end status once it is done.
 	Status string `json:"status,omitempty"`
 	// Response is that turn's own output, and only that turn's: the bytes the
 	// scrollback holds between this turn's output marker and its end marker.
-	Response  string `json:"response,omitempty"`
-	QueuedAt  string `json:"queued_at,omitempty"`
-	StartedAt string `json:"started_at,omitempty"`
-	EndedAt   string `json:"ended_at,omitempty"`
+	Response    string `json:"response,omitempty"`
+	FinalAnswer string `json:"final_answer,omitempty"`
+	QueuedAt    string `json:"queued_at,omitempty"`
+	StartedAt   string `json:"started_at,omitempty"`
+	EndedAt     string `json:"ended_at,omitempty"`
+	// Events is what this turn did, in the facts a reader outside the session
+	// may see (turn_public_events.go). EventsCollected false is "this turn was
+	// never recorded" — a previous run's receipt, or a turn from before this
+	// code — and is a different answer from an empty list.
+	Events          []turnPublicEvent `json:"events,omitempty"`
+	EventsDropped   int               `json:"events_dropped,omitempty"`
+	EventsCollected bool              `json:"events_collected,omitempty"`
+}
+
+// attachTurnProgress adds what that turn did, in the facts a reader outside the
+// session may see (AC-N16). Only here: this is the read a person's screen makes
+// about one named turn, where the sidecar's own /turn hop resolves receipts in
+// bulk for the monitor view and has no reader for these.
+func (c *claudeWorkload) attachTurnProgress(turn *turnTicketAnswer) {
+	turn.Events, turn.EventsDropped, turn.EventsCollected = c.publicTurnEvents(turn.Ticket)
+	if turn.State != turnTicketRunning {
+		return
+	}
+	for _, call := range c.toolApprovals.pending(time.Now()) {
+		if call.Turn == turn.Seq {
+			turn.PendingApprovalIDs = append(turn.PendingApprovalIDs, call.ID)
+		}
+	}
 }
 
 // answerTurnTicket resolves a receipt against this lane.
 func (c *claudeWorkload) answerTurnTicket(raw string) (turnTicketAnswer, error) {
+	return c.ticketOutcome(raw, true)
+}
+
+func (c *claudeWorkload) ticketOutcome(raw string, includeOutput bool) (turnTicketAnswer, error) {
 	n, thisRun, err := parseTurnTicket(raw)
 	if err != nil {
 		return turnTicketAnswer{}, err
@@ -206,7 +407,13 @@ func (c *claudeWorkload) answerTurnTicket(raw string) (turnTicketAnswer, error) 
 	}
 	ticket, state := c.tickets.lookup(n)
 	answer.State, answer.Seq, answer.Status = state, ticket.seq, ticket.status
+	if state == turnTicketDone && ticket.status == "ok" {
+		answer.FinalAnswer = ticket.finalAnswer
+	}
 	answer.QueuedAt, answer.StartedAt, answer.EndedAt = ticket.queuedAt, ticket.startedAt, ticket.endedAt
+	if !includeOutput {
+		return answer, nil
+	}
 	switch state {
 	case turnTicketRunning, turnTicketDone:
 		to := ticket.to
@@ -220,12 +427,63 @@ func (c *claudeWorkload) answerTurnTicket(raw string) (turnTicketAnswer, error) 
 	return answer, nil
 }
 
+// publicTurnEvents is one receipt's published list.
+//
+// It parses the receipt again rather than taking a number from the caller: the
+// receipt names the run that issued it, and a number without that name would
+// resolve against whichever turn of *this* run happens to hold it. A receipt
+// from another run is not collected here — it is gone with its conversation,
+// which is the same answer the rest of the ticket path gives.
+func (c *claudeWorkload) publicTurnEvents(raw string) ([]turnPublicEvent, int, bool) {
+	n, thisRun, err := parseTurnTicket(raw)
+	if err != nil || !thisRun {
+		return nil, 0, false
+	}
+	return c.tickets.publicEvents(n)
+}
+
 func serveAgentTurn(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
 	if !fromLoopback(r) {
 		http.Error(w, "a lane's receipts are only for the sidecar beside it", http.StatusForbidden)
 		return
 	}
-	answer, err := c.answerTurnTicket(r.URL.Query().Get("ticket"))
+	if key := r.URL.Query().Get("assignment"); key != "" {
+		receipt, ok := c.workerReceipts.lookup(key)
+		if !ok {
+			http.Error(w, "no receipt for this assignment", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(receipt)
+		return
+	}
+	raw := r.URL.Query().Get("ticket")
+	if r.URL.Query().Has("task_id") {
+		ticket, err := directTicketQuery(r.URL.Query(), c.tickets)
+		if err != nil || ticket == "" {
+			http.Error(w, "parent reply unavailable", http.StatusNotFound)
+			return
+		}
+		answer, err := c.ticketOutcome(ticket, false)
+		if err != nil {
+			http.Error(w, "invalid parent receipt", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(answer)
+		return
+	}
+	if r.URL.Query().Get("state_only") == "1" {
+		answer, err := c.ticketOutcome(raw, false)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"state": answer.State})
+		return
+	}
+	answer, err := c.answerTurnTicket(raw)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

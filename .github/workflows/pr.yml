@@ -1,13 +1,14 @@
 # PR 체크의 단일 진입점. 브랜치 보호(main ruleset)가 요구할 이 워크플로의 체크는 `pr-gate` 하나다.
 #
 #   changes ──┬─ test   -> test.yml   이미지 없이 도는 검사 전부 (바로 시작)
-#             └─ e2e    -> e2e.yml    SUT 경로가 바뀐 PR 만 — `image` 를 기다려 그 이미지로 kind e2e
+#             └─ e2e    -> e2e.yml    SUT 경로가 바뀐 PR 만 — kind 를 띄우며 `image` 의 태그를 기다려 kind e2e
 #   image     -> image.yml  PR head SHA 로 이미지 발행 (pin 은 main push 에서만)
 #   pr-gate   위 전부의 판정을 하나로
 #
-# e2e 가 image 뒤인 이유: kind e2e 가 레지스트리에 올라간 *바로 그 이미지*를 pull 해 쓰므로,
-# 테스트한 것과 배포되는 것(프리뷰도 같은 태그)이 같은 바이트다. 러너마다 이미지를 따로 빌드하던
-# 예전 구조보다 빌드가 한 번으로 줄었다.
+# kind e2e 는 레지스트리에 올라간 *바로 그 이미지*를 pull 해 쓰므로, 테스트한 것과 배포되는
+# 것(프리뷰도 같은 태그)이 같은 바이트다. 그래도 e2e 는 `needs: image` 로 기다리지 않는다 — kind
+# 생성·fixture 빌드는 이미지가 필요 없어 발행과 겹쳐 돌고, 태그는 job 안에서 기다린다(image 가
+# 실패하면 그 대기도 실패로 끝난다).
 #
 # PR 에서만 돈다. main push 에서는 테스트를 다시 돌리지 않는다 — main 에 들어오는 커밋은 이미
 # PR 에서 `pr-gate` 를 통과했다. main 에서는 image.yml 이 자기 push 트리거로 단독 실행돼 발행 +
@@ -93,12 +94,13 @@ jobs:
       playwright: ${{ needs.changes.outputs.playwright }}
 
   e2e:
-    needs: [changes, image]
+    needs: [changes]
     if: needs.changes.outputs.e2e == 'true'
     uses: ./.github/workflows/e2e.yml
     with:
       sha: ${{ github.event.pull_request.head.sha }}
     permissions:
+      actions: read
       contents: read
       packages: read
 
