@@ -89,7 +89,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 | 버전 | 뜻 | 이 이미지의 처리 |
 |---|---|---|
 | (`sp_ledger_*` 테이블이 하나라도 있음) | 옛 원장을 옮기지 않은 슬롯 | `schema_version`으로 거절하고 아무것도 바꾸지 않는다. `work_retire`가 있는 옛 이미지로 옮긴 뒤 배포하라고 안내한다 |
-| (`sp_work_*` 없음) | 새 슬롯 | 전체 스키마를 만들고 11로 시작한다 |
+| (`sp_work_*` 없음) | 새 슬롯 | 전체 스키마를 만들고 12로 시작한다 |
 | 1 (원장 없음) | 옛 이미지가 옮기다 멈춘 슬롯 | 거절 |
 | 2 | 원장 은퇴 | 검토 답변 이름 바꾸기(아래 7)를 먼저 하고, 전환 기록 테이블(`sp_work_migration`, `sp_work_retirement`, `sp_work_task_legacy`, `sp_work_turn_legacy`)을 지우고 `sp_work_meta`를 다시 만들어 3으로. 버전 3 이상을 열 때도 그 네 테이블이 남아 있으면 지운다(`dropWorkTransitionLeftovers`, 버전은 그대로) |
 | 3, 4, 5 | 전이 펜스 이전(3), 펜스가 있는 슬롯(4, 5 — AC-N15, 퇴역) | 검토 답변 이름으로 바꾸고(아래 7) 전이 펜스(트리거 `sp_work_tasks_insert_is_planned`·`sp_work_tasks_status_needs_an_event`, 테이블 `sp_work_transition_intent`)를 지운 뒤 수거로 옮겨(아래 8) 8로 |
@@ -98,7 +98,8 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 | 8 | [수거](manager-work-system/glossary.md#수거-collection)(2026-12-12, AC-N18) | `sp_work_completion_check`를 행째 `sp_work_completion_verdict`로 바꿔 11로(`upgradeToVerdict` — 2026-12-13 전에는 9로, 두 표가 함께 있으면 거절). 8로 오르던 단계(`upgradeToCollected`)는 발송 기록에 `ticket`·`worker_ended_at`을 더하고, 관측 행의 접수 번호·끝 시각을 발송 기록으로, 지금 배정에 대해 관측됐지만 턴에 옮겨지지 않은 seq·final을 턴으로(열린 턴은 연 채로), 작업마다 증거가 있는 마지막 판정을 완료 판정 표로 옮긴 뒤 관측 묶음 일곱 테이블과 트리거를 지운다(`collapseWorkObservation`). 지금은 7 이하 슬롯이 이 단계를 거쳐 곧장 11이 된다 |
 | 9 | [완료 판정](manager-work-system/glossary.md#완료-판정-completion-verdict)(2026-12-12, AC-N19) | `sp_work_receipts`를 나눠 10으로(아래 10). 8까지만 아는 이미지는 9 이상인 슬롯을 거절한다 — 판정 없이 완료하지 못하게 |
 | 10 | [매니저 작업 DB 쓰기 멱등성](manager-work-system/glossary.md#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency) 이름(2026-12-13) | `sp_work_review_answer_wake`를 `sp_work_review_answer_notice`로 바꿔 11로(아래 11). 2~9 슬롯은 어느 단계보다 먼저 `sp_work_receipts`의 `monitor-pod/<UID>` 행을 `sp_work_reclaim_claims`로(키는 UID만) 옮기고 나머지를 `sp_work_write_replies`로 이름을 바꾼다(`splitWorkReceipts`, 옛 표가 새 표 하나와 함께 있으면 거절). 8로 오르던 단계와 9로 오르던 단계는 지금 곧장 11이 된다. 9까지만 아는 이미지는 10인 슬롯을 거절한다 — 빈 `sp_work_receipts`를 새로 만들어 아무것도 재생하지 않게 되므로 |
-| 11 | 현재 — [검토 답변 통지](manager-work-system/glossary.md#검토-답변-통지-review-answer-notice) 이름(2026-12-13) | 열 때마다 `CREATE ... IF NOT EXISTS`로 새로 더해진 테이블만 보충. 같은 날 통지를 기록하지 않기로 해서, 2~11 슬롯을 열 때 `sp_work_request_wake`·`sp_work_review_answer_wake`·`sp_work_review_answer_notice`를 행째 지운다(`workAnswerNoticeDrops`, 버전은 그대로). 이름을 바꾸던 단계(`renameAnswerNotices`)는 없어졌다. 10까지만 아는 이미지는 11인 슬롯을 거절한다 — 빈 `sp_work_review_answer_wake`를 새로 만들어 모니터에 아무것도 알리지 않게 되므로 |
+| 11 | [검토 답변 통지](manager-work-system/glossary.md#검토-답변-통지-review-answer-notice) 이름(2026-12-13) | 열 때마다 `CREATE ... IF NOT EXISTS`로 새로 더해진 테이블만 보충. 같은 날 통지를 기록하지 않기로 해서, 2~11 슬롯을 열 때 `sp_work_request_wake`·`sp_work_review_answer_wake`·`sp_work_review_answer_notice`를 행째 지운다(`workAnswerNoticeDrops`, 버전은 그대로). 이름을 바꾸던 단계(`renameAnswerNotices`)는 없어졌다. 10까지만 아는 이미지는 11인 슬롯을 거절한다 — 빈 `sp_work_review_answer_wake`를 새로 만들어 모니터에 아무것도 알리지 않게 되므로 |
+| 12 | 현재 — [검토 결정과 정산](#검토-결정과-정산)이 각자 관계다(2026-12-15) | 열 때마다 `CREATE ... IF NOT EXISTS`로 새로 더해진 관계만 보충. 9·10·11 슬롯은 열 때 부모 기장의 두 키(열린 검토 결정과 그 앞의 정산)를 `sp_work_review_subject`·`sp_work_task_settlement`로 옮긴 뒤(`carryReviewSubjects`) 12로 오른다. 11까지만 아는 이미지는 12인 슬롯을 거절한다 — 옮겨진 결정을 비운 키에서 읽어 열린 질문이 없는 채 작업이 쓰이게 되므로 |
 | 그 밖 | 모르는 버전 | 거절. 버전을 내리지 않는다 |
 
 - **지켜야 할 조건**: 직접 진행 테이블(`sp_work_direct`)은 버전을 올리지 않고 덧붙였다. 답변 통지 행 테이블은 버전을 올리지 않고 걷었다(2026-12-13) — 11을 아는 이미지는 빈 테이블을 다시 만들어 그대로 돈다. 이 테이블을 모르는 이미지는 그냥 무시하고, 부모 레인에 쓰기 권한을 주지 않는 쪽으로 닫힌다.
@@ -186,6 +187,21 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
   - 기장 쓰기는 작업 `version`을 움직이지 않는다.
   - 녹취·자격 증명·로그인 코드를 넣지 않는다.
 
+### 검토 결정과 정산
+
+- **테이블**:
+  - `sp_work_review_subject (task_id, seq, turn_id, target, scope, route, question, basis, opened_at, closed_at, settlement_seq)` — 기본 키 `(task_id, seq)` — 그 작업에 열린 질문 하나와 그것을 닫은 정산의 번호
+  - `sp_work_task_settlement (task_id, seq, from_status, to_status, settled_at, evidence, remaining, accepted, accepted_turn_id, accepted_request)` — 기본 키 `(task_id, seq)` — 그 작업을 어디에서 어디로 옮겼는지와 그 근거
+- **스키마 위치**: `data-plane/cmd/agent/session_work_review_subject.go` `workReviewSubjectDDL` · 이관 `session_work_review_carry.go` `carryReviewSubjects`·`carryReviewSettlements`. `session_work.go` `workSchemaLive` 가 이 DDL 을 기본 테이블에 더하고 `workSchemaVersionReviewSubject`(12)가 새 슬롯의 버전이다
+- **소유 도메인**: 매니저 작업 체계. 읽기는 `session_work_book_evidence.go` 와 db MCP 도구가 하고, 이관(`carryReviewSubjects`)은 슬롯 전환 경로의 일이다
+- **담는 것**: 부모 기장 `sp_work_task_book.details` 의 두 키(`review`·`review_history`)가 말하던 사실 — 열린 검토 결정과 그 앞의 정산 — 을 각자 관계로 옮긴 것이다. **열린 결정 하나에 정산 하나가 대응한다** — `sp_work_review_subject.settlement_seq` 가 그 결정을 닫은 정산을 가리킨다
+- **지켜야 할 조건**:
+  - 한 작업에 열린 결정은 하나뿐이다 — 부분 유니크 색인 `sp_work_review_subject_open`(`task_id` WHERE `closed_at IS NULL`)이 보장한다
+  - `seq` 는 일어난 순서다 — 정산은 결정이 열린 순서대로 번호가 붙는다
+  - 이관은 두 번 옮기지 않는다 — 옮겨진 결정이 하나라도 있으면 그 슬롯은 그대로 두고, 이관이 끝나지 않은 슬롯은 옮겨진 상태이거나 옮겨지지 않은 상태다
+  - 이관할 때 `details` 를 읽을 수 없는 행은 지어내지 않고 건너뛴다 — 만들어 낸 결정은 사람이 한 결정과 똑같이 읽히므로
+- **보존·삭제**: 지우는 코드가 없다. 결정은 닫히면 `closed_at`·`settlement_seq` 를 갖고, 정산은 `sp_work_task_settlement` 에 남는다
+
 ### 수거와 완료 판정
 
 - **테이블**:
@@ -227,9 +243,9 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
   - 남는 것은 예약 원장뿐이다(`_effect`의 실행 키, `_permit`의 발급 당시 권한, `_retry`의 비수락 증거). 중단 지점을 남기는 체크포인트는 없다.
 - **보존·삭제**: 루프 행은 끝나면 `monitor_delete`로 지운다. 회차 행은 지우는 코드가 없다
 
-### 현재 스키마 (스키마 버전 11)
+### 현재 스키마 (스키마 버전 11 → 12)
 
-이 이미지의 `migrateWork`로 빈 파일에 새 매니저 작업 DB를 만들고 `sqlite_master`에서 뽑은 것이다. `sp_work_` 접두의 테이블 21개, 인덱스 4개, 트리거 2개로, 아래 세 표의 행 수와 같다(2026-12-14 실측 — 같은 날 회차 명단 `sp_work_round_item`·`sp_work_round`과 전용 색인이 빠져 23/5에서 줄었다. 남은 슬롯은 그 표를 아직 들고 있지만 이 이미지는 닿지 않는다). 원문 DDL은 [스키마 위치](#매니저-작업-db-sqlite)의 상수들에 있다. 트리거 본문은 처음 만들어질 때의 텍스트로 DB에 남는다.
+이 이미지의 `migrateWork`로 빈 파일에 새 매니저 작업 DB를 만들고 `sqlite_master`에서 뽑은 것이다. `sp_work_` 접두의 테이블 21개, 인덱스 4개, 트리거 2개로, 아래 세 표의 행 수와 같다(2026-12-14 실측 — 같은 날 회차 명단 `sp_work_round_item`·`sp_work_round`과 전용 색인이 빠져 23/5에서 줄었다. 남은 슬롯은 그 표를 아직 들고 있지만 이 이미지는 닿지 않는다). **버전 12(2026-12-15)는 그 위에 검토 결정과 그 정산을 각자 관계로 더한다** — [검토 결정과 정산](#검토-결정과-정산)의 두 표와 부분 유니크 색인 `sp_work_review_subject_open` 하나다. 원문 DDL은 [스키마 위치](#매니저-작업-db-sqlite)의 상수들에 있다. 트리거 본문은 처음 만들어질 때의 텍스트로 DB에 남는다.
 
 표기: 컬럼 타입은 모두 `TEXT` 또는 `INTEGER`다. `!`는 `NOT NULL`, `='[]'`는 기본값이다. JSON 필드(`choices`, `artifacts`, `sessions`, `details`, `evidence` 등)도 `TEXT`로 저장된다. 연결이 `foreign_keys(1)`이라 아래 외래 키는 실제로 검사된다.
 
