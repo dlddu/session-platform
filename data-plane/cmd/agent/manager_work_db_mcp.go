@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -373,20 +374,24 @@ func laneToolDefinitions(lane string) []map[string]any {
 
 // toolDefinitions is what this sidecar's tools/list answers.
 //
-// It used to depend on the database: while a slot could still be mid-move, the
-// transition's own tools were listed only where there was something left to
-// move, so the model was not shown a call whose only possible answer was a
-// refusal. Those tools are gone (session_work_state.go), and with them the one
-// reason this list differed between slots — so it is now the same surface
-// everywhere, read from no state at all. A sidecar whose volume is not ready
-// yet therefore answers the same list as a healthy one instead of a shorter one
-// that looks like a deployment without these tools.
+// One thing about it depends on the database: the generic bookkeeping pair is
+// left out on a slot whose bookkeeping has been retired, where the only answer
+// to either call is a refusal (session_work_book_retired.go). A model shown the
+// pair calls it — the monitor spent a request on nearly every review answer
+// learning it was over. Everything else is the same surface everywhere, and a
+// sidecar whose volume is not ready yet answers the whole list, not a shorter
+// one that looks like a deployment without these tools.
 //
 // The refusals stay in place for a client holding an older list: it is told what
 // to call instead (session_work.go), because a list is a hint and a guard is a
 // guarantee.
 func (s *managerWorkDB) toolDefinitions(ctx context.Context, caller workCaller) []map[string]any {
 	defs := managerWorkDBToolDefinitions(s.rawSQL, caller)
+	if s.bookkeepingRetired(ctx) {
+		defs = slices.DeleteFunc(defs, func(definition map[string]any) bool {
+			return definition["name"] == taskBookGetTool || definition["name"] == taskBookPutTool
+		})
+	}
 	if s.canReclaim(ctx, caller) {
 		defs = append(defs, monitorReclaimDefinition())
 	}

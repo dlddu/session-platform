@@ -16,7 +16,10 @@
 
 The `db` MCP on the codex-manager loopback sidecar offers the **work records** —
 `task_*` and `turn_*`, the parent's bookkeeping beside a task
-(`task_book_get`/`task_book_put`) and its monitoring loops (`monitor_*`).
+(`task_book_get`/`task_book_put`, on a slot whose bookkeeping has not been
+retired yet) and its monitoring loops (`monitor_*`). Once a slot is converted
+the pair is left out of `tools/list`; a client that calls it from an older list
+is still told where each fact went.
 Which of them a lane may call is the lane's (AC-N11, AC-N17): a paired
 manager's parent lane reads, registers new work (`task_put` with
 `expected_version` 0 and status `planned`) and writes the one task a person

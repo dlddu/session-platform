@@ -55,6 +55,8 @@ func laneTool(t *testing.T, db *managerWorkDB, caller workCaller, name string, a
 // the parent is offered the two calls that hand work over.
 func TestLaneSurfaceSplitsReadsFromWrites(t *testing.T) {
 	db, parent, monitor := newLaneTestDB(t)
+	// Unconverted, so the bookkeeping pair is on the surface being split.
+	unmigratedSlot(t, db)
 	parentTools := laneNames(t, db, parent)
 	monitorTools := laneNames(t, db, monitor)
 
@@ -119,7 +121,8 @@ func TestLaneSurfaceSplitsReadsFromWrites(t *testing.T) {
 	// A manager with one lane keeps the whole record surface and is offered no
 	// handover: there is no other lane to hand anything to.
 	single := laneNames(t, db, workCaller{})
-	if strings.Join(single, ",") != workToolNames {
+	if strings.Join(single, ",") != strings.Replace(workToolNames, taskCompletionVerdictTool,
+		taskBookGetTool+","+taskBookPutTool+","+taskCompletionVerdictTool, 1) {
 		t.Fatalf("an unpaired manager's surface = %v, want the whole one", single)
 	}
 	for _, name := range laneHandoverTools {

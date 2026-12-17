@@ -195,6 +195,14 @@ func putWorkLegacy(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 		return nil, workFail("invalid_argument", "expected_book_version is required")
 	}
 	if _, err = swapWorkGuard(ctx, tx, a.TaskID, workGuardBook, *a.ExpectedBookVersion); err != nil {
+		// This write replaces the whole record, so the loser has to read the
+		// record again and not only the counter task_get carries.
+		var refused workError
+		if errors.As(err, &refused) && refused.Code == "conflict" {
+			return nil, workFail("conflict",
+				"expected_book_version does not match: another parent has replaced this task's bookkeeping since you read it. "+
+					"Read it again with "+taskBookGetTool+" and write against the book_version it carries")
+		}
 		return nil, err
 	}
 	if err := recordCompletionVerdict(ctx, tx, a); err != nil {

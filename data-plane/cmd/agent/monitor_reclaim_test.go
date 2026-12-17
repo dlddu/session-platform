@@ -75,7 +75,12 @@ func TestMonitorVerifierAcrossContainerUIDs(t *testing.T) {
 	if !slices.Equal(data, digest[:]) {
 		t.Fatal("shared file must contain only the binary verifier")
 	}
-	db := &managerWorkDB{monitorLane: &monitorLaneClient{}, reclaimURL: "http://control"}
+	db, err := newManagerWorkDB(t.TempDir(), false, testLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	db.monitorLane, db.reclaimURL = &monitorLaneClient{}, "http://control"
 	handler := withManagerWorkDBMCP(http.NotFoundHandler(), db)
 	for _, tc := range []struct {
 		lane, bearer string
