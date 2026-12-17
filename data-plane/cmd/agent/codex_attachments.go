@@ -170,7 +170,7 @@ func newAttachmentStore(stateDir string) attachmentStore {
 // The file is written to a temporary name and renamed once complete and
 // verified, so a half-written file is never nameable by a write, and a failed
 // upload leaves no path behind.
-func (s attachmentStore) Put(r io.Reader) (storedAttachment, error) {
+func (s attachmentStore) Put(filename string, r io.Reader) (storedAttachment, error) {
 	if s.root == "" {
 		return storedAttachment{}, errors.New("no state directory is configured for attachments")
 	}
@@ -254,7 +254,9 @@ func (s attachmentStore) Put(r io.Reader) (storedAttachment, error) {
 			// this path must not produce.
 			return storedAttachment{}, extractErr
 		}
-		documentText = text
+		// Rendered here, once, so what the model is shown is decided in one
+		// place: the runner reads this file verbatim.
+		documentText = documentTurnInput(attachmentLabel(filename, sum, docKind), text)
 		ext, kindName = docKind.ext, docKind.name
 	}
 
@@ -277,6 +279,29 @@ func (s attachmentStore) Put(r io.Reader) (storedAttachment, error) {
 		}
 	}
 	return storedAttachment{Digest: sum, Bytes: size, Kind: kindName, Stored: true}, nil
+}
+
+// attachmentLabel is the name the model is told a document's text came from.
+//
+// It is sanitised to one path-free segment and falls back to the digest when a
+// caller sent nothing usable: a turn that says "[첨부 문서: 계약서.pdf]" is worth
+// far more than one that says "[첨부 문서: 3f2a…]", but neither may let a
+// caller's text reach anywhere a name is used as a path.
+func attachmentLabel(filename, digest string, kind documentKind) string {
+	cleaned := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == '/' || r == '\\' {
+			return -1
+		}
+		return r
+	}, filepath.Base(strings.TrimSpace(filename)))
+	cleaned = strings.TrimLeft(cleaned, ".")
+	if runes := []rune(cleaned); len(runes) > 80 {
+		cleaned = string(runes[:80])
+	}
+	if cleaned == "" {
+		return digest[:12] + kind.ext
+	}
+	return cleaned
 }
 
 // textPathFor is where a document's extracted text sits: beside the file, under
