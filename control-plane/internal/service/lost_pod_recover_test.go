@@ -353,3 +353,115 @@ func TestPreparingAbortFailureIsKeptWhenPodStateIsUnreadable(t *testing.T) {
 		t.Fatalf("transaction = %+v, want the prepare preserved", stored.SnapshotTransaction)
 	}
 }
+
+// newLostPodRecoverService builds a service whose agent calls always fail, so a
+// read reaches the lost-pod handling, with manifests and an optional
+// orchestrator override.
+func newLostPodRecoverService(t *testing.T, orch k8s.PodOrchestrator,
+) (*service.Service, *configmap.Store, *memManifests) {
+	t.Helper()
+	store := configmap.NewStore(fake.NewSimpleClientset(), "sessions")
+	manifests := newMemManifests()
+	svc := service.New(orch, store, archive.NewStubCheckpointer(true),
+		failingAgent{err: errors.New("dial tcp: no route to host")},
+		service.WithWorkloadCheckpointer(session.WorkloadTypeClaudeCode, archive.NewStubCheckpointer(true)),
+		service.WithSessionManifests(manifests),
+	)
+	return svc, store, manifests
+}
+
+// AC-C5/AC-B5/AC-B4: with no automatic archive to adopt, a lost pod still
+// clears the record — nothing is being served under it and its metadata is not
+// the only copy, because the committed snapshot's manifest holds the identity
+// and settings. That is what makes the cleanup safe: the id is recoverable
+// afterwards, and it comes back as itself.
+func TestLostPodWithACommittedSnapshotIsRecoverableAfterCleanup(t *testing.T) {
+	ctx := context.Background()
+	orch := k8s.NewStubOrchestrator("sessions")
+	svc, store, _ := newLostPodRecoverService(t, orch)
+	created, err := svc.Create(ctx, session.CreateRequest{
+		Name:         "reclaimed-node",
+		WorkloadType: session.WorkloadTypeClaudeCode,
+		Model:        "claude-opus-5-5",
+		Plugins:      []string{"session-platform"},
+		Tenant:       "pocket-aide",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Snapshot(ctx, created.ID); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := svc.Restore(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := orch.Stop(ctx, k8s.PodRef{Name: restored.Pod}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := svc.Read(ctx, created.ID, 0); !errors.Is(err, session.ErrNotFound) {
+		t.Fatalf("read on a lost pod without an automatic archive: %v, want not found", err)
+	}
+	if _, err := store.Get(ctx, created.ID); !errors.Is(err, session.ErrNotFound) {
+		t.Fatalf("record after cleanup: %v, want removed", err)
+	}
+
+	back, err := svc.Recover(ctx, created.ID, session.RestoreOptions{}, nil)
+	if err != nil {
+		t.Fatalf("recover after cleanup: %v", err)
+	}
+	if back.ID != created.ID || back.Tenant != "pocket-aide" || back.Model != "claude-opus-5-5" {
+		t.Fatalf("recovered session = %+v, want the same id, owner and settings", back)
+	}
+}
+
+// A recovery with nothing to recover from must not consume what is left. The
+// stranded record is the session's remaining metadata, so an id whose archive
+// never committed is reported not found with that record still in place.
+func TestRecoverAStrandedSessionWithNoArchiveKeepsTheRecord(t *testing.T) {
+	ctx := context.Background()
+	orch := k8s.NewStubOrchestrator("sessions")
+	svc, store, _ := newLostPodRecoverService(t, orch)
+	created, err := svc.Create(ctx, session.CreateRequest{
+		Name: "never-archived", WorkloadType: session.WorkloadTypeClaudeCode,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := orch.Stop(ctx, k8s.PodRef{Name: created.Pod}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := svc.Recover(ctx, created.ID, session.RestoreOptions{}, nil); !errors.Is(err, session.ErrNotFound) {
+		t.Fatalf("recover without an archive: %v, want not found", err)
+	}
+	stored, err := store.Get(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("record after a recovery with no archive: %v, want kept", err)
+	}
+	if stored.Pod != created.Pod {
+		t.Fatalf("record = %+v, want it untouched", stored)
+	}
+}
+
+// A refused admission is a failed recovery: the stranded record stays exactly
+// as it was, so a rejected attempt costs the session nothing.
+func TestRecoverAdmitRejectionLeavesAStrandedRecordIntact(t *testing.T) {
+	ctx := context.Background()
+	f := newStrandedSession(t, ctx)
+	refused := errors.New("tenant is out of session slots")
+
+	if _, err := f.svc.Recover(ctx, f.id, session.RestoreOptions{}, func(*session.Session) error {
+		return refused
+	}); !errors.Is(err, refused) {
+		t.Fatalf("recover with a refused admission: %v, want the refusal", err)
+	}
+	stored, err := f.store.Get(ctx, f.id)
+	if err != nil {
+		t.Fatalf("record after refusal: %v", err)
+	}
+	if stored.Pod != f.lostPod || stored.State != session.StateActive {
+		t.Fatalf("record = %+v, want the stranded record intact", stored)
+	}
+}
