@@ -5,8 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"io"
-	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -24,7 +22,7 @@ func parentReplyDefinition() map[string]any {
 	return map[string]any{"name": parentReplyTool, "description": "Read the open request this parent utterance will answer. Its final reply can be collected after the parent turn ends.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"task_id": map[string]any{"type": "string"}, "turn_id": map[string]any{"type": "integer", "minimum": 1}}, "required": []string{"task_id", "turn_id"}, "additionalProperties": false}}
 }
 
-func (s *sessionDB) directReplyContext(ctx context.Context, caller workCaller, raw json.RawMessage) (any, *jsonRPCError) {
+func (s *managerWorkDB) directReplyContext(ctx context.Context, caller workCaller, raw json.RawMessage) (any, *jsonRPCError) {
 	var args struct {
 		TaskID string `json:"task_id"`
 		TurnID int64  `json:"turn_id"`
@@ -42,9 +40,9 @@ func (s *sessionDB) directReplyContext(ctx context.Context, caller workCaller, r
 		})
 	}
 	if err != nil {
-		return sessionDBToolResult(workError{"conflict", "no current direct reply request"}, true), nil
+		return managerWorkDBToolResult(workError{"conflict", "no current direct reply request"}, true), nil
 	}
-	return sessionDBToolResult(binding, false), nil
+	return managerWorkDBToolResult(binding, false), nil
 }
 
 // Only the runner's completed call to the platform DB can associate the
@@ -74,42 +72,6 @@ func (b *turnTicketBook) parentTicket(binding parentReplyContext) string {
 		return ""
 	}
 	return formatTurnTicket(newest)
-}
-
-type directEvidenceKey struct{}
-
-func (s *sessionDB) parentEvidence(ctx context.Context, raw json.RawMessage) context.Context {
-	if s.parentAgent == nil {
-		return ctx
-	}
-	var patch struct {
-		TaskID          string `json:"task_id"`
-		TurnID          int64  `json:"turn_id"`
-		ExpectedVersion int64  `json:"expected_version"`
-		Turn            struct {
-			EndedAt  *string `json:"ended_at"`
-			Response *string `json:"response"`
-		}
-	}
-	if json.Unmarshal(raw, &patch) != nil || patch.Turn.EndedAt == nil || patch.Turn.Response != nil {
-		return ctx
-	}
-	q := url.Values{"task_id": {patch.TaskID}, "turn_id": {strconv.FormatInt(patch.TurnID, 10)}, "task_version": {strconv.FormatInt(patch.ExpectedVersion, 10)}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.parentAgent.base+agentTurnPath+"?"+q.Encode(), nil)
-	if err != nil {
-		return ctx
-	}
-	resp, err := s.parentAgent.client.Do(req)
-	if err != nil {
-		return ctx
-	}
-	defer resp.Body.Close()
-	var answer turnTicketAnswer
-	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, workTurnTextMax*8)).Decode(&answer) != nil || answer.FinalAnswer == "" {
-		return ctx
-	}
-	answer.Response = answer.FinalAnswer
-	return context.WithValue(ctx, directEvidenceKey{}, answer)
 }
 
 func directTicketQuery(q url.Values, book *turnTicketBook) (string, error) {

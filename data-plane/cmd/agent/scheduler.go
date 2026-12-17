@@ -1,4 +1,3 @@
-// Session scheduler (docs/prd/session-scheduler.md, AC-P1~P4): prompts a
 package main
 
 import (
@@ -9,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -31,7 +29,9 @@ const (
 	schedulerStatePath   = "/scheduler/state"
 	// schedulerLanePathPrefix is where a manager's lane registers the
 	// scheduler: <prefix>/<role>/<incarnation>, the same shape the slot's
-	// database uses (session_db_mcp.go). The role is in the address because
+	// database uses (manager_work_db_mcp.go). The role is in the address because
+	// the address is in the lane's managed config, so a lane cannot register a
+	// schedule that runs in the other lane's conversation (AC-P4).
 	schedulerLanePathPrefix = schedulerMCPPath + "/lane"
 
 	schedulerMCPServerName = "session-platform-scheduler"
@@ -71,6 +71,8 @@ type schedule struct {
 	// registration arrived on said (AC-P4). Its role is where the runs go and
 	// who may pace or cancel it; its incarnation is the run of that lane that
 	// registered it, which only the round's own loop_next is checked against —
+	// a lane that restarted is still this pod's parent or monitor, so its
+	// schedules keep their ids and their next runs. The zero owner is a
 	// session with one conversation, which is the destination it always had.
 	owner workCaller
 }
@@ -86,13 +88,6 @@ type schedulerRun struct {
 	epoch    string
 	owner    workCaller
 	nextSet  bool
-}
-
-// agentQueueState is the workload agent's GET /queue (scheduler_agent.go).
-type agentQueueState struct {
-	Idle     bool   `json:"idle"`
-	Finished uint64 `json:"finished"`
-	Epoch    string `json:"epoch"`
 }
 
 // schedulerAgent is the lanes of this pod as the sidecar reaches them. Every
@@ -153,7 +148,6 @@ func (s *scheduler) run(ctx context.Context) {
 	}
 }
 
-// Agent calls happen outside the lock, so a tool call never waits on a lane.
 func (s *scheduler) tick(ctx context.Context) {
 	s.mu.Lock()
 	now := s.now()
@@ -642,6 +636,7 @@ var isoDurationPattern = regexp.MustCompile(`^P(?:(\d{1,6})D)?(?:T(?:(\d{1,6})H)
 
 // parseISODuration takes the days-and-time subset of ISO 8601 durations
 // (PnDTnHnMnS, whole numbers). Anything else — natural language included — is
+// refused rather than interpreted (AC-P1).
 func parseISODuration(raw string) (time.Duration, error) {
 	m := isoDurationPattern.FindStringSubmatch(raw)
 	if m == nil || raw == "P" || strings.HasSuffix(raw, "T") {
@@ -749,6 +744,7 @@ func schedulerToolDefinitions() []map[string]any {
 	}
 }
 
+// callTool runs one tool. Arguments the tool refuses are a result with
 // isError, so the model reads why; only a malformed call is a JSON-RPC error.
 func (s *scheduler) callTool(caller workCaller, params json.RawMessage) (any, *jsonRPCError) {
 	var call struct {
@@ -811,12 +807,13 @@ func (s *scheduler) callTool(caller workCaller, params json.RawMessage) (any, *j
 		return nil, &jsonRPCError{Code: jsonRPCInvalidParams, Message: "unknown tool " + call.Name}
 	}
 	if err != nil {
-		return sessionDBToolResult(map[string]string{"error": err.Error()}, true), nil
+		return managerWorkDBToolResult(map[string]string{"error": err.Error()}, true), nil
 	}
-	return sessionDBToolResult(result, false), nil
+	return managerWorkDBToolResult(result, false), nil
 }
 
-// serveMCP has the session DB MCP's JSON-RPC-over-POST shape. The caller is
+// serveMCP has the manager work DB MCP's JSON-RPC-over-POST shape. The caller is
+// the lane whose address this arrived on, never an argument (AC-P4).
 func (s *scheduler) serveMCP(w http.ResponseWriter, r *http.Request, caller workCaller) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
@@ -900,119 +897,9 @@ func withScheduler(next http.Handler, s *scheduler) http.Handler {
 	})
 }
 
-// both, because the lanes are one listener and a path prefix (manager_lane.go)
-// — so there is no second port to get wrong and nothing new reachable from
-// outside the pod.
-type httpSchedulerAgent struct {
-	base    string
-	monitor bool
-	client  *http.Client
-}
-
-var errSchedulerAgentURL = errors.New(schedulerAgentURLEnv + " must be an http URL on 127.0.0.1")
-
-func newHTTPSchedulerAgent(raw string, monitor bool) (*httpSchedulerAgent, error) {
-	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
-	if !strings.HasPrefix(raw, "http://127.0.0.1:") {
-		return nil, errSchedulerAgentURL
-	}
-	return &httpSchedulerAgent{base: raw, monitor: monitor, client: &http.Client{Timeout: schedulerAgentCall}}, nil
-}
-
-func (a *httpSchedulerAgent) reaches(lane string) bool {
-	switch lane {
-	case "", laneParent:
-		return true
-	case laneMonitor:
-		return a.monitor
-	default:
-		return false
-	}
-}
-
-func (a *httpSchedulerAgent) laneBase(lane string) string {
-	if lane == laneMonitor {
-		return a.base + managerLanePathPrefix
-	}
-	return a.base
-}
-
-func (a *httpSchedulerAgent) queueState(ctx context.Context, lane string) (agentQueueState, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.laneBase(lane)+agentQueuePath, nil)
-	if err != nil {
-		return agentQueueState{}, err
-	}
-	resp, err := a.client.Do(req)
-	if err != nil {
-		return agentQueueState{}, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return agentQueueState{}, fmt.Errorf("agent queue: %d %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	var state agentQueueState
-	if err := json.NewDecoder(resp.Body).Decode(&state); err != nil {
-		return agentQueueState{}, fmt.Errorf("decode agent queue: %w", err)
-	}
-	return state, nil
-}
-
-func (a *httpSchedulerAgent) write(ctx context.Context, lane, prompt string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.laneBase(lane)+"/write", strings.NewReader(prompt))
-	if err != nil {
-		return "", err
-	}
-	resp, err := a.client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return "", fmt.Errorf("agent write: %d %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	var queued struct {
-		Ticket string `json:"ticket"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&queued); err != nil {
-		return "", nil
-	}
-	return strings.TrimSpace(queued.Ticket), nil
-}
-
-func (a *httpSchedulerAgent) turnState(ctx context.Context, lane, ticket string) (string, error) {
-	address := a.laneBase(lane) + agentTurnPath + "?ticket=" + url.QueryEscape(ticket)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-	if err != nil {
-		return "", err
-	}
-	resp, err := a.client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return "", fmt.Errorf("agent turn: %d %s", resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	// Only the state is read: the round's own output belongs to the lane's
-	// conversation, and the sidecar has no business holding a copy of it.
-	var answer struct {
-		State string `json:"state"`
-	}
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&answer); err != nil {
-		return "", fmt.Errorf("decode agent turn: %w", err)
-	}
-	if answer.State == "" {
-		return "", errors.New("agent turn: no state")
-	}
-	return answer.State, nil
-}
-
 // schedulerLaneMCPURL is the address one lane registers the scheduler at: the
 // sidecar's own, with the lane and this run in the path (AC-P4). It mirrors
-// the slot database's derivation (sessionDBLaneMCPURL) and refuses an address
+// the manager work database's derivation (managerWorkDBLaneMCPURL) and refuses an address
 // whose path is not the scheduler MCP's, because a lane address derived from
 // some other path would be this code guessing.
 func schedulerLaneMCPURL(raw, lane, incarnation string) (string, error) {

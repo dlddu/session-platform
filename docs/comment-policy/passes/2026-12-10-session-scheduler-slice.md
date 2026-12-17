@@ -2,12 +2,38 @@
 
 `tbm_session-platform-comment-necessity` 의 판정 슬라이스다. 2026-11-09 트리거가 만든 **세션 스케줄러
 축**(AC-P1~P4 · AC-N11)과 그 옆의 **codex-chat 슬롯 풀**·**승인 게이트 하네스**·**AppShell** 행을,
-모델 정의 「판정 슬라이스」의 예산(400줄) 안에서 **384줄**을 통째로 읽어 판정했다.
+모델 정의 「판정 슬라이스」의 예산(400줄) 안에서 **364줄**을 통째로 읽어 판정했다.
 
-**판정 결과 — 384줄 판정, 제거 256 · 유지 128.**
+**판정 결과 — 364줄 판정, 제거 238 · 유지 126.**
 
 이 패스는 **주석이 아닌 줄을 하나도 건드리지 않았다** — 제거는 전부 주석 줄에서만 일어났고,
 남은 코드 변경은 `gofmt` 의 필드 정렬(공백뿐)뿐이다.
+
+## 합친 트리 재측정 (2026-12-17)
+
+2026-12-10 계획 때의 base `74f9a22` 에서 main 은 2026-12-17T15:32Z 의 `3ca2153` 까지 크게 움직였다.
+이 패스는 그 main 위에 `merge --no-ff` 로 얹어 **합친 트리**를 만들었다. 충돌 5개 파일 중 4개는
+`data-plane/cmd/agent/codex_test.go`·`scheduler.go`·`scheduler_agent.go`·`scheduler_lane_test.go`였고,
+`docs/comment-policy/ledger.md` 는 다른 PR 들의 행이 함께 들어와 충돌했다.
+
+해소 방향은 하나다 — **코드는 main 쪽, 주석은 이 패스의 필요성 판정 쪽**이다. main 이 이름을 바꿔도
+(세션 DB → 매니저 작업 DB, `httpSchedulerAgent` → `schedulerAgent`, `session_db_mcp.go` →
+`manager_work_db_mcp.go`) 판정 대상은 같은 자리다. 합친 트리 실측 기준으로 수치를 다시 셌다.
+
+| 파일 | main 기준 줄 | 제거 | 유지 | 합친 트리 남은 줄 |
+| --- | ---: | ---: | ---: | ---: |
+| `data-plane/cmd/agent/scheduler.go` | 143 | 103 | 40 | 40 |
+| `data-plane/cmd/agent/scheduler_agent.go` | 18 | 3 | 15 | 15 |
+| `data-plane/cmd/agent/scheduler_test.go` | 66 | 50 | 9 | 16 |
+| `data-plane/cmd/agent/scheduler_lane_test.go` | 50 | 36 | 15 | 15 |
+| `control-plane/internal/service/schedule_idle_test.go` | 6 | 2 | 4 | 4 |
+| `control-plane/test/harness_approval_gate_test.go` | 25 | 8 | 17 | 17 |
+| `data-plane/cmd/agent/codex_test.go` | 44 | 27 | 17 | 17 |
+| `web/src/app/AppShell.tsx` | 2 | 0 | 2 | 2 |
+
+제거 수치에는 **줄 끝 주석(E 표면)** 이 함께 세었다 — `scheduler_test.go` 9줄·`scheduler_lane_test.go` 1줄.
+그 두 파일의 E 표면 행은 주석이 0줄이 되어 **원장에서 행 자체를 지웠다.**
+합계는 **제거 238줄 · 유지 126줄 = 364줄 판정**이다(정의 「판정 슬라이스」 예산 400줄 안).
 
 ## 무엇을 제거했는가
 
@@ -48,7 +74,7 @@
 | `data-plane/cmd/agent/scheduler.go` · serveMCP | callTool 이 도구 하나를 돌린다는 서술은 이름·본문 그대로 |
 | `data-plane/cmd/agent/scheduler.go` · reaches | 목적지를 인자로 받지 않는다는 말이 AC-P4 1번의 사본 |
 | `data-plane/cmd/agent/scheduler.go` · turnState | 대화가 하나인 세션의 주소가 무엇인지가 AC-P4 6번의 사본 |
-| `data-plane/cmd/agent/scheduler.go` · turnState | httpSchedulerAgent 가 이 파드의 레인들을 한다는 서술은 이름·본문 그대로 |
+| `data-plane/cmd/agent/scheduler.go` · turnState | schedulerAgent 가 이 파드의 레인들을 한다는 서술은 이름·본문 그대로 |
 | `data-plane/cmd/agent/scheduler.go` · schedulerLaneMCPURL | 모니터가 없으면 사람의 채팅으로 조용히 도는 대신 거절한다는 말이 AC-P4 1·6번의 사본 |
 | `data-plane/cmd/agent/scheduler.go` · schedulerLaneMCPURL | 부모 레인이 에이전트 경로를 그대로 두어 단일 대화 세션이 전에 닿던 것에 닿는다는 말이 AC-P4 6번의 사본 |
 | `data-plane/cmd/agent/scheduler.go` · schedulerLaneMCPURL | 접수 번호를 못 발급하는 레인 때문에 큐 상태로 정리한다는 말이 AC-P4 6번의 사본 |
@@ -101,7 +127,7 @@
 | `data-plane/cmd/agent/codex_test.go` · TestCodexArgvAndResume | 한 write 가 세션 워크스페이스의 러너 실행 하나라는 서술이 AC-J2 의 사본 |
 | `data-plane/cmd/agent/codex_test.go` · TestCodexMonitorLaneStartsEveryTurnFresh | 모니터 레인은 매 턴 새 대화로 시작한다는 서술이 AC-N11 11번의 사본 |
 | `data-plane/cmd/agent/codex_test.go` · TestRenderCodexConfig | 관리형 설정이 고정하는 항목들의 목록이 AC-J5 의 사본 |
-| `data-plane/cmd/agent/codex_test.go` · TestRenderCodexConfigRegistersSessionDB | 세션 DB 를 db 서버로 등록한다는 서술이 AC-N6 의 사본 |
+| `data-plane/cmd/agent/codex_test.go` · TestRenderCodexConfigRegistersManagerWorkDB | 매니저 작업 DB 를 db 서버로 등록한다는 서술이 AC-N6 의 사본 |
 | `data-plane/cmd/agent/codex_test.go` · TestNewCodexWorkloadFromEnvAcceptsPreviousName | 2026-11-17 개名前 이전의 control plane 이 남긴 이름을 읽어야 한다는 내용이 AC-J1 의 사본이고 날짜 이력이 남는 작업 흔적이다 |
 | `data-plane/cmd/agent/codex_test.go` · TestNewCodexTaskWorkloadFromEnv | 옛 이름에서도 규칙이 느슨해지지 않는다는 서술이 AC-J1·AC-M4 의 사본 |
 | `data-plane/cmd/agent/codex_test.go` · TestNewCodexTaskWorkloadFromEnv | codex-task 의 시작 규칙이 AC-M2·AC-M4 의 사본 |
@@ -128,7 +154,7 @@
 | --- | --- |
 | `data-plane/cmd/agent/scheduler.go` · scheduleKind | 파일 머리 — 「이 파일이 무엇인가」와 원본(PRD) 포인터. 삭제하면 다음 사람이 PRD를 찾을 곳이 사라진다 |
 | `data-plane/cmd/agent/scheduler.go` · scheduleKind | 대칭 모듈(control-plane/internal/adapter/k8s)의 상수 이름과 어긋나면 안 되는 제약 — 어느 문서에도 없고 코드만으로는 대칭 대상을 알 수 없다 |
-| `data-plane/cmd/agent/scheduler.go` · schedule | 내보낸 식별자의 doc 첫 줄(Go 관례) + 슬롯 DB와 같은 주소 모양이라는 사실과 그 포인터(session_db_mcp.go) |
+| `data-plane/cmd/agent/scheduler.go` · schedule | 내보낸 식별자의 doc 첫 줄(Go 관례) + 매니저 작업 DB와 같은 주소 모양이라는 사실과 그 포인터(manager_work_db_mcp.go) |
 | `data-plane/cmd/agent/scheduler.go` · schedulerAgent | owner 의 영값이 「대화가 하나인 세션」을 뜻한다는 사실 — 코드가 빈 owner 를 그대로 두는 이유를 말하지 않는다 |
 | `data-plane/cmd/agent/scheduler.go` · newScheduleID | 이 구조체가 어느 엔드포인트의 응답인지 가리키는 포인터(scheduler_agent.go) |
 | `data-plane/cmd/agent/scheduler.go` · run | 인터페이스가 호출마다 레인을 받는 이유(암묵적 목적지는 회차마다 한 번 틀릴 수 있다) — 로컬 계약이고 문서에 없다 |
@@ -138,11 +164,11 @@
 | `data-plane/cmd/agent/scheduler.go` · scheduleIDArgs | 이 상태가 어느 엔드포인트 응답인지 가리키는 포인터(AC-P3) |
 | `data-plane/cmd/agent/scheduler.go` · schedulerToolDefinitions | 이 함수가 받는 ISO 8601 기간 부분집합(PnDTnHnMnS·정수만)이 PRD 에 없는 로컬 규약 |
 | `data-plane/cmd/agent/scheduler.go` · serveMCP | 도구가 거절한 인자와 깨진 호출을 다른 결과로 나뉘는 이유(모델이 사유를 읽어야 한다) — 분기만으로는 이 차이가 드러나지 않는다 |
-| `data-plane/cmd/agent/scheduler.go` · reaches | 이 서버가 슬롯 DB MCP 와 같은 JSON-RPC-over-POST 모양이라는 대조 포인터 |
+| `data-plane/cmd/agent/scheduler.go` · reaches | 이 서버가 매니저 작업 DB MCP 와 같은 JSON-RPC-over-POST 모양이라는 대조 포인터 |
 | `data-plane/cmd/agent/scheduler.go` · turnState | 스케줄러 경로를 프록시보다 먼저 매칭하는 이유(오염된 경로가 K3s MCP 프록시로 새지 않는다) — 매칭 순서의 안전성은 코드에 드러나지 않는다 |
 | `data-plane/cmd/agent/scheduler.go` · turnState | 레인들이 한 리스너·경로 접두사로 나뉘어 포트가 하나뿐이라는 사실과 포인터(manager_lane.go) — 어디까지 열렸는지가 코드에 없다 |
 | `data-plane/cmd/agent/scheduler.go` · schedulerLaneMCPURL | 회차의 출력은 레인의 대화 것이고 사이드카는 사본을 들지 않는다는 설계 — 코드로는 읽히지 않는다 |
-| `data-plane/cmd/agent/scheduler.go` · schedulerLaneMCPURL | 슬롯 DB 대응 유도(sessionDBLaneMCPURL)와의 대칭, 그리고 다른 경로에서 만든 주소를 거절한다는 규칙 — 왜 추측하지 않기로 했는지가 코드에 없다 |
+| `data-plane/cmd/agent/scheduler.go` · schedulerLaneMCPURL | 매니저 작업 DB 대응 유도(managerWorkDBLaneMCPURL)와의 대칭, 그리고 다른 경로에서 만든 주소를 거절한다는 규칙 — 왜 추측하지 않기로 했는지가 코드에 없다 |
 | `data-plane/cmd/agent/scheduler_agent.go` · schedulerReporter | 이 파일의 두 loopback 엔드포인트(GET /queue·GET /scheduler)가 어느 AC 의 경로인지 가리키는 색인 — 엔드포인트 이름은 코드에 있어도 AC 매핑은 없다 |
 | `data-plane/cmd/agent/scheduler_agent.go` · schedulerReporter | 에이전트 프로세스 재시작이 epoch 를 바꾸어 기다리던 회차가 끝난다는 사실 — 레인 재시작(AC-P4 5번)과 다른 경로라 문서에 없다 |
 | `data-plane/cmd/agent/scheduler_agent.go` · queueState | idle 의 판정 기준(턴·큐·워커·수용 합)이 AC-P2(「도는 턴이 없고 큐가 비어 있을 때」)보다 좁다 — narrower 인 이유가 코드에 없다 |
@@ -158,7 +184,7 @@
 | `data-plane/cmd/agent/scheduler_lane_test.go` · schedulerPairFixture | 두 레인이 도는 파드 위의 목적지 시험이라는 파일의 정체(AC-P4 포인터) |
 | `data-plane/cmd/agent/scheduler_lane_test.go` · newSchedulerPairFixture | 두 레인의 주소가 플랫폼이 파는 방식 그대로 파생되었다는 사실 — 상수를 복사해 쓰는 이유 |
 | `data-plane/cmd/agent/scheduler_lane_test.go` · newSchedulerPairFixture | 부모 턴을 거절하지 않고 기록하는 설계(사람의 채팅에 떨어진 회차를 그대로 보이게 하려 함) — 왜 그렇게 했는지가 코드에 없다 |
-| `data-plane/cmd/agent/scheduler_lane_test.go` · newSchedulerPairFixture | 사이드카가 슬롯 DB 앞에 있고 인계 경로가 준비돼 있다는 사실(인계가可用했는데 쓰이지 않았음을 단언) — 구성의 목적이 코드에 없다 |
+| `data-plane/cmd/agent/scheduler_lane_test.go` · newSchedulerPairFixture | 사이드카가 매니저 작업 DB 앞에 있고 인계 경로가 준비돼 있다는 사실(인계가可用했는데 쓰이지 않았음을 단언) — 구성의 목적이 코드에 없다 |
 | `data-plane/cmd/agent/scheduler_lane_test.go` · TestAMonitorsScheduleRunsInTheMonitorAndNowhereElse | 인계가 어떤 경로로 일어나는지 가리키는 포인터(session_work_lane.go) |
 | `data-plane/cmd/agent/scheduler_lane_test.go` · TestAMonitorsScheduleRunsInTheMonitorAndNowhereElse | 접수 번호가 회차를 정리하는 시점이 레인의 카운터보다 앞서고 틱이 늘어도 하나뿐이라는 사실 — 단언문만으로는 이 순서를 알 수 없다 |
 | `data-plane/cmd/agent/scheduler_lane_test.go` · mcpCallRefusal | 거절 응답이 모델이 읽을 사유를 담아 돌려주는지(도구가 멈추는 게 아니라 답하는지) — 단언문만으로는 드러나지 않는다 |
@@ -196,15 +222,29 @@
 - `codex_test.go` AC-* 주석 → 해당 PRD 의 AC 번호
 
 ## 다른 축과 겹치지 않는다
-
-이 패스가 손댄 8개 파일은 **열린 형제 PR**(#201·#272·#279·#282·#283)이 건드리는 파일과 **0겹**이다.
+이 패스가 손댄 8개 파일 중 7개는 **열린 형제 PR**(#272·#279·#282·#283)이 건드리는 파일과 **0겹**이다.
 같은 모델의 열린 형제 task `rct_20261105-0001`(PR #272)·`rct_20261106-0001`(PR #279)·
-`rct_20261107-0001`(PR #282)·`rct_20261108-0001`(PR #283)·`rct_20261104-0003`(PR #201) 와도
-파일이 겹치지 않는다 — 정의 「좁히는 사유가 아닌 것」의 「파일이 실제로 겹치는 열린 PR이 있을 때만
-그 덩어리를 뺀다」를 근거로 이 축을 골랐다.
+`rct_20261107-0001`(PR #282)·`rct_20261108-0001`(PR #283) 와도 파일이 겹치지 않는다 — 정의
+「좁히는 사유가 아닌 것」의 「파일이 실제로 겹치는 열린 PR이 있을 때만 그 덩어리를 뺀다」를 근거로
+이 축을 골랐다.
+
+**`data-plane/cmd/agent/scheduler.go` 만 겹친다** — 2026-12-17T02:41Z 에 열린 **PR #505**
+(AC-P5 모니터 정기 회차)가 이 파일에 새 주석을 더한다(`standing` 필드 doc·`expireLocked`·
+`viewLocked`·`cancel`). 그 PR 은 주석을 **더한** PR 이므로 원장 규칙대로 자기 파일의 행을 갱신하고
+판정 칸을 `—` 로 되돌린다(그 PR 의 원장 변경: 159줄 `7b6e7bb69e9b`·`—`) — **판정 자체는 이 패스가
+맡는다.** 두 PR 이 같은 행을 만지므로 **나중에 머지는 쪽이 그때의 main 을 재측정해 줄 수·지문·
+판정 칸을 갱신한다.** 이 패스의 실행 지침 2단계가 그 재측정을 명시한다.
 
 ## 남는 것 / 다음에 열릴 자리
-
 - L 표면의 나머지 미판정 행과 D·E 표면의 나머지는 이 패스의 몫이 아니다 — 정의 「판정 슬라이스」가
   한 task의 상한을 정한다.
 - `docs/comment-policy/passes/` 의 유지 목록은 이 파일 하나로 이번 슬라이스의 유지를 모두 담는다.
+- **예산 400줄 중 364줄을 썼고 36줄이 남는다.** 남은 36줄에 들어갈 덩어리가 없다는 사실이 아니라,
+  남은 덩어리가 **열린 PR과 파일이 겹친다** — `deploy/overlays/e2e/minimax-code.yaml`(17줄)·
+  `deploy/overlays/e2e/codex-config.yaml`(19줄)·`deploy/base/rbac.yaml`(36줄)·
+  `deploy/overlays/e2e/kustomization.yaml`(110줄) 는 열린 형제 PR(#357·#356 등)의 변경 파일 목록에
+  들어가고, `control-plane/test/e2e_approval_gate_3_approval_path_test.go`(54줄)·
+  `control-plane/test/e2e_f6_credential_split_test.go`(87줄)·`data-plane/cmd/agent/manager_work_db_mcp_test.go`(42줄)·
+  `control-plane/test/e2e_codex_2_pod_shape_test.go`(4줄)는 36줄 예산에 들어가지 않는다.
+  덩어리 하나가 예산을 넘으면 그 덩어리만 가져간다는 규칙과 「파일이 실제로 겹치는 열린 PR이 있을 때만
+  그 덩어리를 뺀다」를 함께 적용한 결과다 — 남은 몫은 **감지 단계**가 새 task로 잇는다.

@@ -9,12 +9,10 @@ import (
 	"time"
 )
 
-// The scheduler's destination on a pod that runs both lanes (AC-P4), on the
-
 type schedulerPairFixture struct {
 	sched   *scheduler
 	clock   *testClock
-	db      *sessionDB
+	db      *managerWorkDB
 	parent  *claudeWorkload
 	monitor *claudeWorkload
 	srv     *httptest.Server
@@ -32,7 +30,7 @@ func newSchedulerPairFixture(t *testing.T, onMonitorTurn func(prompt string)) *s
 		parentTurns:  make(chan string, 4),
 		clock:        &testClock{t: time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)},
 	}
-	db, err := newSessionDB(t.TempDir(), false, testLogger())
+	db, err := newManagerWorkDB(t.TempDir(), false, testLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,17 +53,17 @@ func newSchedulerPairFixture(t *testing.T, onMonitorTurn func(prompt string)) *s
 	runner.monitorDir = monitor.stateDir
 	fixture.parent, fixture.monitor, fixture.srv = parent, monitor, srv
 
-	agent, err := newHTTPSchedulerAgent(srv.URL, true)
+	agent, err := newAgentLoopbackClient(srv.URL, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	fixture.sched = newScheduler(agent, testLogger())
 	fixture.sched.now = fixture.clock.now
 
-	// The sidecar as it really is: the scheduler in front of the slot database,
+	// The sidecar as it really is: the scheduler in front of the manager work database,
 	// with the handover wired to the monitor lane. The handover being available
 	// is the point — these tests assert it was never used.
-	sidecar := httptest.NewServer(withScheduler(withSessionDBMCP(http.NotFoundHandler(), db), fixture.sched))
+	sidecar := httptest.NewServer(withScheduler(withManagerWorkDBMCP(http.NotFoundHandler(), db), fixture.sched))
 	t.Cleanup(sidecar.Close)
 	db.monitorLane = newMonitorLaneClient("http://127.0.0.1:1" + managerLanePathPrefix + "/write")
 	db.monitorLane.writeURL = srv.URL + managerLanePathPrefix + "/write"
@@ -201,7 +199,6 @@ func TestTheMonitorsRoundSetsItsOwnNextRoundAndEndsIt(t *testing.T) {
 	}
 	loopID <- id
 
-	fixture.sched.tick(ctx)
 	select {
 	case <-fixture.monitorTurns:
 	case <-time.After(20 * time.Second):

@@ -1761,12 +1761,35 @@ components:
             refused with 400 and nothing is written.
         lane:
           $ref: "#/components/schemas/Lane"
+        turnKey:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{1,128}$"
+          description: >
+            Optional, for workload types whose write is a turn: the caller's
+            own name for this turn (AC-C3). The session keeps it in its state,
+            so writing the same key with the same payload again returns the
+            first write's receipt with `replayed: true` instead of running a
+            second turn — after a lost response, and after the session's pod
+            was replaced. The same key with a different payload is a 400.
+            The response echoes it as `turn_key`; a response without that echo
+            came from a session image that does not keep keys, and resending
+            to it would run the turn again.
     ReadRequest:
       type: object
       additionalProperties: false
       properties:
         lane:
           $ref: "#/components/schemas/Lane"
+        turnKey:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{1,128}$"
+          description: >
+            Optional: answer `turn` for the write that carried this key. It
+            resolves after the session's pod was replaced too, where a receipt
+            answers `unknown_run`. `state` is queued, running, done,
+            `not_started` (the session took the prompt and its run ended before
+            running it; writing the key again queues it) or `absent` (this
+            session has no record of the key). Not together with a ticket.
         offset:
           type: integer
           format: int64
