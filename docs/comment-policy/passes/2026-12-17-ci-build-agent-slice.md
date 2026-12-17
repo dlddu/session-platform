@@ -1,14 +1,20 @@
-# 판정 패스 — 빌드 파일 · control-plane 에이전트·API 축 (2026-11-27)
+# 판정 패스 — 빌드 파일 · control-plane 에이전트·API 축 (2026-12-17 재슬라이스)
 
-범위(L 31행 400줄 — **400줄 판정, 제거 39 · 유지 361**).
+범위(L **17행 215줄** — **215줄 판정, 제거 26 · 유지 189**).
 
-모델 정의의 「판정 슬라이스」 예산(400줄)을 **정확히 채웠다**. 원장 행 순서(범위의 첫 파일 경로
-사전순)를 따라 덩어리를 하나씩 가져갔고, **열린 PR이 실제로 그 파일을 손대는 덩어리만** 뺐다
-(`#201`·`#272`·`#282`·`#279`·`#253`·`#213`·`#192`·`#127`·`#106`·`#274`·`#275` 가 손대는 파일).
-400줄이 채워진 뒤 다음 덩어리는 예산을 넘으므로 여기서 자른다.
+직전 시도(2026-11-27 슬라이스, PR #283)가 **현재 main 기준으로 다시 잡았다**. 그 사이 main 이
+`control-plane/internal/adapter/agent/work.go`·`lane_test.go`·`stub_lane.go`·
+`control-plane/internal/api/steer_test.go`·`control-plane/internal/adapter/k8s/shell_security.go` 의
+주석을 다시 써서, 2026-11-27 판정의 유지 사유가 더 이상 그 문장에 붙지 않는다. 붙지 않는 사유는
+근거가 아니므로 그 5행은 판정하지 않고 `—` 로 되돌렸다. 남은 17행은 주석이 그대로여서 이전 판정이
+그대로 성립한다 (제거 26줄만 새로 걷어 냈다).
 
-판정은 필요성 시험으로 한다 — 각 주석에 「지우면 이 코드를 고치러 온 사람이 틀린 판단을 하거나
-확인에 큰 비용을 치르는가」를 묻는다. 코드는 바꾸지 않았다(주석 삭제와 `gofmt` 정렬만).
+- 제거 26줄 · 유지 189줄 — 근거는 아래 「제거」·「유지」 표.
+- **무효 처리한 항목**: 아래 표에 있는 `lane_test.go`·`stub_lane.go`·`work.go`·`steer_test.go`·
+  `shell_security.go`·`questions_test.go`·`tool_approvals_test.go`·`api/lane_test.go`·
+  `api/recover_test.go`·`cmd/control-plane/repo_access.go`·`helperauth_test.go`·`memory_tier.go`·
+  `k8s/session_db_test.go` 행의 판정은 **이번 시도에서 무효**다 — 주석이 바뀌었거나 열린 PR이 그
+  파일을 잡고 있다. 이 행들은 원장에서 `—` 로 남아 다음 판정 슬라이스가 가져간다.
 
 ## 제거 — 39줄
 
