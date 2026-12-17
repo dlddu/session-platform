@@ -1342,13 +1342,27 @@ row went altogether: the sidecar sends the monitor lane one notice after the
 store commits and keeps nothing — no row, lease, receipt, re-delivery or attempt
 count — and a replay sends nothing. A slot at 2 to 11 loses
 `sp_work_request_wake`, `sp_work_review_answer_wake` and
-`sp_work_review_answer_notice` on open, rows and all, and stays at 11; the
+`sp_work_review_answer_notice` on open, rows and all, and moves on to 12; the
 rename step above is gone with it. The answer to storing a review answer
 carries no `notice`, the monitor view carries no `queue`, and the control plane
 no longer reads the old `relay` and `handovers` fields — a pod that has not
 restarted may still send them, and they are ignored. The prompt drops
-`attempt=`. An image that knows 11 recreates an empty notice table and serves
-on, so no bump is needed.
+`attempt=`. An image that knows 11 recreates an empty notice table, so the
+notice row needed no bump of its own.
+
+**Version 12 gives the review decision and its settlement their own relations
+(2026-12-15).** A review decision and the settlement that closed it are each
+their own relation (`sp_work_review_subject`, `sp_work_task_settlement`)
+instead of two free keys inside the parent's generic bookkeeping. A slot at 9,
+10 or 11 carries what those two keys hold - the open decision and the
+settlements before it - onto the relations that hold them now, in the caller's
+transaction, and writes 12; a slot at 8 or older reaches 12 through the older
+steps and carries on the way. Each carried settlement keeps its link to the
+decision it closed, so "which question did this settle?" still has an answer
+afterwards. A slot that has already been carried is left alone rather than
+doubled. An image that knows only version 11 would read the carried decision
+from a key that no longer holds it and let a task be written straight past an
+open question, so it is stopped at the schema gate.
 
 ## External operation reconciliation
 
