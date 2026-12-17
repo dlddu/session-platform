@@ -57,7 +57,7 @@ func TestExecCommandRunnerKillsAndReapsDetachedDescendants(t *testing.T) {
 // return on the runner's exit while the pipe is still open.
 func TestExecCommandRunnerReturnsWhileSteeringPipeIsOpen(t *testing.T) {
 	var desk steerDesk
-	stdin, closeSteer, err := desk.openPipe()
+	stdin, closeSteer, err := desk.openPipe(0)
 	if err != nil {
 		t.Fatal(err)
 	}

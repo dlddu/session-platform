@@ -1,5 +1,8 @@
 //go:build integration
 
+// AC-M1/AC-M4, AC-E7/AC-E8 and AC-N4/AC-N5 on the real client-go
+// orchestrator: the pods a codex-task session and a claude-code session in
+// either auth mode are submitted as.
 package integration_test
 
 import (
@@ -26,6 +29,8 @@ func onlyPod(t *testing.T, orch *k8s.ClientOrchestrator, pods func() []corev1.Po
 	return got[0]
 }
 
+// assertSlotMount checks AC-N4/L5: the slot PVC is the pod's only claim and
+// only the workload container mounts it.
 func assertSlotMount(t *testing.T, pod corev1.Pod, claim string) {
 	t.Helper()
 	var claims []string
@@ -91,6 +96,9 @@ func TestCodexTask_PodShape(t *testing.T) {
 		if e.ValueFrom != nil && e.ValueFrom.SecretKeyRef != nil {
 			t.Errorf("agent env %s reads a Secret", e.Name)
 		}
+		if e.Name == k8s.CodexOTelEndpointEnvVar || e.Name == k8s.CodexOTelUsernameEnvVar {
+			t.Errorf("codex-task is wired for telemetry (%s): its shell could read the token", e.Name)
+		}
 		if e.Name == k8s.CodexModelEnvVar && (e.ValueFrom == nil || e.ValueFrom.ConfigMapKeyRef == nil || e.ValueFrom.ConfigMapKeyRef.Name != "codex-task-cfg") {
 			t.Errorf("platform-default model must come from codex-task-cfg, got %+v", e)
 		}
@@ -110,6 +118,8 @@ func TestCodexTask_PodShape(t *testing.T) {
 	}
 }
 
+// AC-M4: a codex-task session that names no effort reads codex-task-config's
+// default.
 func TestCodexTask_DefaultEffortFromConfigMap(t *testing.T) {
 	orch, cs := newReadyOrchestrator(t,
 		k8s.WithWorkloadImage(session.WorkloadTypeCodexTask, codexImage),
@@ -187,6 +197,26 @@ func TestClaudeCode_SubscriptionPodShape(t *testing.T) {
 		(oauth.Optional != nil && *oauth.Optional) {
 		t.Errorf("%s ref = %+v, want required key %q of claude-code-credentials", k8s.ClaudeCodeOAuthTokenEnvVar, oauth, k8s.ClaudeCodeOAuthTokenSecretKey)
 	}
+	// Telemetry: the ConfigMap's optional endpoint and username, the Secret's
+	// optional token, and the session id it names.
+	for name, key := range map[string]string{
+		k8s.ClaudeCodeOTelEndpointEnvVar: k8s.CodexOTelEndpointConfigKey,
+		k8s.ClaudeCodeOTelUsernameEnvVar: k8s.CodexOTelUsernameConfigKey,
+	} {
+		e, ok := envVarOf(agent, name)
+		if !ok || e.ValueFrom == nil || e.ValueFrom.ConfigMapKeyRef == nil || e.ValueFrom.ConfigMapKeyRef.Name != "claude-code-config" ||
+			e.ValueFrom.ConfigMapKeyRef.Key != key || e.ValueFrom.ConfigMapKeyRef.Optional == nil || !*e.ValueFrom.ConfigMapKeyRef.Optional {
+			t.Errorf("%s = %+v, want optional claude-code-config/%s", name, e, key)
+		}
+	}
+	if e, ok := envVarOf(agent, k8s.ClaudeCodeOTelTokenEnvVar); !ok || e.ValueFrom == nil || e.ValueFrom.SecretKeyRef == nil ||
+		e.ValueFrom.SecretKeyRef.Name != "claude-code-credentials" || e.ValueFrom.SecretKeyRef.Key != k8s.CodexOTelTokenSecretKey ||
+		e.ValueFrom.SecretKeyRef.Optional == nil || !*e.ValueFrom.SecretKeyRef.Optional {
+		t.Errorf("%s = %+v, want optional claude-code-credentials/%s", k8s.ClaudeCodeOTelTokenEnvVar, e, k8s.CodexOTelTokenSecretKey)
+	}
+	if got, _ := envValue(agent, k8s.SessionIDEnvVar); got != "cc01" {
+		t.Errorf("agent %s = %q, want cc01", k8s.SessionIDEnvVar, got)
+	}
 	if _, err := orch.Start(context.Background(), "cc02", k8s.WorkloadSpec{Type: session.WorkloadTypeClaudeCode, AuthSlot: slot(0)}); err == nil {
 		t.Fatal("subscription claude-code accepted an auth slot it would never use")
 	}
@@ -213,8 +243,11 @@ func TestClaudeCode_GatewayPodUnchanged(t *testing.T) {
 		t.Error("gateway agent receives the subscription marker")
 	}
 	for _, e := range agent.Env {
-		if e.Name == k8s.ClaudeCodeOAuthTokenEnvVar {
+		switch e.Name {
+		case k8s.ClaudeCodeOAuthTokenEnvVar:
 			t.Error("gateway agent receives the subscription OAuth token")
+		case k8s.ClaudeCodeOTelTokenEnvVar, k8s.ClaudeCodeOTelEndpointEnvVar:
+			t.Errorf("gateway agent receives %s: its credentials stay in the proxy sidecar", e.Name)
 		}
 	}
 	if v, _ := envValue(agent, k8s.ClaudeCodeEffortEnvVar); v != "low" {
@@ -232,6 +265,8 @@ func TestMiniMaxCode_RefusesEffort(t *testing.T) {
 	}
 }
 
+// A platform-default subscription session reads the subscription key, not the
+// gateway's model id, which a Claude subscription would refuse (AC-E7).
 func TestClaudeCode_SubscriptionPlatformDefaultReadsSubscriptionKey(t *testing.T) {
 	for _, tc := range []struct {
 		mode k8s.ClaudeCodeAuthMode

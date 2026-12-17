@@ -25,8 +25,8 @@ import (
 var workID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 // workError is a refusal a caller acts on, by code: invalid_argument,
-// not_found, conflict, schema_version, stale_choice or storage_error. A storage
-// error never carries SQL or a payload.
+// not_found, conflict, schema_version, stale_choice, task_closed, not_in_review or
+// storage_error. A storage error never carries SQL or a payload.
 type workError struct {
 	Code      string `json:"code"`
 	ErrorText string `json:"error"`
@@ -90,7 +90,7 @@ func newClaimToken() (string, error) {
 
 const (
 	// workViewCall bounds one hop in front of the sidecar. The sidecar bounds
-	// the statement itself (sessionDBCallTimeout); this is kept short so a panel
+	// the statement itself (managerWorkDBCallTimeout); this is kept short so a panel
 	// read can never hold the agent open.
 	workViewCall = 35 * time.Second
 
@@ -100,11 +100,11 @@ const (
 )
 
 // workReporter is what a workload exposes to the relay: where this slot's
-// sidecar is. A workload type with no session database has none, which is how
+// sidecar is. A workload type with no manager work database has none, which is how
 // the relay answers "this session keeps no work records" rather than an empty
 // page.
 type workReporter interface {
-	sessionDBMCPURL() string
+	managerWorkDBMCPURL() string
 }
 
 // workViewLimit reads the page size. An absent limit leaves the default; a
@@ -130,12 +130,12 @@ func writeWorkViewError(w http.ResponseWriter, status int, code, message string)
 
 // workViewStatus maps a refusal onto the status a reader outside the session
 // acts on. It is one function so that every view — tasks, turns, a stored
-// request — classifies the same refusal the same way.
+// review answer — classifies the same refusal the same way.
 func workViewStatus(code string) int {
 	switch code {
 	case "not_found":
 		return http.StatusNotFound
-	case "conflict", "schema_version", "stale_choice":
+	case "conflict", "schema_version", "stale_choice", "task_closed", "not_in_review":
 		return http.StatusConflict
 	default:
 		return http.StatusBadRequest
