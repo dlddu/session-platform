@@ -216,7 +216,7 @@ func validateReviewTool(name string, a workArgs) error {
 		return bad("expected_version must be the task's current version")
 	}
 	if a.ExpectedBookVersion == nil || *a.ExpectedBookVersion < 1 || *a.ExpectedBookVersion > requestSafeInt {
-		return bad("expected_book_version must be the book_version " + taskBookGetTool + " returned")
+		return bad("expected_book_version must be the book_version task_get returned beside the task")
 	}
 	if name == taskReviewOpenTool {
 		if a.TurnID == nil || *a.TurnID < 1 || *a.TurnID > requestSafeInt {
