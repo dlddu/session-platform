@@ -60,7 +60,7 @@
 | 테이블 | 정의 | 쓰기 | 지우기 | 읽기 | 상세 |
 |---|---|---|---|---|---|
 | `sp_work_turns`의 `response`·`session_seq`·`ended_at`(배정 턴), `explanation`·`ended_at`(부모가 답한 요청) | 기록 | 결과(`turn_collect`, `lane_answer`) | — | 모두 | [작업과 턴](../data.md#작업과-턴) |
-| `sp_work_turn_admin`의 `ticket`·`worker_ended_at` | 기록 | 결과 | 기록(다른 키로 다시 발송하면 비움) | 결과, 모니터, 회수 | [수거와 완료 판정](../data.md#수거와-완료-판정) |
+| `sp_work_turn_admin`의 `ticket`·`worker_ended_at`·`turn_key` | 기록 | 결과 | 기록(다른 키로 다시 발송하면 비움) | 결과, 모니터, 회수 | [수거와 완료 판정](../data.md#수거와-완료-판정) |
 | `sp_work_completion_verdict` | 전이 | 전이 | 전이(남은 일이 생기면), 기록(작업 삭제, 결과 턴을 다시 열거나 반납) | 기장 | 같음 |
 
 - 버전 7까지 결과 영역이 쓰던 관측 묶음 일곱 테이블(`sp_work_observed_turn` 등)과 트리거는 버전 8에서 지웠다. 버전 7 이하 슬롯을 처음 열 때 결과 영역의 `collapseWorkObservation`이 옮기고 지운다.

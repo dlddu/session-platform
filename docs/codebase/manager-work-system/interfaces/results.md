@@ -14,9 +14,10 @@
 - **입력**: 턴의 종류에 따라 읽는 곳이 다르다(`readCollectEvidence`).
     - 발송 기록에 접수 번호·작업자 끝 시각이 있고 턴에 `response`가 있으면 아무것도 읽지 않는다(`stored`) — 닫기만 남았다.
     - 모니터 레인에 넘긴 턴: 발송 기록의 접수 번호로 `monitorLane.answer`를 읽는다.
-    - 작업자 세션에 배정한 턴: 배정(작업·턴·claim·발송 키·대상·지시)으로 색인된 [작업자 영수증](../glossary.md#작업자-영수증-worker-receipt)을 `GET /turn?assignment=<키>`로 읽는다(`readWorkerReceipt`). 주소는 호출 레인의 것이다(`parentAgent.laneBase(caller.lane)`). 대상이 작업의 세션이어야 한다.
+    - `turn_send`로 나간 턴: 발송 기록의 `turn_key`로 작업자 세션에 묻는다(`sentEvidence` — K3s MCP `session_read`).
+    - `session_write`로 나간 턴: 배정(작업·턴·claim·발송 키·대상·지시)으로 색인된 [작업자 영수증](../glossary.md#작업자-영수증-worker-receipt)을 `GET /turn?assignment=<키>`로 읽는다(`readWorkerReceipt`). 주소는 호출 레인의 것이다(`parentAgent.laneBase(caller.lane)`). 대상이 작업의 세션이어야 한다.
     - 배정 없는 요청 턴: 부모 레인의 답을 `GET /turn?task_id&turn_id&task_version`(작업의 지금 version)으로 읽는다(`readParentReply`).
-- **출력**: `{turn, turn_version, collected, ticket}`. `collected`는 `accepted`(접수 번호·seq만), `answered`(결과가 턴에 있음), `closed`(끝 시각까지)
+- **출력**: `{turn, turn_version, collected, ticket}`. `collected`는 `accepted`(접수 번호·seq만), `answered`(결과가 턴에 있음), `closed`(끝 시각까지), `failed`(작업자의 턴이 답 없이 끝남), `lost`(작업자에게 그 턴의 기록이 없음)
 - **실패**: 읽기가 실패하면 그 이유를 실은 `collectEvidence.reason`이 트랜잭션에서 `conflict` 문장이 된다 — 작업자 영수증이 아직 없음(작업자가 받지 않았거나 배정한 레인이 재시작함), 레인에 닿지 않음, 대상이 작업의 세션이 아님, 이 version에 묶인 부모 답이 없음. 트랜잭션 안에서는 배정이 바뀌었으면, 이미 다른 접수 번호·seq·final·끝 시각이 적혀 있으면, 작업자가 끝나지 않았는데 `close`면 `conflict`다.
 - **지켜야 할 조건**:
     - 버전을 받지 않는다. 턴을 바꿨을 때만 `turn_version`을 올리고 작업 `updated_at`을 갱신한다.

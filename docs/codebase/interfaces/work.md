@@ -18,10 +18,9 @@
 3. **배정** — 모니터가 다음을 차례로 한다.
     1. `turn_patch`로 `instruction`과 `started_at`을 쓴다. 이때 `claim_token`이 발급된다.
     2. [turn_dispatch](#turn_dispatch)로 `intended`를 기록한다.
-    3. 작업자 세션에 `session_write`로 지시를 보내고, `dispatched`를 기록한다.
-    4. [turn_collect](#turn_collect)를 부른다. 사이드카가 에이전트의 `/turn`에서 [작업자 영수증](../manager-work-system/glossary.md#작업자-영수증-worker-receipt)을 읽어 접수 번호와 수락 seq를 쓴다.
-    5. `task_put {status: "running"}`을 부른다. 서버는 version만 본다.
-4. **수거** — 작업자가 끝나면 [turn_collect](#turn_collect)를 다시 부른다. 사이드카가 final 원문을 `response`에 쓰고, `close: true`면 작업자의 끝 시각으로 턴을 닫는다. 모델은 이 값을 넘기지 않는다(AC-N18).
+    3. [turn_send](#turn_send)를 부른다. 사이드카가 턴의 지시를 작업자 세션에 보내고 접수 번호·수락 seq·`dispatched`를 쓴다.
+    4. `task_put {status: "running"}`을 부른다. 서버는 version만 본다.
+4. **수거** — 작업자가 끝나면 사이드카가 final 원문을 `response`에 쓴다. [turn_collect](#turn_collect)에 `close: true`를 주면 작업자의 끝 시각으로 턴을 닫는다. 모델은 이 값을 넘기지 않는다(AC-N18).
 5. **완료 또는 검토**:
     - 사람의 판단이 필요 없으면 [task_book_put](#task_book_gettask_book_put)에 완료 판정을 쓰고 `task_put {status: "completed"}`(`complete`)를 부른다. 판정이 없으면 완료 쓰기는 `conflict`다.
     - 사람이 판단해야 하면 [task_review_open](#task_review_opentask_review_resumetask_review_complete)으로 `review`에 넣고, 질문과 선택지를 내놓는다(`ask`).
@@ -163,14 +162,30 @@
 - **코드 위치**: `session_work_collect.go` `turnCollectDefinition`, `managerWorkDB.readCollectEvidence`, `collectWorkTurn`, `recordWorkerResult`, `recordParentReply`, `closeStoredResult` · 모니터 레인 배정은 `session_work_lane.go` `lane_answer`가 같은 `recordWorkerResult`로 수거한다
 - **소비**: 모니터 레인과 레인 하나인 매니저, 직접 진행 중이면 부모 레인도 쓴다
 - **입력**: `{task_id, turn_id, close?}` — 결과 값은 받지 않는다. 버전도 받지 않는다
-- **출력**: `{turn, turn_version, collected: accepted|answered|closed, ticket}`
+- **출력**: `{turn, turn_version, collected: accepted|answered|closed|failed|lost, ticket}`. `failed`(작업자의 턴이 답 없이 끝남)는 `worker_status`·`worker_ended_at`을 함께 준다. `lost`는 작업자에게 그 턴의 기록이 없다
 - **실패**: `conflict` — 읽을 작업자 영수증이 없음(작업자가 받지 않았거나 배정한 레인이 재시작함), 배정이 읽은 뒤 바뀜, 이미 다른 접수 번호·seq·final·끝 시각이 적힘, 작업자가 끝나지 않았는데 `close`, 이 version에 묶인 부모 답 없음, 배정도 요청도 아닌 턴
 - **지켜야 할 조건**:
   - 작업자 배정 턴: 접수 번호를 발송 기록에, 수락 seq를 `session_seq`에, 작업자가 끝났으면 final 원문을 `response`에 쓰고 작업자 끝 시각을 발송 기록(`worker_ended_at`)에 남긴다. `close`면 그 끝 시각으로 턴을 닫는다. 닫지 않으면 결과 턴에 검토 질문을 물을 수 있다.
+  - `turn_send`로 나간 턴은 작업자 영수증 대신 턴의 키로 작업자에게 묻는다(`sentEvidence`). 어느 레인이 부르든, 매니저나 작업자가 재시작했든 같다.
+  - `failed`·`lost`인 턴은 `close`가 `response`를 비운 채 닫는다.
   - 부모가 답한 요청: final 원문을 `explanation`에 쓰고 그 끝 시각으로 닫는다.
   - 같은 값이면 아무것도 바꾸지 않는다. 턴을 바꾸면 `turn_version`을 올린다.
   - 접수 번호를 적으면 발송 상태를 `dispatched`로 정하고, 그 뒤로 `observed=not_accepted` 재발송은 거절된다.
 - **사용 용어**: [수거](../manager-work-system/glossary.md#수거-collection), [발송 기록](../manager-work-system/glossary.md#발송-기록-dispatch)
+
+## turn_send
+
+- **방식**: MCP 도구
+- **코드 위치**: `session_work_send.go` `turnSendDefinition`, `managerWorkDB.sendTurn`(트랜잭션 전의 쓰기), `recordSentTurn` · 결과 기록 `runTurnResults`, `recordTurnResults`
+- **소비**: `turn_collect`와 같다
+- **입력**: `{task_id, turn_id, claim_token, tool_approvals?}`. `tool_approvals`는 `session_write`의 `toolApprovals`다. 버전과 `request_id`는 받지 않는다 — 다시 불러도 같은 턴이다
+- **출력**: `turn_collect`의 `accepted`와 같은 모양에 `turn_key`·`replayed`
+- **실패**: `conflict` — `turn_dispatch(intended)`가 없음, 토큰이 다름, 지시가 없음, 대상이 작업의 세션이 아님, 이미 `session_write`로 나감, 보낸 뒤 지시가 바뀜, 작업자가 받지 않음(보관된 세션 포함). 다시 불러도 되는지는 문장이 말한다
+- **지켜야 할 조건**:
+  - 키는 배정(작업·턴·발송 키·대상·지시)으로 만들고, 쓰기 전에 발송 기록에 적는다.
+  - 응답을 잃으면 작업자에게 그 키를 물어본 뒤 답한다.
+  - 키를 모르는 옛 작업자 이미지가 받은 턴은 `turn_key`를 비워 둔다. 그 턴은 `session_write`로 나간 턴처럼 수거한다.
+- **사용 용어**: [발송 기록](../manager-work-system/glossary.md#발송-기록-dispatch), [수거](../manager-work-system/glossary.md#수거-collection)
 
 ## turn_dispatch
 
@@ -182,7 +197,7 @@
   - 바깥 행동을 **하기 전에** 기록한다. 턴을 잡은 쪽의 `claim_token`이 있어야 하고, 끝난 턴에는 기록할 수 없다.
   - `dispatched`를 `intended`로 되돌릴 수 없고, 같은 `operation_key`의 `operation_target`을 바꿀 수 없다.
   - 다른 키로 다시 보내려면 `observed: "not_accepted"`로 앞의 발송이 닿지 않았음을 밝혀야 한다. 회차가 예약한 키라면 `proof_id`와 기장의 `details.round_nonacceptance` 증거도 필요하다.
-  - 이 기록이 바깥 시스템에서 "정확히 한 번"을 보장하지는 않는다. 키로 중복을 거르는 것은 받는 쪽의 몫이다. 세션 write는 `turnKey`를 주면 같은 키의 재전송을 거르지만(AC-C3 4~7번), 매니저의 배정은 아직 이 키를 쓰지 않으므로 다시 보내면 턴이 하나 더 생긴다.
+  - 이 기록이 바깥 시스템에서 "정확히 한 번"을 보장하지는 않는다. 키로 중복을 거르는 것은 받는 쪽의 몫이다. 작업자 세션은 [turn_send](#turn_send)가 붙인 키로 거른다(AC-C3 4~7번). `session_write`로 직접 다시 보내면 턴이 하나 더 생긴다.
 - **사용 용어**: [발송 기록](../manager-work-system/glossary.md#발송-기록-dispatch)
 
 ## task_book_get·task_book_put

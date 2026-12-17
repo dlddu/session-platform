@@ -109,6 +109,8 @@ type workerToolPage struct {
 	} `json:"session"`
 	Ticket      string             `json:"ticket"`
 	AcceptedSeq int                `json:"accepted_seq"`
+	TurnKey     string             `json:"turn_key"`
+	Replayed    bool               `json:"replayed"`
 	Turn        *turnTicketAnswer  `json:"turn"`
 	Turns       []turnTicketAnswer `json:"turns"`
 }

@@ -99,6 +99,7 @@ func workToolDefinitions(lane string) []map[string]any {
 				"operation_key":         str(), "operation_target": str(), "dispatch_state": str(), "observed": str(), "proof_id": str(), "expected_book_version": integer(1),
 			}, "required": []string{"task_id", "turn_id", "request_id", "expected_version", "expected_turn_version", "claim_token", "operation_key", "dispatch_state"}, "additionalProperties": false},
 		},
+		turnSendDefinition(),
 		turnCollectDefinition(),
 	}, workSurfaceTail(lane)...)
 }
@@ -155,14 +156,17 @@ func validateWork(name string, a workArgs) error {
 		if !workID.MatchString(a.ID) {
 			return bad("id must be 1..128 letters, digits, _ or -")
 		}
-	case "turn_append", "turn_patch", "turn_list", "turn_dispatch", turnCollectTool,
+	case "turn_append", "turn_patch", "turn_list", "turn_dispatch", turnSendTool, turnCollectTool,
 		taskBookGetTool, taskBookPutTool, taskCompletionVerdictTool:
 		if !workID.MatchString(a.TaskID) {
 			return bad("task_id must be 1..128 letters, digits, _ or -")
 		}
 	}
-	if name == turnCollectTool && (a.TurnID == nil || *a.TurnID < 1) {
+	if (name == turnCollectTool || name == turnSendTool) && (a.TurnID == nil || *a.TurnID < 1) {
 		return bad("turn_id is required")
+	}
+	if name == turnSendTool && !workID.MatchString(a.ClaimToken) {
+		return bad("claim_token must be the token turn_patch returned when this turn was taken")
 	}
 	if (name == "task_put" || name == taskReviewCompleteTool) && a.Legacy != nil {
 		return bad("bookkeeping must be committed by task_book_put before completing")
@@ -222,7 +226,7 @@ func validateWork(name string, a workArgs) error {
 	// not something a caller decided while holding a view of the task, and
 	// calling it again is a repeat rather than a second change
 	// (session_work_collect.go). It still moves the turn counter.
-	if name == turnCollectTool {
+	if name == turnCollectTool || name == turnSendTool {
 		return nil
 	}
 	// The bookkeeping lane has its own counter and does not take the task

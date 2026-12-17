@@ -73,6 +73,7 @@ const (
 type managerWorkDB struct {
 	directChanged    chan struct{}
 	directEndpoint   string
+	workerEndpoint   string
 	reclaimURL       string
 	reclaimTokenFile string
 	path             string

@@ -685,6 +685,27 @@ caller decided — and moves `turn_version` when it changes the turn. A refusal
 names why (no receipt yet, the lane restarted, the assignment changed, no reply
 bound at the task's version) rather than leaving a later write to fail.
 
+**The platform sends the instruction too (AC-N18 11–14, 2026-12-17).** After
+`turn_dispatch(intended)`, `turn_send({task_id, turn_id, claim_token})` writes
+the turn's instruction, exactly as stored, to the task's session and records
+the receipt in the same call. It names the turn in the worker by a key made
+from the assignment, kept on the dispatch record (`turn_key`) before the write
+leaves. A lost reply is answered by the same call again: a turn the worker
+already has runs once and answers with its first receipt (`replayed`). An
+archived session is refused and nothing is sent. `tool_approvals: true` asks
+for what `session_write`'s `toolApprovals` asks for.
+
+- The sidecar asks every open sent turn by its key and, once the worker's turn
+  has ended, writes the final as `response` and the end as `worker_ended_at`.
+  The turn stays open for `turn_collect({close: true})`. Neither the manager's
+  nor the worker's restart loses it.
+- `collected: failed` is a worker turn that ended in error, was canceled or
+  said nothing; `worker_status` names which. `collected: lost` is a turn the
+  worker no longer has, because its session came back from an older state.
+  `close: true` ends either with `response` empty.
+- A worker whose image keeps no keys does not echo one. Its turn is recorded
+  without `turn_key` and collected like one sent with `session_write`.
+
 So `turn_patch` refuses to set `response` on any turn, and `session_seq` and
 `ended_at` on a dispatched turn; it refuses to set `ended_at` on a request
 (clearing it still reopens one). `turn_append` refuses a `response`. Each
@@ -833,7 +854,7 @@ on.
 ### API
 
 `task_get`, `task_list`, `task_put`, `task_delete`, `turn_append`, `turn_patch`,
-`turn_list`, `turn_dispatch`, `turn_collect`, the one-off `task_cancel_backfill`
+`turn_list`, `turn_dispatch`, `turn_send`, `turn_collect`, the one-off `task_cancel_backfill`
 (§「Cancelling a task」), the three selection calls `task_direct_claim`,
 `task_direct_release` and `task_direct_get` (§「The one task a parent lane may
 write itself」 — they write no record of a person's work, they decide which lane
