@@ -119,6 +119,9 @@ func TestManagerMonitorTokenReachesOnlyTheMonitorsRunner(t *testing.T) {
 	if w.authSlot != nil {
 		t.Fatal("the Claude lane copies the Codex login")
 	}
+	if w.binary != defaultClaudeMonitorRunnerBinary {
+		t.Fatalf("runner = %q: the claude-code runner's CLI is too old for the lane's model", w.binary)
+	}
 	if w.model != "claude-opus-5-5" || w.cli.workloadName() != workloadCodexManager {
 		t.Fatalf("model %q, workload %q", w.model, w.cli.workloadName())
 	}
@@ -146,7 +149,7 @@ func TestManagerMonitorRunnerRefusesWhatItCannotRun(t *testing.T) {
 	}
 }
 
-// The lines below are what Claude Code 2.1.220 prints through the Agent SDK,
+// The lines below are what Claude Code 2.1.345 prints through the Agent SDK,
 // trimmed: a K3s session page arrives as a labelled text part, and
 // tool_use_result holds it whole when the model was shown a shortened one.
 func claudeToolUse(id, name string, input map[string]any) string {

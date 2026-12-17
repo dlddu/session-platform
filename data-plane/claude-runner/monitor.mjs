@@ -211,6 +211,9 @@ export function monitorOptions({ args, env, cwd, claudeBin, canUseTool, stderr }
     pathToClaudeCodeExecutable: claudeBin,
     systemPrompt: { type: "preset", preset: "claude_code" },
     settingSources: ["user"],
+    // Over stdin rather than argv, which the SDK is retiring; the CLI this lane
+    // is pinned to (claude-monitor-runner) reads it there.
+    settingsDelivery: "initialize",
     settings: { disableBundledSkills: true, disableSkillShellExecution: true, autoMemoryEnabled: false },
     permissionMode: "default",
     includePartialMessages: true,

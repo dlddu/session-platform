@@ -256,7 +256,10 @@ interactive shell and Claude Code workloads.
   Claude Code instead (AC-N11): `MANAGER_MONITOR_RUNNER=claude`, with
   `MANAGER_MONITOR_CLAUDE_MODEL`, `MANAGER_MONITOR_CLAUDE_EFFORT` and
   `MANAGER_MONITOR_CLAUDE_OAUTH_TOKEN`. Each turn is
-  `claude-runner --mode monitor ... -- PROMPT`, always a new conversation. It
+  `claude-monitor-runner --mode monitor ... -- PROMPT` (`CLAUDE_MONITOR_RUNNER_BIN`),
+  always a new conversation. That is `claude-runner`'s code on the newer Agent
+  SDK and CLI pinned in `claude-monitor-runner/`: Claude Opus 5.5 refuses a CLI
+  older than 2.1.280, and `claude-code` sessions keep the image's own. It
   gets the same MCP servers at the same lane addresses and the same plugin
   skills, installed as `$HOME/.claude/skills/<plugin>--<name>/`; its only
   built-in tools are `Skill`, `ToolSearch` and a `Read` confined to those skills

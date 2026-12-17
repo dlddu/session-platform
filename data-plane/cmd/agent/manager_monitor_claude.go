@@ -28,6 +28,12 @@ const (
 	// (validateCodexClientEnv) still means what it says.
 	managerMonitorClaudeTokenEnv = "MANAGER_MONITOR_CLAUDE_OAUTH_TOKEN"
 
+	// The lane's runner is claude-runner's code on its own, newer CLI
+	// (data-plane/claude-monitor-runner), so the model the lane needs does not
+	// decide which CLI the claude-code sessions run.
+	claudeMonitorRunnerBinaryEnv     = "CLAUDE_MONITOR_RUNNER_BIN"
+	defaultClaudeMonitorRunnerBinary = "/usr/local/bin/claude-monitor-runner"
+
 	managerMonitorRunnerCodex  = "codex"
 	managerMonitorRunnerClaude = "claude"
 )
@@ -60,7 +66,7 @@ func newManagerMonitorFromEnv(workload string, logger *slog.Logger, claudeToken 
 	}
 }
 
-// claudeMonitorCLI runs claude-runner's monitor mode. It embeds the Codex CLI
+// claudeMonitorCLI runs the Claude runner's monitor mode. It embeds the Codex CLI
 // for what is the lane's rather than the CLI's: its sidecar, its MCP addresses,
 // the marketplace fetch, the record routes and steering.
 type claudeMonitorCLI struct {
@@ -182,7 +188,7 @@ func claudeMonitorConfigFromEnv(workload string, logger *slog.Logger, token stri
 	return claudeConfig{
 		StateDir:       lane.stateDir,
 		Model:          env(managerMonitorClaudeModelEnv, platformDefaultModel),
-		Binary:         env(claudeRunnerBinaryEnv, defaultClaudeRunnerBinary),
+		Binary:         env(claudeMonitorRunnerBinaryEnv, defaultClaudeMonitorRunnerBinary),
 		Runner:         execCommandRunner{},
 		Logger:         logger,
 		Redact:         normaliseRedactionLiterals(redact),
