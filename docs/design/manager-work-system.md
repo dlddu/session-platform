@@ -270,6 +270,8 @@ sequenceDiagram
         SC-->>M: already_open (아무것도 쓰지 않음, 카운터 불변)
     else 표시상 review인 작업에 resume·complete·bare task_put
         SC-->>M: conflict — 검토 답변이 먼저
+    else task_put으로 작업을 review로 옮김
+        SC-->>M: conflict — 질문을 함께 적는 task_review_open으로
     else 열린 리뷰가 있는 작업에 bare task_put running·completed
         SC-->>M: 거절 — 근거를 실은 두 호출로 닫거나 기장 교체
     end
@@ -284,7 +286,7 @@ sequenceDiagram
 8~10. 재개는 무엇으로 확인했는지(`evidence`)와 남은 일(`remaining`)을 요구한다. 판정은 상태 낱말이 아니라 **열린 기록**이다 — 표시상 `review`가 아니면서 열린 리뷰를 든 작업에서 돈다.
 11~13. 검토 완료는 열린 검토가 있거나 이미 재개된 `running` 작업에서, 모니터의 완료 판정·완료 기준의 축자 인용·빈 남은 일·미결 요청 없음을 요구한다(AC-N19). 사람의 검토 답변은 모니터가 읽고 판정의 근거로 삼을 뿐, 플랫폼은 그 선택이 `accept`인지 읽지 않는다 — 자유 입력으로 답해도 판정이 있으면 완료된다. `evidence`는 답에서 읽은 것이고 닫힌 검토 이력에 남는다. `accepted`·`accepted_turn_id`·`accepted_request`는 선택이고 이력에 적힐 뿐이다(`accepted: false`는 거절).
 
-**예외 처리**: CI 대기처럼 아무에게도 묻는 것이 아닌 기다림은 `review`가 아니라 `running`에 머문다. 기다리는 동안 다시 돌릴지는 모니터가 관측한 실행을 보고 판단한다(기장의 `details.technical_wait`는 2026-12-12 퇴역). 열린 리뷰가 있는 작업에 bare `task_put`이 쓸 수 있는 상태는 허용목록(`planned`·`review`·`unknown`)뿐이다.
+**예외 처리**: CI 대기처럼 아무에게도 묻는 것이 아닌 기다림은 `review`가 아니라 `running`에 머문다. 기다리는 동안 다시 돌릴지는 모니터가 관측한 실행을 보고 판단한다(기장의 `details.technical_wait`는 2026-12-12 퇴역). 열린 리뷰가 있는 작업에 bare `task_put`이 쓸 수 있는 상태는 허용목록(`planned`·`review`·`unknown`)뿐이고, 그중 `review`는 이미 검토 중인 작업을 고칠 때만이다.
 
 ### 2.6 놓친 답변 통지와 모니터 관측
 

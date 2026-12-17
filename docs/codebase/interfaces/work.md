@@ -101,17 +101,18 @@
 ## task_put·task_delete
 
 - **방식**: MCP 도구 (쓰기)
-- **코드 위치**: `session_work_tasks.go` `putWorkTask`, `deleteWorkTask`, 검토 이탈 가드 `refuseToLeaveReviewWithoutTheAnswer`
+- **코드 위치**: `session_work_tasks.go` `putWorkTask`, `deleteWorkTask`, 검토 진입 가드 `refuseToEnterReviewWithoutTheQuestion`, 검토 이탈 가드 `refuseToLeaveReviewWithoutTheAnswer`
 - **소비**: 모니터 레인과 레인 하나인 매니저. 부모 레인은 새 작업을 `planned`로 만들 때(`registersWorkTask`)와 직접 진행 중인 작업에 `task_put`을 쓴다. `task_delete`는 부모 레인이 부를 수 없다
 - **입력**: `task_put {id, request_id, expected_version, task{session_id, title, description, completion_criteria, status}}` — 전체 교체라서 다섯 필드가 모두 필수이고, `expected_version: 0`이 생성이다. `task_delete {id, request_id, expected_version}`
 - **출력**: `task_put` → `{task}` · `task_delete` → `{id, version, deleted: true}`
 - **실패**:
   - 버전이 맞지 않으면 `conflict`다.
   - 지운 id로 다시 만들면 `conflict`다(`sp_work_retired`).
+  - `review`로 만들거나 옮기는 쓰기는 `conflict`다. 검토는 `task_review_open`으로 연다(`refuseToEnterReviewWithoutTheQuestion`).
   - 표시상 `review`인 작업을 떠나는 쓰기는 모두 거절된다. `planned`·`unknown`으로 가는 쓰기도 마찬가지다(`refuseToLeaveReviewWithoutTheAnswer`).
   - `task_put`에 기장(`record`)을 함께 실으면 거절된다.
 - **지켜야 할 조건**:
-  - 상태는 version CAS 아래 쓴 값 그대로다. 서버는 영역 안의 낱말(`workStatuses`)인지만 본다. 새 작업도 어느 상태로든 만들 수 있다. 다만 부모 레인이 지목 없이 만드는 작업은 `planned`여야 한다(`invalid_argument`).
+  - 상태는 version CAS 아래 쓴 값 그대로다. 서버는 영역 안의 낱말(`workStatuses`)인지와 `review`의 출입, 있는 작업을 `completed`로 옮길 때의 완료 판정만 본다. 새 작업도 `review` 말고는 어느 상태로든 만들 수 있다. 다만 부모 레인이 지목 없이 만드는 작업은 `planned`여야 한다(`invalid_argument`).
   - 열린 검토 기록이 있는 작업은 `running`·`completed`로 옮길 수 없다. 검토 호출이 닫는다.
   - 표시된 상태를 그대로 다시 쓰면 디스크의 옛 바이트(이 이미지가 모르는 값)를 지키고, 답은 표시 상태로 한다.
   - `task_delete`는 턴과 완료 판정을 지우고 id를 은퇴시킨다. 기장·턴 옆 부기·쓰기 응답은 지우지 않는다([데이터](../data.md#작업과-턴)).
@@ -123,7 +124,7 @@
 
 | 이동 | 경로 | 남은 제약 |
 |---|---|---|
-| 아무 상태 → 아무 상태 | `task_put` | version CAS. 표시상 `review`이면 거절, 열린 검토 기록이 있으면 `running`·`completed` 거절 |
+| 아무 상태 → 아무 상태 | `task_put` | version CAS. `review`로 가는 이동은 거절, 표시상 `review`이면 거절, 열린 검토 기록이 있으면 `running`·`completed` 거절 |
 | → `review` | `task_review_open` | 지금 열린 턴, 끝난 작업(`completed`·`cancelled`)은 거절 |
 | `review` → `planned` | 검토 답변 경로(`POST /work/review-answers`)만 | 사람이 검토 답변을 보낸 트랜잭션에서 접수된다(`receiveReviewAnswerOnReviewTask`) |
 | → `running` | `task_review_resume` | 열린 검토 뒤에 저장된 요청 |
