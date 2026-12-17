@@ -77,6 +77,9 @@ func TestSniffDocumentKindReadsTheBytes(t *testing.T) {
 		"control chars":   {[]byte("\x01\x02\x03\x04\x05\x06\x07\x08"), "", false},
 		"empty":           {nil, "", false},
 		"zip (binary)":    {append([]byte("PK\x03\x04"), bytes.Repeat([]byte{0x00}, 32)...), "", false},
+		// A real GIF carries binary after its header; the header alone is just
+		// letters, and letters are text. The fixture has to be the real shape.
+		"gif": {append([]byte("GIF89a"), 0x10, 0x00, 0x10, 0x00, 0x80, 0x00), "", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			head := tc.body
