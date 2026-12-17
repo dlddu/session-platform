@@ -65,6 +65,19 @@ test("minimalEnv passes only what codex needs", () => {
   );
   assert.deepEqual(env, { HOME: "/h", PATH: "/bin", LANG: "C.UTF-8", TZ: "UTC", CODEX_HOME: "/h/.codex" });
   assert.equal(minimalEnv({ HOME: "/h", SSL_CERT_FILE: "/ca.pem" }, "/c").SSL_CERT_FILE, "/ca.pem");
+  const otel = minimalEnv(
+    { HOME: "/h", OTEL_RESOURCE_ATTRIBUTES: "session.id=s", OTEL_EXPORTER_OTLP_HEADERS: "Authorization=Basic%20x", CODEX_OTEL_TOKEN: "t" },
+    "/c",
+  );
+  assert.equal(otel.OTEL_RESOURCE_ATTRIBUTES, "session.id=s");
+  assert.equal(otel.OTEL_EXPORTER_OTLP_HEADERS, "Authorization=Basic%20x");
+  assert.equal(
+    minimalEnv({ HOME: "/h", OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE: "cumulative" }, "/c")
+      .OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE,
+    "cumulative",
+  );
+  assert.equal(otel.CODEX_OTEL_TOKEN, undefined);
+  assert.equal(minimalEnv({ SESSION_MONITOR_PROOF: "lane-only" }, "/c").SESSION_MONITOR_PROOF, "lane-only");
 });
 
 test("threadParams pins the read-only, never-ask surface", () => {
@@ -90,6 +103,9 @@ test("appServerArgs keeps web search off and opens the network only for codex-ta
 });
 
 test("execItem translates app-server items into the events codex exec printed", () => {
+  for (const phase of ["commentary", "final_answer"]) {
+    assert.deepEqual(execItem({ id: "a", type: "agentMessage", text: "hi", phase }), { id: "a", type: "agent_message", text: "hi", phase });
+  }
   assert.deepEqual(execItem({ id: "a", type: "agentMessage", text: "hi", phase: null }), { id: "a", type: "agent_message", text: "hi" });
   assert.equal(execItem({ id: "r", type: "reasoning", summary: [" "], content: [] }), null);
   assert.deepEqual(execItem({ id: "r", type: "reasoning", summary: ["x", "y"], content: [] }), { id: "r", type: "reasoning", text: "x\ny" });
@@ -97,6 +113,10 @@ test("execItem translates app-server items into the events codex exec printed", 
     execItem({ id: "m", type: "mcpToolCall", server: "k3s", tool: "ping", status: "failed", arguments: {}, result: null, error: { message: "no" } }),
     { id: "m", type: "mcp_tool_call", server: "k3s", tool: "ping", status: "failed", arguments: {}, result: null, error: { message: "no" } },
   );
+  const resource = { type: "resource", resource: { uri: "urn:session:worker", text: "{}" } };
+  const tool = { type: "mcpToolCall", status: "completed", server: "k3s", tool: "session_read" };
+  assert.deepEqual(execItem({ ...tool, result: { content: [resource], isError: true } }).result,
+    { content: [resource], structured_content: null, isError: true });
   assert.equal(execItem({ id: "c", type: "commandExecution", command: "ls", status: "inProgress" }).status, "in_progress");
   assert.equal(execItem({ id: "f", type: "fileChange", changes: [{ path: "a", kind: { type: "update" } }], status: "declined" }).status, "failed");
   assert.equal(execItem({ id: "w", type: "webSearch", query: "q" }).type, "web_search");
@@ -302,6 +322,10 @@ if (argv[0] === "login" && argv[1] === "--device-auth") {
 const scenario = JSON.parse(fs.readFileSync(path.join(home, "scenario.json"), "utf8"));
 const log = (m) => fs.appendFileSync(path.join(home, "requests.jsonl"), JSON.stringify(m) + "\\n");
 const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
+// send2 puts both messages in one write, so the runner reads them in one
+// chunk: a scenario's \`coalesce\` makes the race where a notification is
+// handled before the response it followed deterministic instead of rare.
+const send2 = (a, b) => process.stdout.write(JSON.stringify(a) + "\\n" + JSON.stringify(b) + "\\n");
 let turns = 0;
 let nextServerRequest = 1000;
 const play = async (steps) => {
@@ -321,8 +345,14 @@ require("node:readline").createInterface({ input: process.stdin }).on("line", (l
   else if (m.method === "thread/resume") send({ id: m.id, result: { thread: thread(m.params.threadId) } });
   else if (m.method === "turn/start") {
     const turn = scenario.turns[turns++] || { id: "extra", steps: [] };
-    send({ id: m.id, result: { turn: { id: turn.id, status: "inProgress", items: [] } } });
-    play(turn.steps);
+    const answer = { id: m.id, result: { turn: { id: turn.id, status: "inProgress", items: [] } } };
+    if (turn.coalesce && (turn.steps || []).length) {
+      send2(answer, turn.steps[0]);
+      play(turn.steps.slice(1));
+    } else {
+      send(answer);
+      play(turn.steps);
+    }
   } else if (m.method === "turn/steer") {
     if (scenario.steerFails) send({ id: m.id, error: { code: -32602, message: "expectedTurnId does not match the active turn" } });
     else send({ id: m.id, result: { turnId: m.params.expectedTurnId } });
@@ -497,6 +527,28 @@ test("runner reports a failed turn and a failed sign-in", () => {
     const login = runRunner(home, ["--", "x"], { threadId: "t", turns: [] });
     assert.equal(login.status, EXIT_LOGIN_FAILED);
     assert.ok(notices(login.lines).some((t) => /did not complete/.test(t)));
+  });
+});
+
+// A turn that fails without a turn/started of its own only ever names its turn
+// in the turn/start response. When its turn/completed lands in the same read as
+// that response, the notification is handled first and the translator cannot
+// match it — the runner used to wait forever (≈30% of runs before the fix).
+test("a turn/completed that overtakes the turn/start response still ends the turn", () => {
+  withHome((home) => {
+    signedIn(home);
+    const failed = runRunner(home, ["--", "x"], {
+      threadId: "t",
+      turns: [
+        {
+          id: "t1",
+          coalesce: true,
+          steps: [done("t", "t1", "failed", { error: { message: "quota", additionalDetails: null } })],
+        },
+      ],
+    });
+    assert.equal(failed.status, EXIT_TURN_FAILED);
+    assert.ok(failed.lines.some((l) => l.type === "turn.failed" && l.error.message === "quota"));
   });
 });
 

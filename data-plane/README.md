@@ -8,7 +8,7 @@ needs (AC-A2). The control plane provisions and reclaims these pods via the
 The runtime image includes `git`, `gh`, `curl`, `jq`, and `kubectl` for use by
 interactive shell and Claude Code workloads.
 
-## Status: shell, claude-code, minimax-code, codex-chat, codex-task, mcp, credential-proxy, and k3s-mcp-proxy agents built
+## Status: shell, claude-code, minimax-code, codex-manager, codex-task, mcp, credential-proxy, and k3s-mcp-proxy agents built
 
 
 `DATA_PLANE_WORKLOAD` selects one of these modes across a session's pods:
@@ -69,8 +69,10 @@ interactive shell and Claude Code workloads.
   The turn's input stays open after its result while background tasks it
   started are still running, so they finish inside the turn and the model sees
   their completion. The runner sets no wait of its own and writes nothing
-  after the prompt: only the agent's turn timeout (`CLAUDE_CODE_RUN_TIMEOUT`)
-  ends a turn whose work keeps running. Closing earlier would kill the task
+  after the prompt: a turn whose work keeps running ends when that work ends,
+  when the user interrupts it, when the agent shuts down, or — only where a
+  deployment configured one — at `CLAUDE_CODE_RUN_TIMEOUT`.
+  Closing earlier would kill the task
   and make the next resumed turn open with a "stopped" notice glued to its
   prompt.
   `CLAUDE_CODE_EFFORT` (`low`, `medium`, `high`, `xhigh` or `max`, AC-E8) adds
@@ -86,9 +88,13 @@ interactive shell and Claude Code workloads.
   continues the most recent one, and a record whose transcript is gone starts
   over with a notice. A non-empty concrete
   `CLAUDE_CODE_MODEL` adds `--model` with that value as one argv element;
-  an empty value or the `platform-default` sentinel omits the model flag. Each
-  invocation is limited to 30 minutes by default; set
-  `CLAUDE_CODE_RUN_TIMEOUT` to another positive Go duration when needed. One
+  an empty value or the `platform-default` sentinel omits the model flag. An
+  invocation carries no wall-clock limit by default — a healthy turn runs
+  until its own work finishes, until the user interrupts it, or until the
+  agent shuts down. Set `CLAUDE_CODE_RUN_TIMEOUT` to a positive Go duration to
+  cap one; the capped turn is killed and reported `status=timeout`. Unset or
+  empty means no cap; a zero, negative or unparsable value refuses to start
+  rather than quietly installing a cap of its own. One
   prompt is limited to 1 MiB; an oversized write is not queued and returns 413.
   The pending queue is bounded to 64 prompts and 8 MiB; a new write that would
   exceed either bound returns 429 while already accepted prompts keep draining.
@@ -144,13 +150,16 @@ interactive shell and Claude Code workloads.
   removed, and any other server is dropped with a warning, since the pod cannot
   reach it. The K3s MCP tools are not behind the session gate because the K3s
   MCP gates its own writes.
-- `codex-chat` (formerly `codex`, still accepted as `DATA_PLANE_WORKLOAD`)
+- `codex-manager` (named `codex-chat` before 2026-11-17 and `codex` before
+  2026-11-07; both older names are still accepted as `DATA_PLANE_WORKLOAD`)
   runs Codex on the same one-shot runner as `claude-code`
   (AC-J1/J2): queue, bounds, cursor, resume flag and archive are shared. Each
   job executes `codex-runner --model MODEL [--resume] -- PROMPT`
   (`CODEX_RUNNER_BIN`, default `/usr/local/bin/codex-runner`, a shim for
   `node /opt/codex-runner/runner.mjs`). `MODEL` is `CODEX_MODEL` or
-  `platform-default`, which lets codex pick its own default. The runner
+  `platform-default`, which lets codex pick its own default. A manager's
+  monitor lane never passes `--resume`: it starts every turn on a fresh
+  conversation (AC-N11 11). The runner
   (`codex-runner/`, the `@openai/codex` binary pinned to 0.166.0 by its
   lockfile) first checks `codex login status`. If the session is not signed in, it runs
   `codex login --device-auth` and forwards the ChatGPT verification URL and
@@ -183,8 +192,9 @@ interactive shell and Claude Code workloads.
   for them. The wait is `CODEX_RUNNER_BACKGROUND_WAIT_MS` (default 10
   minutes); agents still running then are interrupted and reported as
   stopped.
-  All of it is one job, so the whole invocation, waits included, stays
-  under `CLAUDE_CODE_RUN_TIMEOUT`, and the next prompt waits in the queue.
+  All of it is one job, so the whole invocation, waits included, runs under
+  whatever `CLAUDE_CODE_RUN_TIMEOUT` the deployment set — by default none —
+  and the next prompt waits in the queue.
   The agent projects notices, finished `agent_message` text, a
   `· server.tool` line per MCP call (plus an `error:` line if it fails) and
   `error:` lines for failed turns, and drops everything else, including
@@ -242,7 +252,21 @@ interactive shell and Claude Code workloads.
   with `POST /write` — the registered prompt as it is, with nothing added.
   `GET /scheduler` relays the sidecar's schedule count; the control plane's
   idle reaper holds a codex session while it is above zero (AC-P3).
-  The pod has no provider credential: `K3S_MCP_PROXY_URL` must be
+  On a paired manager (`MANAGER_MONITOR_LANE=1`) the monitor lane can run
+  Claude Code instead (AC-N11): `MANAGER_MONITOR_RUNNER=claude`, with
+  `MANAGER_MONITOR_CLAUDE_MODEL`, `MANAGER_MONITOR_CLAUDE_EFFORT` and
+  `MANAGER_MONITOR_CLAUDE_OAUTH_TOKEN`. Each turn is
+  `claude-monitor-runner --mode monitor ... -- PROMPT` (`CLAUDE_MONITOR_RUNNER_BIN`),
+  always a new conversation. That is `claude-runner`'s code on the newer Agent
+  SDK and CLI pinned in `claude-monitor-runner/`: Claude Opus 5.5 refuses a CLI
+  older than 2.1.280, and `claude-code` sessions keep the image's own. It
+  gets the same MCP servers at the same lane addresses and the same plugin
+  skills, installed as `$HOME/.claude/skills/<plugin>--<name>/`; its only
+  built-in tools are `Skill`, `ToolSearch` and a `Read` confined to those skills
+  and to tool results the CLI saved for being too long. The agent removes the
+  token from its own environment at start, so only that lane's runner has it.
+  The parent lane is Codex either way.
+  Apart from that token the pod has no provider credential: `K3S_MCP_PROXY_URL` must be
   `http://<loopback IP>:8093` (the `k3s-mcp-proxy` sidecar, AC-J6), and the
   agent refuses to start if `OPENAI_API_KEY`, `CODEX_API_KEY`,
   `CODEX_ACCESS_TOKEN`, `K3S_MCP_TOKEN`, any `ANTHROPIC_*` key, `GITHUB_TOKEN`
@@ -261,17 +285,18 @@ interactive shell and Claude Code workloads.
   mean codex did not load the managed config). That rendering does not include MCP
   tools, because codex does not wait for MCP servers there, so the check
   covers what the config removes.
-- `codex-task` (`docs/prd/codex-task-workload.md`) is `codex-chat`'s pod and
+- `codex-task` (`docs/prd/codex-task-workload.md`) is `codex-manager`'s pod and
   runner with claude-code's tool level (AC-M1). Each job executes
   `codex-runner --mode task --model MODEL [--effort EFFORT] [--resume] --
   PROMPT`; `CODEX_REASONING_EFFORT` (`minimal`, `low`, `medium`, `high` or
-  `xhigh`, AC-M4) sets codex's `model_reasoning_effort`, and `codex-chat`
-  refuses to start with it set. Task mode runs with sandbox
+  `xhigh`, AC-M4) sets codex's `model_reasoning_effort`. Both types take it:
+  `codex-task` from the session or `codex-task-config`'s `reasoning-effort`,
+  `codex-manager` only from `codex-config`'s (AC-J1); any other value refuses start. Task mode runs with sandbox
   `danger-full-access`, approval policy `never`, sandbox network on and web
   search off, and has no kill switch; it waits for its sub-agents the same
   way (AC-J8). Its managed `config.toml` leaves the
   shell and `unified_exec` on, opens the sandbox, keeps every other
-  `codex-chat` switch; like it, it sets no developer instructions. The ChatGPT login is the auth
+  `codex-manager` switch; like it, it sets no developer instructions. The ChatGPT login is the auth
   slot's `auth.json` (`AGENT_AUTH_SLOT_DIR`), kept in sync with
   `$HOME/.codex/auth.json` — copied into HOME before every turn (HOME's copy
   removed when the slot has none), back every second while the runner works
@@ -280,12 +305,12 @@ interactive shell and Claude Code workloads.
   archive (AC-M2, AC-M3, `docs/prd/agent-auth-pool.md` AC-N4;
   `GET /auth-slot` answers `{"signedIn": bool}` for a workload with a slot and
   404 otherwise); an empty slot gets the same in-turn device-code sign-in as
-  `codex-chat`, and the end-of-turn copy keeps it for the next session. The
+  `codex-manager`, and the end-of-turn copy keeps it for the next session. The
   image build renders both modes (`/agent codex-render-config <home>
   chat|task`) and runs `surface-check.mjs --mode chat|task`: task mode must
   show a shell tool, and no image or web tool or bundled skill.
 - `k3s-mcp-proxy` is the `minimax-code` helper pod's K3s MCP proxy, and the
-  `claude-code`, `codex-chat` and `codex-task` pods' loopback sidecar (`DATA_PLANE_PROXY_PLACEMENT=sidecar`,
+  `claude-code`, `codex-manager` and `codex-task` pods' loopback sidecar (`DATA_PLANE_PROXY_PLACEMENT=sidecar`,
   `127.0.0.1:8093`): the
   credential-proxy implementation with the MCP Streamable HTTP header allowlist
   (`Accept`, `Content-Type`, `Mcp-Session-Id`, `Mcp-Protocol-Version`,

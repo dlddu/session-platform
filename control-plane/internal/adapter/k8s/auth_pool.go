@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,6 +27,11 @@ import (
 const (
 	// AuthPoolCodexTask and AuthPoolCodexChat name the pools. claude-code
 	// signs in with an OAuth token instead of a slot (AC-E7).
+	//
+	// The codex-manager pool keeps the name "codex-chat" the type carried
+	// before the 2026-11-17 rename: the name is the Lease and PVC name, so
+	// renaming it would strand the deployed slot holding the ChatGPT login and
+	// the manager work database (AC-N6, AC-J1).
 	AuthPoolCodexTask = "codex-task"
 	AuthPoolCodexChat = "codex-chat"
 
@@ -43,7 +49,7 @@ const (
 
 	// DefaultAuthSlotStorageSize holds one login file with room to spare.
 	DefaultAuthSlotStorageSize = "16Mi"
-	// DefaultCodexChatSlotStorageSize also holds the session database
+	// DefaultCodexChatSlotStorageSize also holds the manager work database
 	// (docs/prd/agent-auth-pool.md AC-N6).
 	DefaultCodexChatSlotStorageSize = "1Gi"
 	// DefaultAuthPoolReclaimGrace outlasts one create or restore, so a lease
@@ -467,20 +473,15 @@ func WithClaudeCodeAuthMode(mode ClaudeCodeAuthMode) Option {
 }
 
 // AuthPoolFor names the pool a session of this type leases from, if any:
-// codex-task and codex-chat (AC-M2, AC-N6). claude-code takes none in either
-// auth mode — a subscription signs in with the platform's OAuth token (AC-E7).
+// codex-task and codex-manager (AC-M2, AC-N6; the latter's pool is still named
+// "codex-chat"). claude-code takes none in either auth mode — a subscription
+// signs in with the platform's OAuth token (AC-E7).
 func AuthPoolFor(workload session.WorkloadType) (string, bool) {
-	switch workload {
-	case session.WorkloadTypeCodexTask:
-		return AuthPoolCodexTask, true
-	case session.WorkloadTypeCodexChat:
-		return AuthPoolCodexChat, true
-	default:
-		return "", false
-	}
+	pool := podProfile(workload).authPool
+	return pool, pool != ""
 }
 
-// The codex-chat slot layout (AC-N6): the slot is split into a login
+// The codex-manager slot layout (AC-N6): the slot is split into a login
 // directory and a database directory, and each container mounts only its own
 // one through a subPath, so the sidecar that serves the database never sees
 // the login and the workload container never sees the database file.
@@ -492,29 +493,79 @@ const (
 	slotInitContainerName = "slot-init"
 	slotInitMountPath     = "/slot"
 
-	// SessionDBMountPath and SessionDBDirEnvVar are where the sidecar sees the
+	// ManagerWorkDBMountPath and ManagerWorkDBDirEnvVar are where the sidecar sees the
 	// database directory. Keep in sync with data-plane/cmd/agent.
-	SessionDBMountPath = "/var/run/session-platform/session-db"
-	SessionDBDirEnvVar = "SESSION_DB_DIR"
-	// SessionDBMCPURLEnvVar tells the workload agent to register the
+	ManagerWorkDBMountPath = "/var/run/session-platform/manager-work-db"
+	ManagerWorkDBDirEnvVar = "MANAGER_WORK_DB_DIR"
+	// ManagerWorkDBMCPURLEnvVar tells the workload agent to register the
 	// sidecar's database MCP. Keep in sync with data-plane/cmd/agent.
-	SessionDBMCPURLEnvVar = "SESSION_DB_MCP_URL"
-	sessionDBMCPPath      = "/session-db/mcp"
+	ManagerWorkDBMCPURLEnvVar = "MANAGER_WORK_DB_MCP_URL"
+	managerWorkDBMCPPath      = "/manager-work-db/mcp"
 
-	// SessionDBRawSQLEnvVar carries the raw SQL debug opt-in to the sidecar,
+	// ManagerMonitorLaneEnvVar turns the manager's second lane on (AC-N11): the
+	// monitor that moves the work beside the parent that talks to the person,
+	// in the same pod. Keep in sync with data-plane/cmd/agent.
+	//
+	// It comes from the deployment's codex ConfigMap rather than from the
+	// session, for the reason the raw SQL opt-in does: it changes what a
+	// manager pod is, and a chat session cannot ask for a second lane of
+	// itself. Unset is a manager with one lane — every session created before
+	// the pair keeps behaving exactly as it did.
+	ManagerMonitorLaneEnvVar = "MANAGER_MONITOR_LANE"
+	// CodexManagerMonitorLaneConfigKey is that ConfigMap key.
+	CodexManagerMonitorLaneConfigKey = "manager-monitor-lane"
+	// ManagerMonitorRunnerEnvVar and the three after it choose the CLI the
+	// monitor lane runs: unset or `codex`, or `claude` with its own model and
+	// effort and the claude-code type's subscription token. The parent lane is
+	// Codex either way. Keep in sync with data-plane/cmd/agent
+	// (managerMonitorRunnerEnv and its neighbours).
+	ManagerMonitorRunnerEnvVar               = "MANAGER_MONITOR_RUNNER"
+	CodexManagerMonitorRunnerConfigKey       = "manager-monitor-runner"
+	ManagerMonitorClaudeModelEnvVar          = "MANAGER_MONITOR_CLAUDE_MODEL"
+	CodexManagerMonitorClaudeModelConfigKey  = "manager-monitor-claude-model"
+	ManagerMonitorClaudeEffortEnvVar         = "MANAGER_MONITOR_CLAUDE_EFFORT"
+	CodexManagerMonitorClaudeEffortConfigKey = "manager-monitor-claude-effort"
+	ManagerMonitorClaudeOAuthTokenEnvVar     = "MANAGER_MONITOR_CLAUDE_OAUTH_TOKEN"
+	// ManagerMonitorStateDirEnvVar is where the monitor lane keeps its own
+	// conversation, HOME and managed config. It is on the pod's state volume
+	// and deliberately *outside* the archived tree (workloadStateDir): the
+	// session's archive is the person's chat, and a second conversation written
+	// while a checkpoint is being taken would make that archive inconsistent.
+	// The monitor's own record of where it stands is the slot's database.
+	ManagerMonitorStateDirEnvVar = "MANAGER_MONITOR_STATE_DIR"
+	managerMonitorStateDir       = workloadStateVolumePath + "/state-monitor"
+
+	// ManagerMonitorWriteURLEnvVar is the monitor lane's own write address,
+	// given to the sidecar that holds the slot's database (AC-N11). The parent
+	// lane hands the person's request to that sidecar, which puts it on this
+	// address and returns the receipt the lane issued for it — so the parent
+	// does not wait for a turn it did not start. The hop is the one the
+	// scheduler already makes (SchedulerAgentURLEnvVar): loopback, inside this
+	// pod, onto the lane's own queue.
+	//
+	// The address is unconditional — it is a fact about this pod's shape, not a
+	// decision — and the pair's opt-in travels beside it to decide whether the
+	// handover exists at all. That way an unpaired manager's sidecar simply has
+	// no second lane to offer, while a paired one that somehow has no address
+	// fails to start instead of offering the parent a call that reaches nothing.
+	// Keep in sync with data-plane/cmd/agent.
+	ManagerMonitorWriteURLEnvVar = "MANAGER_MONITOR_WRITE_URL"
+	managerMonitorWritePath      = "/monitor/write"
+
+	// ManagerWorkDBRawSQLEnvVar carries the raw SQL debug opt-in to the sidecar,
 	// which refuses any value but `debug`. Keep in sync with
 	// data-plane/cmd/agent. It comes from the deployment's codex ConfigMap, not
 	// from the session: a chat session cannot ask for raw SQL.
-	SessionDBRawSQLEnvVar = "SESSION_DB_RAW_SQL"
-	// CodexSessionDBRawSQLConfigKey is that ConfigMap key.
-	CodexSessionDBRawSQLConfigKey = "session-db-raw-sql"
+	ManagerWorkDBRawSQLEnvVar = "MANAGER_WORK_DB_RAW_SQL"
+	// CodexManagerWorkDBRawSQLConfigKey is that ConfigMap key.
+	CodexManagerWorkDBRawSQLConfigKey = "manager-work-db-raw-sql"
 )
 
-// CodexChatSessionDBMCPURL is the database MCP on the loopback sidecar.
-var CodexChatSessionDBMCPURL = K3SMCPProxyLoopbackURL + sessionDBMCPPath
+// CodexChatManagerWorkDBMCPURL is the database MCP on the loopback sidecar.
+var CodexChatManagerWorkDBMCPURL = K3SMCPProxyLoopbackURL + managerWorkDBMCPPath
 
 // authSlotSubPath is where the login lives inside a pool's slot: the root
-// for the login-only pools, its own directory for codex-chat's.
+// for the login-only pools, its own directory for codex-manager's.
 func authSlotSubPath(pool string) string {
 	if pool == AuthPoolCodexChat {
 		return codexChatSlotAuthDir
@@ -549,15 +600,15 @@ func (o *ClientOrchestrator) attachAuthSlot(container *corev1.Container, workloa
 	}}, nil
 }
 
-// attachSessionDB gives a codex-chat pod the database part of its slot
+// attachManagerWorkDB gives a codex-manager pod the database part of its slot
 // (AC-N6): the slot-init container that prepares both directories, and a
 // mount of the database directory in the k3s-mcp-proxy sidecar, which serves
-// it as the session DB MCP. The directory belongs to the slot, not to the
+// it as the manager work DB MCP. The directory belongs to the slot, not to the
 // session, so the database carries over to whichever chat session holds the
 // slot next. The workload container only learns the MCP's address. Other
 // types get nothing.
-func attachSessionDB(container *corev1.Container, sidecars []corev1.Container, workloadType session.WorkloadType, image, configMap string) ([]corev1.Container, error) {
-	if workloadType != session.WorkloadTypeCodexChat {
+func attachManagerWorkDB(container *corev1.Container, sidecars []corev1.Container, workloadType session.WorkloadType, image, configMap string, agentPort int) ([]corev1.Container, error) {
+	if !podProfile(workloadType).managerWorkDB {
 		return nil, nil
 	}
 	proxy := -1
@@ -567,16 +618,55 @@ func attachSessionDB(container *corev1.Container, sidecars []corev1.Container, w
 		}
 	}
 	if proxy < 0 {
-		return nil, fmt.Errorf("workload type %q has no %s sidecar to serve its session database", workloadType, K3SMCPProxyContainerName)
+		return nil, fmt.Errorf("workload type %q has no %s sidecar to serve its manager work database", workloadType, K3SMCPProxyContainerName)
 	}
 	sidecars[proxy].VolumeMounts = append(sidecars[proxy].VolumeMounts, corev1.VolumeMount{
-		Name: AuthSlotVolumeName, MountPath: SessionDBMountPath, SubPath: codexChatSlotDBDir,
+		Name: AuthSlotVolumeName, MountPath: ManagerWorkDBMountPath, SubPath: codexChatSlotDBDir,
 	})
 	sidecars[proxy].Env = append(sidecars[proxy].Env,
-		corev1.EnvVar{Name: SessionDBDirEnvVar, Value: SessionDBMountPath},
-		optionalConfigMapEnv(SessionDBRawSQLEnvVar, configMap, CodexSessionDBRawSQLConfigKey))
-	container.Env = append(container.Env, corev1.EnvVar{Name: SessionDBMCPURLEnvVar, Value: CodexChatSessionDBMCPURL})
+		corev1.EnvVar{Name: ManagerWorkDBDirEnvVar, Value: ManagerWorkDBMountPath},
+		optionalConfigMapEnv(ManagerWorkDBRawSQLEnvVar, configMap, CodexManagerWorkDBRawSQLConfigKey),
+		// The sidecar does not need to be told which lane is calling it — the
+		// address a call arrives on says that. What it does need is the lane to
+		// notify when a review answer commits, and the same opt-in the workload reads,
+		// so the pair cannot be half on (AC-N11).
+		optionalConfigMapEnv(ManagerMonitorLaneEnvVar, configMap, CodexManagerMonitorLaneConfigKey),
+		managerMonitorWriteEnv(agentPort))
+	container.Env = append(container.Env,
+		corev1.EnvVar{Name: ManagerWorkDBMCPURLEnvVar, Value: CodexChatManagerWorkDBMCPURL},
+		// The pair's opt-in and where its second lane lives (AC-N11). Both go
+		// on the workload container, because the lanes are two workloads in it.
+		optionalConfigMapEnv(ManagerMonitorLaneEnvVar, configMap, CodexManagerMonitorLaneConfigKey),
+		corev1.EnvVar{Name: ManagerMonitorStateDirEnvVar, Value: managerMonitorStateDir})
 	return []corev1.Container{slotInitContainer(image)}, nil
+}
+
+// managerMonitorRunnerEnv chooses the monitor lane's runner (AC-N11) and hands
+// over what the Claude one needs. All of it is optional in the pod spec, so a
+// deployment without the keys or the Secret runs the Codex monitor; the agent
+// refuses to start a Claude monitor that has no token.
+//
+// The token goes to the workload container, which is where the lanes run —
+// constraint C3's exception for the subscription token, widened to this one
+// type. The agent takes it out of its own environment at start and gives it to
+// the monitor's runner alone, whose turns have no tool that reads it.
+func managerMonitorRunnerEnv(configMap, claudeCredentialsSecret string) []corev1.EnvVar {
+	return []corev1.EnvVar{
+		optionalConfigMapEnv(ManagerMonitorRunnerEnvVar, configMap, CodexManagerMonitorRunnerConfigKey),
+		optionalConfigMapEnv(ManagerMonitorClaudeModelEnvVar, configMap, CodexManagerMonitorClaudeModelConfigKey),
+		optionalConfigMapEnv(ManagerMonitorClaudeEffortEnvVar, configMap, CodexManagerMonitorClaudeEffortConfigKey),
+		optionalSecretEnv(ManagerMonitorClaudeOAuthTokenEnvVar, claudeCredentialsSecret, ClaudeCodeOAuthTokenSecretKey),
+	}
+}
+
+// managerMonitorWriteEnv is the monitor lane's write address on this pod's
+// loopback. It is the agent's own port — the lanes share one listener, and the
+// lane is a path prefix (AC-N11) — so there is no second port to get wrong.
+func managerMonitorWriteEnv(agentPort int) corev1.EnvVar {
+	return corev1.EnvVar{
+		Name:  ManagerMonitorWriteURLEnvVar,
+		Value: "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(agentPort)) + managerMonitorWritePath,
+	}
 }
 
 // slotInitContainer creates the slot's two directories and hands the

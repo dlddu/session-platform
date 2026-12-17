@@ -320,7 +320,8 @@ path-scoped jobs apply:
   `docs/index.html`, `docs/doc-structure-state.md` or `tools/` — the
   user-journey ↔ mockup gate.
 - **e2e** — [`e2e.yml`](.github/workflows/e2e.yml) (kind SUT, Go API +
-  Playwright) after `image`, running the images it just published, on PRs
+  Playwright) running the images `image` publishes — it starts beside `image`,
+  brings kind up meanwhile and waits for the tags in the job — on PRs
   touching `control-plane/`, `data-plane/`, `web/`, `deploy/`, `scripts/e2e/`,
   `Makefile`, or the image/e2e/PR workflows; Playwright reports/traces upload
   as artifacts.
@@ -411,14 +412,14 @@ and
 Codex sessions need `DATA_PLANE_CODEX_IMAGE` (the same data-plane image) and,
 optionally, the `codex-credentials` Secret (`k3s-mcp-token`) and `codex-config`
 ConfigMap (`model`, `models`, `k3s-mcp-url`, `plugin-marketplace-url`); see the
-`deploy/base/codex-*.example.yaml` files. `codex-chat` also needs at least one slot in
+`deploy/base/codex-*.example.yaml` files. `codex-manager` also needs at least one slot in
 its pool (`CODEX_CHAT_AUTH_SLOTS`, with `CODEX_CHAT_AUTH_STORAGE_CLASS` /
 `_STORAGE_SIZE`, default `1Gi`): each slot PVC holds the ChatGPT login and the
 session's SQLite database, which the sidecar serves as the `db` MCP server
 (`ledger_get`, `ledger_list`, `ledger_put`, `ledger_delete`; the `raw_query`
-and `raw_exec` debug pair only where `session-db-raw-sql: debug` opts that
-deployment in).
-See [session ledger contracts and storage migration](docs/session-ledger.md). Tenancy needs the
+and `raw_exec` debug pair only where `manager-work-db-raw-sql: debug` opts that
+deployment in, and then only on the parent lane — never the monitor).
+See [session ledger contracts and storage migration](docs/manager-work-system-contract.md). Tenancy needs the
 `session-platform-tenants` ConfigMap
 ([example](deploy/base/session-platform-tenants-configmap.example.yaml)) and a
 `system:auth-delegator` ClusterRoleBinding for the control-plane
@@ -426,3 +427,36 @@ ServiceAccount, kept outside this base for the reason `deploy/base/rbac.yaml` gi
 
 The [`deploy/overlays/e2e/`](deploy/overlays/e2e/) directory remains the local `kind` setup for the
 integration harness; `deploy/base/` is the deployed-cluster source of truth.
+
+### Monitor-scoped recovery of a leftover workload pod
+
+A paired manager serves `reclaim_snapshot_workload_pod` on its monitor's manager work DB MCP.
+The manager runner authenticates that lane to its slot sidecar. The shared
+memory volume carries a SHA-256 verifier readable by the sidecar UID. The
+runner retains the random bearer value in its own process environment. A separate pod-bound
+service account token in the sidecar authenticates the internal control-plane request.
+The old public session route is retired. Existing manager pods need the new pod spec
+and agent image before their monitor can use the operation.
+
+For a legacy worker without an immutable parent reference, the control plane reads an
+operator-owned immutable ConfigMap named `monitor-reclaim-<pod UID>` in the platform
+namespace. Its string data fields are `owner` (manager SID), `slot` (codex-manager
+slot number), `workerTenant`, `session` (worker SID), `pod`, `uid` and `node`.
+After verifying the immutable data, an operator pins the Kubernetes-assigned ConfigMap UID
+in the reviewed production overlay as `MONITOR_RECLAIM_GRANT_UID`. The control plane
+refuses all grants without this pin, including same-name replacements with a new UID.
+Creating a ConfigMap alone therefore grants no authority. Its slot PVC, current lease holder, current manager
+pod and the individual target must all match. Keep live grant data out of the repository.
+
+The monitor checks the slot's associated work and observed finals before submission.
+Unverifiable legacy assignments stay pending review. The tool stays available on a sidecar
+opted into `manager-work-db-raw-sql: debug`: that switch opens raw SQL to the parent lane only,
+and the parent is the slot's administrator, so its rows count like any other write. An ambiguous transport outcome
+retains the intent under the UID. Subsequent calls return the stored receipt and
+the normal round verifies disappearance independently.
+
+Under the worker lifecycle lease, the control plane checks the committed checkpoint
+against its manifest and reads the archive object's writer metadata. A missing
+writer, an overwritten object or an unavailable verification keeps the pod in place.
+The monitor separately verifies the target pod's results and workspace artifacts
+when several pod incarnations share the same session archive key.

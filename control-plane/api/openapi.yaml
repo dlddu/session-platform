@@ -9,8 +9,8 @@ info:
     uniform "ensure active then serve": read, write and switch promote
     idle->active (AC-C1) or restore snapshot->active (AC-B2) before serving.
     A session picks a workload type at creation (AC-E1): `shell` (the default),
-    `claude-code`, `minimax-code`, `codex-chat` or `codex-task`
-    (`codex-chat` was `codex` before 2026-11-07). The type is immutable for the session's lifetime — no
+    `claude-code`, `minimax-code`, `codex-manager` or `codex-task`
+    (`codex-manager` was `codex-chat` before 2026-11-17 and `codex` before 2026-11-07). The type is immutable for the session's lifetime — no
 
     endpoint changes it, and a restore keeps it — so switching workloads means
     creating a new session. For `shell`, write injects the payload into the PTY
@@ -103,7 +103,7 @@ paths:
                 tenant: null
                 tenants:
                   - name: pocket-aide
-                    workloadTypes: [claude-code, codex-chat]
+                    workloadTypes: [claude-code, codex-manager]
                 claudeCode:
                   defaultModel: "~anthropic/claude-opus-latest"
                   models: [sonnet, opus]
@@ -252,6 +252,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/SessionId"
         - $ref: "#/components/parameters/StreamOffset"
+        - $ref: "#/components/parameters/StreamLane"
         - $ref: "#/components/parameters/LastEventID"
       responses:
         "200":
@@ -363,6 +364,45 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "503": { $ref: "#/components/responses/AuthPoolExhausted" }
+  /sessions/{id}/lanes:
+    get:
+      summary: Which conversations this session's pod runs (AC-N11)
+      operationId: listSessionLanes
+      description: >
+        A codex-manager session whose deployment turns the pair on runs the
+        person's chat and the monitor that moves the work as two execution
+        contexts in one pod. This answers which of them the pod is actually
+        running, with the pod each one runs in, so a reader can check that the
+        pair is in one pod rather than taking the control plane's word for it —
+        the lanes come from the pod's own answer.
+
+        Like the work reads it is passive: it neither restores a snapshot nor
+        counts as an access, so asking never starts a pod. A snapshotted
+        session returns 422 instead, and a workload that runs a single
+        conversation returns 501 — which is not the same as having no chat.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "200":
+          description: The conversations this pod runs
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Lanes" }
+        "404":
+          description: Session not found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "422":
+          description: The session is snapshotted and has no live pod to ask; restore explicitly first
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "501":
+          description: This session's workload runs a single conversation
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
   /sessions/{id}/steer:
     post:
       summary: Put a message into a codex session's running turn (AC-J9)
@@ -376,6 +416,16 @@ paths:
         a write. Only the codex workloads take it; another type is 422.
         Passive like read: a snapshotted session is not restored, it has no
         running turn and is answered as a rejection.
+
+
+        A caller holding several receipts at once — a parent chat conveying an
+        intent to one of the requests it set going — names the receipt in
+        `ticket`. The session then resolves it before writing anything and
+        refuses, with that receipt's own state, rather than reaching a
+        different request's turn. Delivery and ending stay separate: `status`
+        is what became of the message, `target` is where the request stands.
+        This neither cancels a turn, kills a session, nor drops a queued
+        request.
       parameters:
         - $ref: "#/components/parameters/SessionId"
       requestBody:
@@ -400,7 +450,10 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "409":
-          description: No turn is running, or codex refused the message; the body carries the reason
+          description: >
+            No turn is running, the request named is not the running turn, or
+            codex refused the message; the body carries the reason and, for a
+            targeted message, the receipt's own state
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Steered" }
@@ -466,7 +519,11 @@ paths:
         CLI state and output), moves the session to snapshot state, and
         reclaims its pod. A restored shell is a fresh shell started in its home
         directory. Calling this for
-        an already-snapshotted session is idempotent.
+        an already-snapshotted session is idempotent. The archive outlives the
+        caller's connection (bounded at 15 minutes): an agent first lets its
+        running turns finish and then streams its whole state, which can take
+        longer than a client keeps the request open. A caller that gives up
+        finds the session snapshotted with GET.
       parameters:
         - $ref: "#/components/parameters/SessionId"
       requestBody:
@@ -504,6 +561,45 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+  /internal/monitor/sessions/{id}/reclaim-workload-pod:
+    post:
+      operationId: reclaimWorkloadPod
+      summary: Reclaim a granted snapshot workload pod from the authenticated manager sidecar
+      description: Requires a pod-bound monitor audience token, current owner slot lease, and an immutable grant for this UID.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, uid, node]
+              properties:
+                name: { type: string, minLength: 1 }
+                uid: { type: string, minLength: 1 }
+                node: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: Observation or delete acceptance. Verify disappearance separately.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sessionId, target, outcome]
+                properties:
+                  sessionId: { type: string }
+                  target: { $ref: "#/components/schemas/WorkloadPodTarget" }
+                  outcome: { type: string, enum: [accepted, terminating, absent] }
+        "400":
+          description: Missing or invalid pod coordinates
+        "403":
+          description: Invalid monitor identity, owner, slot or grant
+        "404":
+          description: Session missing or outside the tenant
+        "409":
+          description: Lifecycle busy, snapshot ineligible or pod identity changed
   /sessions/{id}/recover:
     post:
       summary: Put a deleted session back from its last archive (AC-B4)
@@ -563,7 +659,7 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
   /sessions/{id}/plugins/refresh:
     post:
-      summary: Fetch a codex-chat or codex-task session's plugin skills again, keeping its conversation (AC-J7)
+      summary: Fetch a codex-manager or codex-task session's plugin skills again, keeping its conversation (AC-J7)
       operationId: refreshSessionPlugins
       description: >
         Codex sessions only. The session's K3s MCP sidecar clones the plugin
@@ -612,7 +708,7 @@ paths:
         "413":
           $ref: "#/components/responses/RequestEntityTooLarge"
         "422":
-          description: The session is neither codex-chat nor codex-task
+          description: The session is neither codex-manager nor codex-task
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -622,6 +718,79 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "503": { $ref: "#/components/responses/AuthPoolExhausted" }
+  /sessions/{id}/github-credentials:
+    post:
+      summary: Install a short-lived GitHub token for a claude-code or codex-task session's git and gh (AC-E10)
+      operationId: installSessionGitHubCredentials
+      description: >
+        claude-code and codex-task sessions only. The session's own pod asks its
+        K3s MCP sidecar's github_app_installation_token for a token, with the
+        body's arguments passed on unchanged, and writes it into the session's
+        HOME — ~/.git-credentials (with a github.com credential helper in
+        ~/.gitconfig) and gh's hosts.yml. The token never leaves that pod: the
+        response carries what was issued and where, not the token. Like a
+        write, it brings an idle session active and restores a snapshotted one
+        first. Calling again replaces the session's github.com credentials.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                repositories:
+                  type: array
+                  items: { type: string }
+                  description: Repository names without the owner. Omitted, the K3s MCP issues for every repository the GitHub App is installed on.
+                permissions:
+                  type: object
+                  additionalProperties: { type: string }
+                  description: GitHub App permissions, name to level (for example `{"contents":"write","pull_requests":"write"}`).
+      responses:
+        "200":
+          description: What was installed
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/GitHubCredentialsResult" }
+        "400":
+          description: Malformed body, trailing JSON, an unknown field or a non-string permission level
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Not found, or another tenant's session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The session's state changed concurrently
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          $ref: "#/components/responses/RequestEntityTooLarge"
+        "422":
+          description: The session is neither claude-code nor codex-task
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "502":
+          description: The K3s MCP was asked and issued no token; nothing was written
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503":
+          description: The session's K3s MCP sidecar holds no token, or no login slot is free to restore the session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
   /sessions/{id}/questions:
     get:
       summary: Questions a claude-code session's running turn waits on (AC-E2)
@@ -1073,6 +1242,15 @@ components:
         history. Clients must not calculate it from decoded text. A value ahead
         of the retained byte length produces a reset event whose id and
         data.nextOffset equal the current length.
+    StreamLane:
+      name: lane
+      in: query
+      required: false
+      schema: { $ref: "#/components/schemas/Lane" }
+      description: >
+        Which conversation of a manager pod to stream (AC-N11). Omitted is the
+        person's chat. The offset and `Last-Event-ID` cursors belong to the
+        lane they were issued by.
     LastEventID:
       name: Last-Event-ID
       in: header
@@ -1085,6 +1263,61 @@ components:
         SSE reconnect cursor. When present it takes precedence over the offset
         query parameter.
   schemas:
+    WorkloadPodTarget:
+      type: object
+      additionalProperties: false
+      required: [namespace, name, uid, node]
+      properties:
+        namespace: { type: string, minLength: 1 }
+        name: { type: string, minLength: 1 }
+        uid: { type: string, minLength: 1 }
+        node: { type: string, minLength: 1 }
+    Lane:
+      type: string
+      enum: [parent, monitor]
+      default: parent
+      description: >
+        Which conversation of a manager pod this call is for (AC-N11). A
+        codex-manager session whose deployment turns the pair on runs two
+        execution contexts in one pod: `parent` is the person's chat, which
+        reads the work records, and `monitor` moves the work and owns writing
+        them. Omitted is `parent`, so a client that knows nothing about lanes
+        reaches exactly the conversation it always did. Each lane has its own
+        output buffer and therefore its own cursor — an offset from one lane
+        means nothing on the other. A lane that is not one of these is 400, not
+        a silent fallback to the chat. Naming `monitor` on a session whose
+        workload runs a single conversation is 501.
+    Lanes:
+      type: object
+      description: >
+        Which conversations this session's pod runs and the pod each runs in.
+        The pod is repeated on every lane rather than stated once beside them
+        because the fact worth being able to check is that it is the same one.
+      properties:
+        session: { $ref: "#/components/schemas/Session" }
+        pod: { type: string }
+        paired:
+          type: boolean
+          description: >
+            True when this pod reported a second conversation. It comes from
+            the pod's own answer, not from the control plane's configuration,
+            so it cannot claim a lane that failed to start.
+        lanes:
+          type: array
+          items:
+            type: object
+            properties:
+              role: { $ref: "#/components/schemas/Lane" }
+              pod: { type: string }
+              path:
+                type: string
+                description: Where this lane's conversation is served on its pod's agent.
+                example: /monitor/read
+              ready:
+                type: boolean
+                description: >
+                  This lane's own readiness. A restored pod's chat can still be
+                  waiting for its archive while the monitor is already working.
     RuntimeConfig:
       type: object
       additionalProperties: false
@@ -1217,7 +1450,7 @@ components:
       enum: [active, idle, snapshot]
     WorkloadType:
       type: string
-      enum: [shell, claude-code, minimax-code, codex-chat, codex-task]
+      enum: [shell, claude-code, minimax-code, codex-manager, codex-task]
 
       default: shell
       description: >
@@ -1227,11 +1460,15 @@ components:
         `minimax-code` is the MiniMax Code CLI (`mcode`) on that same
         execution model, with its own provider Secret and ConfigMap, behind
         the approval gate — a workload pod plus a session-scoped helper pod
-        (AC-G1~G6, docs/prd/approval-gate.md AC-F2~F6); `codex-chat` runs the Codex SDK on
+        (AC-G1~G6, docs/prd/approval-gate.md AC-F2~F6); `codex-manager` runs the Codex SDK on
         the same execution model, signs each session in to ChatGPT with a
         device code on its first prompt, and is limited to conversation,
-        platform plugin skills and the K3s MCP (AC-J1~J7). Its old name `codex`
-        is refused in requests; sessions stored under it are answered as `codex-chat`.
+        platform plugin skills and the K3s MCP (AC-J1~J7). Its previous name
+        `codex-chat` is still accepted in create requests and tenant grants but
+        never returned — responses, `GET /config`, pod labels and
+        `DATA_PLANE_WORKLOAD` always say `codex-manager`. The older `codex` is
+        refused in requests; sessions stored under either old name are answered
+        as `codex-manager`.
         `codex-task` runs the same SDK with a shell, files and network like
         `claude-code`, signed in through a login slot of the `codex-task` auth
         pool (AC-M1~M4, AC-N1~N5). Each non-default type requires the control plane
@@ -1285,7 +1522,7 @@ components:
           type: string
           description: >
             Immutable model identifier for the agent workload types. Present
-            for `claude-code`, `minimax-code`, `codex-chat` and `codex-task`, which share
+            for `claude-code`, `minimax-code`, `codex-manager` and `codex-task`, which share
             this contract (AC-E6, reused by AC-G1); omitted at creation resolves to
 
             `platform-default`.
@@ -1326,7 +1563,7 @@ components:
             Session-scoped pods that serve the workload pod without running the
             workload themselves (AC-A2's auxiliary-pod clause). They share the
             workload pod's lifetime and are reclaimed with it, so this is absent
-            exactly when `pod` is. `shell`, `claude-code`, `codex-chat` and `codex-task`
+            exactly when `pod` is. `shell`, `claude-code`, `codex-manager` and `codex-task`
             sessions provision none; a session of a type behind the approval gate
             (`minimax-code`) lists its one helper pod here (AC-F4).
 
@@ -1348,14 +1585,16 @@ components:
             - $ref: "#/components/schemas/WorkloadType"
           description: >
             Optional. Omitted means `shell`, so a request that predates the
-            workload type axis behaves unchanged. Any value outside the enum,
-            including `codex-chat`'s old name `codex` (AC-J1), is rejected with 400 before any pod is provisioned.
+            workload type axis behaves unchanged. `codex-manager`'s previous
+            name `codex-chat` is accepted and folded to it (AC-J1). Any other
+            value outside the enum, including the older `codex`, is rejected
+            with 400 before any pod is provisioned.
         model:
           type: string
           pattern: '^(~[A-Za-z0-9][A-Za-z0-9._:/-]{0,126}|[A-Za-z0-9][A-Za-z0-9._:/-]{0,127})$'
           description: >
             Model for this session. Valid when workloadType is `claude-code`,
-            `minimax-code`, `codex-chat` or `codex-task`; omitted resolves to `platform-default`. A concrete
+            `minimax-code`, `codex-manager` or `codex-task`; omitted resolves to `platform-default`. A concrete
 
             value is passed literally and takes precedence over the platform
             ConfigMap default. The catalog returned by GET /config is advisory,
@@ -1371,14 +1610,14 @@ components:
           description: >
             Optional marketplace plugins for this session (AC-L1), by plugin name
             in the platform marketplace (no `@marketplace` suffix). Valid when
-            workloadType is `claude-code`, `minimax-code`, `codex-chat` or
+            workloadType is `claude-code`, `minimax-code`, `codex-manager` or
             `codex-task`. Omitted, the session runs without plugins — no type
             has a platform default (AC-A5). Given, the list is every plugin the
             session gets.
             Names are not checked against the marketplace here: a name it does
             not list fails the pod's plugin bootstrap, which for `claude-code`
             fails the create (its agent never becomes reachable) and for
-            `codex-chat`/`codex-task`/`minimax-code` leaves the session running without plugins,
+            `codex-manager`/`codex-task`/`minimax-code` leaves the session running without plugins,
             as any marketplace failure already does. `minimax-code` registers
             its K3s MCP server only from a selected plugin that declares it, so
             a failed bundle, an omitted list, or a list without such a plugin
@@ -1394,7 +1633,8 @@ components:
             request/limit is the platform default (currently 512Mi/1Gi) times
             this value — 2 → 1Gi/2Gi, 4 → 2Gi/4Gi, 8 → 4Gi/8Gi. Carried across
             snapshot/restore and changeable only when a snapshot is restored
-            (switch or recover). Omitted means 1; applies to every workload
+            (switch or recover). Omitted means the type's default: 2 for
+            codex-manager (and its alias codex-chat), 1 for every other
             type. A deployment may schedule tiers above 1 onto dedicated
             nodes (SESSION_HIGH_MEMORY_NODE_SELECTOR / _TOLERATIONS). Any
             other value is rejected with 400 before any pod is provisioned.
@@ -1422,6 +1662,22 @@ components:
         text:
           type: string
           description: The message for the running turn.
+        ticket:
+          type: string
+          description: >
+            Optional: the receipt a write returned for the request this
+            message is for. Supply it when more than one of your requests is
+            in flight — without it the message goes to whichever turn is
+            running, which may be a different request's. A receipt whose turn
+            is not running is a 409 naming its state (queued, done, expired,
+            absent, unknown_run) and never reaches the session.
+        seq:
+          type: integer
+          minimum: 1
+          description: >
+            Optional: that receipt's turn number, if you kept it. A number
+            that disagrees with the receipt is a 409, not a guess. Needs
+            `ticket`.
     Steered:
       type: object
       required: [status]
@@ -1430,14 +1686,53 @@ components:
           type: string
           enum: [applied, rejected]
           description: >
-            `applied` means the running turn took the message. `rejected`
-            means it did not — never treat it as delivered.
+            What became of the **delivery**. `applied` means the running turn
+            took the message. `rejected` means it did not — never treat it as
+            delivered. It is not a statement about the turn ending: a turn
+            that was given an intent to stop has not thereby stopped, and only
+            `target.state` and `target.endStatus` report that.
         turnId:
           type: string
           description: The turn the message landed in, when applied.
         reason:
           type: string
           description: Why the message was rejected.
+        ticket:
+          type: string
+          description: The receipt this answer is about, when the request named one.
+        replayed:
+          type: boolean
+          description: >
+            An identical message for the same receipt, answered from the
+            first delivery's outcome instead of reaching the turn twice.
+        target:
+          $ref: "#/components/schemas/SteerTarget"
+    SteerTarget:
+      type: object
+      description: >
+        Where the request the message named stands, resolved by the session's
+        own run. Present exactly when the request named a receipt.
+      properties:
+        ticket:
+          type: string
+        epoch:
+          type: string
+          description: >
+            The run of the session's lane that answered. A receipt from an
+            earlier run resolves to `unknown_run` rather than to this run's
+            turn of the same number.
+        seq:
+          type: integer
+          description: The turn the receipt became, absent before it started.
+        state:
+          type: string
+          enum: [running, queued, done, absent, expired, unknown_run]
+        endStatus:
+          type: string
+          enum: [ok, error, timeout, canceled]
+          description: >
+            The target turn's own end status, once it is done. The only field
+            that reports an ending.
     WriteRequest:
       type: object
       additionalProperties: false
@@ -1446,7 +1741,7 @@ components:
           type: string
           description: >
             Raw workload input. Agent workload writes (claude-code,
-            minimax-code, codex-chat, codex-task) are limited to 1 MiB of UTF-8 bytes
+            minimax-code, codex-manager, codex-task) are limited to 1 MiB of UTF-8 bytes
 
             per prompt; larger writes return 413.
         toolApprovals:
@@ -1464,10 +1759,37 @@ components:
             is
 
             refused with 400 and nothing is written.
+        lane:
+          $ref: "#/components/schemas/Lane"
+        turnKey:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{1,128}$"
+          description: >
+            Optional, for workload types whose write is a turn: the caller's
+            own name for this turn (AC-C3). The session keeps it in its state,
+            so writing the same key with the same payload again returns the
+            first write's receipt with `replayed: true` instead of running a
+            second turn — after a lost response, and after the session's pod
+            was replaced. The same key with a different payload is a 400.
+            The response echoes it as `turn_key`; a response without that echo
+            came from a session image that does not keep keys, and resending
+            to it would run the turn again.
     ReadRequest:
       type: object
       additionalProperties: false
       properties:
+        lane:
+          $ref: "#/components/schemas/Lane"
+        turnKey:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{1,128}$"
+          description: >
+            Optional: answer `turn` for the write that carried this key. It
+            resolves after the session's pod was replaced too, where a receipt
+            answers `unknown_run`. `state` is queued, running, done,
+            `not_started` (the session took the prompt and its run ended before
+            running it; writing the key again queues it) or `absent` (this
+            session has no record of the key). Not together with a ticket.
         offset:
           type: integer
           format: int64
@@ -1534,6 +1856,27 @@ components:
         removed:
           type: array
           items: { type: string }
+    GitHubCredentialsResult:
+      type: object
+      required: [session, path, files]
+      properties:
+        session: { $ref: "#/components/schemas/Session" }
+        path:
+          type: string
+          description: Which state branch served the install, as for a write (e.g. `active`, `snapshot->restore->github-credentials`).
+        expiresAt:
+          type: string
+          description: When the token expires, as the K3s MCP reported it.
+        repositorySelection:
+          type: string
+          description: "`all` or `selected`, as the K3s MCP reported it."
+        permissions:
+          type: string
+          description: The granted permissions, as the K3s MCP reported them (e.g. `contents=write, metadata=read`).
+        files:
+          type: array
+          items: { type: string }
+          description: The files written in the session's HOME.
     PendingQuestion:
       type: object
       required: [id, questions, askedAt]

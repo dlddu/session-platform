@@ -27,7 +27,7 @@ export const FORBIDDEN_ITEM_TYPES = new Map([
   ["web_search", "search the web"],
 ]);
 
-// The two session kinds the runner serves. chat is codex-chat's narrowed
+// The two session kinds the runner serves. chat is codex-manager's narrowed
 // surface (AC-J5); task is codex-task's claude-code-level surface (AC-M1),
 // where commands and file changes are the point and nothing is stopped.
 export const MODE_CHAT = "chat";
@@ -92,10 +92,22 @@ export function parseArgs(argv) {
 
 // minimalEnv is everything the codex child is given. The agent's own
 // environment is not passed on, so no variable a future pod spec adds can
-// reach codex or the tools it starts (AC-J3).
+// reach codex or the tools it starts (AC-J3). The two OTEL_ variables are the
+// agent's per-lane telemetry identity, credential and metric temporality
+// (codex.go, runEnv), which codex's OpenTelemetry exporter reads itself.
 export function minimalEnv(env, codexHome) {
   const out = {};
-  for (const name of ["HOME", "PATH", "LANG", "TZ", "SSL_CERT_FILE"]) {
+  for (const name of [
+    "HOME",
+    "PATH",
+    "LANG",
+    "TZ",
+    "SSL_CERT_FILE",
+    "SESSION_MONITOR_PROOF",
+    "OTEL_RESOURCE_ATTRIBUTES",
+    "OTEL_EXPORTER_OTLP_HEADERS",
+    "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE",
+  ]) {
     if (env[name]) {
       out[name] = env[name];
     }
@@ -282,7 +294,7 @@ export function execItem(item) {
   const id = item.id;
   switch (item.type) {
     case "agentMessage":
-      return { id, type: "agent_message", text: item.text ?? "" };
+      return { id, type: "agent_message", text: item.text ?? "", ...(item.phase ? { phase: item.phase } : {}) };
     case "reasoning": {
       const text = Array.isArray(item.summary) ? item.summary.join("\n") : "";
       return text.trim() ? { id, type: "reasoning", text } : null;
@@ -311,7 +323,7 @@ export function execItem(item) {
         tool: item.tool,
         status: snakeStatus(item.status),
         arguments: item.arguments ?? null,
-        result: item.result ? { content: item.result.content, structured_content: item.result.structuredContent ?? null } : null,
+        result: item.result ? { content: item.result.content, structured_content: item.result.structuredContent ?? null, ...(item.result.isError ? { isError: true } : {}) } : null,
         error: item.error ? { message: item.error.message } : null,
       };
     case "webSearch":

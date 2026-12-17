@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"regexp"
 	"strings"
 	"time"
 
@@ -31,7 +32,7 @@ type Service struct {
 	now                func() time.Time // injectable clock for tests
 	leaseRenewInterval time.Duration
 	// authPools are the login slot pools by the type that leases from them
-	// (AC-N2): codex-task and codex-chat.
+	// (AC-N2): codex-task and codex-manager.
 	authPools map[session.WorkloadType]k8s.AuthPool
 	manifests SessionManifests
 	// autoArchives enables AC-B5; autoTargets is the URL each live pod holds.
@@ -117,6 +118,11 @@ const createRoundTimeout = 15 * time.Minute
 // same reason and with the same budget as createRoundTimeout: the pods' ready
 // bounds, the archive download and the agent's own restore work fit inside it.
 const restoreRoundTimeout = 15 * time.Minute
+
+// snapshotRoundTimeout backstops a Snapshot detached from its caller: the
+// agent's five-minute drain, building and streaming the archive, and the
+// upload fit inside it.
+const snapshotRoundTimeout = 15 * time.Minute
 
 type agentCheckpointAborter interface {
 	AbortCheckpoint(context.Context, string, string) error
@@ -532,7 +538,7 @@ func (s *Service) Create(ctx context.Context, req session.CreateRequest) (*sessi
 	}
 	memory := req.MemoryMultiplier
 	if memory == 0 {
-		memory = 1
+		memory = session.DefaultMemoryMultiplier(workload)
 	}
 	if !session.ValidMemoryMultiplier(memory) {
 		return nil, session.ErrInvalidInput
@@ -710,14 +716,15 @@ func (s *Service) Read(ctx context.Context, id string, offset int64) (*session.R
 // archive when there is one (AC-B5), and the caller retries through restore;
 // otherwise it is terminated — freeing its auth slot — and reported as not
 // found, so a client opens a new session instead of retrying a dead one
-// forever (AC-C5). Any other failure, and a pod whose state cannot be read,
+// forever (AC-C5). A session that moved on from the pod since it was read is
+// retried as it now stands. Any other failure, and a pod whose state cannot be read,
 // returns the original error.
 func (s *Service) podLost(ctx context.Context, id string, sess *session.Session, cause error) (bool, error) {
 	outcome, err := s.handleLostPod(ctx, sess)
 	switch {
 	case err != nil:
 		return false, errors.Join(cause, err)
-	case outcome == lostPodAdopted:
+	case outcome == lostPodAdopted, outcome == lostPodSuperseded:
 		return true, nil
 	case outcome == lostPodTerminated:
 		return false, fmt.Errorf("%w: session %s lost its pod %s", session.ErrNotFound, id, sess.Pod)
@@ -758,6 +765,9 @@ func (s *Service) WriteTurn(ctx context.Context, id, payload string, opts sessio
 	if current.WorkloadType.QueuesPrompts() && len(payload) > session.MaxClaudePromptBytes {
 		return nil, session.ErrWorkloadPromptTooLarge
 	}
+	if err := checkTurnKey(current, opts.TurnKey); err != nil {
+		return nil, err
+	}
 	writer, err := s.turnWriter(current, opts)
 	if err != nil {
 		return nil, err
@@ -766,7 +776,17 @@ func (s *Service) WriteTurn(ctx context.Context, id, payload string, opts sessio
 	if err != nil {
 		return nil, err
 	}
-	if err := writer(ctx, sess.Pod, payload); err != nil {
+	var receipt session.TurnAcceptance
+	if client, ok := s.agent.(interface {
+		WriteQueued(context.Context, string, string, session.WriteOptions) (session.TurnAcceptance, error)
+	}); ok {
+		receipt, err = client.WriteQueued(ctx, sess.Pod, payload, opts)
+	} else if opts.TurnKey != "" {
+		return nil, fmt.Errorf("%w: this deployment's agent client cannot carry a turnKey", session.ErrInvalidInput)
+	} else {
+		err = writer(ctx, sess.Pod, payload)
+	}
+	if err != nil {
 		if adopted, lostErr := s.podLost(ctx, id, sess, err); !adopted {
 			return nil, lostErr
 		}
@@ -775,13 +795,31 @@ func (s *Service) WriteTurn(ctx context.Context, id, payload string, opts sessio
 	s.touch(ctx, id)
 	return &session.WriteResult{
 		Session: sess,
-		Path:    dispatchPath(branch, "write"),
+		Path:    dispatchPath(branch, "write"), TurnAcceptance: receipt,
 	}, nil
 }
 
-// turnWriter is how this write reaches the agent: the plain write, or the one
-// that asks for the owner's decision on the turn's tool calls.
+func checkTurnKey(sess *session.Session, key string) error {
+	if key != "" && !sess.WorkloadType.QueuesPrompts() {
+		return fmt.Errorf("%w: turnKey names a turn, and a %s session has none", session.ErrInvalidInput, sess.WorkloadType)
+	}
+	return session.CheckTurnKey(key)
+}
+
+// turnWriter is how this write reaches the agent: the plain write, the one that
+// asks for the owner's decision on the turn's tool calls, or the one that lands
+// on a lane that is not the person's chat (AC-N11, lane.go).
+//
+// The lane is decided before the approval capability because the two are
+// mutually exclusive: a write that named both would otherwise get whichever the
+// order of these checks happened to prefer.
 func (s *Service) turnWriter(sess *session.Session, opts session.WriteOptions) (func(context.Context, string, string) error, error) {
+	if !opts.Lane.IsDefault() {
+		if opts.ToolApprovals {
+			return nil, errLaneWithToolApprovals
+		}
+		return s.laneWriter(sess, opts.Lane)
+	}
 	if !opts.ToolApprovals {
 		return s.agent.Write, nil
 	}
@@ -805,7 +843,7 @@ func (s *Service) RefreshPlugins(ctx context.Context, id string) (*session.Plugi
 		return nil, err
 	}
 	if !current.WorkloadType.IsCodex() {
-		return nil, fmt.Errorf("%w: plugin refresh is offered for codex-chat and codex-task sessions only", session.ErrInvalidState)
+		return nil, fmt.Errorf("%w: plugin refresh is offered for codex-manager and codex-task sessions only", session.ErrInvalidState)
 	}
 	sess, branch, err := s.activate(ctx, id, session.RestoreOptions{})
 	if err != nil {
@@ -821,6 +859,39 @@ func (s *Service) RefreshPlugins(ctx context.Context, id string) (*session.Plugi
 		Path:    dispatchPath(branch, "refresh-plugins"),
 		Changes: changes,
 	}, nil
+}
+
+// githubCredentialsAgent is the agent capability behind AC-E10.
+type githubCredentialsAgent interface {
+	InstallGitHubCredentials(ctx context.Context, pod string, in session.GitHubCredentialsRequest) (session.GitHubCredentials, error)
+}
+
+// InstallGitHubCredentials has a claude-code or codex-task session's pod issue
+// a GitHub token through its own K3s MCP sidecar and install it for git and
+// gh (AC-E10). Like a write it brings an idle session active and restores a
+// snapshotted one first, so the files land in the HOME the next turn uses.
+func (s *Service) InstallGitHubCredentials(ctx context.Context, id string, in session.GitHubCredentialsRequest) (*session.GitHubCredentialsResult, error) {
+	current, err := s.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if current.WorkloadType != session.WorkloadTypeClaudeCode && current.WorkloadType != session.WorkloadTypeCodexTask {
+		return nil, fmt.Errorf("%w: GitHub credentials are installed into claude-code and codex-task sessions only", session.ErrInvalidState)
+	}
+	installer, ok := s.agent.(githubCredentialsAgent)
+	if !ok {
+		return nil, fmt.Errorf("%w: this deployment's agent client cannot install GitHub credentials", session.ErrGitHubCredentialsUnavailable)
+	}
+	sess, branch, err := s.activate(ctx, id, session.RestoreOptions{})
+	if err != nil {
+		return nil, err
+	}
+	creds, err := installer.InstallGitHubCredentials(ctx, sess.Pod, in)
+	if err != nil {
+		return nil, err
+	}
+	s.touch(ctx, id)
+	return &session.GitHubCredentialsResult{Session: sess, Path: dispatchPath(branch, "github-credentials"), Credentials: creds}, nil
 }
 
 // questionAgent is the agent capability behind a claude-code turn's
@@ -867,16 +938,36 @@ func (s *Service) AnswerQuestion(ctx context.Context, id, questionID string, ans
 
 // steerAgent is the agent capability behind a mid-turn message (AC-J9).
 type steerAgent interface {
-	Steer(ctx context.Context, pod, text string) (session.Steered, error)
+	Steer(ctx context.Context, pod string, req session.SteerRequest) (session.Steered, error)
 }
 
 // Steer hands text to the session's running turn instead of the queue behind
 // it (AC-J9). Passive like Questions: it neither restores a snapshot nor
 // promotes an idle session — a session with no pod has no running turn, so
 // there is nothing to steer and the answer says so.
-func (s *Service) Steer(ctx context.Context, id, text string) (session.Steered, error) {
-	if text == "" {
+func (s *Service) Steer(ctx context.Context, id string, req session.SteerRequest) (session.Steered, error) {
+	if req.Text == "" {
 		return session.Steered{}, fmt.Errorf("%w: text is required", session.ErrInvalidInput)
+	}
+	if req.Seq < 0 || (req.Seq != 0 && !req.Targeted()) {
+		return session.Steered{}, fmt.Errorf("%w: seq names a turn of a receipt, so it needs the ticket it belongs to", session.ErrInvalidInput)
+	}
+	if !req.Lane.IsDefault() && strings.TrimSpace(req.Ticket) == "" {
+		// A message that names a lane must name the request too, and this is a
+		// rule about the request's shape rather than about the session — so it
+		// is refused here, before the session is looked up and before anything
+		// reaches the agent.
+		//
+		// Without it, a lane named with no receipt would relay as the
+		// *untargeted* steer, which the agent delivers to whichever turn is
+		// running in that lane. That would make the monitor lane reachable as
+		// general input by any caller, which is a wider power than naming one
+		// handed-over request — the only thing this field was opened for. The
+		// parent lane keeps its untargeted path untouched: it is the default
+		// lane, so this predicate never fires for it.
+		return session.Steered{}, fmt.Errorf(
+			"%w: a message for the %q lane names the request it is for, because that lane's receipts are its own",
+			session.ErrInvalidInput, req.Lane)
 	}
 	sess, err := s.Get(ctx, id)
 	if err != nil {
@@ -885,14 +976,30 @@ func (s *Service) Steer(ctx context.Context, id, text string) (session.Steered, 
 	if !session.SteerableWorkload(sess.WorkloadType) {
 		return session.Steered{}, fmt.Errorf("%w: mid-turn messages are taken by codex sessions only", session.ErrInvalidState)
 	}
+	if !req.Lane.IsDefault() {
+		// Naming the second conversation of a session that does not run one is
+		// refused rather than defaulted to the chat: a caller that thinks it is
+		// steering the monitor must never silently reach the person's turn. The
+		// same guard the lane write keeps (laneWriter).
+		if sess.WorkloadType != session.WorkloadTypeCodexManager {
+			return session.Steered{}, fmt.Errorf(
+				"%w: only a manager session runs a second conversation", session.ErrLanesUnsupported)
+		}
+		if _, err := s.laneIO(); err != nil {
+			return session.Steered{}, err
+		}
+	}
 	if sess.State == session.StateSnapshot || sess.Pod == "" {
-		return session.Steered{Status: "rejected", Reason: "no turn is running"}, nil
+		// A session with no pod has no run, so a receipt for it cannot be
+		// resolved here either — and a receipt whose run is gone is exactly
+		// what unknown_run means to the caller holding it.
+		return steerNoTurn(req), nil
 	}
 	agentS, ok := s.agent.(steerAgent)
 	if !ok {
-		return session.Steered{Status: "rejected", Reason: "no turn is running"}, nil
+		return steerNoTurn(req), nil
 	}
-	steered, err := agentS.Steer(ctx, sess.Pod, text)
+	steered, err := agentS.Steer(ctx, sess.Pod, req)
 	if err != nil {
 		return session.Steered{}, err
 	}
@@ -900,6 +1007,18 @@ func (s *Service) Steer(ctx context.Context, id, text string) (session.Steered, 
 		s.touch(ctx, id)
 	}
 	return steered, nil
+}
+
+// steerNoTurn is the rejection for a session that is not running a turn at all.
+// A targeted message gets the receipt it named back with unknown_run, because
+// that is what the caller's receipt now means: the run that issued it is gone.
+func steerNoTurn(req session.SteerRequest) session.Steered {
+	rejected := session.Steered{Status: "rejected", Reason: "no turn is running"}
+	if req.Targeted() {
+		rejected.Ticket = req.Ticket
+		rejected.Target = &session.SteerTarget{Ticket: req.Ticket, State: "unknown_run"}
+	}
+	return rejected
 }
 
 // toolApprovalAgent is the agent capability behind a claude-code turn's tool
@@ -993,6 +1112,77 @@ func (s *Service) questionTarget(ctx context.Context, id string) (*session.Sessi
 	return sess, agentQ, nil
 }
 
+// reviewAnswerAgent is the agent capability behind the one write on the work
+// path: a person's review answer becoming the next turn of a task (AC-N10).
+type reviewAnswerAgent interface {
+	CreateReviewAnswer(ctx context.Context, pod string, in session.ReviewAnswerInput) (session.ReviewAnswerStored, error)
+}
+
+// CreateReviewAnswer stores one person's review answer as the next turn of a task of
+// the chat slot (AC-N10, the write side of the work records).
+//
+// It is as passive as the reads beside it: it neither restores a snapshot nor
+// counts as an access, so a person leaving a request never wakes the session
+// and never moves its idle clock — the parent picks it up when it next reads
+// the task's open turns. A session with no live pod cannot be written to, which
+// is reported rather than swallowed: the caller can say the request was not
+// stored instead of implying it was.
+//
+// The slot is reached through the pod holding it now, exactly as on the read
+// side, so a request lands in the records the current chat sees.
+func (s *Service) CreateReviewAnswer(
+	ctx context.Context, id string, in session.ReviewAnswerInput,
+) (session.ReviewAnswerStored, error) {
+	var empty session.ReviewAnswerStored
+	if err := validateReviewAnswer(in); err != nil {
+		return empty, err
+	}
+	sess, err := s.Get(ctx, id)
+	if err != nil {
+		return empty, err
+	}
+	if sess.WorkloadType != session.WorkloadTypeCodexManager {
+		return empty, fmt.Errorf("%w: only codex-chat sessions keep work records", session.ErrWorkUnsupported)
+	}
+	if sess.State == session.StateSnapshot || sess.Pod == "" {
+		return empty, session.ErrWorkUnavailable
+	}
+	agentR, ok := s.agent.(reviewAnswerAgent)
+	if !ok {
+		return empty, fmt.Errorf("%w: this deployment's agent cannot store review answers", session.ErrWorkUnsupported)
+	}
+	return agentR.CreateReviewAnswer(ctx, sess.Pod, in)
+}
+
+// validateReviewAnswer bounds what reaches the slot. The slot applies the same
+// rules itself; refusing here keeps a malformed request from costing a hop into
+// the pod, and keeps the message about the field rather than the hop.
+func validateReviewAnswer(in session.ReviewAnswerInput) error {
+	if !workRecordID.MatchString(in.ID) {
+		return fmt.Errorf("%w: id must be 1..128 letters, digits, _ or -", session.ErrInvalidInput)
+	}
+	if !workRecordID.MatchString(in.TaskID) {
+		return fmt.Errorf("%w: task_id must be 1..128 letters, digits, _ or -", session.ErrInvalidInput)
+	}
+	if !workRecordID.MatchString(in.Author) {
+		return fmt.Errorf("%w: author must be 1..128 letters, digits, _ or -", session.ErrInvalidInput)
+	}
+	if text := strings.TrimSpace(in.Text); text == "" || len(in.Text) > session.ReviewAnswerTextMax {
+		return fmt.Errorf("%w: text must be 1..%d characters", session.ErrInvalidInput, session.ReviewAnswerTextMax)
+	}
+	// A pick names the turn it was offered on. Zero or negative is not a turn
+	// id, and refusing it here keeps a caller from learning "stale" for a
+	// number that was never a turn in the first place.
+	if in.ChoiceTurnID != nil && *in.ChoiceTurnID < 1 {
+		return fmt.Errorf("%w: choice_turn_id must be a positive turn id", session.ErrInvalidInput)
+	}
+	return nil
+}
+
+// workRecordID is the work records' own id shape, so an id this service accepts
+// is one the slot will accept too.
+var workRecordID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
 // Switch makes the target session active — promoting idle or restoring a
 // snapshot as needed — and is a no-op for an already-active session (AC-C4).
 // opts applies only when a snapshot is restored.
@@ -1010,8 +1200,24 @@ func (s *Service) Switch(ctx context.Context, id string, opts session.RestoreOpt
 
 // Snapshot checkpoints an active/idle session and reclaims its pod (AC-B1,
 // AC-A3). Explicit snapshots have no idle precondition.
+//
+// The round outlives the caller's connection, like Create and Restore. An
+// agent workload first lets its running turns finish (up to five minutes) and
+// then streams its whole state; a long-lived manager's is hundreds of MiB. A
+// client between the person and this API gives up well before that, and tied
+// to its request the stream was cut mid-transfer, leaving a preparing record
+// for the next access to undo — so a large session could never be archived on
+// demand. Detached, the caller that gives up finds the session snapshotted
+// with Get or List. A failed round is logged here because its caller may no
+// longer be there to hear the error.
 func (s *Service) Snapshot(ctx context.Context, id string) (*session.Session, error) {
-	return s.snapshot(ctx, id, nil, nil)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), snapshotRoundTimeout)
+	defer cancel()
+	sess, err := s.snapshot(ctx, id, nil, nil)
+	if err != nil {
+		slog.Warn("snapshot failed", "session", id, "err", err)
+	}
+	return sess, err
 }
 
 // SnapshotIfIdle is the reaper-safe variant. It acquires the same occupancy
@@ -1167,7 +1373,7 @@ func (s *Service) snapshotWithTransactionLocked(
 		return nil, err
 	}
 	frozen, err := s.finalizeSnapshotLocked(ctx, sess, generation)
-	if err == nil && frozen.WorkloadType != session.WorkloadTypeCodexChat {
+	if err == nil && frozen.WorkloadType != session.WorkloadTypeCodexManager {
 		s.releaseAuthSlotBestEffort(frozen.WorkloadType, frozen.ID, signedIn)
 	}
 	return frozen, err
@@ -1264,7 +1470,7 @@ func (s *Service) recoverSnapshotLocked(ctx context.Context, sess *session.Sessi
 			return nil, err
 		}
 		frozen, err := s.finalizeSnapshotLocked(ctx, sess, token)
-		if err == nil && frozen.WorkloadType != session.WorkloadTypeCodexChat {
+		if err == nil && frozen.WorkloadType != session.WorkloadTypeCodexManager {
 			// The pod may already be gone, so the login state stays unknown.
 			s.releaseAuthSlotBestEffort(frozen.WorkloadType, frozen.ID, nil)
 		}
@@ -1475,14 +1681,14 @@ func (s *Service) restore(ctx context.Context, id string, opts session.RestoreOp
 		memory = *opts.MemoryMultiplier
 	}
 	spec := k8s.WorkloadSpec{Type: workload, Model: model, Plugins: plugins, ReasoningEffort: effort, MemoryMultiplier: memory}
-	// codex-chat retains its DB slot across snapshots; other types can use
+	// codex-manager retains its DB slot across snapshots; other types can use
 	// any free login slot (AC-N3). A full pool leaves the session frozen.
 	if spec.AuthSlot, err = s.acquireAuthSlot(ctx, workload, id); err != nil {
 		return nil, err
 	}
 	keepSlot := false
 	defer func() {
-		if !keepSlot && workload != session.WorkloadTypeCodexChat {
+		if !keepSlot && workload != session.WorkloadTypeCodexManager {
 			s.releaseAuthSlotBestEffort(workload, id, nil)
 		}
 	}()
@@ -1695,12 +1901,13 @@ func (s *Service) unlockBestEffort(id, token string) {
 // restore target into existence or remove metadata underneath a snapshot
 // transaction.
 func (s *Service) Terminate(ctx context.Context, id string) error {
-	return s.terminate(ctx, id, true)
+	return s.terminate(ctx, id, "")
 }
 
-// terminate is Terminate; recordAutoArchive is false for a session whose pod
-// is already gone without an archive.
-func (s *Service) terminate(ctx context.Context, id string, recordAutoArchive bool) (retErr error) {
+// terminate is Terminate when lostPod is empty. Otherwise the session goes
+// because lostPod is gone without an archive, and errPodSuperseded is returned
+// with nothing changed unless it still runs in that pod.
+func (s *Service) terminate(ctx context.Context, id, lostPod string) (retErr error) {
 	token, err := newID()
 	if err != nil {
 		return err
@@ -1725,6 +1932,9 @@ func (s *Service) terminate(ctx context.Context, id string, recordAutoArchive bo
 	if err != nil {
 		return err
 	}
+	if lostPod != "" && !stillRunsIn(sess, lostPod) {
+		return errPodSuperseded
+	}
 	if sess.SnapshotTransaction != nil {
 		expectedTxn := cloneSnapshotTransaction(sess.SnapshotTransaction)
 		claimedTxn := cloneSnapshotTransaction(expectedTxn)
@@ -1744,7 +1954,7 @@ func (s *Service) terminate(ctx context.Context, id string, recordAutoArchive bo
 		sourcePod = txn.SourcePod
 	}
 	signedIn := s.authSlotSignedIn(ctx, sess)
-	if recordAutoArchive {
+	if lostPod == "" {
 		s.recordAutoArchiveOnDelete(ctx, sess)
 	}
 	for _, ref := range sessionReclaimRefs(sess, sourcePod) {
@@ -1884,7 +2094,7 @@ func (s *Service) staleAuthHolder(ctx context.Context, holder string) (bool, err
 	if err != nil {
 		return false, err
 	}
-	return sess.WorkloadType != session.WorkloadTypeCodexChat && sess.State == session.StateSnapshot && sess.Pod == "", nil
+	return sess.WorkloadType != session.WorkloadTypeCodexManager && sess.State == session.StateSnapshot && sess.Pod == "", nil
 }
 
 // authSlotSignedIn asks the session's pod whether its slot holds a login, so
@@ -1921,4 +2131,96 @@ func (s *Service) releaseAuthSlotBestEffort(workload session.WorkloadType, id st
 	if err := pool.Release(releaseCtx, id, signedIn); err != nil {
 		slog.Warn("auth slot release failed; the next acquire reclaims it", "session", id, "err", err)
 	}
+}
+
+// workAgent is the agent capability behind the agreed work records (AC-N9).
+type workAgent interface {
+	WorkTasks(ctx context.Context, pod string, limit int, afterID, status, sessionID string) (session.WorkTaskPage, error)
+	WorkTurns(ctx context.Context, pod, taskID string, cursor session.WorkTurnCursor, limit int, openOnly bool) (session.WorkTurnPage, error)
+}
+
+// workMonitorAgent is the capability behind where the monitor lane stands
+// (AC-N16). It is a second interface rather than a method on workAgent so that
+// an agent image which has the work records but not this read is reported as
+// not offering it, rather than making the records themselves unsupported.
+type workMonitorAgent interface {
+	WorkMonitor(ctx context.Context, pod string) (session.WorkMonitorView, error)
+}
+
+// workReadable is the check every call on this path shares: the slot keeps work
+// records, a live pod holds the slot now, and this deployment's agent can be
+// asked. The records belong to the slot rather than to the session, so a
+// session with no live pod is unavailable rather than empty — the rows are
+// still on the volume, and claiming "no tasks" would be wrong.
+func (s *Service) workReadable(ctx context.Context, id string) (*session.Session, workAgent, error) {
+	sess, err := s.Get(ctx, id)
+	if err != nil {
+		return sess, nil, err
+	}
+	if sess.WorkloadType != session.WorkloadTypeCodexManager {
+		return sess, nil, fmt.Errorf("%w: only codex-chat sessions keep work records", session.ErrWorkUnsupported)
+	}
+	if sess.State == session.StateSnapshot || sess.Pod == "" {
+		return sess, nil, session.ErrWorkUnavailable
+	}
+	agentW, ok := s.agent.(workAgent)
+	if !ok {
+		return sess, nil, fmt.Errorf("%w: this deployment's agent offers no work records", session.ErrWorkUnsupported)
+	}
+	return sess, agentW, nil
+}
+
+// WorkTasks reads one keyset page of the slot's work tasks (AC-N9). Passive:
+// no restore, no access, no turn — opening a panel never wakes a session.
+func (s *Service) WorkTasks(
+	ctx context.Context, id string, limit int, afterID, status, sessionID string,
+) (session.WorkTaskPage, error) {
+	empty := session.WorkTaskPage{Tasks: []session.WorkTaskRecord{}}
+	if status != "" && !session.IsWorkStatus(status) {
+		return empty, fmt.Errorf("%w: status must be one of %s",
+			session.ErrInvalidInput, strings.Join(session.WorkStatuses, ", "))
+	}
+	sess, agentW, err := s.workReadable(ctx, id)
+	if err != nil {
+		return empty, err
+	}
+	return agentW.WorkTasks(ctx, sess.Pod, limit, afterID, status, sessionID)
+}
+
+// WorkMonitor reads where the session's monitor lane stands (AC-N16). Passive
+// in the same way the two page reads are: no restore, no access, no turn — and
+// it queues the monitor nothing, so opening the panel cannot be a second way to
+// ask for work.
+//
+// It shares workReadable's checks, which means a snapshot session is
+// unavailable rather than unpaired: the handover rows are still on the slot's
+// volume, and answering "no monitor" for a session that has one would be the
+// reassuring wrong answer this view exists to avoid.
+func (s *Service) WorkMonitor(ctx context.Context, id string) (session.WorkMonitorView, error) {
+	sess, _, err := s.workReadable(ctx, id)
+	if err != nil {
+		return session.WorkMonitorView{}, err
+	}
+	agentM, ok := s.agent.(workMonitorAgent)
+	if !ok {
+		return session.WorkMonitorView{}, fmt.Errorf(
+			"%w: this deployment's agent cannot be asked where the monitor lane stands",
+			session.ErrWorkUnsupported)
+	}
+	return agentM.WorkMonitor(ctx, sess.Pod)
+}
+
+// WorkTurns reads one keyset page of one task's turns (AC-N9).
+func (s *Service) WorkTurns(
+	ctx context.Context, id, taskID string, cursor session.WorkTurnCursor, limit int, openOnly bool,
+) (session.WorkTurnPage, error) {
+	empty := session.WorkTurnPage{Turns: []session.WorkTurn{}}
+	if !workRecordID.MatchString(taskID) {
+		return empty, fmt.Errorf("%w: task id must be 1..128 letters, digits, _ or -", session.ErrInvalidInput)
+	}
+	sess, agentW, err := s.workReadable(ctx, id)
+	if err != nil {
+		return empty, err
+	}
+	return agentW.WorkTurns(ctx, sess.Pod, taskID, cursor, limit, openOnly)
 }

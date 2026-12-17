@@ -43,6 +43,8 @@ test("parseArgs reads the agent's argv and keeps the prompt whole", () => {
       "max",
       "--k3s-mcp-url",
       "http://127.0.0.1:8093/mcp",
+      "--github-credentials-agent",
+      "/agent",
       "--questions-url",
       "http://127.0.0.1:8090/",
       "--approvals-url",
@@ -55,6 +57,7 @@ test("parseArgs reads the agent's argv and keeps the prompt whole", () => {
       model: "claude-opus-5-5",
       effort: "max",
       k3sMcpUrl: "http://127.0.0.1:8093/mcp",
+      githubAgent: "/agent",
       questionsUrl: "http://127.0.0.1:8090",
       approvalsUrl: "http://127.0.0.1:8090",
       resume: true,
@@ -67,6 +70,7 @@ test("parseArgs reads the agent's argv and keeps the prompt whole", () => {
   assert.equal(bare.effort, null);
   assert.equal(bare.resume, false);
   assert.equal(bare.k3sMcpUrl, null);
+  assert.equal(bare.githubAgent, null);
   assert.equal(bare.questionsUrl, null);
   assert.equal(bare.approvalsUrl, null);
   assert.equal(parseArgs(["--check-cli"]).checkCli, true);
@@ -88,6 +92,10 @@ test("parseArgs refuses what the agent never sends", () => {
     ["--k3s-mcp-url", "not a url", "--", "x"],
     ["--k3s-mcp-url", "https://homelab-k3s-mcp.llkm.nl/mcp", "--", "x"],
     ["--k3s-mcp-url", "http://10.0.0.5:8093/mcp", "--", "x"],
+    // The GitHub credentials server gets its tokens only through the sidecar.
+    ["--github-credentials-agent", "/agent", "--", "x"],
+    ["--k3s-mcp-url", "http://127.0.0.1:8093/mcp", "--github-credentials-agent", "agent", "--", "x"],
+    ["--k3s-mcp-url", "http://127.0.0.1:8093/mcp", "--github-credentials-agent", "--", "x"],
     ["--questions-url", "--", "x"],
     ["--questions-url", "http://10.0.0.5:8090", "--", "x"],
     ["--questions-url", "https://127.0.0.1:8090", "--", "x"],
@@ -156,6 +164,21 @@ test("queryOptions spells out what the SDK defaults differently from the CLI", (
   const withK3s = queryOptions({ cwd: "/w", claudeBin: "/c", plan: { kind: "new" }, k3sMcpUrl: "http://127.0.0.1:8093/mcp" });
   assert.deepEqual(withK3s.mcpServers, { k3s: { type: "http", url: "http://127.0.0.1:8093/mcp" } });
 
+  const withGithub = queryOptions({
+    cwd: "/w",
+    claudeBin: "/c",
+    plan: { kind: "new" },
+    k3sMcpUrl: "http://127.0.0.1:8093/mcp",
+    githubAgent: "/agent",
+  });
+  assert.deepEqual(withGithub.mcpServers, {
+    k3s: { type: "http", url: "http://127.0.0.1:8093/mcp" },
+    github: { type: "stdio", command: "/agent", args: ["github-credentials-mcp", "--k3s-mcp-url", "http://127.0.0.1:8093/mcp"] },
+  });
+  // Without the sidecar there is nothing to ask for a token.
+  const githubAlone = queryOptions({ cwd: "/w", claudeBin: "/c", plan: { kind: "new" }, githubAgent: "/agent" });
+  assert.equal("mcpServers" in githubAlone, false);
+
   const continued = queryOptions({ cwd: "/w", claudeBin: "/c", plan: { kind: "continue" } });
   assert.equal(continued.continue, true);
   assert.equal("resume" in continued, false);
@@ -206,6 +229,9 @@ test("decideTool denies everything else with a reason the model can act on", () 
   // Without a sidecar token the turn registered no K3s MCP to allow.
   assert.equal(decideTool("mcp__k3s__resource_list", plugins).allow, false);
   assert.equal(decideTool("mcp__k3sx__resource_list", plugins, { k3s: true }).allow, false);
+  assert.equal(decideTool("mcp__github__github_credentials_install", plugins, { k3s: true, github: true }).allow, true);
+  assert.equal(decideTool("mcp__github__github_credentials_install", plugins, { k3s: true }).allow, false);
+  assert.equal(decideTool("mcp__githubx__github_credentials_install", plugins, { github: true }).allow, false);
   for (const tool of ["AskUserQuestion", "ExitPlanMode", "EnterPlanMode"]) {
     assert.deepEqual(decideTool(tool, plugins), { allow: false, message: HEADLESS_DENIAL }, tool);
   }
