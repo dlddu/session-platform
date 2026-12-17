@@ -157,6 +157,9 @@ func main() {
 			"model", claude.model, "state_dir", claude.stateDir, "restore_mode", restoreMode,
 			"auth_mode", auth.mode, "effort", auth.effort)
 	case workloadCodexManager, legacyWorkloadCodexChat, workloadCodexTask:
+		// Taken out of the environment before any lane exists: whichever
+		// runner the monitor uses, no process but its own may inherit it.
+		monitorToken := takeManagerMonitorClaudeToken()
 		parentLane := managerLane{}
 		paired, err := managerPairEnabled(workload)
 		if err != nil {
@@ -199,7 +202,7 @@ func main() {
 			// not in the archive, so there is nothing for it to wait for, and
 			// waiting would leave the work unattended for the whole restore.
 			// What it recovers is in the slot's database (session_work_relay.go).
-			monitor, err := newCodexWorkloadFromEnv(workload, logger, false, managerLane{
+			monitor, err := newManagerMonitorFromEnv(workload, logger, monitorToken, managerLane{
 				role:        laneMonitor,
 				incarnation: monitorIncarnation,
 				stateDir:    managerMonitorStateDir(claude.stateDir),
@@ -214,7 +217,7 @@ func main() {
 			// plugin refresh can never reach one HOME and call that the pod's
 			// (manager_lane.go).
 			pairManagerLanes(claude, monitor)
-			logger.Info("monitor lane started", "workload", workload,
+			logger.Info("monitor lane started", "workload", workload, "model", monitor.model,
 				"state_dir", monitor.stateDir, "path_prefix", managerLanePathPrefix)
 		}
 		startProcessMemorySampler(workload, parentLane.role, claude.stateDir, a.monitor, logger)
@@ -299,21 +302,24 @@ func main() {
 		if proxy.seeder != nil {
 			go proxy.seeder.run(context.Background())
 		}
-		// A codex-manager sidecar also serves the session DB from its slot (AC-N6).
-		if dir := os.Getenv(sessionDBDirEnv); dir != "" {
-			rawSQL, err := sessionDBRawSQLFromEnv()
+		// A codex-manager sidecar also serves the manager work DB from its slot (AC-N6).
+		if dir := os.Getenv(managerWorkDBDirEnv); dir != "" {
+			rawSQL, err := managerWorkDBRawSQLFromEnv()
 			if err != nil {
-				logger.Error("invalid session database raw SQL setting", "err", err)
+				logger.Error("invalid manager work database raw SQL setting", "err", err)
 				os.Exit(1)
 			}
-			db, err := newSessionDB(dir, rawSQL, logger)
+			db, err := newManagerWorkDB(dir, rawSQL, logger)
 			if err != nil {
-				logger.Error("invalid session database directory", "err", err)
+				logger.Error("invalid manager work database directory", "err", err)
 				os.Exit(1)
 			}
 			defer db.Close()
+			path, _ := k3sMCPPath(os.Getenv(k3sMCPURLEnv))
+			db.workerEndpoint = loopbackAgentURL(addr) + path
+			go db.runTurnResults(context.Background())
 			if raw := os.Getenv(schedulerAgentURLEnv); raw != "" {
-				db.parentAgent, err = newHTTPSchedulerAgent(raw, false)
+				db.parentAgent, err = newAgentLoopbackClient(raw, false)
 				if err != nil {
 					logger.Error("invalid parent agent address", "err", err)
 					os.Exit(1)
@@ -345,12 +351,17 @@ func main() {
 			}
 			if paired {
 				db.monitorLane = newMonitorLaneClient(writeURL)
+				if db.parentAgent != nil {
+					db.directChanged = make(chan struct{}, 1)
+					db.directEndpoint = db.workerEndpoint
+					go db.runDirectEvents(context.Background(), db.directEndpoint)
+				}
 				db.reclaimURL = os.Getenv("MONITOR_RECLAIM_URL")
 				db.reclaimTokenFile = "/run/session-monitor-control/token"
 				logger.Info("manager lane handover enabled", "write_url", writeURL)
 			}
-			handler = withSessionDBMCP(proxy, db)
-			logger.Info("session db mcp enabled", "path", sessionDBMCPPath, "raw_sql", rawSQL)
+			handler = withManagerWorkDBMCP(proxy, db)
+			logger.Info("manager work db mcp enabled", "path", managerWorkDBMCPPath, "raw_sql", rawSQL)
 		}
 		// A codex sidecar also keeps the session's schedules (AC-P1~P4). The
 		// pair's opt-in is read again here rather than carried from above,
@@ -363,7 +374,7 @@ func main() {
 				logger.Error("invalid manager lane configuration", "err", err)
 				os.Exit(1)
 			}
-			agent, err := newHTTPSchedulerAgent(raw, paired)
+			agent, err := newAgentLoopbackClient(raw, paired)
 			if err != nil {
 				logger.Error("invalid scheduler agent URL", "err", err)
 				os.Exit(1)

@@ -430,14 +430,15 @@ func (s *Service) Read(ctx context.Context, id string, offset int64) (*session.R
 // archive when there is one (AC-B5), and the caller retries through restore;
 // otherwise it is terminated — freeing its auth slot — and reported as not
 // found, so a client opens a new session instead of retrying a dead one
-// forever (AC-C5). Any other failure, and a pod whose state cannot be read,
+// forever (AC-C5). A session that moved on from the pod since it was read is
+// retried as it now stands. Any other failure, and a pod whose state cannot be read,
 // returns the original error.
 func (s *Service) podLost(ctx context.Context, id string, sess *session.Session, cause error) (bool, error) {
 	outcome, err := s.handleLostPod(ctx, sess)
 	switch {
 	case err != nil:
 		return false, errors.Join(cause, err)
-	case outcome == lostPodAdopted:
+	case outcome == lostPodAdopted, outcome == lostPodSuperseded:
 		return true, nil
 	case outcome == lostPodTerminated:
 		return false, fmt.Errorf("%w: session %s lost its pod %s", session.ErrNotFound, id, sess.Pod)
@@ -478,6 +479,9 @@ func (s *Service) WriteTurn(ctx context.Context, id, payload string, opts sessio
 	if current.WorkloadType.QueuesPrompts() && len(payload) > session.MaxClaudePromptBytes {
 		return nil, session.ErrWorkloadPromptTooLarge
 	}
+	if err := checkTurnKey(current, opts.TurnKey); err != nil {
+		return nil, err
+	}
 	writer, err := s.turnWriter(current, opts)
 	if err != nil {
 		return nil, err
@@ -491,6 +495,8 @@ func (s *Service) WriteTurn(ctx context.Context, id, payload string, opts sessio
 		WriteQueued(context.Context, string, string, session.WriteOptions) (session.TurnAcceptance, error)
 	}); ok {
 		receipt, err = client.WriteQueued(ctx, sess.Pod, payload, opts)
+	} else if opts.TurnKey != "" {
+		return nil, fmt.Errorf("%w: this deployment's agent client cannot carry a turnKey", session.ErrInvalidInput)
 	} else {
 		err = writer(ctx, sess.Pod, payload)
 	}
@@ -505,6 +511,13 @@ func (s *Service) WriteTurn(ctx context.Context, id, payload string, opts sessio
 		Session: sess,
 		Path:    dispatchPath(branch, "write"), TurnAcceptance: receipt,
 	}, nil
+}
+
+func checkTurnKey(sess *session.Session, key string) error {
+	if key != "" && !sess.WorkloadType.QueuesPrompts() {
+		return fmt.Errorf("%w: turnKey names a turn, and a %s session has none", session.ErrInvalidInput, sess.WorkloadType)
+	}
+	return session.CheckTurnKey(key)
 }
 
 // turnWriter is how this write reaches the agent: the plain write, the one that
@@ -653,12 +666,42 @@ func (s *Service) Steer(ctx context.Context, id string, req session.SteerRequest
 	if req.Seq < 0 || (req.Seq != 0 && !req.Targeted()) {
 		return session.Steered{}, fmt.Errorf("%w: seq names a turn of a receipt, so it needs the ticket it belongs to", session.ErrInvalidInput)
 	}
+	if !req.Lane.IsDefault() && strings.TrimSpace(req.Ticket) == "" {
+		// A message that names a lane must name the request too, and this is a
+		// rule about the request's shape rather than about the session — so it
+		// is refused here, before the session is looked up and before anything
+		// reaches the agent.
+		//
+		// Without it, a lane named with no receipt would relay as the
+		// *untargeted* steer, which the agent delivers to whichever turn is
+		// running in that lane. That would make the monitor lane reachable as
+		// general input by any caller, which is a wider power than naming one
+		// handed-over request — the only thing this field was opened for. The
+		// parent lane keeps its untargeted path untouched: it is the default
+		// lane, so this predicate never fires for it.
+		return session.Steered{}, fmt.Errorf(
+			"%w: a message for the %q lane names the request it is for, because that lane's receipts are its own",
+			session.ErrInvalidInput, req.Lane)
+	}
 	sess, err := s.Get(ctx, id)
 	if err != nil {
 		return session.Steered{}, err
 	}
 	if !session.SteerableWorkload(sess.WorkloadType) {
 		return session.Steered{}, fmt.Errorf("%w: mid-turn messages are taken by codex sessions only", session.ErrInvalidState)
+	}
+	if !req.Lane.IsDefault() {
+		// Naming the second conversation of a session that does not run one is
+		// refused rather than defaulted to the chat: a caller that thinks it is
+		// steering the monitor must never silently reach the person's turn. The
+		// same guard the lane write keeps (laneWriter).
+		if sess.WorkloadType != session.WorkloadTypeCodexManager {
+			return session.Steered{}, fmt.Errorf(
+				"%w: only a manager session runs a second conversation", session.ErrLanesUnsupported)
+		}
+		if _, err := s.laneIO(); err != nil {
+			return session.Steered{}, err
+		}
 	}
 	if sess.State == session.StateSnapshot || sess.Pod == "" {
 		// A session with no pod has no run, so a receipt for it cannot be
@@ -783,13 +826,13 @@ func (s *Service) questionTarget(ctx context.Context, id string) (*session.Sessi
 	return sess, agentQ, nil
 }
 
-// workRequestAgent is the agent capability behind the one write on the work
-// path: a person's request becoming the next turn of a task (AC-N10).
-type workRequestAgent interface {
-	CreateWorkRequest(ctx context.Context, pod string, in session.WorkRequestInput) (session.WorkRequestStored, error)
+// reviewAnswerAgent is the agent capability behind the one write on the work
+// path: a person's review answer becoming the next turn of a task (AC-N10).
+type reviewAnswerAgent interface {
+	CreateReviewAnswer(ctx context.Context, pod string, in session.ReviewAnswerInput) (session.ReviewAnswerStored, error)
 }
 
-// CreateWorkRequest stores one person's request as the next turn of a task of
+// CreateReviewAnswer stores one person's review answer as the next turn of a task of
 // the chat slot (AC-N10, the write side of the work records).
 //
 // It is as passive as the reads beside it: it neither restores a snapshot nor
@@ -801,11 +844,11 @@ type workRequestAgent interface {
 //
 // The slot is reached through the pod holding it now, exactly as on the read
 // side, so a request lands in the records the current chat sees.
-func (s *Service) CreateWorkRequest(
-	ctx context.Context, id string, in session.WorkRequestInput,
-) (session.WorkRequestStored, error) {
-	var empty session.WorkRequestStored
-	if err := validateWorkRequest(in); err != nil {
+func (s *Service) CreateReviewAnswer(
+	ctx context.Context, id string, in session.ReviewAnswerInput,
+) (session.ReviewAnswerStored, error) {
+	var empty session.ReviewAnswerStored
+	if err := validateReviewAnswer(in); err != nil {
 		return empty, err
 	}
 	sess, err := s.Get(ctx, id)
@@ -818,17 +861,17 @@ func (s *Service) CreateWorkRequest(
 	if sess.State == session.StateSnapshot || sess.Pod == "" {
 		return empty, session.ErrWorkUnavailable
 	}
-	agentR, ok := s.agent.(workRequestAgent)
+	agentR, ok := s.agent.(reviewAnswerAgent)
 	if !ok {
-		return empty, fmt.Errorf("%w: this deployment's agent cannot store work requests", session.ErrWorkUnsupported)
+		return empty, fmt.Errorf("%w: this deployment's agent cannot store review answers", session.ErrWorkUnsupported)
 	}
-	return agentR.CreateWorkRequest(ctx, sess.Pod, in)
+	return agentR.CreateReviewAnswer(ctx, sess.Pod, in)
 }
 
-// validateWorkRequest bounds what reaches the slot. The slot applies the same
+// validateReviewAnswer bounds what reaches the slot. The slot applies the same
 // rules itself; refusing here keeps a malformed request from costing a hop into
 // the pod, and keeps the message about the field rather than the hop.
-func validateWorkRequest(in session.WorkRequestInput) error {
+func validateReviewAnswer(in session.ReviewAnswerInput) error {
 	if !workRecordID.MatchString(in.ID) {
 		return fmt.Errorf("%w: id must be 1..128 letters, digits, _ or -", session.ErrInvalidInput)
 	}
@@ -838,8 +881,8 @@ func validateWorkRequest(in session.WorkRequestInput) error {
 	if !workRecordID.MatchString(in.Author) {
 		return fmt.Errorf("%w: author must be 1..128 letters, digits, _ or -", session.ErrInvalidInput)
 	}
-	if text := strings.TrimSpace(in.Text); text == "" || len(in.Text) > session.WorkRequestTextMax {
-		return fmt.Errorf("%w: text must be 1..%d characters", session.ErrInvalidInput, session.WorkRequestTextMax)
+	if text := strings.TrimSpace(in.Text); text == "" || len(in.Text) > session.ReviewAnswerTextMax {
+		return fmt.Errorf("%w: text must be 1..%d characters", session.ErrInvalidInput, session.ReviewAnswerTextMax)
 	}
 	// A pick names the turn it was offered on. Zero or negative is not a turn
 	// id, and refusing it here keeps a caller from learning "stale" for a
@@ -1555,12 +1598,13 @@ func (s *Service) unlockBestEffort(id, token string) {
 // restore target into existence or remove metadata underneath a snapshot
 // transaction.
 func (s *Service) Terminate(ctx context.Context, id string) error {
-	return s.terminate(ctx, id, true)
+	return s.terminate(ctx, id, "")
 }
 
-// terminate is Terminate; recordAutoArchive is false for a session whose pod
-// is already gone without an archive.
-func (s *Service) terminate(ctx context.Context, id string, recordAutoArchive bool) (retErr error) {
+// terminate is Terminate when lostPod is empty. Otherwise the session goes
+// because lostPod is gone without an archive, and errPodSuperseded is returned
+// with nothing changed unless it still runs in that pod.
+func (s *Service) terminate(ctx context.Context, id, lostPod string) (retErr error) {
 	token, err := newID()
 	if err != nil {
 		return err
@@ -1585,6 +1629,9 @@ func (s *Service) terminate(ctx context.Context, id string, recordAutoArchive bo
 	if err != nil {
 		return err
 	}
+	if lostPod != "" && !stillRunsIn(sess, lostPod) {
+		return errPodSuperseded
+	}
 	if sess.SnapshotTransaction != nil {
 		expectedTxn := cloneSnapshotTransaction(sess.SnapshotTransaction)
 		claimedTxn := cloneSnapshotTransaction(expectedTxn)
@@ -1604,7 +1651,7 @@ func (s *Service) terminate(ctx context.Context, id string, recordAutoArchive bo
 		sourcePod = txn.SourcePod
 	}
 	signedIn := s.authSlotSignedIn(ctx, sess)
-	if recordAutoArchive {
+	if lostPod == "" {
 		s.recordAutoArchiveOnDelete(ctx, sess)
 	}
 	for _, ref := range sessionReclaimRefs(sess, sourcePod) {
@@ -1826,9 +1873,9 @@ func (s *Service) WorkTasks(
 	ctx context.Context, id string, limit int, afterID, status, sessionID string,
 ) (session.WorkTaskPage, error) {
 	empty := session.WorkTaskPage{Tasks: []session.WorkTaskRecord{}}
-	if status != "" && !session.IsWorkStatusFilter(status) {
-		return empty, fmt.Errorf("%w: status must be one of %s (%q is accepted too and selects review)",
-			session.ErrInvalidInput, strings.Join(session.WorkStatuses, ", "), session.WorkStatusBlockedLegacy)
+	if status != "" && !session.IsWorkStatus(status) {
+		return empty, fmt.Errorf("%w: status must be one of %s",
+			session.ErrInvalidInput, strings.Join(session.WorkStatuses, ", "))
 	}
 	sess, agentW, err := s.workReadable(ctx, id)
 	if err != nil {

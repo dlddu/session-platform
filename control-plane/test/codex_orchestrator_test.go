@@ -68,6 +68,12 @@ func TestCodex_OnePodWithLoopbackK3SProxy(t *testing.T) {
 				ref.Key == k8s.CodexOTelTokenSecretKey && ref.Optional != nil && *ref.Optional {
 				continue
 			}
+			// The second, constraint C3's: the Claude monitor lane's token,
+			// under a name no CLI reads (AC-N11).
+			if ref := e.ValueFrom.SecretKeyRef; e.Name == k8s.ManagerMonitorClaudeOAuthTokenEnvVar && ref.Name == "claude-code-credentials" &&
+				ref.Key == k8s.ClaudeCodeOAuthTokenSecretKey && ref.Optional != nil && *ref.Optional {
+				continue
+			}
 			t.Errorf("agent env %s reads Secret %s: the workload container must hold no platform credential (AC-J6)", e.Name, e.ValueFrom.SecretKeyRef.Name)
 		}
 		if e.Name == k8s.CodexModelEnvVar && (e.ValueFrom == nil || e.ValueFrom.ConfigMapKeyRef == nil ||
@@ -83,6 +89,17 @@ func TestCodex_OnePodWithLoopbackK3SProxy(t *testing.T) {
 	}
 	if ref := optionalConfigMapRef(agent, k8s.CodexOTelUsernameEnvVar); ref == nil || ref.Name != "codex-cfg" || ref.Key != k8s.CodexOTelUsernameConfigKey {
 		t.Errorf("%s must come from codex-cfg's optional otel-username key, got %+v", k8s.CodexOTelUsernameEnvVar, ref)
+	}
+	// AC-N11: the monitor's runner is the deployment's choice, and the parent's
+	// model and effort are not the monitor's.
+	for name, key := range map[string]string{
+		k8s.ManagerMonitorRunnerEnvVar:       k8s.CodexManagerMonitorRunnerConfigKey,
+		k8s.ManagerMonitorClaudeModelEnvVar:  k8s.CodexManagerMonitorClaudeModelConfigKey,
+		k8s.ManagerMonitorClaudeEffortEnvVar: k8s.CodexManagerMonitorClaudeEffortConfigKey,
+	} {
+		if ref := optionalConfigMapRef(agent, name); ref == nil || ref.Name != "codex-cfg" || ref.Key != key {
+			t.Errorf("%s must come from codex-cfg's optional %s key, got %+v", name, key, ref)
+		}
 	}
 	proxy := container(t, pod, k8s.K3SMCPProxyContainerName)
 	want := map[string]string{
@@ -154,19 +171,19 @@ func TestCodexChat_SlotSplitsLoginAndDatabase(t *testing.T) {
 	if v, _ := envValue(agent, k8s.AuthSlotDirEnvVar); v != k8s.AuthSlotMountPath {
 		t.Errorf("agent %s = %q", k8s.AuthSlotDirEnvVar, v)
 	}
-	if v, _ := envValue(agent, k8s.SessionDBMCPURLEnvVar); v != "http://127.0.0.1:8093/session-db/mcp" {
-		t.Errorf("agent %s = %q, want the sidecar's database MCP", k8s.SessionDBMCPURLEnvVar, v)
+	if v, _ := envValue(agent, k8s.ManagerWorkDBMCPURLEnvVar); v != "http://127.0.0.1:8093/manager-work-db/mcp" {
+		t.Errorf("agent %s = %q, want the sidecar's database MCP", k8s.ManagerWorkDBMCPURLEnvVar, v)
 	}
-	if _, ok := envValue(agent, k8s.SessionDBDirEnvVar); ok {
-		t.Errorf("agent has %s: the workload container must not see the database", k8s.SessionDBDirEnvVar)
+	if _, ok := envValue(agent, k8s.ManagerWorkDBDirEnvVar); ok {
+		t.Errorf("agent has %s: the workload container must not see the database", k8s.ManagerWorkDBDirEnvVar)
 	}
 
 	proxy := container(t, pod, k8s.K3SMCPProxyContainerName)
-	if m, ok := slotMount(proxy); !ok || m.MountPath != k8s.SessionDBMountPath || m.SubPath != "db" {
-		t.Errorf("proxy slot mount = %+v, want %s from the slot-level subPath db", m, k8s.SessionDBMountPath)
+	if m, ok := slotMount(proxy); !ok || m.MountPath != k8s.ManagerWorkDBMountPath || m.SubPath != "db" {
+		t.Errorf("proxy slot mount = %+v, want %s from the slot-level subPath db", m, k8s.ManagerWorkDBMountPath)
 	}
-	if v, _ := envValue(proxy, k8s.SessionDBDirEnvVar); v != k8s.SessionDBMountPath {
-		t.Errorf("proxy %s = %q", k8s.SessionDBDirEnvVar, v)
+	if v, _ := envValue(proxy, k8s.ManagerWorkDBDirEnvVar); v != k8s.ManagerWorkDBMountPath {
+		t.Errorf("proxy %s = %q", k8s.ManagerWorkDBDirEnvVar, v)
 	}
 
 	if n := len(pod.Spec.InitContainers); n != 1 {

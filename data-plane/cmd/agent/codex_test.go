@@ -350,19 +350,19 @@ func TestRenderCodexConfig(t *testing.T) {
 	}
 	for key := range without {
 		if strings.HasPrefix(key, "mcp_servers.db.") {
-			t.Errorf("a pod without a session DB still registers %s", key)
+			t.Errorf("a pod without a manager work DB still registers %s", key)
 		}
 	}
 }
 
-// AC-N6: a codex-manager pod with a session DB registers the sidecar's endpoint
+// AC-N6: a codex-manager pod with a manager work DB registers the sidecar's endpoint
 // as the `db` server, run without asking like the others.
-func TestRenderCodexConfigRegistersSessionDB(t *testing.T) {
+func TestRenderCodexConfigRegistersManagerWorkDB(t *testing.T) {
 	doc := tomlCheck(t, string(renderCodexConfig(codexConfig{
-		agentBinary: "/agent", skillsDir: "/s", sessionDBURL: "http://127.0.0.1:8093/session-db/mcp",
+		agentBinary: "/agent", skillsDir: "/s", managerWorkDBURL: "http://127.0.0.1:8093/manager-work-db/mcp",
 	})))
 	want := map[string]string{
-		"mcp_servers.db.url":                         "http://127.0.0.1:8093/session-db/mcp",
+		"mcp_servers.db.url":                         "http://127.0.0.1:8093/manager-work-db/mcp",
 		"mcp_servers.db.default_tools_approval_mode": "approve",
 		"mcp_servers.db.tool_timeout_sec":            "45",
 	}
@@ -547,7 +547,7 @@ func TestNewCodexWorkloadFromEnv(t *testing.T) {
 	t.Setenv(codexRunnerBinaryEnv, "/opt/runner")
 	t.Setenv(authSlotDirEnv, "")
 	t.Setenv(codexReasoningEffortEnv, "")
-	t.Setenv(sessionDBMCPURLEnv, "")
+	t.Setenv(managerWorkDBMCPURLEnv, "")
 	// AC-N6: codex-manager keeps its login in a slot too.
 	if _, err := newCodexWorkloadFromEnv(workloadCodexManager, testLogger(), true, managerLane{}); err == nil {
 		t.Fatal("codex-manager without an auth slot must be refused")
@@ -556,17 +556,17 @@ func TestNewCodexWorkloadFromEnv(t *testing.T) {
 	if _, err := newCodexWorkloadFromEnv(workloadCodexManager, testLogger(), true, managerLane{}); err != nil {
 		t.Fatalf("restore-mode codex-manager workload: %v", err)
 	}
-	t.Setenv(sessionDBMCPURLEnv, "http://127.0.0.1:8093/session-db/mcp")
+	t.Setenv(managerWorkDBMCPURLEnv, "http://127.0.0.1:8093/manager-work-db/mcp")
 	if w, err := newCodexWorkloadFromEnv(workloadCodexManager, testLogger(), true, managerLane{}); err != nil {
-		t.Fatalf("codex-manager with a session DB: %v", err)
-	} else if cli, ok := w.cli.(codexCLI); !ok || cli.sessionDBURL != "http://127.0.0.1:8093/session-db/mcp" {
-		t.Fatalf("session DB URL not carried to the CLI: %+v", w.cli)
+		t.Fatalf("codex-manager with a manager work DB: %v", err)
+	} else if cli, ok := w.cli.(codexCLI); !ok || cli.managerWorkDBURL != "http://127.0.0.1:8093/manager-work-db/mcp" {
+		t.Fatalf("manager work DB URL not carried to the CLI: %+v", w.cli)
 	}
-	t.Setenv(sessionDBMCPURLEnv, "http://db.example:8093/session-db/mcp")
+	t.Setenv(managerWorkDBMCPURLEnv, "http://db.example:8093/manager-work-db/mcp")
 	if _, err := newCodexWorkloadFromEnv(workloadCodexManager, testLogger(), true, managerLane{}); err == nil {
-		t.Fatal("a session DB MCP off loopback must be refused")
+		t.Fatal("a manager work DB MCP off loopback must be refused")
 	}
-	t.Setenv(sessionDBMCPURLEnv, "")
+	t.Setenv(managerWorkDBMCPURLEnv, "")
 	t.Setenv(codexReasoningEffortEnv, "max")
 	if _, err := newCodexWorkloadFromEnv(workloadCodexManager, testLogger(), true, managerLane{}); err == nil {
 		t.Fatal("max is not a codex effort")
@@ -608,7 +608,7 @@ func TestNewCodexWorkloadFromEnvAcceptsPreviousName(t *testing.T) {
 	t.Setenv(codexRunnerBinaryEnv, "/opt/runner")
 	t.Setenv(authSlotDirEnv, t.TempDir())
 	t.Setenv(codexReasoningEffortEnv, "")
-	t.Setenv(sessionDBMCPURLEnv, "")
+	t.Setenv(managerWorkDBMCPURLEnv, "")
 	w, err := newCodexWorkloadFromEnv(legacyWorkloadCodexChat, testLogger(), true, managerLane{})
 	if err != nil {
 		t.Fatalf("previous name refused: %v", err)
