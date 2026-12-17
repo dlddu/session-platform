@@ -45,6 +45,7 @@ import {
   STEER_REJECTED,
   threadFileContent,
   threadParams,
+  userInput,
 } from "./lib.mjs";
 
 // A device code is valid for about fifteen minutes; the wait outlasts it so
@@ -257,6 +258,10 @@ class AppServer {
 class Session {
   #server;
   #mode;
+  // #images are this turn's attachment paths, handed to the runner as argv by
+  // the agent that stored them (AC-J5). The model is not given a tool that
+  // names a path, so this list is the whole of what a turn can show it.
+  #images;
   #threadId = null;
   #translator = null;
   #turnDone = null;
@@ -277,6 +282,7 @@ class Session {
 
   constructor(bin, env, args) {
     this.#mode = args.mode;
+    this.#images = args.images ?? [];
     this.#activeTurnReady = new Promise((resolve) => {
       this.#publishTurn = resolve;
     });
@@ -360,7 +366,7 @@ class Session {
     // overtakes its reply can still wait for the turn id (#onNotification).
     this.#turnStart = this.#server.request("turn/start", {
       threadId: this.#threadId,
-      input: [{ type: "text", text, text_elements: [] }],
+      input: userInput(text, this.#images),
     });
     let response;
     try {

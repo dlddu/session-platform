@@ -49,6 +49,7 @@ export function parseArgs(argv) {
   let effort = null;
   let resume = false;
   let printCodexBin = false;
+  const images = [];
   const value = (i, flag) => {
     if (i + 1 >= argv.length || argv[i + 1] === "") {
       throw new UsageError(`${flag} needs a value`);
@@ -62,7 +63,7 @@ export function parseArgs(argv) {
       if (rest.length !== 1) {
         throw new UsageError("expected exactly one prompt argument after --");
       }
-      return { model, mode, effort, resume, prompt: rest[0], printCodexBin };
+      return { model, mode, effort, resume, prompt: rest[0], printCodexBin, images };
     }
     if (arg === "--model") {
       model = value(i++, "--model");
@@ -76,6 +77,11 @@ export function parseArgs(argv) {
       if (!REASONING_EFFORTS.has(effort)) {
         throw new UsageError(`unknown reasoning effort ${JSON.stringify(effort)}`);
       }
+    } else if (arg === "--image") {
+      // Repeatable: one per attachment of this turn. The agent minted these
+      // paths in the session's own attachment directory (AC-J5) — the model
+      // never names a path, so nothing here widens what it can read.
+      images.push(value(i++, "--image"));
     } else if (arg === "--resume") {
       resume = true;
     } else if (arg === "--print-codex-bin") {
@@ -85,7 +91,7 @@ export function parseArgs(argv) {
     }
   }
   if (printCodexBin) {
-    return { model, mode, effort, resume, prompt: null, printCodexBin };
+    return { model, mode, effort, resume, prompt: null, printCodexBin, images };
   }
   throw new UsageError("missing -- <prompt>");
 }
@@ -194,6 +200,31 @@ export function parseSteerLine(line) {
   return { id, text };
 }
 
+// userInput builds one turn's input array for the app server (Codex 0.166.0
+// app-server protocol v2, UserInput). Text is one item and each attachment is
+// a `localImage` item naming a path the agent minted — the protocol takes both
+// in the same array, so a photo reaches the model as part of the message
+// rather than through a file-opening tool (AC-J5).
+//
+// A message may be attachments alone: the composer allows sending photos with
+// no words, so an empty prompt contributes no text item rather than an empty
+// one. The array is never empty when there is something to send, and a turn
+// with neither text nor attachments is not started at all (runner.mjs).
+//
+// `detail` is deliberately not set: the protocol's default is what codex picks
+// for the image, and choosing `low`/`high`/`original` here would be this
+// platform guessing at a cost/quality trade-off the deployment has not made.
+export function userInput(text, images = []) {
+  const input = [];
+  if (text) {
+    input.push({ type: "text", text, text_elements: [] });
+  }
+  for (const path of images) {
+    input.push({ type: "localImage", path });
+  }
+  return input;
+}
+
 // steerParams is `turn/steer` as the app server takes it (Codex 0.166.0
 // app-server protocol v2, TurnSteerParams). expectedTurnId is the SDK's own
 // precondition — codex refuses the call when that turn is no longer the
@@ -203,7 +234,7 @@ export function steerParams(threadId, turnId, text, id) {
   return {
     threadId,
     expectedTurnId: turnId,
-    input: [{ type: "text", text, text_elements: [] }],
+    input: userInput(text),
     clientUserMessageId: id,
   };
 }

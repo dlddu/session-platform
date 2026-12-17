@@ -24,6 +24,7 @@ import {
   forbiddenAction,
   minimalEnv,
   parseArgs,
+  userInput,
   parseSteerLine,
   parseThreadFile,
   serverRequestResponse,
@@ -44,6 +45,7 @@ test("parseArgs reads the agent's argv and keeps the prompt whole", () => {
     resume: true,
     prompt: "--help me",
     printCodexBin: false,
+    images: [],
   });
   assert.equal(parseArgs(["--", "hi"]).model, PLATFORM_DEFAULT_MODEL);
   assert.equal(parseArgs(["--model", "platform-default", "--", "hi"]).resume, false);
@@ -56,6 +58,47 @@ test("parseArgs reads the agent's argv and keeps the prompt whole", () => {
   ]) {
     assert.throws(() => parseArgs(bad), UsageError, JSON.stringify(bad));
   }
+});
+
+test("parseArgs collects one --image per attachment of the turn", () => {
+  const one = parseArgs(["--", "what is this?", ]);
+  assert.deepEqual(one.images, []);
+  const two = parseArgs(["--image", "/s/attachments/aa.png", "--image", "/s/attachments/bb.jpg", "--", "two photos"]);
+  assert.deepEqual(two.images, ["/s/attachments/aa.png", "/s/attachments/bb.jpg"]);
+  assert.equal(two.prompt, "two photos");
+  // Attachments with no words: the composer allows it, so the runner must too.
+  const only = parseArgs(["--image", "/s/attachments/aa.png", "--", ""]);
+  assert.deepEqual(only.images, ["/s/attachments/aa.png"]);
+  assert.equal(only.prompt, "");
+  // A path that looks like a flag is still a value, and a missing one throws.
+  assert.deepEqual(parseArgs(["--image", "--resume", "--", "x"]).images, ["--resume"]);
+  for (const bad of [["--image", "--", "x"], ["--image"], ["--image", "", "--", "x"]]) {
+    assert.throws(() => parseArgs(bad), UsageError, JSON.stringify(bad));
+  }
+});
+
+test("userInput puts text and localImage items in one turn input", () => {
+  assert.deepEqual(userInput("hello"), [{ type: "text", text: "hello", text_elements: [] }]);
+  assert.deepEqual(userInput("look", ["/a.png", "/b.jpg"]), [
+    { type: "text", text: "look", text_elements: [] },
+    { type: "localImage", path: "/a.png" },
+    { type: "localImage", path: "/b.jpg" },
+  ]);
+  // Attachment-only: no empty text item rides along.
+  assert.deepEqual(userInput("", ["/a.png"]), [{ type: "localImage", path: "/a.png" }]);
+  assert.deepEqual(userInput(""), []);
+  // `detail` is left unset so codex applies its own default (2026-12-17).
+  for (const item of userInput("x", ["/a.png"])) {
+    assert.equal(Object.hasOwn(item, "detail"), false);
+  }
+});
+
+test("steerParams carries text only, so a photo is never silently dropped", () => {
+  // A message with attachments is refused before it reaches a steer (the agent
+  // answers 422 and the caller queues the whole message), so steer's input has
+  // no image item to build and must stay text-shaped.
+  const params = steerParams("t1", "turn1", "more", "m1");
+  assert.deepEqual(params.input, [{ type: "text", text: "more", text_elements: [] }]);
 });
 
 test("minimalEnv passes only what codex needs", () => {
