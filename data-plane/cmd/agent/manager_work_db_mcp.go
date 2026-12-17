@@ -347,9 +347,9 @@ func rawSQLOffered(rawSQL bool, caller workCaller) bool {
 // five writes a selection unlocks.
 //
 // Those five are listed for the parent even though it may not call them on an
-// unselected task, and that is deliberate. This list is read from no state at
-// all (toolDefinitions below), so it cannot tell which task is selected right
-// now; a list that hid them would hide them from the lane that is *supposed*
+// unselected task, and that is deliberate. This list does not read the
+// selection (toolDefinitions below), so it cannot tell which task is selected
+// right now; a list that hid them would hide them from the lane that is *supposed*
 // to use them the moment a person asks for one task to be carried here. The
 // boundary is where it has always been — the guard — and the refusal says
 // exactly which call takes the selection (session_work_direct.go).

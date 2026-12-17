@@ -808,7 +808,7 @@ Four properties, each enforced rather than described:
   it can move are refused inside the write's own transaction — the answer depends on
   which task was named and on a row that could change between reading it
   outside and writing it inside. The tool list offers those writes to both lanes,
-  because a list that reads no state cannot know which task is selected, and
+  because the list does not read the selection and cannot know which task it is;
   hiding them would hide them from the lane that is supposed to use them the
   moment a person selects one. The boundary is the guard, not the menu.
 - **One direct hold.** A partial unique index on `state='held'` makes "at most

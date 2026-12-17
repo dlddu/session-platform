@@ -390,16 +390,25 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 			t.Errorf("the monitor lane in this pod is not offered %s", name)
 		}
 	}
-	// The six a selection does move are offered to both, because the tool list
-	// reads no state and cannot know which task is selected — the boundary is
+	// The writes a selection does move are offered to both, because the tool list
+	// does not know which task is selected — the boundary is
 	// the per-task guard, not the menu (AC-N17). Taking the selection is the
 	// parent's; reading it is both lanes'.
-	for _, name := range []string{"task_put", "turn_append", "turn_patch", "turn_dispatch", "turn_collect", "task_book_put", "task_completion_verdict_put", "task_review_open", "task_review_resume", "task_review_complete"} {
+	for _, name := range []string{"task_put", "turn_append", "turn_patch", "turn_dispatch", "turn_collect", "task_completion_verdict_put", "task_review_open", "task_review_resume", "task_review_complete"} {
 		if _, offered := parentSurface[name]; !offered {
 			t.Errorf("the parent lane in this pod is not offered %s; a selected task is written with it", name)
 		}
 		if _, offered := monitorSurface[name]; !offered {
 			t.Errorf("the monitor lane in this pod is not offered %s", name)
+		}
+	}
+	// A slot that starts here never carried the generic bookkeeping, so the pair
+	// that could only be refused is on neither list.
+	for _, name := range []string{"task_book_get", "task_book_put"} {
+		for lane, offered := range map[string]map[string]string{"parent": parentSurface, "monitor": monitorSurface} {
+			if _, listed := offered[name]; listed {
+				t.Errorf("the %s lane in this pod is offered the retired %s", lane, name)
+			}
 		}
 	}
 	for _, name := range []string{"task_direct_claim", "task_direct_release"} {
