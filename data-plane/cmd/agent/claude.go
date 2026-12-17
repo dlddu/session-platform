@@ -716,14 +716,12 @@ func (c *claudeWorkload) runWorker() {
 		)
 		stdoutUTF8 := newUTF8NormalizingWriter(output)
 		stdout := c.cli.newProjector(stdoutUTF8)
-		if projector, ok := stdout.(*codexStreamProjector); ok {
-			projector.workerReceipts = &c.workerReceipts
+		if recorder, ok := stdout.(turnRecorder); ok {
 			// This turn's published events (AC-N16). The sink is bound to the
 			// receipt the turn was issued, so a turn's events can only ever
 			// land on that turn; marking the ticket is what makes an empty list
 			// mean "this turn showed nothing" rather than "nobody recorded it".
-			projector.public = c.tickets.eventSink(job.ticket)
-			projector.now = c.timestamp
+			recorder.recordTo(&c.workerReceipts, c.tickets.eventSink(job.ticket), c.timestamp)
 			c.tickets.markPublishing(job.ticket)
 		}
 		stderr := newUTF8NormalizingWriter(output)
@@ -742,8 +740,8 @@ func (c *claudeWorkload) runWorker() {
 				c.logger.Error("open the steering pipe; this turn takes no mid-turn messages", "err", c.redactString(err.Error()))
 			} else {
 				steerIn = stdin
-				if projector, ok := stdout.(*codexStreamProjector); ok {
-					projector.withSteerDesk(&c.steer)
+				if recorder, ok := stdout.(turnRecorder); ok {
+					recorder.hearSteerReplies(&c.steer)
 				}
 				closeSteer = closePipe
 			}

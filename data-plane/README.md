@@ -252,7 +252,18 @@ interactive shell and Claude Code workloads.
   with `POST /write` — the registered prompt as it is, with nothing added.
   `GET /scheduler` relays the sidecar's schedule count; the control plane's
   idle reaper holds a codex session while it is above zero (AC-P3).
-  The pod has no provider credential: `K3S_MCP_PROXY_URL` must be
+  On a paired manager (`MANAGER_MONITOR_LANE=1`) the monitor lane can run
+  Claude Code instead (AC-N11): `MANAGER_MONITOR_RUNNER=claude`, with
+  `MANAGER_MONITOR_CLAUDE_MODEL`, `MANAGER_MONITOR_CLAUDE_EFFORT` and
+  `MANAGER_MONITOR_CLAUDE_OAUTH_TOKEN`. Each turn is
+  `claude-runner --mode monitor ... -- PROMPT`, always a new conversation. It
+  gets the same MCP servers at the same lane addresses and the same plugin
+  skills, installed as `$HOME/.claude/skills/<plugin>--<name>/`; its only
+  built-in tools are `Skill`, `ToolSearch` and a `Read` confined to those skills
+  and to tool results the CLI saved for being too long. The agent removes the
+  token from its own environment at start, so only that lane's runner has it.
+  The parent lane is Codex either way.
+  Apart from that token the pod has no provider credential: `K3S_MCP_PROXY_URL` must be
   `http://<loopback IP>:8093` (the `k3s-mcp-proxy` sidecar, AC-J6), and the
   agent refuses to start if `OPENAI_API_KEY`, `CODEX_API_KEY`,
   `CODEX_ACCESS_TOKEN`, `K3S_MCP_TOKEN`, any `ANTHROPIC_*` key, `GITHUB_TOKEN`

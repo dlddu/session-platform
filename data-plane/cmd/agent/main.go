@@ -157,6 +157,9 @@ func main() {
 			"model", claude.model, "state_dir", claude.stateDir, "restore_mode", restoreMode,
 			"auth_mode", auth.mode, "effort", auth.effort)
 	case workloadCodexManager, legacyWorkloadCodexChat, workloadCodexTask:
+		// Taken out of the environment before any lane exists: whichever
+		// runner the monitor uses, no process but its own may inherit it.
+		monitorToken := takeManagerMonitorClaudeToken()
 		parentLane := managerLane{}
 		paired, err := managerPairEnabled(workload)
 		if err != nil {
@@ -199,7 +202,7 @@ func main() {
 			// not in the archive, so there is nothing for it to wait for, and
 			// waiting would leave the work unattended for the whole restore.
 			// What it recovers is in the slot's database (session_work_relay.go).
-			monitor, err := newCodexWorkloadFromEnv(workload, logger, false, managerLane{
+			monitor, err := newManagerMonitorFromEnv(workload, logger, monitorToken, managerLane{
 				role:        laneMonitor,
 				incarnation: monitorIncarnation,
 				stateDir:    managerMonitorStateDir(claude.stateDir),
@@ -214,7 +217,7 @@ func main() {
 			// plugin refresh can never reach one HOME and call that the pod's
 			// (manager_lane.go).
 			pairManagerLanes(claude, monitor)
-			logger.Info("monitor lane started", "workload", workload,
+			logger.Info("monitor lane started", "workload", workload, "model", monitor.model,
 				"state_dir", monitor.stateDir, "path_prefix", managerLanePathPrefix)
 		}
 		startProcessMemorySampler(workload, parentLane.role, claude.stateDir, a.monitor, logger)

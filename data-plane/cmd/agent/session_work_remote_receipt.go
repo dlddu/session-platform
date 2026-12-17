@@ -151,7 +151,7 @@ type writeInFlight struct {
 	key    string
 }
 
-func (p *codexStreamProjector) workerToolEvent(event string, item codexStreamItem) {
+func (p *turnEventRecorder) workerToolEvent(event string, item codexStreamItem) {
 	if p.workerReceipts == nil {
 		return
 	}
