@@ -41,12 +41,15 @@ type claudeCLI struct {
 	// (AC-E2); empty denies the question and leaves the policy to decide the
 	// call on its own.
 	agentURL string
+	// agentBinary is this binary, which the runner registers as the GitHub
+	// credentials MCP next to the K3s MCP (AC-E9); empty leaves it out.
+	agentBinary string
 }
 
 func (claudeCLI) workloadName() string { return workloadClaudeCode }
 
 func (c claudeCLI) argv(binary, model, prompt string, resume bool) []string {
-	return claudeRunnerArgv(binary, model, c.effort, c.platform.mcpURL(), c.agentURL, "", prompt, resume)
+	return claudeRunnerArgv(binary, model, c.effort, c.platform.mcpURL(), c.agentBinary, c.agentURL, "", prompt, resume)
 }
 
 var errToolApprovalsUnsupported = errors.New("this workload cannot put its tool calls to the session owner")
@@ -57,7 +60,7 @@ var _ toolApprovalRelay = claudeCLI{}
 // owner's decision. The approvals go to this agent on loopback, the same place
 // a question goes; the permission mode stays the runner's own auto.
 func (c claudeCLI) argvWithToolApprovals(binary, model, prompt string, resume bool) []string {
-	return claudeRunnerArgv(binary, model, c.effort, c.platform.mcpURL(), c.agentURL, c.agentURL, prompt, resume)
+	return claudeRunnerArgv(binary, model, c.effort, c.platform.mcpURL(), c.agentBinary, c.agentURL, c.agentURL, prompt, resume)
 }
 
 var _ questionAsker = claudeCLI{}

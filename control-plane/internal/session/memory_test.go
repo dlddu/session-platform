@@ -32,3 +32,17 @@ func TestSetMemoryTier(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultMemoryMultiplier(t *testing.T) {
+	for w, want := range map[WorkloadType]int{
+		WorkloadTypeCodexManager: 2,
+		WorkloadTypeCodexTask:    1,
+		WorkloadTypeShell:        1,
+		WorkloadTypeClaudeCode:   1,
+		WorkloadTypeMiniMaxCode:  1,
+	} {
+		if got := DefaultMemoryMultiplier(w); got != want {
+			t.Errorf("%s: default tier %d, want %d", w, got, want)
+		}
+	}
+}

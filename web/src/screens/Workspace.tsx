@@ -64,11 +64,20 @@ function pluginRefreshSummary(result: PluginRefreshResult): string {
   if (result.state === "unconfigured") {
     return "This session has no plugin marketplace to refresh";
   }
+  // 한 파드가 레인 둘을 돌리면 새로고침 하나가 두 설치본을 건드린다(AC-N11).
+  // 받지 못한 레인은 이전 스킬 파일에 그대로 있으므로, 세션 전체를 성공으로만
+  // 알리면 그 레인이 낡은 규칙을 읽고 있다는 유일한 신호가 사라진다.
+  const missed = (result.lanes ?? []).filter(
+    (lane) => lane.state !== "ready" && lane.state !== "unconfigured",
+  );
+  const warning = missed.length
+    ? ` — ${missed.map((lane) => `${lane.role} lane not installed (${lane.error ?? lane.state})`).join(", ")}`
+    : "";
   const changed = result.added.length + result.updated.length + result.removed.length;
-  if (changed === 0) return "Plugin skills are already up to date";
+  if (changed === 0) return `Plugin skills are already up to date${warning}`;
   return (
     `Plugin skills refreshed — ${result.added.length} added, ` +
-    `${result.updated.length} updated, ${result.removed.length} removed`
+    `${result.updated.length} updated, ${result.removed.length} removed${warning}`
   );
 }
 
@@ -788,7 +797,7 @@ export function Workspace() {
               onChange={(event) => setCmd(event.target.value)}
               placeholder={
                 gated
-                  ? "send a prompt — external calls wait for approval"
+                  ? "send a prompt — anything that leaves the pod waits for your approval"
                   : isAgent
                     ? sess.workloadType === "minimax-code"
                       ? "send a prompt — runs mcode exec once in the session pod"

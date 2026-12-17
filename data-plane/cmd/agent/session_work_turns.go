@@ -18,8 +18,8 @@ import (
 // no ended_at, so a turn cannot claim to be open while carrying a final answer.
 //
 // Choices live on the turn that offered them, which is what keeps an earlier
-// turn's choices readable as history while making only the latest turn's
-// choices current (checkWorkAnsweredTurn).
+// turn's choices readable as history while the task view exposes the decision
+// a current submission may address.
 
 const workTurnColumns = `id,task_id,session_seq,request,instruction,response,explanation,question,choices,artifacts,requested_at,started_at,ended_at`
 
@@ -137,9 +137,25 @@ func requireWorkTaskVersion(
 }
 
 func appendWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (any, error) {
-	_, turnVersion, err := requireWorkTaskVersion(ctx, tx, a.TaskID, *a.ExpectedVersion, a.ExpectedTurnVersion)
+	task, turnVersion, err := requireWorkTaskVersion(ctx, tx, a.TaskID, *a.ExpectedVersion, a.ExpectedTurnVersion)
 	if err != nil {
 		return nil, err
+	}
+	shown, err := resolveWorkTaskAnswer(ctx, tx, task)
+	if err != nil {
+		return nil, err
+	}
+	if shown.Status == workStatusReview {
+		return nil, workFail("conflict", "answer the open review through work/review-answers; record results on their existing turn")
+	}
+	if err := refuseQuestionOutsideReview(a.Turn); err != nil {
+		return nil, err
+	}
+	// A new turn has not been handed to anyone, so there is no worker whose
+	// final it could carry. The response arrives through turn_collect.
+	if a.Turn.Response != nil {
+		return nil, workFail("invalid_argument", "response is not written with turn_append: it is a worker's final answer verbatim, "+
+			"and a new turn has no worker yet — dispatch it, then call "+turnCollectTool)
 	}
 	turn, err := insertWorkTurn(ctx, tx, a.TaskID, a.Turn, now)
 	if err != nil {
@@ -185,12 +201,30 @@ func insertWorkTurn(ctx context.Context, tx *sql.Tx, taskID string, input *workT
 // clears one; an absent field is left alone, so filling in a response does not
 // erase the question that was asked on the same turn.
 func patchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (any, error) {
-	_, turnVersion, err := requireWorkTaskVersion(ctx, tx, a.TaskID, *a.ExpectedVersion, a.ExpectedTurnVersion)
+	task, turnVersion, err := requireWorkTaskVersion(ctx, tx, a.TaskID, *a.ExpectedVersion, a.ExpectedTurnVersion)
 	if err != nil {
 		return nil, err
 	}
 	current, err := loadWorkTurn(ctx, tx, a.TaskID, *a.TurnID)
 	if err != nil {
+		return nil, err
+	}
+	if a.Turn.named("question") || a.Turn.named("choices") {
+		shown, err := resolveWorkTaskAnswer(ctx, tx, task)
+		if err != nil {
+			return nil, err
+		}
+		if shown.Status == workStatusReview {
+			return nil, workFail("conflict", "keep the offered decision intact until a request is submitted")
+		}
+		if err := refuseQuestionOutsideReview(a.Turn); err != nil {
+			return nil, err
+		}
+	}
+	if err := validateTurnQuestion(&current, a.Turn); err != nil {
+		return nil, err
+	}
+	if err := refuseUncollectedFields(ctx, tx, current, a.Turn); err != nil {
 		return nil, err
 	}
 	// Taking a turn is writing its started_at, so writing one over a turn that
@@ -308,6 +342,13 @@ func patchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 	if err != nil {
 		return nil, err
 	}
+	// A judgement stands on a closed result. Reopening the turn it read, or
+	// handing that turn back, takes the judgement with it.
+	if input.cleared("ended_at") || handingBack {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM sp_work_completion_verdict WHERE task_id=? AND result_turn_id=?", turn.TaskID, turn.ID); err != nil {
+			return nil, err
+		}
+	}
 	result := map[string]any{"turn": turn, "turn_version": turnVersion}
 	if issued != "" {
 		// Returned once, to the parent that took the turn. It is not in any
@@ -317,25 +358,54 @@ func patchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 	return result, nil
 }
 
-// listWorkTurns pages a task's turns oldest first. open=true is the parent's
-// work queue: a turn carrying a request that has not ended yet.
+// listWorkTurns pages a task's turns from one end or the other. open=true is
+// the parent's work queue: a turn carrying a request that has not ended yet.
+//
+// Ascending (before_turn_id absent) is the original page and the one a parent
+// folding a task's record walks: after_turn_id is an exclusive lower bound and
+// next_cursor is the page's newest id, to pass back as the next after_turn_id.
+//
+// Descending (before_turn_id present) is the page a screen that puts the latest
+// exchange on top needs. before_turn_id is an exclusive *upper* bound and zero
+// means "from this task's newest turn", so the newest page is reachable without
+// walking the whole record to find where it starts. next_cursor is then the
+// page's *oldest* id, to pass back as the next before_turn_id. Either way a
+// page is ordered by id, which is the order the turns happened in — the id
+// rises across the whole database, so there is no second sort key to tie on.
 func listWorkTurns(ctx context.Context, tx *sql.Tx, a workArgs) (any, error) {
 	limit := a.Limit
 	if limit == 0 {
 		limit = workListLimitDefault
 	}
-	after := int64(0)
-	if a.AfterTurnID != nil {
-		after = *a.AfterTurnID
-	}
 	openOnly := 0
 	if a.Open != nil && *a.Open {
 		openOnly = 1
 	}
-	rows, err := tx.QueryContext(ctx,
-		"SELECT "+workTurnColumns+` FROM sp_work_turns
+	newest := a.BeforeTurnID != nil
+	bound := int64(0)
+	if newest {
+		bound = *a.BeforeTurnID
+	} else if a.AfterTurnID != nil {
+		bound = *a.AfterTurnID
+	}
+	// The two directions are two statements rather than one with a flag: the
+	// bound changes side and the order changes with it, and SQLite cannot take
+	// ORDER BY from a parameter.
+	query := "SELECT " + workTurnColumns + ` FROM sp_work_turns
 		 WHERE task_id=? AND id>? AND (?=0 OR (request IS NOT NULL AND ended_at IS NULL))
-		 ORDER BY id LIMIT ?`, a.TaskID, after, openOnly, limit+1)
+		 ORDER BY id LIMIT ?`
+	if newest {
+		// A zero bound is "no upper bound": the newest page, which is where a
+		// reader starts when it has no cursor yet.
+		query = "SELECT " + workTurnColumns + ` FROM sp_work_turns
+		 WHERE task_id=? AND (?=0 OR id<?) AND (?=0 OR (request IS NOT NULL AND ended_at IS NULL))
+		 ORDER BY id DESC LIMIT ?`
+	}
+	args := []any{a.TaskID, bound, openOnly, limit + 1}
+	if newest {
+		args = []any{a.TaskID, bound, bound, openOnly, limit + 1}
+	}
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -347,6 +417,9 @@ func listWorkTurns(ctx context.Context, tx *sql.Tx, a workArgs) (any, error) {
 		if scanErr != nil {
 			return nil, scanErr
 		}
+		// The extra row the limit asked for is not part of the page: it only
+		// says there is more, and the cursor is the last row that *is* in the
+		// page — the newest id going up, the oldest going down.
 		if len(turns) == limit {
 			next = turns[len(turns)-1].ID
 			break
@@ -366,6 +439,14 @@ func listWorkTurns(ctx context.Context, tx *sql.Tx, a workArgs) (any, error) {
 	result := map[string]any{"turns": turns, "turn_version": turnVersion}
 	if next != 0 {
 		result["next_cursor"] = next
+	}
+	if newest {
+		// The direction is on the page, so a reader can tell a newest-first
+		// page from an oldest-first one it asked for and did not get — a
+		// deployment that predates this parameter ignores it, and a page read
+		// top to bottom as if it were reversed would put the oldest exchange
+		// where the latest belongs.
+		result["order"] = "desc"
 	}
 	return result, nil
 }
@@ -388,9 +469,30 @@ func dispatchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time
 	if err != nil {
 		return nil, err
 	}
+	var recordedKey, recordedTarget, recordedState string
+	err = tx.QueryRowContext(ctx,
+		"SELECT operation_key,operation_target,dispatch_state FROM sp_work_turn_admin WHERE turn_id=?", *a.TurnID).
+		Scan(&recordedKey, &recordedTarget, &recordedState)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
 	// Recording an intent to act for a turn that has already ended would
-	// authorise an action for work that is finished.
+	// authorise an action for work that is finished. Saying again that the
+	// same action went out is not that: collecting a worker's receipt already
+	// recorded it as dispatched, and the turn may have ended in the same
+	// collection, so the restatement is answered with the record as it is.
 	if turn.EndedAt != nil {
+		if recordedKey == a.OperationKey && recordedTarget == a.OperationTarget &&
+			recordedState == dispatchDispatched && a.DispatchState == dispatchDispatched {
+			var stamp string
+			if err := tx.QueryRowContext(ctx, "SELECT dispatched_at FROM sp_work_turn_admin WHERE turn_id=?", *a.TurnID).Scan(&stamp); err != nil {
+				return nil, err
+			}
+			return map[string]any{
+				"turn_id": *a.TurnID, "operation_key": recordedKey, "operation_target": recordedTarget,
+				"dispatch_state": recordedState, "dispatched_at": stamp, "turn_version": turnVersion,
+			}, nil
+		}
 		return nil, workFail("conflict",
 			"this turn ended at "+*turn.EndedAt+"; it cannot dispatch anything further")
 	}
@@ -419,12 +521,21 @@ func dispatchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time
 			"claim_token does not hold this turn; the parent that took it holds it. "+
 				"Do not act outside on its behalf — read the turn again")
 	}
-	var recordedKey, recordedTarget, recordedState string
-	err = tx.QueryRowContext(ctx,
-		"SELECT operation_key,operation_target,dispatch_state FROM sp_work_turn_admin WHERE turn_id=?", *a.TurnID).
-		Scan(&recordedKey, &recordedTarget, &recordedState)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err = guardRoundDispatch(ctx, tx, a, turn); err != nil {
 		return nil, err
+	}
+
+	// A worker's receipt on the dispatch record is the proof that the earlier
+	// dispatch landed, so "it never landed" cannot be said over one.
+	if recordedKey != "" && recordedKey != a.OperationKey && a.Observed == "not_accepted" {
+		var ticket sql.NullString
+		if err := tx.QueryRowContext(ctx, "SELECT ticket FROM sp_work_turn_admin WHERE turn_id=?", *a.TurnID).Scan(&ticket); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(ticket.String) != "" {
+			return nil, workFail("conflict", "operation_key "+recordedKey+" has a collected worker receipt ("+ticket.String+
+				"), so it landed; observed=not_accepted cannot replace it")
+		}
 	}
 	if recordedKey != "" && recordedKey != a.OperationKey && a.Observed != "not_accepted" {
 		return nil, workFail("conflict",
@@ -451,6 +562,9 @@ func dispatchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time
 		`INSERT INTO sp_work_turn_admin (turn_id,operation_key,operation_target,dispatch_state,dispatched_at)
 		 VALUES (?,?,?,?,?)
 		 ON CONFLICT(turn_id) DO UPDATE SET
+		   ticket=CASE WHEN sp_work_turn_admin.operation_key=excluded.operation_key THEN sp_work_turn_admin.ticket END,
+		   worker_ended_at=CASE WHEN sp_work_turn_admin.operation_key=excluded.operation_key THEN sp_work_turn_admin.worker_ended_at END,
+		   turn_key=CASE WHEN sp_work_turn_admin.operation_key=excluded.operation_key THEN sp_work_turn_admin.turn_key END,
 		   operation_key=excluded.operation_key,operation_target=excluded.operation_target,
 		   dispatch_state=excluded.dispatch_state,dispatched_at=excluded.dispatched_at`,
 		*a.TurnID, a.OperationKey, a.OperationTarget, a.DispatchState, stamp); err != nil {
@@ -462,19 +576,20 @@ func dispatchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time
 	}, nil
 }
 
-// checkWorkAnsweredTurn refuses an answer aimed at a turn the task has moved
-// past. A screen opened before the parent asked something else still holds the
-// older question and its choices; hiding them on the read side is not enough,
-// because that screen can still submit one. The rule is the same one the
-// ledger's stale choice used, expressed with the turn instead of a version: the
-// turn being answered has to be this task's latest.
-func checkWorkAnsweredTurn(ctx context.Context, tx *sql.Tx, taskID string, answered int64) error {
-	var latest sql.NullInt64
-	if err := tx.QueryRowContext(ctx, "SELECT max(id) FROM sp_work_turns WHERE task_id=?", taskID).Scan(&latest); err != nil {
-		return err
-	}
-	if !latest.Valid || latest.Int64 != answered {
-		return workFail("stale_choice", staleChoiceMessage)
+// refuseQuestionOutsideReview keeps the one way a person is asked anything:
+// task_review_open, which writes the question and its choices on the turn and
+// moves the task to review in the same transaction (AC-N13). A question written
+// by a plain turn write would put a decision in front of a person while the
+// task says nobody is waiting on them — and its choices would be offered on a
+// task the review answer route does not receive. Clearing an old question is still
+// allowed: it asks nobody anything.
+func refuseQuestionOutsideReview(input *workTurnInput) error {
+	asks := input.Question != nil && !input.cleared("question")
+	offers := input.rawChoices != nil && len(*input.rawChoices) > 0
+	if asks || offers {
+		return workFail("invalid_argument", "a person is asked only in review — write the question and its "+
+			"choices with "+taskReviewOpenTool+", which moves the task to "+workStatusReview+
+			" in the same transaction; a turn write may only clear them")
 	}
 	return nil
 }
