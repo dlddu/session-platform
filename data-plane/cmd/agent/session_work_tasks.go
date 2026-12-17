@@ -405,7 +405,6 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 	return answer, nil
 }
 
-// workTaskPutAnswer is what a put answers with.
 func workTaskPutAnswer(task workTask) map[string]any {
 	return map[string]any{"task": workTaskAnswer{workTask: task}}
 }
