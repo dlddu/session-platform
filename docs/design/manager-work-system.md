@@ -2,10 +2,10 @@
 
 | 항목 | 내용 |
 |---|---|
-| 상태 | 초안 (v0.19) |
+| 상태 | 초안 (v0.20) |
 | 작성자 | Claude |
 | 최종 수정 | 2026-12-17 |
-| 기준 PRD | [prd/manager-work-system.md](../prd/manager-work-system.md) (AC-N7~N19·N22·N23) |
+| 기준 PRD | [prd/manager-work-system.md](../prd/manager-work-system.md) (AC-N7~N19·N22~N24) |
 
 ## 한눈에 보기
 
@@ -35,6 +35,7 @@
 | AC-N19 | 「완료」는 약속한 기준을 채웠다는 뜻이고, 그 근거가 남는다 | 2.4, 2.5 |
 | AC-N22 | 직접 맡은 일도 판단할 것이 있을 때만 움직인다 | 2.7 |
 | AC-N23 | 직접 맡은 일은 정한 데까지만 하고, 끝나면 내려놓는다 | 2.7 |
+| AC-N24 | 판단이 필요해지면 폰으로 알려 준다 | 4장 Q7 |
 
 ### 1.1 약속을 지키는 구조와 그 이유
 
@@ -788,6 +789,7 @@ erDiagram
 | Q4. AC-N13 9번은 `task_review_open`이 `completed`를 포함한 **어떤 출발 상태도** 받는다고 하지만, AC-N15 3번과 현재 코드는 `running`(그리고 같은 미적용 사안의 `planned`, 제출된 `correct` 결정 위의 `completed`)으로 좁혔다. 두 AC 중 어느 쪽이 현재 계약인지 PRD에 적어야 한다. | AC-N13·N15, 2.5 | 예 | 닫힘 — 2026-12-10 AC-N13 9번에 보완(AC-N15 가 대체) |
 | Q5. 쓰기 응답·은퇴 id·남은 부기에 TTL과 정리 코드가 없어 슬롯 저장 예산을 계속 쓴다. 보존 기간과 정리 주체를 정해야 한다. | `sp_work_write_replies`, `sp_work_retired`, 턴 부기 | 아니오 | 열림 |
 | Q6. 테스트 문서 [`test/manager-work-system.md`](../test/manager-work-system.md)의 시나리오 6~8이 퇴역한 경로(`/ledger/tasks/.../requests`, `ledger_choices_put`, `work_migrate`)로 적혀 있다. 지금 경로로 다시 쓰거나 퇴역을 표시해야 하고, 시나리오 ↔ e2e 1:1 매핑(`scripts/e2e/check-scenario-mapping.sh`)도 함께 맞춰야 한다. | 테스트 시나리오 6~8 | 아니오 (테스트 문서 보완) | 열림 |
+| Q7. 검토 알림(AC-N24)을 어디서 보낼지. (가) Pocket Aide 백엔드가 `/work/tasks?status=review` 를 모델 없이 주기적으로 읽고 새 검토를 푸시한다 — 이미 이 경로를 읽는 클라이언트·푸시·사용자 식별이 있어 새 자격 증명이 필요 없고 앱이 그 검토로 바로 이동할 수 있다. 대신 확인 주기만큼 늦다. (나) 플랫폼이 검토가 커밋된 뒤 Pocket Aide 의 알림 API 를 부른다 — 바로 울리지만 `codex-manager` 파드나 control plane 에 호출자 신원을 새로 두어야 하고(제약 C3), 지금 알림 API 는 특정 검토로 이동하는 링크를 싣지 못한다. | AC-N24 | 아니오 | 열림 |
 
 ## 변경 이력
 
@@ -801,6 +803,7 @@ erDiagram
 | v0.7 | 2026-12-12 | 사용자 결정 반영 — `blocked` 별칭 퇴역. 입력은 거절, 저장된 옛 행은 `unknown` |
 | v0.8 | 2026-12-12 | 사용자 결정 반영(AC-N18) — 결과 관측을 걷고 수거로. 돌아온 결과는 `turn_collect`(모니터 레인 배정은 `lane_answer`)가 턴에 쓰고, 영수증·작업자 끝 시각은 발송 기록에, 완료 확인은 `sp_work_completion_check`에. 관측 묶음 일곱 테이블과 기준 복사 트리거 제거, 외래 키 하나, 스키마 버전 8 |
 | v0.9 | 2026-12-12 | 사용자 결정 반영(AC-N19) — 「완료 확인」을 「완료 판정」으로 부르고 완료의 조건으로 되살림. `task_put(completed)`·`task_review_complete` 가 판정을 요구하고, 검토 완료는 `accepted` 를 요구하지 않으며 사람의 선택을 읽지 않는다. 표 이름 `sp_work_completion_verdict`, 스키마 버전 9 |
+| v0.20 | 2026-12-17 | AC-N24(검토 알림) 추가 — 보내는 자리는 Q7 로 연다 |
 | v0.19 | 2026-12-17 | PRD 를 사람이 겪는 장면으로 다시 쓴 것 반영 — AC 이름 교체, 구조를 고른 이유를 1.1 로 옮김. 직접 진행에 작업자 이벤트와 보조 예약(AC-N22)·범위와 멈춤선(AC-N23)을 더하고, 옮겨 가는 호출을 지금 코드에 맞춤 |
 | v0.18 | 2026-12-17 | 사용자 결정 반영(AC-N18 11~14번) — 배정은 `turn_send` 하나로 보내고, 결과는 플랫폼이 턴의 키로 물어 적는다. 답 없이 끝난 턴(`failed`)과 작업자가 잃은 턴(`lost`)도 닫힌다. 발송 기록에 `turn_key` |
 | v0.17 | 2026-12-15 | PRD 정리 반영 — PRD 는 AC 마다 설명·달성 가치·구체화 대상만 적고, 완료 조건(번호 항목)과 검증 방법은 [테스트 문서](../test/manager-work-system.md) 「AC 별 완료 조건」으로, 옛 본문·보완 단락·AC-N15 는 [PRD 이력](../prd/history/manager-work-system.md)으로 옮겼다. 1장 표의 「보완 단락」 참조와 AC-N9·N13 제목을 고쳤다. 설계 내용 변화 없음 |
