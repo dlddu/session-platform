@@ -299,7 +299,8 @@ func scanDirect(row *sql.Row) (*workDirect, error) {
 // the write landed. The lane check still runs first and still refuses the
 // calls no direct hold unlocks, so an argument is only ever read once the
 // lane could have made this call at all.
-func checkDirectWrite(ctx context.Context, tx *sql.Tx, caller workCaller, name string, taskID string) error {
+func checkDirectWrite(ctx context.Context, tx *sql.Tx, caller workCaller, name string, a workArgs) error {
+	taskID := workNamedTask(name, a)
 	if taskID == "" || caller.lane == "" {
 		// A manager running a single lane owns every record; there is no other
 		// lane for a direct hold to move anything to (directToolDefinitions).
@@ -312,11 +313,18 @@ func checkDirectWrite(ctx context.Context, tx *sql.Tx, caller workCaller, name s
 	held := hold != nil && hold.State == directStateHeld
 	switch caller.lane {
 	case laneParent:
+		if !held && registersWorkTask(name, a) {
+			if *a.Task.Status != workStatusPlanned {
+				return workFail("invalid_argument", "a task this parent lane creates starts planned: "+
+					"the monitor's round assigns it and moves it from there")
+			}
+			return nil
+		}
 		if !held {
 			return workFail("conflict", name+" writes a work record, which is the monitor lane's by default: "+
-				"this parent lane may write only the one task a person has selected for it. Take that selection with "+
-				directClaimTool+" (it answers with what is already in flight so you continue it), or hand this task to the monitor with "+
-				laneAskTool)
+				"this parent lane may create a planned task (task_put with expected_version 0) and write the one task a person has selected for it. "+
+				"Take that selection with "+directClaimTool+" (it answers with what is already in flight so you continue it), "+
+				"or hand this task to the monitor with "+laneAskTool)
 		}
 		if !isDirectUnlockedWrite(name) {
 			return workFail("conflict", name+" is not one of the calls a direct hold unlocks ("+
@@ -331,6 +339,14 @@ func checkDirectWrite(ctx context.Context, tx *sql.Tx, caller workCaller, name s
 		}
 	}
 	return nil
+}
+
+// registersWorkTask reports a task_put that can only create. expected_version 0
+// never matches a stored task (putWorkTask), so letting the parent lane make
+// this call without a direct hold gives it no way to change a task the monitor
+// is already moving.
+func registersWorkTask(name string, a workArgs) bool {
+	return name == "task_put" && *a.ExpectedVersion == 0
 }
 
 // workNamedTask is the one task a call is about, or "" for a call that names

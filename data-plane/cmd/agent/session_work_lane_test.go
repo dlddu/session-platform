@@ -135,15 +135,12 @@ func TestLaneSurfaceSplitsReadsFromWrites(t *testing.T) {
 //
 // A write a selection *could* move is refused on the task rather than on the
 // lane, so the refusal arrives as the tool's own error and names the call that
-// takes the selection (AC-N17). The default is unchanged: with nothing
-// selected, this lane writes nothing.
+// takes the selection (AC-N17). With nothing selected, the one write this lane
+// makes is registering new work (TestParentLaneRegistersNewWork).
 func TestParentLaneCannotWriteTheRecords(t *testing.T) {
-	db, parent, _ := newLaneTestDB(t)
-	payload, refusal := laneTool(t, db, parent, "task_put", map[string]any{
-		"id": "t1", "request_id": "r1", "expected_version": 0,
-		"task": map[string]any{"session_id": nil, "title": "t", "description": "d",
-			"completion_criteria": "c", "status": "planned"},
-	})
+	db, parent, monitor := newLaneTestDB(t)
+	seeded := seedDirectTask(t, db, monitor, "t1")
+	payload, refusal := laneTool(t, db, parent, "task_put", putStatusArgs(seeded, "t1", "r1", "부모가 고친 제목"))
 	if refusal != "" {
 		t.Fatalf("task_put was refused on the lane; a selection can move it: %s", refusal)
 	}
@@ -162,8 +159,64 @@ func TestParentLaneCannotWriteTheRecords(t *testing.T) {
 		}
 	}
 	// Nothing was written.
-	if found, _ := laneTool(t, db, laneCaller(laneMonitor, "m1"), "task_get", map[string]any{"id": "t1"}); found["error"] == nil {
-		t.Error("the parent's refused task_put left a task behind")
+	found, _ := laneTool(t, db, monitor, "task_get", map[string]any{"id": "t1"})
+	if task := found["task"].(map[string]any); task["title"] != seeded["title"] || task["version"] != seeded["version"] {
+		t.Errorf("the parent's refused task_put changed the task: %v", task)
+	}
+}
+
+// TestParentLaneRegistersNewWork: a person's new work is durable when the
+// parent's own call returns, instead of waiting in a queue the monitor lane
+// loses when it restarts. The right is to create and nothing else.
+func TestParentLaneRegistersNewWork(t *testing.T) {
+	db, parent, monitor := newLaneTestDB(t)
+	register := func(id, requestID, status string) map[string]any {
+		return map[string]any{"id": id, "request_id": requestID, "expected_version": 0,
+			"task": map[string]any{"session_id": nil, "title": "검색 추가", "description": "검색 기능을 추가해 줘",
+				"completion_criteria": "PR 준비", "status": status}}
+	}
+	created := mustDirectWork(t, db, parent, "task_put", register("new-1", "reg-1", workStatusPlanned))["task"].(map[string]any)
+	if created["status"] != workStatusPlanned || created["version"].(float64) != 1 {
+		t.Fatalf("registered task = %v, want planned at version 1", created)
+	}
+	if again := mustDirectWork(t, db, parent, "task_put", register("new-1", "reg-1", workStatusPlanned)); again["task"].(map[string]any)["version"].(float64) != 1 {
+		t.Fatalf("a resent registration did not replay: %v", again)
+	}
+	listed := mustDirectWork(t, db, monitor, "task_list", map[string]any{"status": workStatusPlanned})["tasks"].([]any)
+	if len(listed) != 1 || listed[0].(map[string]any)["id"] != "new-1" {
+		t.Fatalf("the monitor's round does not find the registered task: %v", listed)
+	}
+
+	// Creating is all of it: the parent may not change what it registered, nor
+	// replace a task by naming its id again.
+	if _, code := directWork(t, db, parent, "task_put", putStatusArgs(created, "new-1", "edit-1", "다른 제목")); code != "conflict" {
+		t.Errorf("the parent editing its registered task = %q, want conflict", code)
+	}
+	if _, code := directWork(t, db, parent, "task_put", register("new-1", "reg-2", workStatusPlanned)); code != "conflict" {
+		t.Errorf("registering over an existing task = %q, want conflict", code)
+	}
+	for _, status := range []string{workStatusRunning, workStatusReview, workStatusCompleted, workStatusCancelled, "unknown"} {
+		if _, code := directWork(t, db, parent, "task_put", register("new-"+status, "reg-"+status, status)); code != "invalid_argument" {
+			t.Errorf("the parent creating a %s task = %q, want invalid_argument", status, code)
+		}
+		if _, code := directWork(t, db, monitor, "task_get", map[string]any{"id": "new-" + status}); code != "not_found" {
+			t.Errorf("the refused %s registration left a task behind (%q)", status, code)
+		}
+	}
+	mustDirectWork(t, db, monitor, "task_put", putStatusArgs(created, "new-1", "m-1", "모니터가 이어받은 제목"))
+
+	// A direct hold on one task does not take registration away.
+	held := seedDirectTask(t, db, monitor, "held")
+	mustDirectWork(t, db, parent, directClaimTool, claimArgs("held", "claim-1", "sel-1", taskVersion(t, held)))
+	mustDirectWork(t, db, parent, "task_put", register("new-2", "reg-3", workStatusPlanned))
+	if _, code := directWork(t, db, parent, "task_put", register("held", "reg-4", workStatusPlanned)); code != "conflict" {
+		t.Errorf("registering over the held task = %q, want conflict", code)
+	}
+
+	// A retired id stays retired for this lane too.
+	mustDirectWork(t, db, monitor, "task_delete", map[string]any{"id": "new-2", "request_id": "del-1", "expected_version": 1})
+	if _, code := directWork(t, db, parent, "task_put", register("new-2", "reg-5", workStatusPlanned)); code != "conflict" {
+		t.Errorf("registering a retired id = %q, want conflict", code)
 	}
 }
 

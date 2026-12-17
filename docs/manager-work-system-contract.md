@@ -17,7 +17,10 @@
 The `db` MCP on the codex-manager loopback sidecar offers the **work records** —
 `task_*` and `turn_*`, the parent's bookkeeping beside a task
 (`task_book_get`/`task_book_put`) and its monitoring loops (`monitor_*`).
-Which of them a lane may call is the lane's (AC-N11, AC-N17). `raw_query` and
+Which of them a lane may call is the lane's (AC-N11, AC-N17): a paired
+manager's parent lane reads, registers new work (`task_put` with
+`expected_version` 0 and status `planned`) and writes the one task a person
+selected for it; every other write is the monitor's. `raw_query` and
 `raw_exec` are debug tools, left out of `tools/list` and refused in
 `tools/call` unless the deployment opted that sidecar in with
 `MANAGER_WORK_DB_RAW_SQL=debug` (ConfigMap key `manager-work-db-raw-sql`). Even
@@ -834,6 +837,15 @@ Four properties, each enforced rather than described:
   taking, and the lane that picks the task up next takes its turns the way any
   lane does. A release ends nothing else: an open turn stays open, a dispatch
   that went out stays recorded, and no request is cancelled by it.
+
+**Registering new work needs no selection.** A new task handed over with
+`lane_ask` exists only in the monitor lane's queue until the monitor writes it,
+and a restart in between loses it. So the parent lane creates the task itself:
+`task_put` with `expected_version` 0 and status `planned` is accepted without a
+direct hold, and the monitor finds it on its next walk of the planned tasks.
+That is a right to create and nothing more. Any other status is
+`invalid_argument`, an id that exists or was deleted is a `conflict`, and
+changing the task afterwards takes a selection or the monitor like any other.
 
 **Selecting and handing over are mutually exclusive.** Doing both is the one way
 to get the work done twice — the monitor would take the turn the parent is

@@ -99,7 +99,7 @@ func (s *managerWorkDB) sendTurn(ctx context.Context, caller workCaller, a workA
 	}
 	var sent sentTurn
 	err = s.workTx(ctx, db, func(tx *sql.Tx) error {
-		if err := checkDirectWrite(ctx, tx, caller, turnSendTool, a.TaskID); err != nil {
+		if err := checkDirectWrite(ctx, tx, caller, turnSendTool, a); err != nil {
 			return err
 		}
 		sent, err = prepareSend(ctx, tx, a)
