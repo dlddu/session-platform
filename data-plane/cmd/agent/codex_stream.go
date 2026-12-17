@@ -24,8 +24,43 @@ type codexStreamProjector struct {
 	// discarding is set while the rest of an oversized line is skipped.
 	discarding bool
 	// steer, when set, receives the runner's turn/steer replies (AC-J9).
-	steer *steerDesk
+	steer          *steerDesk
+	finalAnswer    string
+	reply          parentReplyContext
+	ambiguousReply bool
+	turnEventRecorder
 }
+
+// turnEventRecorder is what a lane's projector keeps about its turn besides the
+// text: the worker receipts the platform collects results by (AC-N18) and the
+// events a reader outside the session sees (AC-N16). The Codex and the Claude
+// projector both embed it, so either runner's lane leaves the same record.
+type turnEventRecorder struct {
+	workerReceipts *workerReceiptIndex
+	writing        map[string]writeInFlight
+	// public, when set, receives this turn's published events (AC-N16,
+	// turn_public_events.go). It is written at the same two places the
+	// conversation is, so what a reader outside the session can see is never
+	// wider than what the owner's own conversation already shows.
+	public publicEventSink
+	// now stamps those events. Injected so a test can read a fixed clock.
+	now func() string
+}
+
+// recordTo binds the turn's record to the lane's receipt index and the turn's
+// own event list.
+func (r *turnEventRecorder) recordTo(receipts *workerReceiptIndex, public publicEventSink, now func() string) {
+	r.workerReceipts, r.public, r.now = receipts, public, now
+}
+
+// turnRecorder is a projector that keeps that record and hears the runner's
+// steering replies.
+type turnRecorder interface {
+	recordTo(receipts *workerReceiptIndex, public publicEventSink, now func() string)
+	hearSteerReplies(desk *steerDesk)
+}
+
+var _ turnRecorder = (*codexStreamProjector)(nil)
 
 const (
 	// codexMaxRecordBytes bounds one buffered line. A record past it is
@@ -43,6 +78,12 @@ func newCodexStreamProjector(dst io.Writer) *codexStreamProjector {
 	return &codexStreamProjector{dst: dst}
 }
 
+// turnFinal reports the turn's final answer and, unless the turn read more
+// than one parent reply context, the context it answered.
+func (p *codexStreamProjector) turnFinal() (string, parentReplyContext, bool) {
+	return p.finalAnswer, p.reply, !p.ambiguousReply
+}
+
 // withSteerDesk routes the runner's steer replies (AC-J9) to the desk. The
 // replies stay out of the session output either way — this only decides
 // whether anyone hears them.
@@ -50,6 +91,8 @@ func (p *codexStreamProjector) withSteerDesk(desk *steerDesk) *codexStreamProjec
 	p.steer = desk
 	return p
 }
+
+func (p *codexStreamProjector) hearSteerReplies(desk *steerDesk) { p.withSteerDesk(desk) }
 
 func (p *codexStreamProjector) Write(chunk []byte) (int, error) {
 	originalLen := len(chunk)
@@ -114,12 +157,16 @@ type codexStreamRecord struct {
 }
 
 type codexStreamItem struct {
-	Type   string          `json:"type"`
-	Text   json.RawMessage `json:"text"`
-	Server json.RawMessage `json:"server"`
-	Tool   json.RawMessage `json:"tool"`
-	Status json.RawMessage `json:"status"`
-	Error  json.RawMessage `json:"error"`
+	ID        string          `json:"id"`
+	Arguments json.RawMessage `json:"arguments"`
+	Result    json.RawMessage `json:"result"`
+	Phase     string          `json:"phase"`
+	Type      string          `json:"type"`
+	Text      json.RawMessage `json:"text"`
+	Server    json.RawMessage `json:"server"`
+	Tool      json.RawMessage `json:"tool"`
+	Status    json.RawMessage `json:"status"`
+	Error     json.RawMessage `json:"error"`
 }
 
 func (p *codexStreamProjector) projectLine(line []byte) error {
@@ -138,12 +185,7 @@ func (p *codexStreamProjector) projectLine(line []byte) error {
 	case codexSteerType:
 		// A protocol line for the platform, not a line of the conversation:
 		// it is routed and never written to the session output.
-		if p.steer != nil {
-			var reply steerReply
-			if json.Unmarshal(line, &reply) == nil && reply.ID != "" {
-				p.steer.resolve(reply.ID, steerOutcome{Status: reply.Status, TurnID: reply.TurnID, Reason: reply.Reason})
-			}
-		}
+		routeSteerReply(p.steer, line)
 		return nil
 	case codexNoticeType:
 		if text := jsonString(record.Text); text != "" {
@@ -169,24 +211,74 @@ func (p *codexStreamProjector) projectItem(event string, item codexStreamItem) e
 		if event != "item.completed" {
 			return nil
 		}
-		if text := jsonString(item.Text); text != "" {
+		text := jsonString(item.Text)
+		if item.Phase == "final_answer" {
+			p.finalAnswer = ""
+			if len(text) <= workTurnTextMax {
+				p.finalAnswer = text
+			}
+		}
+		if text != "" {
+			p.publishMessage(text)
 			return p.writeLine(text)
 		}
 	case "mcp_tool_call":
+		p.workerToolEvent(event, item)
+		if event == "item.completed" && jsonString(item.Server) == codexManagerWorkDBServerName && jsonString(item.Tool) == parentReplyTool {
+			if p.finalAnswer != "" {
+				p.ambiguousReply = true
+			}
+			p.readParentContext(item)
+		}
 		name := oneLine(jsonString(item.Server)) + "." + oneLine(jsonString(item.Tool))
 		if event == "item.started" {
+			p.publishTool(name, turnPublicToolStarted)
 			return p.writeLine("· " + name)
 		}
 		message := errorMessage(item.Error)
 		if message == "" && jsonString(item.Status) != "failed" {
 			return nil
 		}
+		// The failure is published as the name and the status, without the
+		// message: a tool's error text quotes the call often enough that
+		// carrying it would be carrying the arguments by another route. The
+		// conversation keeps the message for the owner.
+		p.publishTool(name, turnPublicToolFailed)
 		if message == "" {
 			message = "failed"
 		}
 		return p.writeLine("error: " + name + ": " + oneLine(message))
 	}
 	return nil
+}
+
+// publishMessage and publishTool are the only two doors to the published list.
+// A new kind of item the projector learns to show is not published until
+// somebody adds a call here — which is the point: the default for a new item is
+// "not published".
+func (p *turnEventRecorder) publishMessage(text string) {
+	if p.public == nil {
+		return
+	}
+	p.public.publishMessage(text, p.stamp())
+}
+
+func (p *turnEventRecorder) publishTool(name, status string) {
+	if p.public == nil {
+		return
+	}
+	if status == turnPublicToolFailed {
+		p.public.publishToolFailed(name, p.stamp())
+		return
+	}
+	p.public.publishToolStarted(name, p.stamp())
+}
+
+func (p *turnEventRecorder) stamp() string {
+	if p.now == nil {
+		return ""
+	}
+	return p.now()
 }
 
 func (p *codexStreamProjector) writeError(message string) error {

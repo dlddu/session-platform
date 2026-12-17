@@ -17,12 +17,14 @@
 #   plugin-marketplace-url  Git remote of the plugin marketplace whose skills
 #                           sessions get (default the dlddu plugin-marketplace).
 #                           Which plugins is each session's own `plugins` choice.
-#   session-db-raw-sql      Debug opt-in for the codex-manager session DB MCP,
-#                           projected into the sidecar as SESSION_DB_RAW_SQL.
+#   manager-work-db-raw-sql      Debug opt-in for the codex-manager work DB MCP,
+#                           projected into the sidecar as MANAGER_WORK_DB_RAW_SQL.
 #                           Omit it and the MCP offers the task ledger alone;
 #                           the only accepted value is `debug`, which adds
-#                           raw_query/raw_exec (any other value fails the
-#                           sidecar's start rather than reading as off).
+#                           raw_query/raw_exec on the parent lane only — a
+#                           paired manager's monitor never gets them (any
+#                           other value fails the sidecar's start rather than
+#                           reading as off).
 #   manager-monitor-lane    Opt-in for the codex-manager pod's second execution
 #                           context (AC-N11), projected into the workload
 #                           container as MANAGER_MONITOR_LANE. `1` runs the
@@ -33,7 +35,7 @@
 #                           Omit it or set `0` and a manager runs the single
 #                           lane it always did. It is a deployment key rather
 #                           than a session choice for the reason
-#                           session-db-raw-sql is: it changes what a manager pod
+#                           manager-work-db-raw-sql is: it changes what a manager pod
 #                           is, and a chat cannot ask for a second lane of
 #                           itself. Any other value fails the pod's start
 #                           rather than reading as off, so a misspelling cannot
@@ -43,6 +45,16 @@
 #                           when the parent hands it a message — otherwise the
 #                           handovers would be stored and nothing would run
 #                           them. One key, read the same way on both.
+#   manager-monitor-runner  Which CLI the monitor lane runs (AC-N11), projected
+#                           as MANAGER_MONITOR_RUNNER. Omit it or set `codex` for
+#                           Codex; `claude` runs Claude Code, signed in with the
+#                           claude-code Secret's `oauth-token`. The parent lane is
+#                           Codex either way. Any other value, or `claude` with no
+#                           token, fails the pod's start.
+#   manager-monitor-claude-model   The Claude monitor's model; omit it for Claude
+#                           Code's own default. `model` is the parent's alone.
+#   manager-monitor-claude-effort  The Claude monitor's effort (low, medium, high,
+#                           xhigh or max); omit it for the CLI's own default.
 #
 # Named by CODEX_CONFIG_CONFIGMAP (default `codex-config`). EXAMPLE-ONLY, not in
 # kustomization.yaml.

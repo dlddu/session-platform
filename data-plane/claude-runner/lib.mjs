@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import { accessSync, constants, realpathSync } from "node:fs";
 import path from "node:path";
+import { finishMonitorArgs, newMonitorArgs, takeMonitorFlag } from "./monitor.mjs";
 
 export const PLATFORM_DEFAULT_MODEL = "platform-default";
 export const NOTICE_TYPE = "session_platform.notice";
@@ -72,17 +73,20 @@ export const HEADLESS_DENIAL =
 export class UsageError extends Error {}
 
 // parseArgs reads the agent's argv:
-// [--model <m>] [--effort <e>] [--k3s-mcp-url <u>] [--questions-url <u>]
-// [--approvals-url <u>] [--resume] -- <prompt>.
+// [--model <m>] [--effort <e>] [--k3s-mcp-url <u> [--github-credentials-agent <path>]]
+// [--questions-url <u>] [--approvals-url <u>] [--resume] -- <prompt>.
+// --mode monitor takes the monitor lane's flags instead (monitor.mjs).
 // The prompt is the one argument after "--", so nothing in it is a flag.
 export function parseArgs(argv) {
   let model = PLATFORM_DEFAULT_MODEL;
   let effort = null;
   let k3sMcpUrl = null;
+  let githubAgent = null;
   let questionsUrl = null;
   let approvalsUrl = null;
   let resume = false;
   let checkCli = false;
+  const monitor = newMonitorArgs();
   const value = (i, flag) => {
     if (i + 1 >= argv.length || argv[i + 1] === "") {
       throw new UsageError(`${flag} needs a value`);
@@ -96,7 +100,13 @@ export function parseArgs(argv) {
       if (rest.length !== 1) {
         throw new UsageError("expected exactly one prompt argument after --");
       }
-      return { model, effort, k3sMcpUrl, questionsUrl, approvalsUrl, resume, prompt: rest[0], checkCli };
+      requireK3sForGithub(githubAgent, k3sMcpUrl);
+      const args = { model, effort, k3sMcpUrl, githubAgent, questionsUrl, approvalsUrl, resume, prompt: rest[0], checkCli };
+      const lane = finishMonitorArgs(monitor, args);
+      return lane ? { ...args, monitor: lane } : args;
+    }
+    if (takeMonitorFlag(monitor, arg, () => value(i++, arg))) {
+      continue;
     }
     if (arg === "--model") {
       model = value(i++, "--model");
@@ -107,6 +117,11 @@ export function parseArgs(argv) {
       }
     } else if (arg === "--k3s-mcp-url") {
       k3sMcpUrl = loopbackHttpUrl(value(i++, "--k3s-mcp-url"), "--k3s-mcp-url");
+    } else if (arg === "--github-credentials-agent") {
+      githubAgent = value(i++, "--github-credentials-agent");
+      if (!path.isAbsolute(githubAgent)) {
+        throw new UsageError(`--github-credentials-agent must be an absolute path, got ${JSON.stringify(githubAgent)}`);
+      }
     } else if (arg === "--questions-url") {
       questionsUrl = loopbackHttpUrl(value(i++, "--questions-url"), "--questions-url").replace(/\/+$/, "");
     } else if (arg === "--approvals-url") {
@@ -120,15 +135,24 @@ export function parseArgs(argv) {
     }
   }
   if (checkCli) {
-    return { model, effort, k3sMcpUrl, questionsUrl, approvalsUrl, resume, prompt: null, checkCli };
+    requireK3sForGithub(githubAgent, k3sMcpUrl);
+    return { model, effort, k3sMcpUrl, githubAgent, questionsUrl, approvalsUrl, resume, prompt: null, checkCli };
   }
   throw new UsageError("missing -- <prompt>");
+}
+
+// requireK3sForGithub refuses a GitHub credentials server without the K3s MCP
+// sidecar: tokens come only through it (AC-E9).
+function requireK3sForGithub(githubAgent, k3sMcpUrl) {
+  if (githubAgent && !k3sMcpUrl) {
+    throw new UsageError("--github-credentials-agent needs --k3s-mcp-url");
+  }
 }
 
 // loopbackHttpUrl accepts an address inside the pod only: the agent never
 // points a turn's K3s MCP anywhere but this pod's own sidecar (AC-E6), nor its
 // questions and tool approvals anywhere but itself (AC-E2).
-function loopbackHttpUrl(raw, flag) {
+export function loopbackHttpUrl(raw, flag) {
   let parsed;
   try {
     parsed = new URL(raw);
@@ -238,15 +262,24 @@ export function pluginToolPrefix(plugin) {
 // same as codex's, so its tools are mcp__k3s__<tool> in either type.
 export const K3S_MCP_SERVER = "k3s";
 
+// GITHUB_MCP_SERVER is the GitHub credentials MCP (AC-E9): the agent binary as
+// a stdio server that installs a short-lived GitHub token for git and gh
+// without handing it to the model. codex-task registers it under the same name.
+export const GITHUB_MCP_SERVER = "github";
+export const GITHUB_MCP_COMMAND = "github-credentials-mcp";
+
 // decideTool is AC-E2's permission policy for one tool request the settings
 // rules left open. It returns { allow: true } or { allow: false, message }.
 // k3s says whether this turn registered the platform's K3s MCP; the K3s MCP
 // asks a human before any write itself.
-export function decideTool(toolName, plugins = [], { k3s = false } = {}) {
+export function decideTool(toolName, plugins = [], { k3s = false, github = false } = {}) {
   if (PLATFORM_TOOLS.has(toolName)) {
     return { allow: true };
   }
   if (k3s && toolName.startsWith(`mcp__${K3S_MCP_SERVER}__`)) {
+    return { allow: true };
+  }
+  if (github && toolName.startsWith(`mcp__${GITHUB_MCP_SERVER}__`)) {
     return { allow: true };
   }
   if (plugins.some((plugin) => toolName.startsWith(pluginToolPrefix(plugin)))) {
@@ -292,11 +325,11 @@ export function approvalHookDecision(toolName, plugins = [], opts = {}) {
   return planToolDecision(toolName, plugins, opts).kind === "approval" ? "ask" : null;
 }
 
-export function planToolDecision(toolName, plugins = [], { k3s = false, questions = false, approvals = false } = {}) {
+export function planToolDecision(toolName, plugins = [], { k3s = false, github = false, questions = false, approvals = false } = {}) {
   if (toolName === QUESTION_TOOL && questions) {
     return { kind: "question" };
   }
-  const verdict = decideTool(toolName, plugins, { k3s });
+  const verdict = decideTool(toolName, plugins, { k3s, github });
   if (!verdict.allow) {
     return { kind: "deny", message: verdict.message };
   }
@@ -306,7 +339,7 @@ export function planToolDecision(toolName, plugins = [], { k3s = false, question
 // queryOptions are the SDK options of one turn. The system prompt and the
 // setting sources are spelled out because the SDK's defaults differ from the
 // CLI's: without the preset it sends an empty system prompt.
-export function queryOptions({ model, effort, k3sMcpUrl = null, cwd, claudeBin, plan, canUseTool, hooks = null, stderr }) {
+export function queryOptions({ model, effort, k3sMcpUrl = null, githubAgent = null, cwd, claudeBin, plan, canUseTool, hooks = null, stderr }) {
   const options = {
     cwd,
     pathToClaudeCodeExecutable: claudeBin,
@@ -326,6 +359,15 @@ export function queryOptions({ model, effort, k3sMcpUrl = null, cwd, claudeBin, 
   if (k3sMcpUrl) {
     // The sidecar injects the token; the CLI sends none of its own.
     options.mcpServers = { [K3S_MCP_SERVER]: { type: "http", url: k3sMcpUrl } };
+    if (githubAgent) {
+      // The server asks the same sidecar for the token and writes it into
+      // HOME; the token never comes back through the tool result.
+      options.mcpServers[GITHUB_MCP_SERVER] = {
+        type: "stdio",
+        command: githubAgent,
+        args: [GITHUB_MCP_COMMAND, "--k3s-mcp-url", k3sMcpUrl],
+      };
+    }
   }
   if (hooks) {
     // Only a turn that asked for the owner's decision gets hooks at all; every
@@ -387,6 +429,8 @@ export class TurnInput {
   #sawBackground = false;
   #running = new Set();
   #quietTimer = null;
+  #steered = [];
+  #wake = () => {};
 
   constructor({ prompt, quietMs = BACKGROUND_QUIET_MS, setTimer = setTimeout, clearTimer = clearTimeout }) {
     this.#prompt = prompt;
@@ -404,12 +448,36 @@ export class TurnInput {
 
   async *messages() {
     yield userMessage(this.#prompt);
-    await this.#closed;
+    while (!this.#isClosed) {
+      const next = this.#steered.shift();
+      if (next !== undefined) {
+        yield userMessage(next);
+        continue;
+      }
+      await Promise.race([this.#closed, new Promise((resolve) => (this.#wake = resolve))]);
+    }
+  }
+
+  // steer adds a message to the turn in progress (AC-J9) and reports whether
+  // the turn took it. The CLI puts it in front of the model at the next tool
+  // boundary, or answers it right after the result it was already writing;
+  // either way that happens inside this turn, because a steered turn waits out
+  // the quiet spell after a result before its input closes.
+  steer(text) {
+    if (this.#isClosed) {
+      return false;
+    }
+    this.#sawBackground = true;
+    this.#steered.push(text);
+    this.#wake();
+    return true;
   }
 
   // observe feeds every SDK message of the turn, in order.
   observe(message) {
-    if (this.#isClosed || !message || typeof message !== "object") {
+    // command_lifecycle reports a steered message's own progress, and its last
+    // one can follow the turn's last result: it is not the turn moving on.
+    if (this.#isClosed || !message || typeof message !== "object" || message.type === "command_lifecycle") {
       return;
     }
     if (message.type === "system" && message.subtype === "background_tasks_changed") {

@@ -18,9 +18,9 @@ func laneCaller(lane, incarnation string) workCaller {
 }
 
 // newLaneTestDB is a slot's database with both lanes' callers available.
-func newLaneTestDB(t *testing.T) (*sessionDB, workCaller, workCaller) {
+func newLaneTestDB(t *testing.T) (*managerWorkDB, workCaller, workCaller) {
 	t.Helper()
-	db, err := newSessionDB(t.TempDir(), false, testLogger())
+	db, err := newManagerWorkDB(t.TempDir(), false, testLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -28,16 +28,16 @@ func newLaneTestDB(t *testing.T) (*sessionDB, workCaller, workCaller) {
 	return db, laneCaller(laneParent, "parent-run-1"), laneCaller(laneMonitor, "monitor-run-1")
 }
 
-func laneNames(t *testing.T, db *sessionDB, caller workCaller) []string {
+func laneNames(t *testing.T, db *managerWorkDB, caller workCaller) []string {
 	t.Helper()
-	return sessionDBToolNames(t, sessionDBLaneHandler(db, caller))
+	return managerWorkDBToolNames(t, managerWorkDBLaneHandler(db, caller))
 }
 
 // laneTool calls one tool as one lane and returns the tool's own payload, plus
 // the JSON-RPC refusal if the call never reached the tool.
-func laneTool(t *testing.T, db *sessionDB, caller workCaller, name string, args map[string]any) (map[string]any, string) {
+func laneTool(t *testing.T, db *managerWorkDB, caller workCaller, name string, args map[string]any) (map[string]any, string) {
 	t.Helper()
-	resp := sessionDBCall(t, sessionDBLaneHandler(db, caller), "tools/call",
+	resp := managerWorkDBCall(t, managerWorkDBLaneHandler(db, caller), "tools/call",
 		map[string]any{"name": name, "arguments": args})
 	if resp.Error != nil {
 		return nil, resp.Error.Message
@@ -55,11 +55,13 @@ func laneTool(t *testing.T, db *sessionDB, caller workCaller, name string, args 
 // the parent is offered the two calls that hand work over.
 func TestLaneSurfaceSplitsReadsFromWrites(t *testing.T) {
 	db, parent, monitor := newLaneTestDB(t)
+	// Unconverted, so the bookkeeping pair is on the surface being split.
+	unmigratedSlot(t, db)
 	parentTools := laneNames(t, db, parent)
 	monitorTools := laneNames(t, db, monitor)
 
-	writes := []string{"task_put", "task_delete", "turn_append", "turn_patch", "turn_dispatch",
-		taskBookPutTool, monitorPutTool, monitorDeleteTool}
+	// Slot-wide operations and deletion stay on the monitor.
+	writes := []string{"task_delete", taskCancelBackfillTool}
 	for _, name := range writes {
 		if containsString(parentTools, name) {
 			t.Errorf("the parent lane is offered %s; the monitor lane owns writing the records", name)
@@ -68,7 +70,33 @@ func TestLaneSurfaceSplitsReadsFromWrites(t *testing.T) {
 			t.Errorf("the monitor lane is not offered %s; it is the lane that writes the records", name)
 		}
 	}
-	reads := []string{"task_get", "task_list", "turn_list", taskBookGetTool, monitorGetTool, monitorListTool}
+	// The five a selection does move are offered to both, because which task is
+	// selected is not something a tool list can know — the parent is refused
+	// per task, in the write's own transaction, and is offered the calls it is
+	// supposed to use the moment a person selects one (AC-N17,
+	// laneToolDefinitions, checkDirectWrite).
+	for _, name := range directUnlockedWrites {
+		if !containsString(parentTools, name) {
+			t.Errorf("the parent lane is not offered %s; a selected task is written with it", name)
+		}
+		if !containsString(monitorTools, name) {
+			t.Errorf("the monitor lane is not offered %s; every unselected task is still its to write", name)
+		}
+	}
+	// Taking and handing back a selection are the parent's. The monitor is
+	// offered the read alone — it has to know which task to skip.
+	for _, name := range []string{directClaimTool, directReleaseTool} {
+		if !containsString(parentTools, name) {
+			t.Errorf("the parent lane has no %s; it could never carry a task itself", name)
+		}
+		if containsString(monitorTools, name) {
+			t.Errorf("the monitor lane is offered %s; a selection is not its to take", name)
+		}
+	}
+	if !containsString(monitorTools, directGetTool) || !containsString(parentTools, directGetTool) {
+		t.Error("both lanes read the selection: the parent to find it, the monitor to skip it")
+	}
+	reads := []string{"task_get", "task_list", "turn_list", taskBookGetTool}
 	for _, name := range reads {
 		if !containsString(parentTools, name) {
 			t.Errorf("the parent lane cannot read %s; it reads the records directly", name)
@@ -92,7 +120,8 @@ func TestLaneSurfaceSplitsReadsFromWrites(t *testing.T) {
 	// A manager with one lane keeps the whole record surface and is offered no
 	// handover: there is no other lane to hand anything to.
 	single := laneNames(t, db, workCaller{})
-	if strings.Join(single, ",") != workToolNames {
+	if strings.Join(single, ",") != strings.Replace(workToolNames, taskCompletionVerdictTool,
+		taskBookGetTool+","+taskBookPutTool+","+taskCompletionVerdictTool, 1) {
 		t.Fatalf("an unpaired manager's surface = %v, want the whole one", single)
 	}
 	for _, name := range laneHandoverTools {
@@ -105,23 +134,91 @@ func TestLaneSurfaceSplitsReadsFromWrites(t *testing.T) {
 // TestParentLaneCannotWriteTheRecords is the guard rather than the menu: a
 // client holding a list from before the pair still cannot write, and it learns
 // which lane owns the records and how to get the change made.
+//
+// A write a selection *could* move is refused on the task rather than on the
+// lane, so the refusal arrives as the tool's own error and names the call that
+// takes the selection (AC-N17). With nothing selected, the one write this lane
+// makes is registering new work (TestParentLaneRegistersNewWork).
 func TestParentLaneCannotWriteTheRecords(t *testing.T) {
-	db, parent, _ := newLaneTestDB(t)
-	_, refusal := laneTool(t, db, parent, "task_put", map[string]any{
-		"id": "t1", "request_id": "r1", "expected_version": 0,
-		"task": map[string]any{"session_id": nil, "title": "t", "description": "d",
-			"completion_criteria": "c", "status": "planned"},
-	})
+	db, parent, monitor := newLaneTestDB(t)
+	seeded := seedDirectTask(t, db, monitor, "t1")
+	payload, refusal := laneTool(t, db, parent, "task_put", putStatusArgs(seeded, "t1", "r1", "부모가 고친 제목"))
+	if refusal != "" {
+		t.Fatalf("task_put was refused on the lane; a selection can move it: %s", refusal)
+	}
+	denial, _ := payload["error"].(string)
+	for _, want := range []string{"monitor", directClaimTool, laneAskTool} {
+		if !strings.Contains(denial, want) {
+			t.Errorf("the refusal does not name %q: %s", want, denial)
+		}
+	}
+	// A write no selection moves is still settled on the lane, in front of the
+	// arguments, and that refusal names the handover pair.
+	_, laneRefusal := laneTool(t, db, parent, "task_delete", map[string]any{"id": "t1", "request_id": "r2", "expected_version": 1})
 	for _, want := range []string{"monitor", laneAskTool, laneAnswerTool} {
-		if !strings.Contains(refusal, want) {
-			t.Errorf("the refusal does not name %q: %s", want, refusal)
+		if !strings.Contains(laneRefusal, want) {
+			t.Errorf("the lane refusal does not name %q: %s", want, laneRefusal)
 		}
 	}
 	// Nothing was written.
-	if _, r := laneTool(t, db, laneCaller(laneMonitor, "m1"), "task_get", map[string]any{"id": "t1"}); r == "" {
-		if payload, _ := laneTool(t, db, laneCaller(laneMonitor, "m1"), "task_get", map[string]any{"id": "t1"}); payload["error"] == nil {
-			t.Error("the parent's refused task_put left a task behind")
+	found, _ := laneTool(t, db, monitor, "task_get", map[string]any{"id": "t1"})
+	if task := found["task"].(map[string]any); task["title"] != seeded["title"] || task["version"] != seeded["version"] {
+		t.Errorf("the parent's refused task_put changed the task: %v", task)
+	}
+}
+
+// TestParentLaneRegistersNewWork: a person's new work is durable when the
+// parent's own call returns, instead of waiting in a queue the monitor lane
+// loses when it restarts. The right is to create and nothing else.
+func TestParentLaneRegistersNewWork(t *testing.T) {
+	db, parent, monitor := newLaneTestDB(t)
+	register := func(id, requestID, status string) map[string]any {
+		return map[string]any{"id": id, "request_id": requestID, "expected_version": 0,
+			"task": map[string]any{"session_id": nil, "title": "검색 추가", "description": "검색 기능을 추가해 줘",
+				"completion_criteria": "PR 준비", "status": status}}
+	}
+	created := mustDirectWork(t, db, parent, "task_put", register("new-1", "reg-1", workStatusPlanned))["task"].(map[string]any)
+	if created["status"] != workStatusPlanned || created["version"].(float64) != 1 {
+		t.Fatalf("registered task = %v, want planned at version 1", created)
+	}
+	if again := mustDirectWork(t, db, parent, "task_put", register("new-1", "reg-1", workStatusPlanned)); again["task"].(map[string]any)["version"].(float64) != 1 {
+		t.Fatalf("a resent registration did not replay: %v", again)
+	}
+	listed := mustDirectWork(t, db, monitor, "task_list", map[string]any{"status": workStatusPlanned})["tasks"].([]any)
+	if len(listed) != 1 || listed[0].(map[string]any)["id"] != "new-1" {
+		t.Fatalf("the monitor's round does not find the registered task: %v", listed)
+	}
+
+	// Creating is all of it: the parent may not change what it registered, nor
+	// replace a task by naming its id again.
+	if _, code := directWork(t, db, parent, "task_put", putStatusArgs(created, "new-1", "edit-1", "다른 제목")); code != "conflict" {
+		t.Errorf("the parent editing its registered task = %q, want conflict", code)
+	}
+	if _, code := directWork(t, db, parent, "task_put", register("new-1", "reg-2", workStatusPlanned)); code != "conflict" {
+		t.Errorf("registering over an existing task = %q, want conflict", code)
+	}
+	for _, status := range []string{workStatusRunning, workStatusReview, workStatusCompleted, workStatusCancelled, "unknown"} {
+		if _, code := directWork(t, db, parent, "task_put", register("new-"+status, "reg-"+status, status)); code != "invalid_argument" {
+			t.Errorf("the parent creating a %s task = %q, want invalid_argument", status, code)
 		}
+		if _, code := directWork(t, db, monitor, "task_get", map[string]any{"id": "new-" + status}); code != "not_found" {
+			t.Errorf("the refused %s registration left a task behind (%q)", status, code)
+		}
+	}
+	mustDirectWork(t, db, monitor, "task_put", putStatusArgs(created, "new-1", "m-1", "모니터가 이어받은 제목"))
+
+	// A direct hold on one task does not take registration away.
+	held := seedDirectTask(t, db, monitor, "held")
+	mustDirectWork(t, db, parent, directClaimTool, claimArgs("held", "claim-1", "sel-1", taskVersion(t, held)))
+	mustDirectWork(t, db, parent, "task_put", register("new-2", "reg-3", workStatusPlanned))
+	if _, code := directWork(t, db, parent, "task_put", register("held", "reg-4", workStatusPlanned)); code != "conflict" {
+		t.Errorf("registering over the held task = %q, want conflict", code)
+	}
+
+	// A retired id stays retired for this lane too.
+	mustDirectWork(t, db, monitor, "task_delete", map[string]any{"id": "new-2", "request_id": "del-1", "expected_version": 1})
+	if _, code := directWork(t, db, parent, "task_put", register("new-2", "reg-5", workStatusPlanned)); code != "conflict" {
+		t.Errorf("registering a retired id = %q, want conflict", code)
 	}
 }
 
@@ -245,7 +342,7 @@ func TestLaneAskChecksItsArguments(t *testing.T) {
 
 // TestTheParentKeepsTalkingWhileTheMonitorAnswers is the design's whole point,
 // end to end on the normal path with nothing mocked between the pieces: two real
-// lane workloads behind one agent port, the real session database behind the
+// lane workloads behind one agent port, the real manager work database behind the
 // real sidecar MCP handler at the real lane addresses, and the real loopback hop
 // the sidecar makes to hand the request over.
 //
@@ -254,16 +351,16 @@ func TestLaneAskChecksItsArguments(t *testing.T) {
 // runs beside it. What the monitor then does is the thing the parent is not
 // allowed to do, which is write the records.
 func TestTheParentKeepsTalkingWhileTheMonitorAnswers(t *testing.T) {
-	db, err := newSessionDB(t.TempDir(), false, testLogger())
+	db, err := newManagerWorkDB(t.TempDir(), false, testLogger())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
-	sidecar := httptest.NewServer(withSessionDBMCP(http.NotFoundHandler(), db))
+	sidecar := httptest.NewServer(withManagerWorkDBMCP(http.NotFoundHandler(), db))
 	t.Cleanup(sidecar.Close)
 
 	laneURL := func(lane, incarnation string) string {
-		url, err := sessionDBLaneMCPURL(sidecar.URL+sessionDBMCPPath, lane, incarnation)
+		url, err := managerWorkDBLaneMCPURL(sidecar.URL+managerWorkDBMCPPath, lane, incarnation)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -297,16 +394,34 @@ func TestTheParentKeepsTalkingWhileTheMonitorAnswers(t *testing.T) {
 			if !strings.Contains(prompt, theRequest) {
 				t.Errorf("the monitor's turn was given %q, want the request verbatim", prompt)
 			}
+			// Written down first, then taken on — which is the order the
+			// contract requires and the order the monitor really works in: a
+			// task is `planned` when it is recorded, and `running` once the
+			// turn carrying the instruction has actually been picked up
+			// (AC-N15, session_work_transitions.go).
+			task := map[string]any{"session_id": nil, "title": "staged rollout",
+				"description":         "roll the release out in stages",
+				"completion_criteria": "every stage is live", "status": "planned"}
 			mcpCall(t, monitorMCP, "task_put", map[string]any{
 				"id": "rollout", "request_id": "monitor-task-1", "expected_version": 0,
-				"task": map[string]any{"session_id": nil, "title": "staged rollout",
-					"description":         "roll the release out in stages",
-					"completion_criteria": "every stage is live", "status": "running"},
+				"task": task,
 			})
-			mcpCall(t, monitorMCP, "turn_append", map[string]any{
+			turn := mcpCall(t, monitorMCP, "turn_append", map[string]any{
 				"task_id": "rollout", "request_id": "monitor-turn-1",
 				"expected_version": 1, "expected_turn_version": 1,
 				"turn": map[string]any{"instruction": "stage 1"},
+			})["turn"].(map[string]any)
+			dispatchFixtureTurn(t, db, func(name string, args map[string]any) map[string]any {
+				return mcpCall(t, monitorMCP, name, args)
+			}, "rollout", "monitor-stage-1", int64(turn["id"].(float64)), "stage 1")
+			running := map[string]any{}
+			for k, v := range task {
+				running[k] = v
+			}
+			running["status"] = "running"
+			mcpCall(t, monitorMCP, "task_put", map[string]any{
+				"id": "rollout", "request_id": "monitor-task-2", "expected_version": 1,
+				"task": running,
 			})
 			_, _ = io.WriteString(opts.Stdout, "recorded the choice on task rollout and started stage 1\n")
 		},

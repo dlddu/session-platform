@@ -33,7 +33,7 @@
 // to the monitor and is given a receipt it can ask about later, without waiting
 // for the turn (session_work_lane.go, turn_ticket.go); nothing about this
 // division is advisory — the records' write tools are not on the parent lane's
-// surface (session_db_mcp.go).
+// surface (manager_work_db_mcp.go).
 //
 // What a lane does *not* keep: the monitor's conversation is not in the
 // session's archive. Its state directory sits beside the archived tree rather
@@ -61,7 +61,7 @@ import (
 
 const (
 	// managerMonitorLaneEnv turns the pair on. The control plane sets it on a
-	// codex-manager pod that has a session database to coordinate through;
+	// codex-manager pod that has a manager work database to coordinate through;
 	// unset is a manager with one lane, which is what every session created
 	// before the pair keeps being. Keep in sync with
 	// control-plane/internal/adapter/k8s (ManagerMonitorLaneEnvVar).
@@ -91,7 +91,7 @@ const (
 	agentLanesPath = "/lanes"
 
 	// The two lanes of a manager. They are also the two values of the role a
-	// lane's MCP registration carries (session_db_mcp.go): a caller's role is
+	// lane's MCP registration carries (manager_work_db_mcp.go): a caller's role is
 	// never an argument, because a lane that could name itself could act as the
 	// other one.
 	laneParent  = "parent"
@@ -116,7 +116,7 @@ func otherLane(lane string) string {
 // and which incarnation of that lane. Both are configuration — the lane's MCP
 // registration, rendered by the platform on every boot — rather than arguments,
 // which is what makes them an identity the model cannot assert
-// (session_db_mcp.go). An empty lane is a manager running a single lane, which
+// (manager_work_db_mcp.go). An empty lane is a manager running a single lane, which
 // is every slot provisioned before the pair.
 type workCaller struct {
 	lane        string
@@ -137,7 +137,7 @@ func laneMCPPath(prefix, lane, incarnation string) string {
 // than falling through to whatever handler sits behind it.
 //
 // Two of the sidecar's servers are addressed this way — the slot's database
-// (session_db_mcp.go) and the scheduler (scheduler.go) — and they read it with
+// (manager_work_db_mcp.go) and the scheduler (scheduler.go) — and they read it with
 // this one function on purpose: the role a caller acts as is the address it
 // arrived on, so two parsers that could disagree about what an address means
 // would be two different answers to "which lane is this".
@@ -158,12 +158,13 @@ func laneCallerFromPath(prefix, path string) (caller workCaller, underPrefix boo
 	return workCaller{lane: parts[0], incarnation: parts[1]}, true, ""
 }
 
-// managerLanePaths is what a lane answers: its conversation and the diagnostics
-// that are about that conversation. Everything else an agent serves —
-// checkpoint, restore, the auth slot's state, the work views the control plane
-// relays, the plugin refresh — is about the pod or the slot rather than one
-// lane, and the pod has one of each. A lane address for one of those would be a
-// second way to do a thing that must happen once, so there is none.
+// managerLanePaths is what a lane answers: its conversation, the diagnostics
+// that are about that conversation, and the things whose caller *is* this
+// lane's running turn. Everything else an agent serves — checkpoint, restore,
+// the auth slot's state, the work views the control plane relays, the
+// operator's between-turns plugin refresh — is about the pod or the slot rather
+// than one lane, and the pod has one of each. A lane address for one of those
+// would be a second way to do a thing that must happen once, so there is none.
 var managerLanePaths = map[string]bool{
 	"/healthz": true,
 	"/read":    true,
@@ -175,6 +176,22 @@ var managerLanePaths = map[string]bool{
 	// (turn_ticket.go). Loopback-only, like /queue: the caller is the sidecar
 	// answering the other lane's "what came of what I asked".
 	agentTurnPath: true,
+	// The in-turn plugin refresh (AC-J7). This one is a lane's despite the
+	// refresh itself being the pod's, and the distinction is the gate: the
+	// in-turn route may only run under a *running turn*, and the only turn it
+	// can mean is the one of the lane that called it. Addressed at the pod, the
+	// monitor lane's own refresh_skills asks the parent's gate — refused
+	// outright whenever the person's chat happens to be idle, and syncing the
+	// parent's HOME rather than the caller's when it is not.
+	//
+	// The refresh it starts still reaches both lanes (claude.go,
+	// installPodSeed), so this is a second address for the call, not a second
+	// refresh: whichever lane asks, one clone is installed into both.
+	pluginRefreshTurnPath: true,
+	// This run's recent prompts, without having to name a receipt first.
+	// Loopback-only for the same reason, and it is about *this* lane's
+	// conversation — which is why it is a lane path rather than the pod's.
+	agentTurnsPath: true,
 }
 
 // managerLane is which lane a workload is, and the state that is its own.
@@ -184,7 +201,7 @@ type managerLane struct {
 	role string
 	// incarnation is this run of this lane. It is minted at start and reaches
 	// the database through the lane's MCP address, so the role a caller acts as
-	// is configuration rather than an argument (session_db_mcp.go).
+	// is configuration rather than an argument (manager_work_db_mcp.go).
 	incarnation string
 	// stateDir overrides the pod's state directory; empty keeps it.
 	stateDir string
@@ -200,7 +217,7 @@ type managerLane struct {
 // to.
 //
 // A value that is neither off nor on is an error rather than off, for the reason
-// the raw SQL opt-in is (session_db_mcp.go): a deployment that meant to turn the
+// the raw SQL opt-in is (manager_work_db_mcp.go): a deployment that meant to turn the
 // pair on and misspelled it would otherwise run a single-lane manager that looks
 // exactly like one that was never paired.
 func managerPairEnabled(workload string) (bool, error) {
@@ -216,8 +233,8 @@ func managerPairEnabled(workload string) (bool, error) {
 
 // managerPairOptIn is the opt-in's value alone, without the workload it belongs
 // to. The manager's own container reads it through managerPairEnabled; the
-// sidecar beside it reads it here, because whether to sweep for a lane to wake
-// is the same question as whether that lane exists (session_work_relay_wake.go)
+// sidecar beside it reads it here, because whether to sweep for a lane to send
+// a review answer notice to is the same question as whether that lane exists (session_work_answer_notice.go)
 // and two opt-ins that could disagree would be one too many.
 func managerPairOptIn() (bool, error) {
 	switch raw := strings.TrimSpace(os.Getenv(managerMonitorLaneEnv)); raw {
@@ -255,17 +272,17 @@ func newLaneIncarnation() (string, error) {
 	return hex.EncodeToString(raw), nil
 }
 
-// errNotALaneDBURL is a SESSION_DB_MCP_URL a lane cannot be derived from. The
+// errNotALaneDBURL is a MANAGER_WORK_DB_MCP_URL a lane cannot be derived from. The
 // lane address is this address with the lane's own path, so an address whose
 // path is not the database MCP's is one this code would be guessing at.
-var errNotALaneDBURL = errors.New(sessionDBMCPURLEnv + " must end in " + sessionDBMCPPath + " for a lane address to be derived from it")
+var errNotALaneDBURL = errors.New(managerWorkDBMCPURLEnv + " must end in " + managerWorkDBMCPPath + " for a lane address to be derived from it")
 
-// sessionDBLaneMCPURL is the address this lane calls the database from: the
+// managerWorkDBLaneMCPURL is the address this lane calls the database from: the
 // sidecar's own, with the lane and this run in the path. The role is in the
 // address because the address is in the lane's managed config, which the
 // platform rewrites on every boot — so a lane cannot call as the other one, and
-// a run cannot call as an earlier one (session_db_mcp.go).
-func sessionDBLaneMCPURL(raw, lane, incarnation string) (string, error) {
+// a run cannot call as an earlier one (manager_work_db_mcp.go).
+func managerWorkDBLaneMCPURL(raw, lane, incarnation string) (string, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", nil
@@ -274,7 +291,7 @@ func sessionDBLaneMCPURL(raw, lane, incarnation string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if parsed.Path != sessionDBMCPPath {
+	if parsed.Path != managerWorkDBMCPPath {
 		return "", errNotALaneDBURL
 	}
 	if !isLaneRole(lane) {
@@ -283,7 +300,7 @@ func sessionDBLaneMCPURL(raw, lane, incarnation string) (string, error) {
 	if !workID.MatchString(incarnation) {
 		return "", errors.New("an incarnation is 1..128 letters, digits, _ or -")
 	}
-	parsed.Path = sessionDBLaneMCPPath(lane, incarnation)
+	parsed.Path = managerWorkDBLaneMCPPath(lane, incarnation)
 	return parsed.String(), nil
 }
 
@@ -366,10 +383,28 @@ func serveManagerLanes(w http.ResponseWriter, parent, monitor *claudeWorkload) {
 
 func sortedManagerLanePaths() []string {
 	out := make([]string, 0, len(managerLanePaths))
-	for _, path := range []string{"/healthz", "/read", "/write", "/stream", "/queue", "/steer"} {
+	for _, path := range []string{
+		"/healthz", "/read", "/write", "/stream", "/queue", "/steer",
+		pluginRefreshTurnPath, agentTurnsPath,
+	} {
 		if managerLanePaths[path] {
 			out = append(out, managerLanePathPrefix+path)
 		}
 	}
 	return out
+}
+
+// pairManagerLanes tells each lane of a manager pod which lane it is and where
+// the other one is. It happens after both are built because neither exists when
+// the other is constructed, and before either serves a request, so no caller
+// can ever see a lane that does not yet know its pair — a refresh that arrived
+// in that window would quietly reach one HOME and report success.
+//
+// What the pair is for here is the plugin skills: one refresh, one clone, and an
+// install into each lane's own HOME (claude.go, installPodSeed). It deliberately
+// does not give the lanes each other's conversation; nothing in either lane
+// reads the peer's queue, scrollback or tickets through this.
+func pairManagerLanes(parent, monitor *claudeWorkload) {
+	parent.laneRole, monitor.laneRole = laneParent, laneMonitor
+	parent.peer, monitor.peer = monitor, parent
 }
