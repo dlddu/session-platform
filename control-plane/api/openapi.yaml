@@ -725,9 +725,19 @@ paths:
       description: >
         codex-manager sessions only. The request body is the raw file; it is
         streamed to the session's own pod, which reads the format out of the
-        bytes themselves (JPEG or PNG magic bytes, not the declared type or a
-        file name), bounds it at 10,485,760 bytes per file, and stores it under
-        the session's state tree. The response carries the digest a later write
+        bytes themselves (not the declared type or a file name), bounds it at
+        10,485,760 bytes per file, and stores it under the session's state tree.
+
+
+        Two kinds are accepted. A **photo** (JPEG or PNG magic bytes) is shown
+        to the model as a `localImage` input item of the turn that names it. A
+        **document** (a PDF, or a file whose bytes are valid UTF-8 text) has its
+        text extracted in the pod and that text becomes one more `text` input
+        item of the turn — the model has no tool that reads a file, so a
+        document reaches it as text or not at all (AC-J5). A document whose text
+        cannot be read — a scan, an encrypted PDF — is refused with 415 rather
+        than stored, so an accepted attachment is never one the turn cannot see.
+        Anything that is neither a photo nor a readable document is 415 too. The response carries the digest a later write
         uses to name the file, its size and the format its bytes are — never the
         content. Like a write, it brings an idle session active and restores a
         snapshotted one first, so the file is in the tree the next turn reads.
@@ -744,6 +754,15 @@ paths:
         bytes there.
       parameters:
         - $ref: "#/components/parameters/SessionId"
+        - name: filename
+          in: query
+          required: false
+          schema: { type: string }
+          description: >
+            The file's name, used only as the label a document's text is
+            introduced to the model under ("[첨부 문서: 계약서.pdf]"). It is
+            sanitised to one path-free segment and never reaches a path; omitted,
+            the digest stands in. Ignored for a photo.
       requestBody:
         required: true
         content:
@@ -1956,8 +1975,11 @@ components:
           description: How many bytes were stored, for checking the file arrived whole.
         kind:
           type: string
-          enum: [jpeg, png]
-          description: The format read out of the bytes themselves, not a declared content type.
+          enum: [jpeg, png, pdf, text]
+          description: >
+            The format read out of the bytes themselves, not a declared content
+            type. `jpeg`/`png` reach the model as an image; `pdf`/`text` reach it
+            as the text extracted from them.
         stored:
           type: boolean
           description: >
