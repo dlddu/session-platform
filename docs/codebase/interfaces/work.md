@@ -204,7 +204,7 @@
 
 - **방식**: MCP 도구
 - **코드 위치**: `session_work_parent.go` `readWorkLegacy`, `putWorkLegacy`, 완료 판정 `session_work_completion.go` `recordCompletionVerdict`·`bookVerdict`
-- **소비**: 읽기는 모든 레인. 쓰기는 모니터 레인과 레인 하나인 매니저, 직접 진행 중이면 부모 레인도 쓴다
+- **소비**: 읽기는 모든 레인. 쓰기는 모니터 레인과 레인 하나인 매니저, 직접 진행 중이면 부모 레인도 쓴다. 기장이 퇴역한 슬롯(`sp_work_task_book` 표가 없다)에서는 두 도구가 `tools/list`에 없고, 부르면 퇴역 거절이 답한다
 - **입력**: `task_book_get {task_id}` · `task_book_put {task_id, request_id, expected_book_version, record{stage, owner, sessions[], details{}, completion_verdict?}}` — 옛 필드 이름 `completion_check`도 받는다
 - **출력**: `{task_id, stage, owner, sessions, details, task_version, book_version, completion_verdict?, action_intents?}` — 이관이 남긴 사본에서 오던 `kind`·`legacy_status`는 2026-12-13 에 뺐다
 - **지켜야 할 조건**:

@@ -16,7 +16,10 @@
 
 The `db` MCP on the codex-manager loopback sidecar offers the **work records** —
 `task_*` and `turn_*`, the parent's bookkeeping beside a task
-(`task_book_get`/`task_book_put`) and its monitoring loops (`monitor_*`).
+(`task_book_get`/`task_book_put`, on a slot whose bookkeeping has not been
+retired yet) and its monitoring loops (`monitor_*`). Once a slot is converted
+the pair is left out of `tools/list`; a client that calls it from an older list
+is still told where each fact went.
 Which of them a lane may call is the lane's (AC-N11, AC-N17): a paired
 manager's parent lane reads, registers new work (`task_put` with
 `expected_version` 0 and status `planned`) and writes the one task a person
@@ -805,7 +808,7 @@ Four properties, each enforced rather than described:
   it can move are refused inside the write's own transaction — the answer depends on
   which task was named and on a row that could change between reading it
   outside and writing it inside. The tool list offers those writes to both lanes,
-  because a list that reads no state cannot know which task is selected, and
+  because the list does not read the selection and cannot know which task it is;
   hiding them would hide them from the lane that is supposed to use them the
   moment a person selects one. The boundary is the guard, not the menu.
 - **One direct hold.** A partial unique index on `state='held'` makes "at most

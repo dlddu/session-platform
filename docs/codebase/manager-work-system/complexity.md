@@ -118,9 +118,8 @@
 
 ## 표에는 있지만 쓰이지 않는 것
 
-- **위치**: `session_work_guard.go` `workGuardConflict` · `session_work_monitor.go` `adoptMonitorRow` · `session_work.go` `recordWorkMigrationStep`
+- **위치**: `session_work_monitor.go` `adoptMonitorRow` · `session_work.go` `recordWorkMigrationStep`
 - **왜 복잡한가**:
-    - `book_version` 충돌 문장(`workGuardConflict`)이 다시 읽으라고 안내하는 도구는 `work_legacy_get`이다. 이 이름은 `task_book_get`으로 바뀌었고, 옛 이름은 "후속 도구 안내"로만 답한다.
-    - 그 밖의 이관 흔적은 레포 수준 [매니저 작업 체계](../complexity.md#매니저-작업-체계)의 "바꿀 때 주의"에 있다.
+    - 이관 흔적은 레포 수준 [매니저 작업 체계](../complexity.md#매니저-작업-체계)의 "바꿀 때 주의"에 있다.
 - **종류**: 우연적
 - **이해하려면**: [CAS 카운터](interfaces/store.md#cas-카운터)
