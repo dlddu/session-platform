@@ -61,8 +61,8 @@ func TestSniffImageKindReadsTheBytesNotTheName(t *testing.T) {
 func TestPutRefusesDisguisedAndUnsupportedFiles(t *testing.T) {
 	store := newAttachmentStore(t.TempDir())
 	for name, body := range map[string][]byte{
-		"pdf":          []byte("%PDF-1.7\n1 0 obj\n"),
-		"text":         []byte("plain text pretending to be a photo"),
+		"pdf":           []byte("%PDF-1.7\n1 0 obj\n"),
+		"text":          []byte("plain text pretending to be a photo"),
 		"png magic cut": pngMagic[:3],
 	} {
 		t.Run(name, func(t *testing.T) {

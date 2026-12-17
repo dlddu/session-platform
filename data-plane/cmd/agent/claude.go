@@ -768,7 +768,7 @@ func (c *claudeWorkload) runWorker() {
 			runCtx, cancelRun = context.WithCancel(c.ctx)
 		}
 		stopSlotWatch := c.watchAuthSlot()
-		err := c.runner.Run(runCtx, c.argv(prompt, resume, job.toolApprovals, job.attachments), runnerOptions{
+		err := c.runner.Run(runCtx, c.argv(prompt, resume, job.toolApprovals, job.attachments...), runnerOptions{
 			Dir:    c.workDir,
 			Env:    append(environmentWithHome(c.homeDir), c.runEnv...),
 			Stdin:  steerIn,
@@ -1130,7 +1130,7 @@ func claudeToolApprovalsChosen(query url.Values) (bool, error) {
 
 // argv builds the turn's invocation. enqueue has already refused a turn whose
 // CLI cannot relay approvals.
-func (c *claudeWorkload) argv(prompt string, resume bool, toolApprovals bool, attachments []resolvedAttachment) []string {
+func (c *claudeWorkload) argv(prompt string, resume bool, toolApprovals bool, attachments ...resolvedAttachment) []string {
 	if relay, ok := c.cli.(toolApprovalRelay); ok && toolApprovals {
 		return relay.argvWithToolApprovals(c.binary, c.model, prompt, resume)
 	}
