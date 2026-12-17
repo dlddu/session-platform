@@ -1,10 +1,6 @@
 //go:build e2e
 
-// What the approval gate's e2e files (docs/prd/approval-gate.md AC-F2~F6) share:
-// which type they provision and how its helper pod is found and named. The gate
-// is a capability of a type, not a type of its own, so these files stand up a
-// session of a type behind it — minimax-code, today the only one. Its own
-// half (AC-G) is not asserted here.
+// What the approval gate's e2e files (docs/prd/approval-gate.md AC-F2~F6) share — the type they provision and how its helper pod is found and named.
 package e2e_test
 
 import (
@@ -17,7 +13,6 @@ import (
 )
 
 const (
-	// gatedWorkloadType is the type the gate's e2e files create.
 	gatedWorkloadType = "minimax-code"
 
 	// That type's provider Secret and ConfigMap (AC-G3), which the helper
@@ -50,11 +45,8 @@ const (
 // beside the gate's two (helperProxyPort, sessionMCPPortText).
 const k3sMCPProxyPortText = "8093"
 
-// gatedHelperPorts are the helper ports a gated session's workload pod may dial.
 var gatedHelperPorts = []string{sessionMCPPortText, helperProxyPort, k3sMCPProxyPortText}
 
-// gatedHelperContainers is the helper pod's full container set for
-// gatedWorkloadType: the gate's two plus the type's own.
 var gatedHelperContainers = []string{sessionMCPContainer, helperCredProxyContainer, k3sMCPProxyContainer}
 
 // Selecting on the session id *and* the pod role is what makes "the helper pod

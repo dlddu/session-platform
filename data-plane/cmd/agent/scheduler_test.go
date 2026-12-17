@@ -23,8 +23,6 @@ type fakeSchedulerAgent struct {
 	monitor bool
 }
 
-// fakeSchedulerLane is one conversation: its queue state, what was written to
-// it and the receipts it has issued.
 type fakeSchedulerLane struct {
 	state  agentQueueState
 	writes []string
@@ -115,8 +113,6 @@ func (f *fakeSchedulerAgent) turnState(_ context.Context, lane, ticket string) (
 	return turnTicketAbsent, nil
 }
 
-// finishTurn ends the turn one lane was given, as that lane would: idle again,
-// one more turn finished, and that round's receipt done.
 func (f *fakeSchedulerAgent) finishTurn(lane string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -297,7 +293,7 @@ func TestSchedulerOnceRunsWhenIdleAndOnlyOnce(t *testing.T) {
 		t.Fatal("ran before its time")
 	}
 	clock.advance(30 * time.Minute)
-	agent.at("").state.Idle = false // a person's turn is running
+	agent.at("").state.Idle = false
 	s.tick(ctx)
 	if agent.writeCount("") != 0 {
 		t.Fatal("ran while the agent was busy")
@@ -313,7 +309,7 @@ func TestSchedulerOnceRunsWhenIdleAndOnlyOnce(t *testing.T) {
 	if views := s.list(workCaller{}); len(views) != 1 || !views[0].Running {
 		t.Fatalf("running schedule not listed: %+v", views)
 	}
-	s.tick(ctx) // turn still running
+	s.tick(ctx)
 	agent.finishTurn("")
 	s.tick(ctx)
 	if len(s.list(workCaller{})) != 0 {
@@ -330,14 +326,14 @@ func TestSchedulerFixedLoopSkipsOverrunSlots(t *testing.T) {
 	if _, err := s.loopCreate(workCaller{}, loopCreateArgs{Prompt: "poll", Interval: "PT5M"}); err != nil {
 		t.Fatal(err)
 	}
-	s.tick(ctx) // first run right away
+	s.tick(ctx)
 	if agent.writeCount("") != 1 {
 		t.Fatalf("writes = %d", agent.writeCount(""))
 	}
 	if agent.wrote("")[0] != "poll" {
 		t.Fatalf("run prompt = %q, want the schedule's prompt alone", agent.wrote("")[0])
 	}
-	clock.advance(17 * time.Minute) // the turn overran three slots
+	clock.advance(17 * time.Minute)
 	agent.finishTurn("")
 	s.tick(ctx)
 	if got := s.list(workCaller{})[0].NextRunAt; got != "2026-11-09T00:20:00Z" {
@@ -365,7 +361,6 @@ func TestSchedulerSelfPacedLoop(t *testing.T) {
 	if agent.wrote("")[0] != "watch the rollout" {
 		t.Fatalf("run prompt = %q, want the schedule's prompt alone", agent.wrote("")[0])
 	}
-	// The run asks for two minutes, then finishes.
 	clock.advance(time.Minute)
 	if _, err := s.loopNext(workCaller{}, loopNextArgs{ID: view.ID, Delay: "PT2M"}); err != nil {
 		t.Fatal(err)
@@ -381,7 +376,6 @@ func TestSchedulerSelfPacedLoop(t *testing.T) {
 	if agent.writeCount("") != 2 {
 		t.Fatalf("writes = %d", agent.writeCount(""))
 	}
-	// This run calls nothing: the fallback interval applies from its end.
 	clock.advance(4 * time.Minute)
 	agent.finishTurn("")
 	s.tick(ctx)
@@ -403,7 +397,7 @@ func TestSchedulerRunEndsOnAgentRestartAndRetriesFailedWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.tick(ctx)
-	agent.restart("", "e2") // restarted, queue lost
+	agent.restart("", "e2")
 	s.tick(ctx)
 	if len(s.running) != 0 {
 		t.Fatal("run outlived the agent restart")
@@ -436,7 +430,7 @@ func TestSchedulerLoopExpires(t *testing.T) {
 	s.tick(ctx)
 	agent.finishTurn("")
 	clock.advance(time.Minute)
-	s.tick(ctx) // next slot 00:40 is before expiry 01:00
+	s.tick(ctx)
 	if len(s.list(workCaller{})) != 1 {
 		t.Fatal("loop ended early")
 	}
@@ -444,7 +438,7 @@ func TestSchedulerLoopExpires(t *testing.T) {
 	s.tick(ctx)
 	agent.finishTurn("")
 	clock.advance(time.Minute)
-	s.tick(ctx) // next slot 01:20 is past expiry
+	s.tick(ctx)
 	if len(s.list(workCaller{})) != 0 {
 		t.Fatalf("loop outlived its expiry: %+v", s.list(workCaller{}))
 	}
@@ -588,9 +582,6 @@ func newTestClaudeWorkload(t *testing.T) *claudeWorkload {
 	return c
 }
 
-// AC-P2·AC-P4 end to end on a real queue: the sidecar's round goes through
-// POST /write as a turn of that conversation, and the round is settled by the
-// receipt that write returned (turn_ticket.go) rather than by counting turns.
 func TestSchedulerRunsThroughTheAgentQueue(t *testing.T) {
 	runner := newFakeClaudeRunner()
 	c, srv := newClaudeTestServer(t, runner, "m", false, nil)
@@ -615,9 +606,6 @@ func TestSchedulerRunsThroughTheAgentQueue(t *testing.T) {
 		s.tick(ctx)
 		return len(s.list(workCaller{})) == 0
 	})
-	// The receipt is what settled it — a turn that ended, which the lane's own
-	// counters then record. Both are asserted: the round was one turn of this
-	// conversation, and it is over.
 	eventually(t, "the lane records the finished turn", func() bool {
 		got := c.queueState()
 		return got.Idle && got.Finished == 1
@@ -637,9 +625,6 @@ func newPairedTestScheduler(t *testing.T) (*scheduler, *fakeSchedulerAgent, *tes
 	return s, agent, clock, laneCaller(laneParent, "parent-run-1"), laneCaller(laneMonitor, "monitor-run-1")
 }
 
-// TestEachLanesSchedulesRunInThatLane is the destination rule and what follows
-// from it: the registration's own address decides where a round lands, and the
-// lanes wait on each other for nothing (AC-P4).
 func TestEachLanesSchedulesRunInThatLane(t *testing.T) {
 	s, agent, clock, parent, monitor := newPairedTestScheduler(t)
 	ctx := context.Background()
@@ -650,7 +635,6 @@ func TestEachLanesSchedulesRunInThatLane(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The person is mid-conversation: the parent is busy, the monitor is not.
 	agent.at(laneParent).state.Idle = false
 	clock.advance(30 * time.Minute)
 	s.tick(ctx)
@@ -661,20 +645,16 @@ func TestEachLanesSchedulesRunInThatLane(t *testing.T) {
 		t.Fatalf("the parent took %d rounds while it was busy with a person", got)
 	}
 
-	// Ticking again delivers neither round twice: the monitor holds one round,
-	// and the parent is still busy.
 	s.tick(ctx)
 	if got := agent.writeCount(laneMonitor); got != 1 {
 		t.Fatalf("the monitor's round was delivered %d times", got)
 	}
 
-	// The person's turn ends; the parent's own round goes to the parent.
 	agent.at(laneParent).state.Idle = true
 	s.tick(ctx)
 	if got := agent.wrote(laneParent); len(got) != 1 || got[0] != "say the daily summary" {
 		t.Fatalf("the parent's round = %v", got)
 	}
-	// A round in flight on one lane does not hold the other: both are running.
 	if len(s.running) != 2 {
 		t.Fatalf("rounds in flight = %d, want one per lane", len(s.running))
 	}
@@ -688,8 +668,6 @@ func TestEachLanesSchedulesRunInThatLane(t *testing.T) {
 	}
 }
 
-// TestALaneRefusingARoundDoesNotPauseTheOther keeps the retry per lane: the
-// monitor's queue being full is not a reason the person's chat waits (AC-P4).
 func TestALaneRefusingARoundDoesNotPauseTheOther(t *testing.T) {
 	s, agent, clock, parent, monitor := newPairedTestScheduler(t)
 	ctx := context.Background()
@@ -711,7 +689,6 @@ func TestALaneRefusingARoundDoesNotPauseTheOther(t *testing.T) {
 		t.Fatal("a refused round was counted as a run")
 	}
 
-	// The refusal holds that lane back for the retry delay and no longer.
 	agent.at(laneMonitor).writeErr = nil
 	s.tick(ctx)
 	if got := agent.writeCount(laneMonitor); got != 0 {
@@ -724,17 +701,12 @@ func TestALaneRefusingARoundDoesNotPauseTheOther(t *testing.T) {
 	}
 }
 
-// TestOnlyTheOwningLanePacesOrCancelsASchedule is the ownership the address
-// gives: a lane lists, paces and cancels its own schedules and is refused the
-// other lane's by name (AC-P4).
 func TestOnlyTheOwningLanePacesOrCancelsASchedule(t *testing.T) {
 	s, _, _, parent, monitor := newPairedTestScheduler(t)
 	view, err := s.loopCreate(monitor, loopCreateArgs{Prompt: "watch the rollout", FallbackInterval: "PT15M"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Each lane sees its own and only its own: a schedule is a prompt that
-	// becomes a turn of that lane's conversation.
 	if got := s.list(monitor); len(got) != 1 || got[0].ID != view.ID {
 		t.Fatalf("the monitor's list = %+v", got)
 	}
@@ -763,9 +735,6 @@ func TestOnlyTheOwningLanePacesOrCancelsASchedule(t *testing.T) {
 	}
 }
 
-// TestARoundIsPacedByTheRunThatOwnsIt is the compare-and-swap on the round: a
-// leftover of a conversation that is gone cannot move a live loop's next run,
-// and the run that holds the round can — with the same schedule id (AC-P4).
 func TestARoundIsPacedByTheRunThatOwnsIt(t *testing.T) {
 	s, agent, clock, _, monitor := newPairedTestScheduler(t)
 	ctx := context.Background()
@@ -782,7 +751,6 @@ func TestARoundIsPacedByTheRunThatOwnsIt(t *testing.T) {
 	if _, err := s.loopNext(stale, loopNextArgs{ID: view.ID, Delay: "PT2M"}); err == nil {
 		t.Fatal("an earlier run of the lane paced the round it no longer holds")
 	}
-	// Refusing it changed nothing: the next run is still the round's to set.
 	if _, err := s.loopNext(monitor, loopNextArgs{ID: view.ID, Delay: "PT2M"}); err != nil {
 		t.Fatal(err)
 	}
@@ -792,8 +760,6 @@ func TestARoundIsPacedByTheRunThatOwnsIt(t *testing.T) {
 	if got := s.list(monitor)[0].NextRunAt; got != "2026-11-09T00:02:00Z" {
 		t.Fatalf("next run = %s, want the time the round itself set", got)
 	}
-	// With no round in flight, the lane that owns the schedule paces it even
-	// from a later run of itself: a restarted monitor is still this monitor.
 	later := laneCaller(laneMonitor, "monitor-run-2")
 	if _, err := s.loopNext(later, loopNextArgs{ID: view.ID, Delay: "PT5M"}); err != nil {
 		t.Fatalf("the lane could not pace its own loop after restarting: %v", err)
@@ -806,9 +772,6 @@ func TestARoundIsPacedByTheRunThatOwnsIt(t *testing.T) {
 	}
 }
 
-// TestARoundEndsWhenTheLaneItRanInRestarts is the recovery: the receipt no
-// longer names a turn of the lane's current run, so the round is over rather
-// than waited on forever, and the loop keeps its id and runs again (AC-P4).
 func TestARoundEndsWhenTheLaneItRanInRestarts(t *testing.T) {
 	s, agent, clock, _, monitor := newPairedTestScheduler(t)
 	ctx := context.Background()
@@ -825,7 +788,7 @@ func TestARoundEndsWhenTheLaneItRanInRestarts(t *testing.T) {
 		t.Fatal("a round still queued on the lane was settled")
 	}
 
-	agent.restart(laneMonitor, "e2") // the monitor came back as a new conversation
+	agent.restart(laneMonitor, "e2")
 	s.tick(ctx)
 	if s.running[laneMonitor] != nil {
 		t.Fatal("the round outlived the lane it was queued on")
@@ -840,9 +803,6 @@ func TestARoundEndsWhenTheLaneItRanInRestarts(t *testing.T) {
 	}
 }
 
-// TestARoundIsSettledFromTheQueueWhenALaneIssuesNoReceipt keeps the way this
-// always worked for a lane too old to issue receipts: idle again with a turn
-// more finished.
 func TestARoundIsSettledFromTheQueueWhenALaneIssuesNoReceipt(t *testing.T) {
 	s, agent, _, _, monitor := newPairedTestScheduler(t)
 	ctx := context.Background()
@@ -866,11 +826,8 @@ func TestARoundIsSettledFromTheQueueWhenALaneIssuesNoReceipt(t *testing.T) {
 	}
 }
 
-// TestAMonitorScheduleIsRefusedWithoutAMonitorLane refuses rather than falling
-// back to the one conversation there is: a round that appeared in the person's
-// chat because the monitor was not there is the mix-up the address prevents.
 func TestAMonitorScheduleIsRefusedWithoutAMonitorLane(t *testing.T) {
-	s, agent, _ := newTestScheduler(t) // a session with one conversation
+	s, agent, _ := newTestScheduler(t)
 	monitor := laneCaller(laneMonitor, "monitor-run-1")
 	if _, err := s.scheduleOnce(monitor, scheduleOnceArgs{Prompt: "check", Delay: "PT30M"}); err == nil {
 		t.Fatal("a monitor's schedule was accepted by a pod with no monitor lane")
@@ -881,8 +838,6 @@ func TestAMonitorScheduleIsRefusedWithoutAMonitorLane(t *testing.T) {
 	if len(s.list(monitor)) != 0 || len(s.list(workCaller{})) != 0 {
 		t.Fatal("a refused registration left a schedule")
 	}
-	// The parent's address is the chat either way, so a manager that never
-	// turned the pair on still takes its own schedules.
 	if !agent.reaches(laneParent) {
 		t.Fatal("the parent lane is not reachable")
 	}
@@ -892,9 +847,7 @@ func TestAMonitorScheduleIsRefusedWithoutAMonitorLane(t *testing.T) {
 	}
 }
 
-// TestSchedulerLaneAddresses is the address itself: what one lane registers,
-// what the state path beside it is, and that a malformed lane address is
-// refused by name rather than falling through to the proxy behind it.
+// A malformed lane address is refused by name rather than falling through to the proxy behind it.
 func TestSchedulerLaneAddresses(t *testing.T) {
 	const base = "http://127.0.0.1:8093" + schedulerMCPPath
 	laneURL, err := schedulerLaneMCPURL(base, laneMonitor, "monitor-run-1")
@@ -904,9 +857,6 @@ func TestSchedulerLaneAddresses(t *testing.T) {
 	if laneURL != "http://127.0.0.1:8093/scheduler/mcp/lane/monitor/monitor-run-1" {
 		t.Fatalf("lane address = %s", laneURL)
 	}
-	// AC-P3's count is the pod's, and the address it is read from has to be
-	// derived from a lane address too — not by trimming a path that is no
-	// longer at the end.
 	if got := schedulerStateURLFor(laneURL); got != "http://127.0.0.1:8093"+schedulerStatePath {
 		t.Fatalf("state URL from a lane address = %s", got)
 	}
