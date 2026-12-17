@@ -90,7 +90,7 @@ func (p *codexStreamProjector) turnFinal() (string, parentReplyContext, bool) {
 
 // withSteerDesk routes the runner's steer replies (AC-J9) to the desk. The
 // reply line itself stays out of the session output either way; what does go
-// into the output is a marker for the ones codex applied (withTurnSeq).
+// into the output is a marker for the ones codex applied (recordTurnSeq).
 func (p *codexStreamProjector) withSteerDesk(desk *steerDesk) *codexStreamProjector {
 	p.steer = desk
 	return p
@@ -98,7 +98,7 @@ func (p *codexStreamProjector) withSteerDesk(desk *steerDesk) *codexStreamProjec
 
 func (p *codexStreamProjector) hearSteerReplies(desk *steerDesk) { p.withSteerDesk(desk) }
 
-// withTurnSeq names the turn being projected, which is what lets an applied
+// recordTurnSeq names the turn being projected, which is what lets an applied
 // mid-turn message be recorded in that turn's output (AC-J9).
 //
 // The marker is written here rather than by whoever accepted the HTTP request

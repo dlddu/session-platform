@@ -29,7 +29,8 @@ func realPipeline(t *testing.T, seq int, redact []string, runLimit int) (*codexS
 	norm := newUTF8NormalizingWriter(sink)
 	desk := &steerDesk{}
 	desk.open(&steerBuffer{})
-	p := newCodexStreamProjector(norm).withSteerDesk(desk).withTurnSeq(seq)
+	p := newCodexStreamProjector(norm).withSteerDesk(desk)
+	p.recordTurnSeq(seq)
 	return p, out, func() {
 		desk.close()
 		_ = p.Close()
@@ -194,7 +195,8 @@ func TestCodexStreamProjector_TheOutcomeCarriesTheMarkerID(t *testing.T) {
 	desk.waiting["steer-9"] = reply
 	desk.mu.Unlock()
 
-	p := newCodexStreamProjector(norm).withSteerDesk(desk).withTurnSeq(4)
+	p := newCodexStreamProjector(norm).withSteerDesk(desk)
+	p.recordTurnSeq(4)
 	feed(t, p, steerReplyLine("steer-9", steerStatusApplied))
 	_ = p.Close()
 	_ = norm.Close()

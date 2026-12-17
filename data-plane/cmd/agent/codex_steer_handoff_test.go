@@ -38,7 +38,8 @@ func TestSteerHandoff_ProduceRealTranscript(t *testing.T) {
 	desk := &steerDesk{}
 	desk.open(&steerBuffer{})
 	defer desk.close()
-	p := newCodexStreamProjector(norm).withSteerDesk(desk).withTurnSeq(seq)
+	p := newCodexStreamProjector(norm).withSteerDesk(desk)
+	p.recordTurnSeq(seq)
 
 	// The turn frame is the workload's; beginTurn writes input+output together.
 	out.Append([]byte(claudeTurnMarker("input", seq, "at=x") + prompt + "\n" + claudeTurnMarker("output", seq)))
