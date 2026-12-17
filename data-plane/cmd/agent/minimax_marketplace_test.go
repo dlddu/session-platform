@@ -154,8 +154,6 @@ func refreshResponse(t *testing.T, s *miniMaxMarketplaceSeeder) (int, miniMaxRef
 	return rec.Code, result
 }
 
-// AC-J7: a refresh clones again and serves what it read; nothing changes
-// until one is asked for.
 func TestMiniMaxSeederRefreshServesTheNewClone(t *testing.T) {
 	s := newTestSeeder(t, func(context.Context) (string, error) { return "ghs_test", nil })
 	if code, result := refreshResponse(t, s); code != http.StatusConflict || result.State != miniMaxSeedStateBootstrapping {
@@ -181,7 +179,6 @@ func TestMiniMaxSeederRefreshServesTheNewClone(t *testing.T) {
 	}
 }
 
-// A refresh that cannot reach the marketplace keeps what the session had.
 func TestMiniMaxSeederFailedRefreshKeepsTheBundle(t *testing.T) {
 	fail := false
 	s := newTestSeeder(t, func(context.Context) (string, error) {
@@ -201,7 +198,6 @@ func TestMiniMaxSeederFailedRefreshKeepsTheBundle(t *testing.T) {
 	}
 }
 
-// A first clone that failed is recovered by a refresh that succeeds.
 func TestMiniMaxSeederRefreshRecoversAFailedBootstrap(t *testing.T) {
 	fail := true
 	s := newTestSeeder(t, func(context.Context) (string, error) {
@@ -326,8 +322,6 @@ func TestK3SMCPProxySeedRoute(t *testing.T) {
 		t.Errorf("unconfigured refresh = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// A helper pod with a token for the session MCP's token mint and no
-	// marketplace to stage (no type configures one today; the mode stays sound).
 	t.Setenv(pluginSeedMarketplaceDirEnv, "")
 	tokenOnly, err := newK3SMCPProxyWithTransport("", "k3s-token", "", nil, http.DefaultTransport)
 	if err != nil {
@@ -399,8 +393,6 @@ func TestGitCloneMarketplaceFromALocalRemote(t *testing.T) {
 	}
 }
 
-// AC-L1: a session that chose no plugins has nothing to seed — the bundle is
-// ready and empty without asking for a token or cloning the marketplace.
 func TestMiniMaxSeederWithoutPluginsSkipsTheClone(t *testing.T) {
 	t.Setenv(pluginSeedPluginsEnv, "")
 	s := newMiniMaxMarketplaceSeeder(http.NotFoundHandler(), "/mcp", slog.New(slog.NewTextHandler(io.Discard, nil)))
