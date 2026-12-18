@@ -718,6 +718,69 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "503": { $ref: "#/components/responses/AuthPoolExhausted" }
+  /sessions/{id}/attachments:
+    post:
+      summary: Upload one image for this session's next message (AC-J5)
+      operationId: uploadSessionAttachment
+      description: >
+        codex-manager sessions only. The request body is the raw file; it is
+        streamed to the session's own pod, which reads the format out of the
+        bytes themselves (JPEG or PNG magic bytes, not the declared type or a
+        file name), bounds it at 10,485,760 bytes per file, and stores it under
+        the session's state tree. The response carries the digest a later write
+        uses to name the file, its size and the format its bytes are — never the
+        content. Like a write, it brings an idle session active and restores a
+        snapshotted one first, so the file is in the tree the next turn reads.
+
+
+        Storage is content-addressed, so uploading the same bytes again is the
+        same file: a retried message cannot show one turn the same photo twice,
+        and the answer's `stored` is false for the second upload. The digest is
+        meaningful only inside this session — a digest another session uploaded
+        is unknown here, and a path, URI or URL is not a digest and is refused,
+        so a write can only show the model what was uploaded to this session.
+        Naming the attachments in `POST /sessions/{id}/write` is what binds them
+        to one turn; a message's attachments together are bounded at 20,971,520
+        bytes there.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: What was stored
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AttachmentResult" }
+        "400":
+          description: The body carried no bytes
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: The file is over 10,485,760 bytes
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: The bytes are not a JPEG or a PNG
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "501":
+          description: This session's workload type takes no attachments
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503": { $ref: "#/components/responses/AuthPoolExhausted" }
   /sessions/{id}/github-credentials:
     post:
       summary: Install a short-lived GitHub token for a claude-code or codex-task session's git and gh (AC-E10)
@@ -1764,6 +1827,17 @@ components:
             minimax-code, codex-manager, codex-task) are limited to 1 MiB of UTF-8 bytes
 
             per prompt; larger writes return 413.
+        attachments:
+          type: array
+          items: { type: string }
+          description: >
+            codex-manager sessions only. Digests from POST
+            /sessions/{id}/attachments that this turn shows the model as
+            `localImage` input items (AC-J5). They name files this session's own
+            pod stored: a digest another session uploaded is unknown there, and
+            a path, URI or URL is not a digest and is refused. Naming one twice
+            shows it once. A message's attachments together are bounded at
+            20,971,520 bytes, and at most 20 files.
         toolApprovals:
           type: boolean
           description: >
@@ -1876,6 +1950,39 @@ components:
         removed:
           type: array
           items: { type: string }
+    AttachmentResult:
+      type: object
+      required: [session, path, attachment]
+      properties:
+        session: { $ref: "#/components/schemas/Session" }
+        path:
+          type: string
+          description: Which state branch served the upload, as for a write (e.g. `active`, `snapshot->restore->attachments`).
+        attachment: { $ref: "#/components/schemas/Attachment" }
+    Attachment:
+      type: object
+      required: [digest, bytes, kind, stored]
+      description: One stored image, as metadata only — the bytes stay in the session's pod.
+      properties:
+        digest:
+          type: string
+          description: >
+            The SHA-256 of the stored bytes, lowercase hex. This is the name a
+            write uses for the file, and it is also the file's name inside the
+            session, so nothing a caller sends picks a path segment.
+        bytes:
+          type: integer
+          format: int64
+          description: How many bytes were stored, for checking the file arrived whole.
+        kind:
+          type: string
+          enum: [jpeg, png]
+          description: The format read out of the bytes themselves, not a declared content type.
+        stored:
+          type: boolean
+          description: >
+            False when the session already held these exact bytes, so a retried
+            message reads as the same attachment rather than a second one.
     GitHubCredentialsResult:
       type: object
       required: [session, path, files]

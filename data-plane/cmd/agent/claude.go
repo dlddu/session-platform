@@ -237,6 +237,11 @@ type promptJob struct {
 	// becomes can be reported back to whoever queued it (turn_ticket.go).
 	ticket  uint64
 	turnKey string
+	// attachments are the image files this turn shows the model, already
+	// validated and resolved to paths by the write that named them
+	// (codex_attachments.go). They belong to this turn alone: the runner is
+	// handed these paths and the model is given no tool to name another.
+	attachments []resolvedAttachment
 }
 
 // claudeWorkload owns one session's one-shot Claude invocations. A single
@@ -480,9 +485,12 @@ type queuedTurnReceipt struct {
 func (c *claudeWorkload) enqueueWithReceipt(prompt string, toolApprovals bool) (queuedTurnReceipt, error) {
 	return c.enqueueEvent(prompt, toolApprovals, "", "")
 }
-func (c *claudeWorkload) enqueueEvent(prompt string, toolApprovals bool, key, turnKey string) (queuedTurnReceipt, error) {
+func (c *claudeWorkload) enqueueEvent(prompt string, toolApprovals bool, key, turnKey string, attachments ...resolvedAttachment) (queuedTurnReceipt, error) {
 	if toolApprovals && !c.relaysToolApprovals() {
 		return queuedTurnReceipt{}, errToolApprovalsUnsupported
+	}
+	if len(attachments) > 0 && !c.takesAttachments() {
+		return queuedTurnReceipt{}, errAttachmentsUnsupported
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -491,7 +499,7 @@ func (c *claudeWorkload) enqueueEvent(prompt string, toolApprovals bool, key, tu
 		switch {
 		case err != nil:
 			return queuedTurnReceipt{}, errors.Join(errTurnKeyStorage, err)
-		case ok && record.PromptSHA256 != promptDigest(prompt):
+		case ok && record.PromptSHA256 != turnDigest(prompt, attachments):
 			return queuedTurnReceipt{}, errTurnKeyReused
 		case ok && record.State != turnKeyNotStarted:
 			return queuedTurnReceipt{Status: record.State, Ticket: record.Ticket, AcceptedSeq: record.Seq, TurnKey: turnKey, Replayed: true}, nil
@@ -525,13 +533,13 @@ func (c *claudeWorkload) enqueueEvent(prompt string, toolApprovals bool, key, tu
 	if turnKey != "" {
 		// Kept before the prompt is queued: a turn that ran without its record
 		// would run again on the caller's resend.
-		if err := c.turnKeys.save(turnKeyRecord{Key: turnKey, PromptSHA256: promptDigest(prompt), Ticket: receipt.Ticket,
+		if err := c.turnKeys.save(turnKeyRecord{Key: turnKey, PromptSHA256: turnDigest(prompt, attachments), Ticket: receipt.Ticket,
 			Seq: receipt.AcceptedSeq, State: turnTicketQueued, QueuedAt: queuedAt}); err != nil {
 			c.tickets.withdraw(ticket)
 			return queuedTurnReceipt{}, errors.Join(errTurnKeyStorage, err)
 		}
 	}
-	c.queue.PushBack(promptJob{prompt: prompt, toolApprovals: toolApprovals, ticket: ticket, turnKey: turnKey})
+	c.queue.PushBack(promptJob{prompt: prompt, toolApprovals: toolApprovals, ticket: ticket, turnKey: turnKey, attachments: attachments})
 	c.queuedBytes += len(prompt)
 	c.cond.Signal()
 	if key != "" {
@@ -760,7 +768,7 @@ func (c *claudeWorkload) runWorker() {
 			runCtx, cancelRun = context.WithCancel(c.ctx)
 		}
 		stopSlotWatch := c.watchAuthSlot()
-		err := c.runner.Run(runCtx, c.argv(prompt, resume, job.toolApprovals), runnerOptions{
+		err := c.runner.Run(runCtx, c.argv(prompt, resume, job.toolApprovals, job.attachments...), runnerOptions{
 			Dir:    c.workDir,
 			Env:    append(environmentWithHome(c.homeDir), c.runEnv...),
 			Stdin:  steerIn,
@@ -1122,11 +1130,37 @@ func claudeToolApprovalsChosen(query url.Values) (bool, error) {
 
 // argv builds the turn's invocation. enqueue has already refused a turn whose
 // CLI cannot relay approvals.
-func (c *claudeWorkload) argv(prompt string, resume bool, toolApprovals bool) []string {
+func (c *claudeWorkload) argv(prompt string, resume bool, toolApprovals bool, attachments ...resolvedAttachment) []string {
 	if relay, ok := c.cli.(toolApprovalRelay); ok && toolApprovals {
 		return relay.argvWithToolApprovals(c.binary, c.model, prompt, resume)
 	}
+	if len(attachments) > 0 {
+		if taker, ok := c.cli.(attachmentCLI); ok {
+			return taker.argvWithAttachments(c.binary, c.model, prompt, resume, attachments)
+		}
+	}
 	return c.cli.argv(c.binary, c.model, prompt, resume)
+}
+
+// attachmentCLI is a CLI whose turns can show the model an image the write
+// named (AC-J5). A workload that does not implement it refuses attachments at
+// the write rather than dropping them, so an accepted attachment is never one
+// the model will not see.
+type attachmentCLI interface {
+	argvWithAttachments(binary, model, prompt string, resume bool, attachments []resolvedAttachment) []string
+}
+
+// takesAttachments reports whether this workload's turns carry attachments.
+func (c *claudeWorkload) takesAttachments() bool {
+	_, ok := c.cli.(attachmentCLI)
+	return ok
+}
+
+// attachmentStore is where this session's attachments live. It is derived from
+// the state directory rather than stored, so a restore that replaces the tree
+// is picked up without re-wiring.
+func (c *claudeWorkload) attachmentStore() attachmentStore {
+	return newAttachmentStore(c.stateDir)
 }
 
 // claudeRunnerArgv builds one claude-runner invocation (AC-E2). effort is
@@ -1899,9 +1933,16 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		receipt, err := c.enqueueEvent(string(prompt), toolApprovals, key, turnKey)
+		attachments, err := attachmentsChosen(c, r.URL.Query()["attachment"])
+		if err != nil {
+			http.Error(w, c.redactString(err.Error()), attachmentStatus(err))
+			return
+		}
+		receipt, err := c.enqueueEvent(string(prompt), toolApprovals, key, turnKey, attachments...)
 		if err != nil {
 			switch {
+			case errors.Is(err, errAttachmentsUnsupported):
+				http.Error(w, err.Error(), attachmentStatus(err))
 			case errors.Is(err, errToolApprovalsUnsupported):
 				http.Error(w, err.Error(), http.StatusBadRequest)
 			case errors.Is(err, errTurnKeyReused):
@@ -1950,6 +1991,14 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 		ticket, seq, err := steerTicketAndSeq(strings.TrimSpace(body.Ticket), body.Seq)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		// Mid-turn delivery carries text only. Rather than put a message into
+		// the running turn with its photos stripped, a message that names
+		// attachments is refused here; the caller's existing fallback holds the
+		// whole message — words and photos — for the next turn (AC-J9).
+		if len(r.URL.Query()["attachment"]) > 0 {
+			http.Error(w, errAttachmentsOnSteer.Error(), attachmentStatus(errAttachmentsOnSteer))
 			return
 		}
 		outcome, target, err := c.steerTargeted(r.Context(), strings.TrimSpace(body.Text), ticket, seq)
@@ -2063,6 +2112,7 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 	registerQuestionRoutes(mux, c)
 	registerToolApprovalRoutes(mux, c)
 	registerGitHubCredentialsRoute(mux, c)
+	registerAttachmentRoutes(mux, c)
 
 	mux.HandleFunc("POST /checkpoint", func(w http.ResponseWriter, r *http.Request) {
 		archive, err := os.CreateTemp("", "claude-checkpoint-*.tar")

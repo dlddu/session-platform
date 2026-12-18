@@ -894,6 +894,44 @@ func (s *Service) InstallGitHubCredentials(ctx context.Context, id string, in se
 	return &session.GitHubCredentialsResult{Session: sess, Path: dispatchPath(branch, "github-credentials"), Credentials: creds}, nil
 }
 
+// attachmentAgent is the agent capability behind a chat message's images
+// (AC-J5).
+type attachmentAgent interface {
+	UploadAttachment(ctx context.Context, pod string, body io.Reader) (session.Attachment, error)
+}
+
+// UploadAttachment streams one image to a session's own pod, where it is
+// validated and stored for a later write to name (AC-J5). Like a write it
+// brings an idle session active and restores a snapshotted one first, so the
+// file is in the tree the next turn reads.
+//
+// The bytes pass through without being held or copied here: the control plane
+// is a conduit, and an image that fails the pod's format or size rules is
+// refused by the pod rather than by a second, drifting copy of those rules.
+func (s *Service) UploadAttachment(ctx context.Context, id string, body io.Reader) (*session.AttachmentResult, error) {
+	current, err := s.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !current.WorkloadType.TakesAttachments() {
+		return nil, fmt.Errorf("%w: %s turns take no attachments", session.ErrAttachmentsUnsupported, current.WorkloadType)
+	}
+	uploader, ok := s.agent.(attachmentAgent)
+	if !ok {
+		return nil, fmt.Errorf("%w: this deployment's agent client cannot take attachments", session.ErrAttachmentsUnsupported)
+	}
+	sess, branch, err := s.activate(ctx, id, session.RestoreOptions{})
+	if err != nil {
+		return nil, err
+	}
+	attachment, err := uploader.UploadAttachment(ctx, sess.Pod, body)
+	if err != nil {
+		return nil, err
+	}
+	s.touch(ctx, id)
+	return &session.AttachmentResult{Session: sess, Path: dispatchPath(branch, "attachments"), Attachment: attachment}, nil
+}
+
 // questionAgent is the agent capability behind a claude-code turn's
 // AskUserQuestion (AC-E2).
 type questionAgent interface {

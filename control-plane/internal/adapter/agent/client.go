@@ -211,6 +211,11 @@ func (c *HTTPClient) WriteQueued(ctx context.Context, pod, payload string, opts 
 	if opts.TurnKey != "" {
 		query.Set(turnKeyParam, opts.TurnKey)
 	}
+	// Repeated rather than joined: a digest is 64 hex characters the pod minted,
+	// and one parameter per attachment keeps any separator out of the value.
+	for _, digest := range opts.Attachments {
+		query.Add(attachmentParam, digest)
+	}
 	return c.writeQueued(ctx, pod, prefix, payload, query)
 }
 
@@ -297,6 +302,60 @@ func (c *HTTPClient) RefreshPlugins(ctx context.Context, pod string) (session.Pl
 
 // githubCredentialsTimeout outlasts the agent's own wait on the K3s MCP,
 // which may hold the call for its own approval.
+// attachmentTimeout bounds one image upload. It is generous because the bytes
+// cross two hops (caller to control plane, control plane to pod) and a 10 MiB
+// photo on a slow link is a normal case, not a stuck one.
+const attachmentTimeout = 5 * time.Minute
+
+// UploadAttachment streams one image to the session pod, which validates and
+// stores it (AC-J5). The body is passed straight through: the control plane
+// does not buffer the whole photo, and the answer is metadata only.
+func (c *HTTPClient) UploadAttachment(ctx context.Context, pod string, body io.Reader) (session.Attachment, error) {
+	ip, err := c.resolve(ctx, pod)
+	if err != nil {
+		return session.Attachment{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, attachmentTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL(ip)+"/attachments", body)
+	if err != nil {
+		return session.Attachment{}, err
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	resp, err := c.stream.Do(req)
+	if err != nil {
+		return session.Attachment{}, fmt.Errorf("upload an attachment to session pod %s: %w", pod, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return session.Attachment{}, attachmentError(resp.StatusCode, strings.TrimSpace(string(detail)))
+	}
+	var out session.Attachment
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&out); err != nil {
+		return session.Attachment{}, fmt.Errorf("decode the attachment answer: %w", err)
+	}
+	return out, nil
+}
+
+// attachmentError keeps the pod's reason and maps it to an error the API layer
+// already knows how to answer with, so "unsupported format" and "too large"
+// reach the caller as those and not as a bare 502.
+func attachmentError(status int, detail string) error {
+	if detail == "" {
+		detail = http.StatusText(status)
+	}
+	switch status {
+	case http.StatusUnsupportedMediaType, http.StatusRequestEntityTooLarge,
+		http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusNotFound:
+		return fmt.Errorf("%w: %s", session.ErrInvalidState, detail)
+	case http.StatusServiceUnavailable:
+		return fmt.Errorf("%w: %s", session.ErrAttachmentsUnsupported, detail)
+	default:
+		return fmt.Errorf("session pod refused the attachment (%d): %s", status, detail)
+	}
+}
+
 const githubCredentialsTimeout = 16 * time.Minute
 
 // InstallGitHubCredentials asks the agent to issue a GitHub token through its
@@ -353,6 +412,11 @@ func (c *HTTPClient) InstallGitHubCredentials(ctx context.Context, pod string, i
 const ToolApprovalsParam = "toolApprovals"
 
 const turnKeyParam = "turnKey"
+
+// attachmentParam is the agent's /write query parameter naming one image this
+// turn shows the model (AC-J5). Keep in sync with data-plane/cmd/agent
+// (the "attachment" parameter attachmentsChosen reads).
+const attachmentParam = "attachment"
 
 // WriteWithToolApprovals queues one prompt whose turn puts every tool call the
 // platform policy allows to the session owner (AC-E2). Like PendingQuestions

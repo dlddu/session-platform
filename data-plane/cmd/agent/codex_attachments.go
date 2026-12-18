@@ -1,0 +1,361 @@
+// Image attachments for a codex-manager turn (AC-J5's conversation input).
+//
+// A chat message can carry photos, and the model is shown them as input items
+// of that one turn — `{"type":"localImage","path":…}` in `turn/start` (AC-J2).
+// What this file owns is everything between the bytes arriving and the runner
+// being handed a path: the format and size rules, where the bytes land, and
+// which turn may name them.
+//
+// Three properties are deliberate, and each is what stops a different failure:
+//
+//   - **The model never chooses a path.** It gets no tool that opens a file:
+//     `view_image` stays off, the sandbox stays read-only, and the paths below
+//     are minted here and passed to the runner as argv. So widening what the
+//     model can read is not possible through this route — it can only be shown
+//     what a write already named. That is why this is an input path and not a
+//     restored `view_image` (2026-12-17 decision).
+//   - **Storage is content-addressed.** A file's name is the SHA-256 of its own
+//     bytes, so storing the same photo twice is the same file in the same
+//     place: a write that is retried after a failed dispatch cannot put the
+//     same attachment into a turn twice. Nothing a caller sends picks a path
+//     segment — the same rule session_mcp_files.go keeps for spilled bodies.
+//   - **Validation happens before a path exists.** A file whose magic bytes are
+//     not JPEG or PNG, or that is over the per-file ceiling, is refused with a
+//     reason and never written, so "the attachment was accepted" can never mean
+//     "something unreadable is in the turn".
+//
+// The bytes never pass through a log, an error string or a tool result here —
+// only counts, digests and kinds do.
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+)
+
+const (
+	// maxAttachmentBytes is one file's ceiling. Exactly this many bytes is
+	// accepted; one more is refused (2026-12-17 confirmed design).
+	maxAttachmentBytes = 10 * 1024 * 1024 // 10,485,760
+	// maxMessageAttachmentBytes is the ceiling on one message's attachments
+	// together. Checked where a write names them, because the files arrive in
+	// separate requests and only the write says which belong to one turn.
+	maxMessageAttachmentBytes = 20 * 1024 * 1024 // 20,971,520
+	// maxAttachmentsPerMessage bounds how many one turn may name, so a message
+	// cannot grow the turn's argv without bound even with tiny files.
+	maxAttachmentsPerMessage = 20
+	// attachmentsSubdir holds every stored attachment. It sits in the session's
+	// state tree, so a snapshot carries attachments the same way it carries the
+	// conversation (AC-J4) and a restored session can still answer about a
+	// photo that is already in its history.
+	attachmentsSubdir = "attachments"
+	// attachmentDirPerm/attachmentFilePerm keep the files to the agent's own
+	// user, as the rest of the session's state tree is.
+	attachmentDirPerm  = fs.FileMode(0o700)
+	attachmentFilePerm = fs.FileMode(0o600)
+)
+
+var (
+	// errAttachmentUnsupported is a file whose bytes are not a supported image.
+	errAttachmentUnsupported = errors.New("attachment is not a supported image")
+	// errAttachmentTooLarge is a file over the per-file ceiling.
+	errAttachmentTooLarge = errors.New("attachment is too large")
+	// errAttachmentEmpty is a request with no bytes at all.
+	errAttachmentEmpty = errors.New("attachment is empty")
+	// errAttachmentUnknown is a digest this session has no attachment for —
+	// including one that belongs to a different session, since a store only
+	// ever holds its own pod's files.
+	errAttachmentUnknown = errors.New("attachment is not stored for this session")
+	// errAttachmentDigest is a malformed digest in a write.
+	errAttachmentDigest = errors.New("attachment digest is malformed")
+	// errAttachmentsTooMany is a write naming more attachments than one message
+	// may carry.
+	errAttachmentsTooMany = errors.New("message names too many attachments")
+	// errAttachmentsTooLarge is a write whose attachments exceed the per-message
+	// total.
+	errAttachmentsTooLarge = errors.New("message attachments are too large together")
+	// errAttachmentsUnsupported is a workload whose turns take no attachments.
+	errAttachmentsUnsupported = errors.New("this workload type does not take attachments")
+	// errAttachmentsOnSteer is an attachment offered to a running turn. Mid-turn
+	// delivery carries text only, so rather than deliver a message with its
+	// photos stripped the platform refuses, and the caller's existing fallback
+	// holds the whole message for the next turn (AC-J9).
+	errAttachmentsOnSteer = errors.New("a message with attachments cannot be delivered mid-turn")
+)
+
+// imageKind is a supported attachment format, named by what its bytes are
+// rather than by a declared type or a file name — neither of which a sender can
+// be trusted on.
+type imageKind struct {
+	name string
+	ext  string
+}
+
+var (
+	imageJPEG = imageKind{name: "jpeg", ext: ".jpg"}
+	imagePNG  = imageKind{name: "png", ext: ".png"}
+)
+
+// jpegMagic is SOI followed by the first marker's prefix. png magic is the
+// full 8-byte signature, which already includes the CRLF/EOF traps.
+var (
+	jpegMagic = []byte{0xFF, 0xD8, 0xFF}
+	pngMagic  = []byte{0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A}
+)
+
+// sniffImageKind reads the format out of the bytes themselves. A PDF, a
+// renamed text file, or a JPEG header glued onto something else all answer the
+// same way: only a real JPEG or PNG signature passes.
+func sniffImageKind(head []byte) (imageKind, bool) {
+	switch {
+	case bytes.HasPrefix(head, jpegMagic):
+		return imageJPEG, true
+	case bytes.HasPrefix(head, pngMagic):
+		return imagePNG, true
+	default:
+		return imageKind{}, false
+	}
+}
+
+// storedAttachment is what a caller gets back: enough to name the file in a
+// later write and to check it arrived whole, and nothing of its content.
+type storedAttachment struct {
+	Digest string `json:"digest"`
+	Bytes  int64  `json:"bytes"`
+	Kind   string `json:"kind"`
+	// Stored is false when this digest was already present, so a retry reads as
+	// the same attachment rather than a second one.
+	Stored bool `json:"stored"`
+}
+
+// attachmentStore keeps one session's attachments under its state tree.
+type attachmentStore struct {
+	root string
+}
+
+func newAttachmentStore(stateDir string) attachmentStore {
+	return attachmentStore{root: filepath.Join(stateDir, attachmentsSubdir)}
+}
+
+// Put validates and stores one attachment, streaming it to disk rather than
+// holding it in memory: a 10 MiB ceiling per file and twenty per message would
+// otherwise be 200 MiB of resident bytes in the worst case.
+//
+// The file is written to a temporary name and renamed once complete and
+// verified, so a half-written file is never nameable by a write, and a failed
+// upload leaves no path behind.
+func (s attachmentStore) Put(r io.Reader) (storedAttachment, error) {
+	if s.root == "" {
+		return storedAttachment{}, errors.New("no state directory is configured for attachments")
+	}
+	if err := os.MkdirAll(s.root, attachmentDirPerm); err != nil {
+		return storedAttachment{}, fmt.Errorf("prepare the attachment directory: %w", err)
+	}
+
+	// One byte past the ceiling, so "exactly at the limit" is told apart from
+	// "longer than we will store" — the same trick session_mcp_files.go uses.
+	limited := io.LimitReader(r, maxAttachmentBytes+1)
+
+	// The head is read first so an unsupported format is refused before any
+	// file exists. len(pngMagic) is the longer of the two signatures.
+	head := make([]byte, len(pngMagic))
+	read, err := io.ReadFull(limited, head)
+	head = head[:read]
+	switch {
+	case read == 0:
+		return storedAttachment{}, errAttachmentEmpty
+	case err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF):
+		return storedAttachment{}, fmt.Errorf("read the attachment: %w", err)
+	}
+	kind, ok := sniffImageKind(head)
+	if !ok {
+		return storedAttachment{}, errAttachmentUnsupported
+	}
+
+	tmp, err := os.CreateTemp(s.root, ".incoming-*")
+	if err != nil {
+		return storedAttachment{}, fmt.Errorf("create the attachment file: %w", err)
+	}
+	tmpName := tmp.Name()
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}()
+	if err := tmp.Chmod(attachmentFilePerm); err != nil {
+		return storedAttachment{}, fmt.Errorf("set the attachment mode: %w", err)
+	}
+
+	digest := sha256.New()
+	size, err := io.Copy(io.MultiWriter(tmp, digest), io.MultiReader(bytes.NewReader(head), limited))
+	if err != nil {
+		return storedAttachment{}, fmt.Errorf("write the attachment: %w", err)
+	}
+	if size > maxAttachmentBytes {
+		return storedAttachment{}, errAttachmentTooLarge
+	}
+	if err := tmp.Close(); err != nil {
+		return storedAttachment{}, fmt.Errorf("write the attachment: %w", err)
+	}
+
+	sum := hex.EncodeToString(digest.Sum(nil))
+	final := s.pathFor(sum, kind)
+	// Content-addressed: the same bytes already stored are the same file. A
+	// retry answers with Stored false and does not write a second copy.
+	if _, statErr := os.Lstat(final); statErr == nil {
+		return storedAttachment{Digest: sum, Bytes: size, Kind: kind.name, Stored: false}, nil
+	}
+	if err := os.Rename(tmpName, final); err != nil {
+		return storedAttachment{}, fmt.Errorf("store the attachment: %w", err)
+	}
+	committed = true
+	return storedAttachment{Digest: sum, Bytes: size, Kind: kind.name, Stored: true}, nil
+}
+
+// pathFor is the one place a digest becomes a path. The digest is 64 hex
+// characters this process computed, so no caller-chosen text reaches a path
+// segment; validAttachmentDigest is what keeps that true for lookups.
+func (s attachmentStore) pathFor(digest string, kind imageKind) string {
+	return filepath.Join(s.root, digest+kind.ext)
+}
+
+// validAttachmentDigest accepts only a lowercase 64-character hex string, so a
+// digest out of a write can never contain a separator, a dot, or `..`.
+func validAttachmentDigest(digest string) bool {
+	if len(digest) != sha256.Size*2 {
+		return false
+	}
+	for i := 0; i < len(digest); i++ {
+		c := digest[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// resolvedAttachment is one attachment a turn names, as the runner needs it.
+type resolvedAttachment struct {
+	Digest string
+	Path   string
+	Bytes  int64
+}
+
+// Resolve turns the digests a write names into the paths the runner will hand
+// codex, enforcing the per-message rules on the way.
+//
+// Only digests this session already stored resolve: a digest from another
+// session's conversation is simply not in this pod's directory and comes back
+// as errAttachmentUnknown. Duplicates inside one write collapse to one
+// attachment rather than being shown to the model twice.
+func (s attachmentStore) Resolve(digests []string) ([]resolvedAttachment, error) {
+	if len(digests) == 0 {
+		return nil, nil
+	}
+	if len(digests) > maxAttachmentsPerMessage {
+		return nil, errAttachmentsTooMany
+	}
+	out := make([]resolvedAttachment, 0, len(digests))
+	seen := make(map[string]struct{}, len(digests))
+	var total int64
+	for _, digest := range digests {
+		digest = strings.TrimSpace(digest)
+		if !validAttachmentDigest(digest) {
+			return nil, fmt.Errorf("%w: %q", errAttachmentDigest, digest)
+		}
+		if _, dup := seen[digest]; dup {
+			continue
+		}
+		seen[digest] = struct{}{}
+		found, err := s.lookup(digest)
+		if err != nil {
+			return nil, err
+		}
+		total += found.Bytes
+		if total > maxMessageAttachmentBytes {
+			return nil, errAttachmentsTooLarge
+		}
+		out = append(out, found)
+	}
+	return out, nil
+}
+
+// lookup finds a stored attachment by digest, whichever supported extension it
+// was stored under.
+func (s attachmentStore) lookup(digest string) (resolvedAttachment, error) {
+	if s.root == "" {
+		return resolvedAttachment{}, errAttachmentUnknown
+	}
+	for _, kind := range []imageKind{imageJPEG, imagePNG} {
+		path := s.pathFor(digest, kind)
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		return resolvedAttachment{Digest: digest, Path: path, Bytes: info.Size()}, nil
+	}
+	return resolvedAttachment{}, fmt.Errorf("%w: %s", errAttachmentUnknown, digest)
+}
+
+// turnDigest is what a turn key remembers a write by (turn_key.go). A message
+// is its prompt *and* its attachments, so resending the same key with the same
+// words but different photos is a reuse rather than a replay — otherwise the
+// first turn's receipt would come back for a message that is not the same one.
+// With no attachments it is exactly promptDigest, so keys written before
+// attachments existed still replay.
+func turnDigest(prompt string, attachments []resolvedAttachment) string {
+	if len(attachments) == 0 {
+		return promptDigest(prompt)
+	}
+	var b strings.Builder
+	b.WriteString(prompt)
+	for _, a := range attachments {
+		b.WriteByte(0)
+		b.WriteString(a.Digest)
+	}
+	return promptDigest(b.String())
+}
+
+// List is the stored digests, for tests and for a restore to report what came
+// back with the state tree. It never reads a file's content.
+func (s attachmentStore) List() ([]string, error) {
+	if s.root == "" {
+		return nil, nil
+	}
+	entries, err := os.ReadDir(s.root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the attachment directory: %w", err)
+	}
+	var out []string
+	for _, entry := range entries {
+		if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+			continue
+		}
+		name := entry.Name()
+		ext := filepath.Ext(name)
+		if ext != imageJPEG.ext && ext != imagePNG.ext {
+			continue
+		}
+		digest := strings.TrimSuffix(name, ext)
+		if validAttachmentDigest(digest) {
+			out = append(out, digest)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
