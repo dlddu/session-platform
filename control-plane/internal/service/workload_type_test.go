@@ -226,7 +226,7 @@ func TestMemoryTierSurvivesSnapshotRestore(t *testing.T) {
 // A tier outside session.MemoryMultipliers is refused before a pod exists.
 func TestCreateRefusesAnUnknownMemoryTier(t *testing.T) {
 	svc, orch, _ := newServiceWithOrch()
-	for _, m := range []int{-1, 3, 16} {
+	for _, m := range []int{-1, 3, 12, 24, 31, 33, 64} {
 		if _, err := svc.Create(context.Background(), session.CreateRequest{Name: "odd", MemoryMultiplier: m}); !errors.Is(err, session.ErrInvalidInput) {
 			t.Errorf("tier %d: err %v, want %v", m, err, session.ErrInvalidInput)
 		}
