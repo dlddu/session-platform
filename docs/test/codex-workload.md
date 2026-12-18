@@ -93,6 +93,17 @@
 > `data-plane/codex-runner`의 `node --test`가 가짜 app server로 확인한다. 실 모델이 하위 에이전트를 띄우는 왕복은 실 ChatGPT
 > 로그인 뒤의 턴이라 e2e 로 돌리지 않는다(`e2e.md` 예외).
 
+### 시나리오 9: 짝 매니저의 모니터 레인만 승인 대상 K3s 도구를 보지 못한다
+- **사전 조건**: `manager-monitor-lane: "1"` 로 띄운 `codex-manager` 세션 하나(두 레인), 그리고 같은 SUT 의 `codex-task` 세션 하나. **모니터 러너 두 값을 각각 확인한다** — `manager-monitor-runner` 생략(Codex)과 `claude`(Claude Code). 러너가 달라도 레인 주소와 그 표면은 같아야 한다
+- **실행 단계**: 각 레인의 **관리 설정에서 실제로 읽은** K3s MCP 주소로 (a) 모니터 레인에서 `tools/list` → (b) 부모 레인과 `codex-task` 에서 `tools/list` → (c) 모니터 레인에서 `resource_exec` 호출 → (d) 모니터 레인에서 `resource_get{kind: Pod, subresource: log}` 와 `resource_watch{kind: Deployment}` 호출 → (e) 모니터 레인에서 `resource_get{kind: Secret}` 호출
+- **기대 결과**: 모니터 레인의 주소는 `…/mcp/lane/monitor/<incarnation>` 이고 부모의 것은 `…/mcp/lane/parent/<incarnation>` 이며, `codex-task` 는 평범한 `…/mcp` 다. (a) 목록에 항상 승인인 아홉(`resource_create`·`resource_update`·`resource_patch`·`resource_delete`·`resource_delete_collection`·`resource_exec`·`resource_attach`·`resource_port_forward`·`resource_proxy`)이 없고 `resource_get`·`resource_watch`·`resource_list`·`api_resources` 는 있다. (b) 두 목록 모두 아홉을 **포함한** 전체 표면이다 — 좁아진 것은 모니터 하나뿐이다. (c) 도구 결과로 거절되고(`isError`) 거절문이 무인 레인임과 부모에게 넘기는 길을 말하며, 승인 요청은 **생기지 않는다**. (d) 둘 다 정상 응답한다 — Pod 상태·컨테이너 로그·롤아웃 관측이 보존된다. (e) 거절되고 거절문이 「이 레인은 `Secret` 을 읽지 않으며 다른 kind 는 열려 있다」를 말한다
+- **검증 AC**: AC-J6
+
+> 프록시 계약 전부(목록 필터·호출 가드·레인 세그먼트 스트립·짝 아닌 파드와 형식 오류의 404·네 가지 도구 정책에서의 생존·SSE 목록·이해하지
+> 못한 응답의 통과·배치 403·살아남은 도구의 스키마 바이트 보존)는 `data-plane/cmd/agent/k3s_mcp_lane_test.go` 가 가짜 K3s MCP 로 확인한다.
+> 이 시나리오가 e2e 에 남기는 몫은 **실 파드에서 각 레인의 관리 설정에 실제로 쓰인 주소**와 그 주소가 가르는 표면이다 — 그 배선은
+> 단위 테스트가 볼 수 없다. **(e) 의 실제 거절은 민감 데이터에 닿지 않는다** — 거절은 호출이 서버에 가기 전에 일어나므로 SUT 에 `Secret`
+> 을 둘 필요가 없다. 승인 요청이 생기지 않는 것은 PocketAide 로 나가는 요청의 부재로 확인하며, **운영 승인 경로를 쓰지 않는다**.
 
 ## AC 별 완료 조건
 
@@ -179,6 +190,7 @@
 - **6.** agent 는 15초마다 이 컨테이너의 프로세스별 메모리를 같은 목적지(`/v1/metrics`, OTLP/HTTP JSON, 같은 Authorization)로 보낸다 — 게이지 `session.process.memory.rss`·`session.process.count`(속성 `lane`=`parent`·`monitor`·`none`, `process`=커널 프로세스 이름, agent 자신의 하위 명령은 `agent <하위 명령>`), `session.container.memory.usage`·`.limit`·`.oom_kills`(cgroup `memory.current`·`memory.max`·`memory.events` 의 `oom_kill`), 모두 `session_id` 속성. 레인은 프로세스 환경의 `HOME` 이 어느 레인의 상태 디렉터리 아래인지로 가른다. 프로세스 인자는 보내지 않는다. 그룹은 RSS 순 7개까지 따로, 나머지는 `other` 하나로 접는다.
 - **7.** 목적지가 없어도 agent 는 마지막 샘플을 `/session/.memory-sample.json`(파드 emptyDir)에 남기고, 사용량이 한도의 80% 이상이면 상위 5개 프로세스를 1분에 한 번 경고 로그로 남긴다. 새 컨테이너가 뜨면 직전 컨테이너가 남긴 샘플을 로그로 먼저 낸다.
 - **8.** Secret·ConfigMap 이름이 다른 에이전트 타입과 겹치면 control plane 이 기동을 거부한다.
+- **9.** **짝 매니저의 모니터 레인은 자기 레인 주소로 K3s MCP 를 부른다**(`…/mcp/lane/<role>/<incarnation>`, 2026-12-03). 그 주소에서만 언제나 승인인 아홉(`resource_create`·`resource_update`·`resource_patch`·`resource_delete`·`resource_delete_collection`·`resource_exec`·`resource_attach`·`resource_port_forward`·`resource_proxy`)이 `tools/list` 에서 빠지고 `tools/call` 에서도 거절되며, 인자에 따라 갈리는 `resource_get`·`resource_watch` 는 표면에 남고 민감한 `kind`(현재 `Secret`)만 거절된다. 부모 레인·레인 하나인 매니저·`codex-task`·`claude-code` 가 쓰는 평범한 `/mcp` 의 표면은 달라지지 않는다. **모니터의 두 러너가 같은 주소를 받는다** — `manager-monitor-runner` 가 생략(Codex)이든 `claude` 든 주소 유도는 `codexCLI.laneK3SMCPURL()` 하나다. 좁히기는 도구 정책 밖을 감싸므로 `allow-all` 에서도 산다. 상세는 [설계 문서](../design/manager-work-system.md).
 
 - **검증 방법**: 제출된 파드 spec 에서 주 컨테이너의 Secret 참조가 선택 `otel-token` 과 선택 `oauth-token`(`MANAGER_MONITOR_CLAUDE_OAUTH_TOKEN`) 둘뿐이고 `K3S_MCP_PROXY_URL` 이 loopback 이며, 사이드카만 이 타입 Secret 의 선택 `k3s-mcp-token` 을 읽고, 사이드카가 `K3S_MCP_TOOL_POLICY=allow-all` 을 받으며, 파드의 `automountServiceAccountToken` 이 false 임을 확인한다. 정책이 정확히 `allow-all` 일 때만 거부 목록이 빠지고 빈 값·`deny-list`·모르는 값이면 그대로임을 프록시 단위 테스트로 확인한다. 프로세스별 메모리는 agent 단위 테스트로 확인한다 — 가짜 `/proc`·cgroup 에서 레인·프로그램별 묶음, 인자 비노출, 80% 경고와 1분 간격, 다음 컨테이너의 직전 샘플 로그, OTLP JSON 본문과 경로·헤더.
 
