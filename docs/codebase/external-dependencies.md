@@ -96,8 +96,8 @@
 |---|---|---|
 | `k8s.io/client-go` 0.30.3 | Kubernetes 클라이언트 | control plane 상태 저장·오케스트레이션 전체. controller-runtime은 `envtest` 모듈에만 둔다 |
 | `aws-sdk-go-v2` (s3, sts) | 아카이브 저장 | `adapter/checkpointstore/` |
-| `modernc.org/sqlite` 1.46 | cgo 없는 SQLite | control plane 레포 접근 DB, data plane 세션 DB |
+| `modernc.org/sqlite` 1.46 | cgo 없는 SQLite | control plane 레포 접근 DB, data plane 매니저 작업 DB |
 | `creack/pty` 1.1, `gorilla/websocket` 1.5 | PTY와 준비 확인용 attach | 워크로드 실행(`main.go`의 셸, 에이전트의 `/attach`) |
-| `@anthropic-ai/claude-agent-sdk` 0.3.220 | Claude Code 턴 실행 | `data-plane/claude-runner/` — 턴·도구 승인(`canUseTool`)·질문의 모양이 이 SDK를 따른다 |
+| `@anthropic-ai/claude-agent-sdk` 0.3.220 | Claude Code 턴 실행 | `data-plane/claude-runner/` — 턴·도구 승인(`canUseTool`)·질문의 모양이 이 SDK를 따른다. Claude 모니터 레인은 `data-plane/claude-monitor-runner/` 에 따로 고정한 0.3.345(CLI 2.1.345)로 돈다 — Opus 5.5 가 2.1.280 미만의 CLI 를 거절한다. 이 레인은 도구 호출과 결과를 SDK 메시지에서 읽으므로(`manager_monitor_claude_stream.go`) 판을 올릴 때 그 모양을 다시 확인한다 |
 | `@openai/codex` 0.166.0 | Codex app server | `data-plane/codex-runner/` — 스킬을 stdio MCP로 받는 구조가 여기서 나온다 |
 | React 18 · react-router 6 · Vite 5 | SPA | `web/`. 빌드 결과를 control plane 바이너리에 넣는다(`internal/static/`) |
