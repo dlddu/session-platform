@@ -1,5 +1,10 @@
 # PR 체크의 단일 진입점. 브랜치 보호(main ruleset)가 요구할 이 워크플로의 체크는 `pr-gate` 하나다.
 #
+#   changes ──┬─ test   -> test.yml   이미지 없이 도는 검사 전부 (바로 시작)
+#             └─ e2e    -> e2e.yml    SUT 경로가 바뀐 PR 만 — kind 를 띄우며 `image` 의 태그를 기다려 kind e2e
+#   image     -> image.yml  PR head SHA 로 이미지 발행 (pin 은 main push 에서만)
+#   pr-gate   위 전부의 판정을 하나로
+#
 # kind e2e 는 레지스트리에 올라간 *바로 그 이미지*를 pull 해 쓰므로, 테스트한 것과 배포되는
 # 것(프리뷰도 같은 태그)이 같은 바이트다. 그래도 e2e 는 `needs: image` 로 기다리지 않는다 — kind
 # 생성·fixture 빌드는 이미지가 필요 없어 발행과 겹쳐 돌고, 태그는 job 안에서 기다린다(image 가
@@ -22,6 +27,7 @@ on:
 permissions:
   contents: read
 
+# PR 에 새 push 가 오면 이전 실행을 취소한다.
 concurrency:
   group: pr-${{ github.ref }}
   cancel-in-progress: true
