@@ -70,6 +70,29 @@ func k3sLaneMCPURL(raw, lane, incarnation string) (string, error) {
 	return parsed.String(), nil
 }
 
+// laneK3SMCPURL is the K3s MCP address this workload registers: the pod's
+// plain one, or — when the workload is a lane of a manager pair — that lane's
+// own. A lane reaches the K3s MCP as itself for the reason it reaches the work
+// database and the scheduler as itself: what a lane is offered follows the
+// address it calls from, so the role has to be configuration the platform
+// writes on every boot rather than anything the model could claim (AC-N11,
+// AC-J6 monitor exception).
+//
+// Both of the monitor lane's runners go through this one method — Codex
+// renders it into its managed config, Claude Code takes it as `--k3s-mcp-url`
+// (manager_monitor_claude.go). That is deliberate: the deployment chooses the
+// runner (`MANAGER_MONITOR_RUNNER`), and a narrowing that applied to one CLI
+// and not the other would hand the full surface to an unattended lane on
+// whichever runner was forgotten — silently, because the address would still
+// look like a working one.
+func (c codexCLI) laneK3SMCPURL() (string, error) {
+	mcpURL, err := k3sProxyMCPURL(c.k3sProxyURL)
+	if err != nil || c.lane == "" {
+		return mcpURL, err
+	}
+	return k3sLaneMCPURL(mcpURL, c.lane, c.laneIncarnation)
+}
+
 // withK3SMCPLane routes a manager lane's calls to the K3s MCP.
 //
 // A request on the plain MCP path is passed through exactly as it was. That is

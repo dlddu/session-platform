@@ -379,3 +379,46 @@ func TestK3SMCPLanePathPrefixFollowsTheMCPPath(t *testing.T) {
 		}
 	}
 }
+
+// Both of the monitor lane's runners reach the K3s MCP at the same lane
+// address, and every other caller keeps the pod's plain one. The deployment
+// picks the runner (MANAGER_MONITOR_RUNNER), so a narrowing that held for only
+// one of them would hand the full surface to an unattended lane on the other —
+// and the address would still look like a working one.
+func TestBothMonitorRunnersRegisterTheSameLaneAddress(t *testing.T) {
+	base := codexCLI{k3sProxyURL: "http://127.0.0.1:8093", logger: testLogger()}
+
+	monitorBase := base
+	monitorBase.lane, monitorBase.laneIncarnation = laneMonitor, "m1"
+	codexMonitor, err := monitorBase.laneK3SMCPURL()
+	if err != nil {
+		t.Fatalf("codex monitor: %v", err)
+	}
+	claudeMonitor, err := (&claudeMonitorCLI{codexCLI: monitorBase}).laneK3SMCPURL()
+	if err != nil {
+		t.Fatalf("claude monitor: %v", err)
+	}
+	want := "http://127.0.0.1:8093/mcp/lane/monitor/m1"
+	if codexMonitor != want || claudeMonitor != want {
+		t.Errorf("monitor addresses = codex %q · claude %q, want both %q", codexMonitor, claudeMonitor, want)
+	}
+
+	// The narrowing is keyed on that address, so the same proxy answers the two
+	// runners identically: nine gone from the list, the kind-gated reads kept.
+	handler, _ := newLaneTestProxy(t, true, k3sMCPToolPolicyAllowAll, answerToolList)
+	path := strings.TrimPrefix(want, "http://127.0.0.1:8093")
+	recorder := postK3SMCPAt(handler, path, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+	if got := strings.Join(listedK3SToolNames(t, recorder.Body.String()), ","); got != "resource_list,resource_get,resource_watch,api_resources" {
+		t.Errorf("tools at the monitor address = %q", got)
+	}
+
+	// The parent lane and every unpaired caller keep the pod's plain address.
+	parentBase := base
+	parentBase.lane, parentBase.laneIncarnation = laneParent, "p1"
+	if got, err := parentBase.laneK3SMCPURL(); err != nil || got != "http://127.0.0.1:8093/mcp/lane/parent/p1" {
+		t.Errorf("parent address = %q, %v", got, err)
+	}
+	if got, err := base.laneK3SMCPURL(); err != nil || got != "http://127.0.0.1:8093/mcp" {
+		t.Errorf("a workload with no lane = %q, %v, want the plain address", got, err)
+	}
+}

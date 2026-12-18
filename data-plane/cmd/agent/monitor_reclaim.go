@@ -159,8 +159,24 @@ func (s *managerWorkDB) reclaimStoredWorker(ctx context.Context, target monitorP
 }
 
 func verifyWorkerResults(ctx context.Context, tx *sql.Tx, sid string) error {
-	const tasks = `SELECT k.id,k.status FROM sp_work_tasks k LEFT JOIN sp_work_task_book b ON b.task_id=k.id
- WHERE k.session_id=?1 OR EXISTS(SELECT 1 FROM json_each(b.sessions) j WHERE json_extract(j.value,'$.id')=?1)
+	var heldTask string
+	err := tx.QueryRowContext(ctx, `SELECT task_id FROM sp_work_session_hold
+      WHERE session_id=? AND retained=1 ORDER BY task_id LIMIT 1`, sid).Scan(&heldTask)
+	if err == nil {
+		return fmt.Errorf("task %s has a retained session hold for %s", heldTask, sid)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	// Which tasks this worker session touched, from the records that say so:
+	// the task's own session_id, and the dispatch record's target on any of its
+	// turns. The retired bookkeeping carried a third, hand-maintained list of
+	// session relations; it is not read any more, so a relation that exists
+	// *only* there is surfaced by the slot's preflight rather than silently
+	// widening or narrowing this check (session_work_task_book_retire.go).
+	const tasks = `SELECT k.id,k.status FROM sp_work_tasks k
+ WHERE k.session_id=?1
+ OR EXISTS(SELECT 1 FROM sp_work_preserved_obligation d WHERE d.task_id=k.id AND d.target IN (?1,'session/'||?1))
  OR EXISTS(SELECT 1 FROM sp_work_turns t JOIN sp_work_turn_admin a ON a.turn_id=t.id WHERE t.task_id=k.id AND a.operation_target IN (?1,'session/'||?1))`
 	rows, err := tx.QueryContext(ctx, tasks, sid)
 	if err != nil {
@@ -185,6 +201,16 @@ func verifyWorkerResults(ctx context.Context, tx *sql.Tx, sid string) error {
 		return errors.New("worker is absent from this slot")
 	}
 	for _, id := range ids {
+		// A preservation duty standing against this task forbids reclaiming its
+		// work, and says so by name. It is checked before the receipts because
+		// a refusal on the duty is the answer whatever the receipts say — and a
+		// task with no duty is unaffected.
+		if duty, forbidden, err := workReclaimForbidden(ctx, tx, id, sid); err != nil {
+			return err
+		} else if forbidden {
+			return fmt.Errorf("task %s is under a preservation duty (%s at %s) that forbids %s; "+
+				"nothing about this worker was changed", id, duty.Field, duty.SourcePath, duty.Forbids)
+		}
 		if err := verifyTaskWorkerTurns(ctx, tx, id, sid); err != nil {
 			return err
 		}
@@ -216,15 +242,16 @@ func verifyTaskWorkerTurns(ctx context.Context, tx *sql.Tx, id, sid string) erro
 		if err := rows.Scan(&n, &assigned, &received, &preserved); err != nil {
 			return err
 		}
+		if assigned != "" && assigned != sid && assigned != "session/"+sid && (received || preserved) {
+			continue
+		}
 		if assigned == "" || !received {
 			return fmt.Errorf("task %s turn %d lacks a collected worker receipt", id, n)
 		}
-		if assigned == sid || assigned == "session/"+sid {
-			if !preserved {
-				return fmt.Errorf("task %s turn %d lacks its collected final and end", id, n)
-			}
-			bound = true
+		if !preserved {
+			return fmt.Errorf("task %s turn %d lacks its collected final and end", id, n)
 		}
+		bound = true
 	}
 	if err := rows.Err(); err != nil {
 		return err
