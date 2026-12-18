@@ -172,6 +172,13 @@ sequenceDiagram
 **단계 설명**
 
 1. 레인의 역할은 인자가 아니라 MCP 주소(`/manager-work-db/mcp/lane/<role>/<incarnation>`)가 정한다. 그 주소는 플랫폼이 부팅마다 다시 쓰는 관리 설정에 있어 모델이 바꿀 수 없다.
+   **같은 주소 모양을 쓰는 사이드카 서버가 셋이다** — 슬롯의 매니저 작업 DB(`/manager-work-db/mcp/lane/…`), 스케줄러(`/scheduler/mcp/lane/…`, `session-scheduler.md` AC-P2), 그리고 K3s MCP(`/mcp/lane/…`, *2026-12-03*) — 그리고 셋 다 **같은 파서 하나**(`laneCallerFromPath`)로 그 주소를 읽는다. 서로 어긋날 수 있는 파서 둘은 「어느 레인인가」에 답이 둘이 되는 것이다.
+   K3s MCP 쪽에서 그 주소가 가르는 것은 기록의 소유가 아니라 **승인 대상 도구의 노출**이다(`codex-workload.md` AC-J6의 모니터 예외):
+   - **항상 승인인 아홉**(`resource_create`·`resource_update`·`resource_patch`·`resource_delete`·`resource_delete_collection`·`resource_exec`·`resource_attach`·`resource_port_forward`·`resource_proxy`)은 모니터 주소에서 `tools/list`에서 빠지고 `tools/call`에서도 거절된다. 모니터는 **무인으로 돌고** 러너는 자기 도구 호출을 스스로 승인하므로, 게이트 대상 호출은 멈추는 것이 아니라 **아무도 요청하지 않은 승인으로 소유자를 깨운다**. `resource_proxy`는 GET까지 게이트라 인자 의존이 아니라 전량이다.
+   - **인자에 따라 갈리는 둘**(`resource_get`·`resource_watch`)은 **표면에 남고** 민감한 `kind`(현재 `Secret`)만 거절된다. `tools/list`는 도구는 숨겨도 도구 안의 `kind` 하나는 숨길 수 없어, 빼면 Pod 상태·컨테이너 로그(`subresource=log`)·롤아웃 Ready 관측이 함께 사라진다.
+   - 이 좁히기는 **서버 정책의 부분집합이며 상위집합이 아니다** — 게이트가 물을 것보다 더 거절할 수는 있어도 덜 거절하지 않고, 두 번째 게이트를 세우지도 않으므로 읽을 수 없는 인자는 추측하지 않고 서버로 넘긴다.
+   - **좁아지는 것은 모니터 레인뿐이다.** 부모 레인(사람이 읽는 대화라 승인에 답할 사람이 있다)·레인 하나인 매니저(넘길 다른 레인이 없다)·`codex-task`·`claude-code`는 평범한 `/mcp`를 등록해 표면이 한 자도 달라지지 않는다 — 넷이 같은 프록시 컨테이너를 공유하므로 이 구분이 주소에 있어야 한다. 그래서 레인 라우팅은 도구 정책 **밖**을 감싼다(`allow-all`은 upstream을 그대로 돌려주므로, 정책 분기 안에 두면 레인이 있는 배포에서만 건너뛴다).
+   - **모니터의 두 러너가 같은 주소를 받는다.** 배포가 `MANAGER_MONITOR_RUNNER`로 러너를 고르는데(생략·`codex`는 Codex, `claude`는 Claude Code), 주소 유도는 양쪽이 공유하는 `codexCLI.laneK3SMCPURL()` 하나다 — Codex는 관리 설정에 렌더하고 Claude 러너는 `--k3s-mcp-url`로 받는다. 한쪽에만 걸린 좁히기는 잊힌 러너 쪽 무인 레인에 전체 표면을 **조용히** 내준다.
 2~5. 접수 번호는 레인이 큐에 넣는 잠금 안에서 발급한다. 큐에 들어가지 못한 요청에는 번호가 없다. 같은 `request_id`·같은 원문의 재전송은 처음 번호를 돌려주고 프롬프트를 다시 올리지 않는다. 이 기억은 사이드카 메모리(최대 256개)에만 있다.
 6~10. 새 작업은 보통 `planned`로 만든다(서버는 상태가 영역 안의 낱말인지만 본다). 쓰기 도구는 `request_id`와 `expected_version`을 받고, 같은 id·같은 인자면 처음 커밋된 답을 돌려준다.
 11~12. 턴 쓰기는 작업 `version`을 올리지 않고 `turn_version`과 `updated_at`만 움직인다. 앱이 보는 선택지가 작업 version에 묶여 있어서, 일상 부기가 화면을 무효로 만들면 안 되기 때문이다.
@@ -270,6 +277,8 @@ sequenceDiagram
         SC-->>M: already_open (아무것도 쓰지 않음, 카운터 불변)
     else 표시상 review인 작업에 resume·complete·bare task_put
         SC-->>M: conflict — 검토 답변이 먼저
+    else task_put으로 작업을 review로 옮김
+        SC-->>M: conflict — 질문을 함께 적는 task_review_open으로
     else 열린 리뷰가 있는 작업에 bare task_put running·completed
         SC-->>M: 거절 — 근거를 실은 두 호출로 닫거나 기장 교체
     end
@@ -284,7 +293,7 @@ sequenceDiagram
 8~10. 재개는 무엇으로 확인했는지(`evidence`)와 남은 일(`remaining`)을 요구한다. 판정은 상태 낱말이 아니라 **열린 기록**이다 — 표시상 `review`가 아니면서 열린 리뷰를 든 작업에서 돈다.
 11~13. 검토 완료는 열린 검토가 있거나 이미 재개된 `running` 작업에서, 모니터의 완료 판정·완료 기준의 축자 인용·빈 남은 일·미결 요청 없음을 요구한다(AC-N19). 사람의 검토 답변은 모니터가 읽고 판정의 근거로 삼을 뿐, 플랫폼은 그 선택이 `accept`인지 읽지 않는다 — 자유 입력으로 답해도 판정이 있으면 완료된다. `evidence`는 답에서 읽은 것이고 닫힌 검토 이력에 남는다. `accepted`·`accepted_turn_id`·`accepted_request`는 선택이고 이력에 적힐 뿐이다(`accepted: false`는 거절).
 
-**예외 처리**: CI 대기처럼 아무에게도 묻는 것이 아닌 기다림은 `review`가 아니라 `running`에 머문다. 기다리는 동안 다시 돌릴지는 모니터가 관측한 실행을 보고 판단한다(기장의 `details.technical_wait`는 2026-12-12 퇴역). 열린 리뷰가 있는 작업에 bare `task_put`이 쓸 수 있는 상태는 허용목록(`planned`·`review`·`unknown`)뿐이다.
+**예외 처리**: CI 대기처럼 아무에게도 묻는 것이 아닌 기다림은 `review`가 아니라 `running`에 머문다. 기다리는 동안 다시 돌릴지는 모니터가 관측한 실행을 보고 판단한다(기장의 `details.technical_wait`는 2026-12-12 퇴역). 열린 리뷰가 있는 작업에 bare `task_put`이 쓸 수 있는 상태는 허용목록(`planned`·`review`·`unknown`)뿐이고, 그중 `review`는 이미 검토 중인 작업을 고칠 때만이다.
 
 ### 2.6 놓친 답변 통지와 모니터 관측
 

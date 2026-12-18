@@ -36,7 +36,7 @@ func monitorPodEnv(t *testing.T) managerLane {
 func TestClaudeMonitorTurnIsTheLanesOwn(t *testing.T) {
 	home := t.TempDir()
 	cli := &claudeMonitorCLI{codexCLI: codexCLI{
-		lane: laneMonitor, effort: "high", agentBinary: "/agent", k3sProxyURL: "http://127.0.0.1:8093",
+		lane: laneMonitor, laneIncarnation: "m1", effort: "high", agentBinary: "/agent", k3sProxyURL: "http://127.0.0.1:8093",
 		managerWorkDBURL: "http://127.0.0.1:8093/manager-work-db/mcp/lane/monitor/m1",
 		schedulerURL:     "http://127.0.0.1:8093/scheduler/mcp/monitor/m1",
 		agentURL:         "http://127.0.0.1:8090/monitor", logger: testLogger(),
@@ -50,7 +50,10 @@ func TestClaudeMonitorTurnIsTheLanesOwn(t *testing.T) {
 	got := cli.argv("claude-runner", "claude-opus-5-5", "--resume", true)
 	want := []string{
 		"claude-runner", "--mode", "monitor", "--model", "claude-opus-5-5", "--effort", "high",
-		"--k3s-mcp-url", "http://127.0.0.1:8093/mcp",
+		// The lane's own K3s MCP address, like the database's and the
+		// scheduler's: the approval-gated tools are off this lane's surface
+		// whichever runner it is (k3s_mcp_lane.go, AC-J6 monitor exception).
+		"--k3s-mcp-url", "http://127.0.0.1:8093/mcp/lane/monitor/m1",
 		"--db-mcp-url", "http://127.0.0.1:8093/manager-work-db/mcp/lane/monitor/m1",
 		"--scheduler-mcp-url", "http://127.0.0.1:8093/scheduler/mcp/monitor/m1",
 		"--skills-agent", "/agent", "--skills-agent-url", "http://127.0.0.1:8090/monitor",

@@ -126,8 +126,13 @@ type codexCLI struct {
 	// renders no [otel] table.
 	otelEndpoint string
 	// lane is this workload's manager lane, empty for a single-lane manager or
-	// codex-task; it names the telemetry's environment.
+	// codex-task; it names the telemetry's environment and the lane this
+	// workload reaches the K3s MCP as (AC-N11).
 	lane string
+	// laneIncarnation is this run of that lane. It goes into the lane's K3s MCP
+	// address beside the role, so the sidecar can tell this run from an earlier
+	// one — the same reason the work database and the scheduler carry it.
+	laneIncarnation string
 	// probeSidecar reads what the sidecar offers; a field so tests need no
 	// server. It reports what it learned even when it also returns an error.
 	probeSidecar func(proxyURL string) (codexSidecar, error)
@@ -262,7 +267,7 @@ func (c codexCLI) ensureHome(homeDir string, _ toolSurface) error {
 		}
 	}
 	if sidecar.configured {
-		mcpURL, err := k3sProxyMCPURL(c.k3sProxyURL)
+		mcpURL, err := c.laneK3SMCPURL()
 		if err != nil {
 			return err
 		}
@@ -382,6 +387,7 @@ func codexLaneCLIFromEnv(workload string, logger *slog.Logger, lane managerLane)
 	}
 	cli := newCodexCLI(proxy, logger)
 	cli.lane = lane.role
+	cli.laneIncarnation = lane.incarnation
 	cli.agentURL = loopbackAgentURL(env("DATA_PLANE_AGENT_ADDR", defaultAddr))
 	if cli.schedulerURL, err = schedulerMCPURLFromEnv(os.Getenv); err != nil {
 		return codexCLI{}, err
