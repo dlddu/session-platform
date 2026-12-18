@@ -32,12 +32,10 @@ type laneAgent interface {
 	Lanes(ctx context.Context, pod string) (session.LaneInventory, error)
 }
 
-// ReadLane reads one lane's output after offset (AC-N11, AC-C2).
 func (s *Service) ReadLane(ctx context.Context, id string, lane session.Lane, offset int64) (*session.ReadResult, error) {
 	return s.ReadLaneTurn(ctx, id, lane, offset, session.TurnRef{})
 }
 
-// ReadLaneTurn is ReadLane together with the one turn the caller names.
 func (s *Service) ReadLaneTurn(ctx context.Context, id string, lane session.Lane, offset int64, turn session.TurnRef) (*session.ReadResult, error) {
 	if turn.Key != "" {
 		if turn.Ticket != "" {
@@ -144,7 +142,6 @@ func (s *Service) SessionLanes(ctx context.Context, id string) (session.LanePage
 	return page, nil
 }
 
-// laneIO is the lane capability of this deployment's agent client.
 func (s *Service) laneIO() (laneAgent, error) {
 	agent, ok := s.agent.(laneAgent)
 	if !ok {

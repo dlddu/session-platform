@@ -24,7 +24,6 @@ const (
 	LaneMonitor Lane = "monitor"
 )
 
-// Lanes is every lane a caller may name.
 var Lanes = []Lane{LaneParent, LaneMonitor}
 
 // NormalizeLane reads the lane a request names. Empty is the parent, because a
@@ -74,8 +73,6 @@ type LaneInventory struct {
 	Lanes  []LaneView `json:"lanes"`
 }
 
-// LanePage is the answer to "what lanes does this session have, and are they in
-// one pod".
 type LanePage struct {
 	Session *Session   `json:"session"`
 	Pod     string     `json:"pod"`

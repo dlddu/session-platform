@@ -153,7 +153,6 @@ func TestWriteTurnLaneIsRefusedForWhatHasNoSecondConversation(t *testing.T) {
 		session.WriteOptions{Lane: session.LaneMonitor}); !errors.Is(err, session.ErrLanesUnsupported) {
 		t.Fatalf("monitor lane on a shell session = %v, want ErrLanesUnsupported", err)
 	}
-	// Its own chat still writes exactly as it did.
 	if _, err := svc.WriteTurn(ctx, shell.ID, "echo hi", session.WriteOptions{}); err != nil {
 		t.Fatalf("a write with no lane on a shell session: %v", err)
 	}
@@ -168,7 +167,6 @@ func TestWriteTurnLaneIsRefusedForWhatHasNoSecondConversation(t *testing.T) {
 		t.Fatalf("a refused write still reached the monitor lane: %v", writes)
 	}
 
-	// And a write that does name only the lane lands on it.
 	if _, err := svc.WriteTurn(ctx, manager.ID, "작업을 옮겨라",
 		session.WriteOptions{Lane: session.LaneMonitor}); err != nil {
 		t.Fatalf("write the monitor lane: %v", err)
