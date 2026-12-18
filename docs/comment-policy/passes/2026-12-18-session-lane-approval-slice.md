@@ -16,7 +16,7 @@
 
 ## 앞선 판정(2026-12-10) 대비 무엇이 바뀌었는가
 
-2026-12-10 패스는 같은 행을 20개·400줄로 판정했다. 그 뒤 대상 `main` 이 72커밋을 진행하며
+2026-12-10 패스는 같은 행을 20개·400줄로 판정했다. 그 뒤 대상 `main` 이 73커밋을 진행하며
 `work_request_test.go` 가 `postWorkRequest` 에서 `postReviewAnswer` 로 개명·재작성되었고,
 `service/lane.go` 에 `ReadLaneTurn` doc 이 늘었다. 그래서 **제거 대상을 새 문장으로 다시 잡았다** —
 개명된 `postReviewAnswer` doc(`postWorkRequest` doc 의 대체본)도 선언 재진술이라 지웠다.
