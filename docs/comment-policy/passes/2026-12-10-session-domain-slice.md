@@ -1,19 +1,12 @@
-# 세션 도메인 슬라이스 — 세션·관리자 계층과 그 주변 (2026-12-10)
+# 세션 도메인 슬라이스 — 세션·관리자 계층과 그 주변 (2026-12-10, 2026-12-18 재측정)
 
-이번 패스는 정의 「판정 슬라이스」의 규칙대로 **382줄**을 가져왔다 —
-`control-plane/internal/session/session.go` · `control-plane/internal/session/manager.go` ·
-`control-plane/cmd/control-plane/memory_placement.go` ·
-`control-plane/internal/adapter/agent/auto_archive.go` ·
-`control-plane/internal/adapter/checkpointstore/auto_archive_test.go` ·
-`control-plane/internal/adapter/k8s/shell_security.go` ·
-`control-plane/internal/service/create_detached_test.go` ·
-`control-plane/internal/service/recover_test.go` ·
-`control-plane/internal/session/lane_test.go` ·
-`control-plane/internal/session/memory_test.go` ·
-`control-plane/internal/session/questions.go` ·
-`control-plane/internal/session/turn_public_event_test.go`.
+이번 패스는 정의 「판정 슬라이스」의 규칙대로 **317줄**을 가져왔다 —
+`control-plane/internal/session/session.go` · `control-plane/internal/session/manager.go` (L 301줄) ·
+`control-plane/internal/session/session.go` (E 4줄) ·
+`control-plane/cmd/control-plane/memory_placement.go` (5줄) ·
+`control-plane/internal/session/memory_test.go` (3줄).
 
-**382줄 판정 — 제거 4 · 유지 378.**
+**317줄 판정 — 제거 4 · 유지 313.**
 
 원장 표면은 L 과 E 두 장이다 — L 표의 `control-plane/internal/session/session.go` 행은
 `control-plane/internal/session/manager.go` 와 **한 행**으로 묶여 있고(원장 범위 불변식: 판정 대상
@@ -24,17 +17,16 @@
 
 | 자리 | 원래 주석 | 판정 |
 | --- | --- | --- |
-| `session.State.Valid` 의 doc | 「Valid reports whether s is a known state.」 | **선언 재진술** — 시그니처가 말하는 것을 그대로 옮겨 적었을 뿐이다. 정책 「유지 대상」 2번의 「그 1줄이 시그니처를 그대로 옮겨 적기만 하면 관례를 채우는 것이 아니라 선언을 되풀이하는 것이므로 제거 후보다」에 해당한다. 제거 |
-| `session.Session.IdleFor` 의 doc | 「IdleFor returns how long the session has been without a read/write as of now.」 | **선언 재진술** — 기준점(`now` 인자)과 기준값(`LastAccess` — 그 필드의 doc이 「last read/write」 라고 이미 말한다)이 둘 다 시그니처에 있다. 제거 |
-| `session.Checkpoint` 의 `SizeBytes` 필드 끝 주석 | 「checkpoint image size」 | **선언 재진술** — 필드 이름과 json 태그(`sizeBytes`)가 같은 말을 한다. 제거 |
-| `session.Checkpoint` 의 `CreatedAt` 필드 끝 주석 | 「when the snapshot was taken」 | **선언 재진술** — 필드 이름과 json 태그(`createdAt`)가 같은 말을 한다. 제거 |
+| `session.State.Valid` 의 doc (L) | 「Valid reports whether s is a known state.」 | **선언 재진술** — 시그니처가 말하는 것을 그대로 옮겨 적었을 뿐이다. 정책 「유지 대상」 2번의 「그 1줄이 시그니처를 그대로 옮겨 적기만 하면 관례를 채우는 것이 아니라 선언을 되풀이하는 것이므로 제거 후보다」에 해당한다. 제거 |
+| `session.Session.IdleFor` 의 doc (L) | 「IdleFor returns how long the session has been without a read/write as of now.」 | **선언 재진술** — 기준점(`now` 인자)과 기준값(`LastAccess` — 그 필드의 doc이 「last read/write」 라고 이미 말한다)이 둘 다 시그니처에 있다. 제거 |
+| `session.Checkpoint` 의 `SizeBytes` 필드 끝 주석 (E) | 「checkpoint image size」 | **선언 재진술** — 필드 이름과 json 태그(`sizeBytes`)가 같은 말을 한다. 제거 |
+| `session.Checkpoint` 의 `CreatedAt` 필드 끝 주석 (E) | 「when the snapshot was taken」 | **선언 재진술** — 필드 이름과 json 태그(`createdAt`)가 같은 말을 한다. 제거 |
 
 남은 필드 끝 주석 둘은 **제거하지 않았다** — `Ref` 의 「opaque checkpoint identifier」는 「이 식별자는
 파싱하지 마라」는 계약을, `Reclaimed` 의 「human-readable reclaimed resources, e.g. 2 vCPU · 4 GB」는
 문자열의 형식을 말하므로 시그니처에 없는 정보다.
 
 ## 유지 — 같은 사유를 공유하는 묶음마다 한 문장
-
 ### `control-plane/internal/session/session.go` · `control-plane/internal/session/manager.go`
 
 - **패키지 doc** — 세션 도메인 모델의 층 경계와 실제 워크로드 오케스트레이션이 adapter 포트에 있다는 것.
@@ -134,44 +126,17 @@
 - **`manager.Manager` 의 추가 포트 doc** — 레인·작업·질문·중간 전달·도구 승인 포트의 AC 와 「시작하지 않음」
   계약. 읽기 포트가 세션을 깨운다고 오해하면 라이브러리가 망가진다.
 
+- **`manager.TurnKey` 필드 doc** — 키를 물어 쓴 에이전트가 키를 되읽었는지로 재전송 큐에 들어갔는지 알 수 있다는 것(키를 되읽지 못한 쓰기는 재전송을 다시 큐에 넣을 에이전트에게 갔다). 필드 이름만으로는 「되읽힘」과 「없음」의 차이를 알 수 없다.
+- **`manager.TurnRef` doc** — 읽기가 가리키는 턴 하나를 쓰기가 돌려준 영수증 또는 쓰기가 실어온 키로 부르는 두 방법이 있고 영값은 「어느 턴도 아님」을 뜻한다는 것.
+- **`manager.CheckTurnKey` doc** — 키를 거부하는 판단이 파드를 깨우기 전에 난다는 순서 계약(파드를 깨운 뒤에 거절하면 이미 비용이 지불된다).
+- **`manager.CreateReviewAnswer` doc** — 한 사람의 요청을 태스크의 다음 턴으로 저장하지만 태스크 필드를 쓰지 않고 세션의 턴도 시작하지 않는다는 것(AC-N10) — 부모가 태스크의 열린 턴을 다음에 읽을 때 발견한다.
 ### 나머지 파일
 
 - **`control-plane/cmd/control-plane/memory_placement.go`** — `SESSION_HIGH_MEMORY_NODE_SELECTOR` 와
-  `SESSION_HIGH_MEMORY_TOLERATIONS` 가 읽는 env 형식(쉼표 구분 `key=value`, kubectl 표기의 taint)과 빈 값이
-  「무설정」이라는 뜻. 매니페스트와 코드 어디에도 형식이 적혀 있지 않다.
-- **`control-plane/internal/adapter/agent/auto_archive.go`** — 자동 아카이브의 agent 라우트 경로가 data-plane 짝과
-  일치해야 하는 이유(AC-B5), 서명된 헤더와 함께 URL을 주는 이유(만료 전까지 쓸 수 있는 권한), 그리고 커밋된
-  스냅샷 뒤 파드가 회수될 때 URL을 걷어내는 이유(회수된 파드가 다시 아카이브를 올리지 않게).
-- **`control-plane/internal/adapter/checkpointstore/auto_archive_test.go`** — 캐시가 저장하는 만료가 서명
-  자격증명보다 `credentialsExpiryWindow` 만큼 빠르다는 불변식(URL이 자격증명보다 먼저 죽으면 업로드가 403 으로
-  죽는다), 그리고 실제 서명(경로 형식 엔드포인트·2시간 유효·체크섬)이 없으면 아카이브 업로드가 맞지 않는다는
-  사실.
-- **`control-plane/internal/adapter/k8s/shell_security.go`** — 셸 컨테이너가 `session` 계정으로 돌아야
-  `id`·prompt·git 이 이름을 쓴다는 것, 임의 명령을 실행하는 워크로드만 격리하되 루트 파일시스템은 쓰기
-  가능하게 두는 이유(상태 EmptyDir 이 홈이고 일반 셸 사용이 `/tmp`·`/var/tmp` 에 쓴다), 그리고 상태 EmptyDir
-  과 이를 이름 바꾸기로 옮기는 복구가 셸 사용자 그룹 소유여야 복원이 EACCES 로 실패하지 않는다는 것.
-- **`control-plane/internal/service/create_detached_test.go`** — 테스트 대역 `ctxHonouringOrchestrator` 가
-  진짜 orchestrator 의 `waitReady` 처럼 취소된 context 에 실패하고 파드를 회수한다는 것, 그리고 호출자가
-  생성·복원·온디맨드 스냅샷 도중 떠나도 프로비저닝·복원·스트림을 끊지 않고 세션이 store 에 남아 다음 호출이
-  `List` 로 찾는다는 계약.
-- **`control-plane/internal/service/recover_test.go`** — 메모리 등급이 지워지는 ConfigMap 레코드가 아니라
-  manifest 에 산다는 것(그래야 복원 세션이 같은 등급으로 돌아온다), 그리고 복원이 스냅샷과 같으므로 등급을 바꿀
-  수 있다는 것.
-- **`control-plane/internal/session/lane_test.go`** — 레인 없는 요청은 사람의 채팅이고 레인처럼 보이지 않으면
-  거부된다는 것(오타 난 레인이 조용히 채팅을 읽으면 「모니터를 보고 있다」는 착각이 된다 — AC-N11), 그리고
-  `IsDefault` 가 빈 레인과 부모 레인의 일치를 요구하는 이유(어긋나면 이전과 다른 경로로 들어간다).
+  `SESSION_HIGH_MEMORY_TOLERANCES` 가 읽는 env 형식(쉼표 구분 `key=value`, kubectl 표기의 taint)과 빈 값이
+  「무설정」이라는 뜻. 매니페스트과 코드 어디에도 형식이 적혀 있지 않다.
 - **`control-plane/internal/session/memory_test.go`** — boolean `doubleMemory` 시대에 쓴 manifest 가 등급 2 로
   복원된다는 호환 사실, 그리고 등급 1 이 생략된 기본값으로 저장된다는 계약.
-- **`control-plane/internal/session/questions.go`** — 질문은 data-plane 이 쥐고 컨트롤 플레인은 중계만 한다는
-  것(AC-E2), `QuestionOption` 이 모델이 제시한 선택지라는 것(사람이 고른 답이 아니다), `Question` 이
-  AskUserQuestion 호출의 질문 하나라는 것, 대기가 중인 호출은 통째로 답해지고 답이 질문 텍스트로 키링된다는 것,
-  그리고 `ErrQuestionNotFound` 가 「묻지 않음·이미 답함·턴과 함께 닫힘」 세 상태를 합친다는 것.
-- **`control-plane/internal/session/turn_public_event_test.go`** — 파드와 이 모듈 사이의 유일한 매개가 wire
-  형태이므로(필드 하나가 다르면 에러가 아니라 0 값으로 도착한다), 아래 바이트가 이 모듈의 구조체가 아니라
-  에이전트 자신의 응답이라는 점(그래야 이 모듈이 자기 자신과만 일치한다는 증명이 되지 않는다), 기록되지 않은
-  턴과 빈 목록이 합쳐지면 안 된다는 점, 앱으로 나가는 필드 이름이 계약이고 파드가 의도적으로 숨기는 세 가지는
-  여기에도 자리가 없어야 한다는 점, 그리고 인자·결과·실패 메시지 칸이 없고 그것을 인코딩된 형태에서 확인하는
-  이유(앱이 읽는 것이 그 형태다).
 
 ## 코드 동작은 변하지 않는다
 
@@ -181,8 +146,8 @@
 
 ## 남는 것
 
-- 이 패스가 가져간 382줄은 원장에서 `완료` 로 올렸다. 판정 범위 전체(원장 318 L 행 + 5 D 행 + 47 E 행 중
+- 이 패스가 가져간 317줄은 원장에서 `완료` 로 올렸다. 판정 범위 전체(원장 L 행 383 미판정 · D 6행 · E 47행 중
   미판정 잔여)는 여전히 미판정이다 — 정의 「판정 슬라이스」가 정한 400줄 예산이 한 task 의 상한이라 다음 덩어리는
   감지 단계가 새 task로 잇는다.
-- `.github/workflows/` 네 행은 이 GitHub App 설치 토큰에 `workflows` 권한이 없어 이번 PR 로 push 할 수 없다 —
-  저장소 소유자(dlddu)가 권한을 부여해야 판정된다.
+- 이 PR 은 `control-plane/internal/session/session.go` 를 고치므로 대상 레포 수동 승인 정책(`docs/review-policy.md`)
+  MA4(세션 ConfigMap 저장) 대상 경로에 닿는다 — 머지 전에 사람이 `review/manual-approval` status 를 붙여야 한다.
