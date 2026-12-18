@@ -15,8 +15,13 @@
 > from outside is [Reading the work from outside the session](#reading-the-work-from-outside-the-session).
 
 The `db` MCP on the codex-manager loopback sidecar offers the **work records** —
-`task_*` and `turn_*`, the parent's bookkeeping beside a task
-(`task_book_get`/`task_book_put`) and its monitoring loops (`monitor_*`).
+`task_*` and `turn_*`, and the parent's bookkeeping beside a task
+(`task_book_get`/`task_book_put`, on a slot whose bookkeeping has not been
+retired yet). There is no row about the monitor's own loop: `monitor_*` was
+removed at schema version 13, and whether a loop is registered is the
+scheduler's `schedule_list`. Once a slot is converted
+the pair is left out of `tools/list`; a client that calls it from an older list
+is still told where each fact went.
 Which of them a lane may call is the lane's (AC-N11, AC-N17): a paired
 manager's parent lane reads, registers new work (`task_put` with
 `expected_version` 0 and status `planned`) and writes the one task a person
@@ -629,6 +634,10 @@ is a word in the domain (`planned`, `running`, `review`, `completed`,
 move to make, and what has to have happened first, is the monitor's convention.
 What still holds, because it is not about events:
 
+- **Entering `review` is `task_review_open`.** `task_put` neither creates a task
+  at `review` nor moves one there (`conflict`): it has no field for the question,
+  so the person would be shown a review with nothing to answer. Correcting a task
+  already shown as `review` is allowed (AC-N13 14번).
 - **Leaving `review` is the person's request.** A task shown as `review` becomes
   `planned` in the transaction that stores their request (AC-N7 6번); no
   `task_put` and no review call takes it off `review` (AC-N7 7번·AC-N13).
@@ -805,7 +814,7 @@ Four properties, each enforced rather than described:
   it can move are refused inside the write's own transaction — the answer depends on
   which task was named and on a row that could change between reading it
   outside and writing it inside. The tool list offers those writes to both lanes,
-  because a list that reads no state cannot know which task is selected, and
+  because the list does not read the selection and cannot know which task it is;
   hiding them would hide them from the lane that is supposed to use them the
   moment a person selects one. The boundary is the guard, not the menu.
 - **One direct hold.** A partial unique index on `state='held'` makes "at most
@@ -1223,8 +1232,8 @@ move: `work_migrate`, `work_migration_report` and `work_rollback_export` went
 with the ledger itself (AC-N10), and `work_retire`, the snapshot pair
 `work_backups`/`work_backups_prune` and the state report `work_state` are
 removed now that no slot can be mid-move. **Nothing replaces them, under this
-name or any other.** The surface is the agreed records, the parent's own
-bookkeeping beside a task, and its monitoring loops — and that is all it is.
+name or any other.** The surface is the agreed records and the parent's own
+bookkeeping beside a task — and that is all it is.
 
 A call to one of the removed names is still answered rather than met with
 "unknown tool", so a parent holding an older `tools/list` learns the change on

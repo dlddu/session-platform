@@ -165,7 +165,7 @@ func TestDirectUnlocksSelectedWrites(t *testing.T) {
 		}
 	}
 	// Slot-wide operations and task deletion are refused before parsing.
-	for _, name := range []string{"task_delete", monitorPutTool, monitorDeleteTool, taskCancelBackfillTool} {
+	for _, name := range []string{"task_delete", taskCancelBackfillTool} {
 		if !isLaneOnlyLedgerWrite(name) {
 			t.Errorf("%s should be settled on the lane alone", name)
 		}

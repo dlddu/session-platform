@@ -50,7 +50,7 @@ func workToolDefinitions(lane string) []map[string]any {
 		},
 		{
 			"name":        "task_put",
-			"description": "Creates (expected_version 0) or fully replaces (expected_version = the task's current version) one task. Full replacement: every field is required and unnamed fields are not preserved. The version increments on success; a stale version is a conflict. request_id replays the original committed answer. A deleted task id is retired and cannot be reused. A manager's parent lane registers a person's new work here itself — expected_version 0, status planned — and the monitor's next round picks it up; any other write to a task it has not selected is refused.",
+			"description": "Creates (expected_version 0) or fully replaces (expected_version = the task's current version) one task. Full replacement: every field is required and unnamed fields are not preserved. The version increments on success; a stale version is a conflict. request_id replays the original committed answer. A deleted task id is retired and cannot be reused. A manager's parent lane registers a person's new work here itself — expected_version 0, status planned — and the monitor's next round picks it up; any other write to a task it has not selected is refused. It does not move a task to " + workStatusReview + ": " + taskReviewOpenTool + " does, with the question.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 				"id": str(), "request_id": str(), "expected_version": integer(0),
 				"task": directNewTaskSchema(),
@@ -105,8 +105,8 @@ func workToolDefinitions(lane string) []map[string]any {
 }
 
 // workSurfaceTail is everything after the agreed records, in the order a reader
-// of tools/list should meet it: the parent's own bookkeeping beside a task, its
-// monitoring loops, the one-off that writes the cancelled status onto tasks
+// of tools/list should meet it: the parent's own bookkeeping beside a task, the
+// one-off that writes the cancelled status onto tasks
 // whose cancellation only that bookkeeping recorded, and — for the parent lane
 // of a manager that runs the pair — the two calls it hands work to the monitor
 // with (session_work_lane.go). The one-off sits after the records' own calls
@@ -117,7 +117,6 @@ func workToolDefinitions(lane string) []map[string]any {
 // (session_work.go, workRemovedTools).
 func workSurfaceTail(lane string) []map[string]any {
 	tail := append(taskBookToolDefinitions(), taskCompletionVerdictDefinition())
-	tail = append(tail, monitorToolDefinitions()...)
 	if lane == laneMonitor {
 		tail = append(tail, roundDefinitions()...)
 	}
@@ -142,7 +141,7 @@ func workSurfaceTail(lane string) []map[string]any {
 
 func validateWork(name string, a workArgs) error {
 	if isRoundTool(name) {
-		return validateRound(name, a)
+		return validateRound(a)
 	}
 	bad := func(s string) error { return workFail("invalid_argument", s) }
 	if !isWorkTool(name) {
@@ -202,8 +201,6 @@ func validateWork(name string, a workArgs) error {
 		return nil
 	}
 	switch name {
-	case monitorGetTool, monitorListTool, monitorPutTool, monitorDeleteTool:
-		return validateMonitorTool(name, a)
 	case taskCancelBackfillTool:
 		// It names no task, so there is no version for a caller to hold: it finds
 		// its own candidates from what the bookkeeping already says
