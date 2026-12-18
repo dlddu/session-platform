@@ -62,7 +62,7 @@
 
 - **정의**: 작업이 어디에 있는가. `planned`(받았고 아직 아무도 안 잡음) · `running` · `review`(사람의 판단 대기) · `completed`(완료 기준 충족) · `cancelled`(그만둠). 읽을 때만 `unknown`이 나올 수 있다.
 - **도메인**: 매니저 작업 체계
-- **쓰는 법**: 쓰는 쪽이 version CAS 아래 쓴 값 그대로다. 서버는 영역 안의 낱말인지만 보고, 막는 이동은 검토의 것뿐이다 — `review`를 떠나는 길은 검토 답변 저장이고, 열린 검토 기록은 `task_put`으로 버려지지 않는다([task_put의 상태 쓰기](interfaces/transitions.md#task_put의-상태-쓰기)).
+- **쓰는 법**: 쓰는 쪽이 version CAS 아래 쓴 값 그대로다. 서버는 영역 안의 낱말인지만 보고, 막는 이동은 검토의 것과 완료 판정 없는 `completed`뿐이다 — `review`로 들어가는 길은 `task_review_open`이고, 떠나는 길은 검토 답변 저장이고, 열린 검토 기록은 `task_put`으로 버려지지 않는다([task_put의 상태 쓰기](interfaces/transitions.md#task_put의-상태-쓰기)).
 - **하위 영역**: [상태 전이·검토·종단](interfaces/transitions.md)
 - **코드 이름**: `workStatuses`, `workTerminalStatuses` (`data-plane/cmd/agent/session_work.go`), `session.WorkStatuses` (`control-plane/internal/session/work.go`), 이름 상수 `session_work_review.go`·`session_work_request_decisions.go`
 - **혼동 주의**: [세션 상태](../glossary.md#세션-상태-state)와 다른 축이다. `completed`와 `cancelled`는 둘 다 끝이지만, 전달된 일을 셀 때는 `completed`만 센다. 끝난 작업은 다시 열리지 않고 요청도 받지 않는다(`task_closed`). 정정은 새 작업이다(2026-12-11). 퇴역한 `blocked`는 입력에서 거절하고, 그 낱말로 저장된 옛 행은 `unknown`으로 답한다([퇴역 용어](retired-terms.md#blocked-작업-상태)). 응답의 `status`는 표시 상태이고, 투영된 행은 `stored_status`·`status_basis`를 함께 싣는다.

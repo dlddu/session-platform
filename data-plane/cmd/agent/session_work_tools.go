@@ -50,7 +50,7 @@ func workToolDefinitions(lane string) []map[string]any {
 		},
 		{
 			"name":        "task_put",
-			"description": "Creates (expected_version 0) or fully replaces (expected_version = the task's current version) one task. Full replacement: every field is required and unnamed fields are not preserved. The version increments on success; a stale version is a conflict. request_id replays the original committed answer. A deleted task id is retired and cannot be reused. A manager's parent lane registers a person's new work here itself — expected_version 0, status planned — and the monitor's next round picks it up; any other write to a task it has not selected is refused.",
+			"description": "Creates (expected_version 0) or fully replaces (expected_version = the task's current version) one task. Full replacement: every field is required and unnamed fields are not preserved. The version increments on success; a stale version is a conflict. request_id replays the original committed answer. A deleted task id is retired and cannot be reused. A manager's parent lane registers a person's new work here itself — expected_version 0, status planned — and the monitor's next round picks it up; any other write to a task it has not selected is refused. It does not move a task to " + workStatusReview + ": " + taskReviewOpenTool + " does, with the question.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 				"id": str(), "request_id": str(), "expected_version": integer(0),
 				"task": directNewTaskSchema(),

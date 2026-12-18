@@ -487,7 +487,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Session" }
         "400":
-          description: Malformed body, trailing JSON, an unknown field, or a memoryMultiplier outside 1, 2, 4, 8
+          description: Malformed body, trailing JSON, an unknown field, or a memoryMultiplier outside 1, 2, 4, 8, 16, 32
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -631,7 +631,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Session" }
         "400":
-          description: Malformed body, trailing JSON, an unknown field, or a memoryMultiplier outside 1, 2, 4, 8
+          description: Malformed body, trailing JSON, an unknown field, or a memoryMultiplier outside 1, 2, 4, 8, 16, 32
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -1561,11 +1561,14 @@ components:
       properties:
         memoryMultiplier:
           type: integer
-          enum: [1, 2, 4, 8]
+          enum: [1, 2, 4, 8, 16, 32]
           description: >
             The memory tier of the restored pod (see
-            CreateSessionRequest.memoryMultiplier), kept for later restores.
-            On a session that already holds a pod only its current tier is
+            CreateSessionRequest.memoryMultiplier), kept for later restores —
+            the restored pod's memory request and limit come out of the same
+            computation a create's do, so the same tier is the same bytes
+            whichever path starts the pod. On a session that already holds a
+            pod only its current tier is
             accepted (another → 422). Any other value → 400.
     Session:
       type: object
@@ -1608,12 +1611,16 @@ components:
             Absent means the CLI's own default. A restore keeps it.
         memoryMultiplier:
           type: integer
-          enum: [2, 4, 8]
+          enum: [2, 4, 8, 16, 32]
           description: >
-            The session's memory tier: the workload container's memory
-            request/limit is the platform default times this value. Set at
+            The session's memory tier (see
+            CreateSessionRequest.memoryMultiplier): the workload container's
+            memory request and limit are both the tier unit times this value
+            at the 9/10 factor. Set at
             creation and carried across snapshot/restore; a restore from
-            snapshot (switch or recover) may change it. Absent means 1.
+            snapshot (switch or recover) may change it. Absent means 1 — the
+            tier a session created before the tiers existed, or created
+            without naming one, runs at.
         pod:
           type: string
           description: >
@@ -1690,16 +1697,29 @@ components:
             invalid name → 400, as is a list on `shell`.
         memoryMultiplier:
           type: integer
-          enum: [1, 2, 4, 8]
+          enum: [1, 2, 4, 8, 16, 32]
           description: >
-            Optional memory tier: the workload container's memory
-            request/limit is the platform default (currently 512Mi/1Gi) times
-            this value — 2 → 1Gi/2Gi, 4 → 2Gi/4Gi, 8 → 4Gi/8Gi. Carried across
+            Optional memory tier. The workload container's memory request and
+            limit are **the same quantity**: the tier unit (512Mi) times this
+            value, taken at the 9/10 headroom factor and floored to whole
+            bytes. So a tier reserves exactly what it may use — 1 →
+            0.45GiB (483183820 bytes), 2 → 0.9GiB (966367641), 4 → 1.8GiB
+            (1932735283), 8 → 3.6GiB (3865470566), 16 → 7.2GiB (7730941132),
+            32 → 14.4GiB (15461882265). The GiB figures are the display of an
+            exact byte count, not the count itself: 9/10 of a power of two is
+            never whole, so each tier's exact value carries a fractional byte
+            (tier 1 is 483183820.8) that is floored, never rounded up, to keep
+            the tier inside its budget. The quantity is sent as a plain byte
+            integer. An omitted tier runs under the same policy and the same
+            request/limit equality as an explicit one. Carried across
             snapshot/restore and changeable only when a snapshot is restored
             (switch or recover). Omitted means the type's default: 2 for
             codex-manager (and its alias codex-chat), 1 for every other
-            type. A deployment may schedule tiers above 1 onto dedicated
-            nodes (SESSION_HIGH_MEMORY_NODE_SELECTOR / _TOLERATIONS). Any
+            type. CPU is untouched at every tier. A deployment may schedule
+            tiers above 1 onto dedicated
+            nodes (SESSION_HIGH_MEMORY_NODE_SELECTOR / _TOLERATIONS), so a
+            tier no node can hold leaves the pod Pending rather than being
+            refused. Any
             other value is rejected with 400 before any pod is provisioned.
         reasoningEffort:
           type: string
