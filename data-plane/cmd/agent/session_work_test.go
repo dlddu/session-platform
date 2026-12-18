@@ -19,7 +19,7 @@ import (
 // have to read the counters first; the exclusion contract itself is pinned by
 // session_work_cas_test.go, which always names them explicitly, and by the
 // validation test that shows a missing counter is refused.
-func fillWorkCASArgs(t *testing.T, s *sessionDB, name string, args map[string]any) {
+func fillWorkCASArgs(t *testing.T, s *managerWorkDB, name string, args map[string]any) {
 	t.Helper()
 	taskID, _ := args["task_id"].(string)
 	if taskID == "" {
@@ -92,7 +92,7 @@ func fillWorkCASArgs(t *testing.T, s *sessionDB, name string, args map[string]an
 	args[lane] = book
 }
 
-func workCall(t *testing.T, s *sessionDB, name string, args map[string]any) (map[string]any, string) {
+func workCall(t *testing.T, s *managerWorkDB, name string, args map[string]any) (map[string]any, string) {
 	t.Helper()
 	fillWorkCASArgs(t, s, name, args)
 	raw, err := json.Marshal(args)
@@ -116,7 +116,7 @@ func workCall(t *testing.T, s *sessionDB, name string, args map[string]any) (map
 	return decoded, ""
 }
 
-func mustWork(t *testing.T, s *sessionDB, name string, args map[string]any) map[string]any {
+func mustWork(t *testing.T, s *managerWorkDB, name string, args map[string]any) map[string]any {
 	t.Helper()
 	decoded, code := workCall(t, s, name, args)
 	if code != "" {
@@ -125,7 +125,7 @@ func mustWork(t *testing.T, s *sessionDB, name string, args map[string]any) map[
 	return decoded
 }
 
-func wantWorkCode(t *testing.T, s *sessionDB, name string, args map[string]any, want string) {
+func wantWorkCode(t *testing.T, s *managerWorkDB, name string, args map[string]any, want string) {
 	t.Helper()
 	decoded, code := workCall(t, s, name, args)
 	if code != want {
@@ -145,7 +145,7 @@ func wantWorkCode(t *testing.T, s *sessionDB, name string, args map[string]any, 
 // of asserting against states nothing could have produced — and a fixture that
 // asks for a state the contract cannot reach fails here, loudly, rather than
 // silently testing a shape the server would never answer with.
-func newWorkTask(t *testing.T, s *sessionDB, id, requestID string, fields map[string]any) map[string]any {
+func newWorkTask(t *testing.T, s *managerWorkDB, id, requestID string, fields map[string]any) map[string]any {
 	t.Helper()
 	task := map[string]any{
 		"session_id": "worker-1", "title": "작업 '하나'", "description": "목적과 요구",
@@ -169,17 +169,20 @@ type fixtureWorkerAnswer struct {
 	acceptedAt time.Time
 	turnTicketAnswer
 	recordEnd func()
+	// close collects the turn with close=true, the way a monitor ends a turn
+	// whose result is in: the platform writes the worker's end on it.
+	close func()
 }
 
 // dispatchFixtureTurn records the assignment on this exact turn. Only the model
 // runner is a stub: /write issues the ticket and the real worker resolves it
 // to the sequence and output of the accepted prompt.
-func dispatchFixtureTurn(t *testing.T, slot *sessionDB, call func(string, map[string]any) map[string]any, id, tag string, turnID int64, instruction string) fixtureWorkerAnswer {
+func dispatchFixtureTurn(t *testing.T, slot *managerWorkDB, call func(string, map[string]any) map[string]any, id, tag string, turnID int64, instruction string) fixtureWorkerAnswer {
 	t.Helper()
 	return dispatchFixtureTurnWithRetry(t, slot, call, id, tag, turnID, instruction, nil)
 }
 
-func dispatchFixtureTurnWithRetry(t *testing.T, slot *sessionDB, call func(string, map[string]any) map[string]any, id, tag string, turnID int64, instruction string, beforeDispatch func(string)) fixtureWorkerAnswer {
+func dispatchFixtureTurnWithRetry(t *testing.T, slot *managerWorkDB, call func(string, map[string]any) map[string]any, id, tag string, turnID int64, instruction string, beforeDispatch func(string)) fixtureWorkerAnswer {
 	t.Helper()
 	runner := newFakeClaudeRunner()
 	final := "검증 결과: " + instruction + "\n" + mergedPRObservation(t)
@@ -194,11 +197,11 @@ func dispatchFixtureTurnWithRetry(t *testing.T, slot *sessionDB, call func(strin
 	target := server.URL + "/write"
 	// A separate loopback sidecar serves the worker handover on the same
 	// fixture slot. The relay under test keeps its own configured monitor.
-	handover, err := newSessionDB(filepath.Dir(slot.path), false, slot.logger)
+	handover, err := newManagerWorkDB(filepath.Dir(slot.path), false, slot.logger)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer handover.Close()
+	t.Cleanup(func() { handover.Close() })
 	handover.monitorLane = newMonitorLaneClient(target)
 	parent := laneCaller(laneParent, "fixture-parent")
 	write := func(name, step string, fields map[string]any) map[string]any {
@@ -241,18 +244,29 @@ func dispatchFixtureTurnWithRetry(t *testing.T, slot *sessionDB, call func(strin
 	if err = json.Unmarshal(raw, &answer); err != nil || refusal != "" || answer.Ticket != ticket || answer.State != turnTicketDone || answer.Status != "ok" || answer.Seq < 1 || issued["accepted_seq"] != float64(answer.Seq) || answer.FinalAnswer != final || answer.EndedAt == "" {
 		t.Fatalf("worker collection %s/%d: %+v %s %v", id, turnID, answer, refusal, err)
 	}
-	write("turn_patch", "seq", map[string]any{"turn": map[string]any{"session_seq": answer.Seq}})
+	// Reading the answer collected it onto the turn: the receipt, the accepted
+	// seq and the final. Saying again that it went out restates the record.
+	if result["collected"] != collectedAnswered {
+		t.Fatalf("worker answer %s/%d was not collected onto its turn: %v", id, turnID, result)
+	}
 	dispatch(dispatchDispatched)
-	return fixtureWorkerAnswer{acceptedAt, answer, func() {
-		book := call(taskBookGetTool, map[string]any{"task_id": id})
-		sessions := book["sessions"].([]any)
-		sessions = append(sessions, map[string]any{"id": target, "seq": answer.Seq, "end_seq": answer.Seq})
-		call(taskBookPutTool, map[string]any{"task_id": id, "expected_book_version": book["book_version"], "request_id": tag + "-end-cursor",
-			"record": map[string]any{"stage": book["stage"], "owner": book["owner"], "details": book["details"], "sessions": sessions}})
-	}}
+	closeTurn := func() {
+		t.Helper()
+		closed, code := workCall(t, handover, turnCollectTool, map[string]any{"task_id": id, "turn_id": turnID, "close": true})
+		if code != "" || closed["collected"] != collectedClosed {
+			t.Fatalf("closing %s/%d: %s %v", id, turnID, code, closed)
+		}
+	}
+	// recordEnd used to append this worker's seq/end_seq to the retired
+	// record's session array. That cursor is one of the facts the retirement
+	// drops: which worker a task is tied to is the task's own session_id and
+	// its turns' dispatch targets, and the worker's receipt and end are on the
+	// dispatch record — which is what verifyWorkerResults reads. A fixture that
+	// still wrote the cursor would be rehearsing a contract no reader has.
+	return fixtureWorkerAnswer{acceptedAt, answer, func() {}, closeTurn}
 }
 
-func takeTaskTurn(t *testing.T, s *sessionDB, id, tag string, turnID int64, instruction string) fixtureWorkerAnswer {
+func takeTaskTurn(t *testing.T, s *managerWorkDB, id, tag string, turnID int64, instruction string) fixtureWorkerAnswer {
 	t.Helper()
 	return dispatchFixtureTurn(t, s, func(name string, args map[string]any) map[string]any {
 		t.Helper()
@@ -260,7 +274,7 @@ func takeTaskTurn(t *testing.T, s *sessionDB, id, tag string, turnID int64, inst
 	}, id, tag, turnID, instruction)
 }
 
-func takeWorkTurn(t *testing.T, s *sessionDB, id, tag string) (int64, fixtureWorkerAnswer) {
+func takeWorkTurn(t *testing.T, s *managerWorkDB, id, tag string) (int64, fixtureWorkerAnswer) {
 	t.Helper()
 	const instruction = "이 작업을 세션에 맡긴다"
 	turn := mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": tag + "-turn",
@@ -269,16 +283,15 @@ func takeWorkTurn(t *testing.T, s *sessionDB, id, tag string) (int64, fixtureWor
 	return turnID, takeTaskTurn(t, s, id, tag, turnID, instruction)
 }
 
-func answerWorkTurn(t *testing.T, s *sessionDB, id, tag string, turnID int64, answer fixtureWorkerAnswer) {
+func answerWorkTurn(t *testing.T, s *managerWorkDB, id, tag string, turnID int64, answer fixtureWorkerAnswer) {
 	t.Helper()
 	answer.recordEnd()
-	mustWork(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turnID, "request_id": tag + "-answer",
-		"turn": map[string]any{"response": answer.FinalAnswer, "ended_at": answer.EndedAt}})
+	answer.close()
 }
 
 // putWorkTaskStatus moves one task with the ordinary writer, holding the version
 // the slot actually has rather than a number the test counted.
-func putWorkTaskStatus(t *testing.T, s *sessionDB, id, requestID, status string) map[string]any {
+func putWorkTaskStatus(t *testing.T, s *managerWorkDB, id, requestID, status string) map[string]any {
 	t.Helper()
 	return mustWork(t, s, "task_put", map[string]any{
 		"id": id, "request_id": requestID, "expected_version": taskVersionOf(t, s, id),
@@ -292,7 +305,7 @@ func putWorkTaskStatus(t *testing.T, s *sessionDB, id, requestID, status string)
 // walkWorkTaskTo drives a freshly created task to `want` through the events the
 // table allows, supplying each event's evidence the way the monitor would.
 func walkWorkTaskTo(
-	t *testing.T, s *sessionDB, id, requestID string, task map[string]any, want string,
+	t *testing.T, s *managerWorkDB, id, requestID string, task map[string]any, want string,
 ) map[string]any {
 	t.Helper()
 	put := func(status string, tag string) map[string]any {
@@ -322,7 +335,7 @@ func walkWorkTaskTo(
 		answerWorkTurn(t, s, id, requestID, turnID, answer)
 		verifyWorkResult(t, s, id, requestID+"-verify", turnID, answer.turnTicketAnswer)
 		return put(workStatusCompleted, "done")
-	case workStatusReview, workStatusBlockedLegacy:
+	case workStatusReview, legacyBlockedWord:
 		// `review` is reached by asking somebody something, which is
 		// task_review_open's job — the status alone is not the event.
 		claim()
@@ -340,7 +353,7 @@ func walkWorkTaskTo(
 }
 
 func TestWorkTaskCRUDVersionAndRetire(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	created := newWorkTask(t, s, "task-a", "c1", nil)
 	if created["version"].(float64) != 1 || created["created_at"] == nil || created["updated_at"] == nil {
 		t.Fatalf("created = %v", created)
@@ -396,9 +409,9 @@ func TestWorkTaskCRUDVersionAndRetire(t *testing.T) {
 }
 
 func TestWorkTaskListFilters(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": "running"})
-	newWorkTask(t, s, "task-b", "c2", map[string]any{"session_id": nil, "status": "blocked"})
+	newWorkTask(t, s, "task-b", "c2", map[string]any{"session_id": nil, "status": "review"})
 	newWorkTask(t, s, "task-c", "c3", map[string]any{"session_id": "worker-2"})
 	page := mustWork(t, s, "task_list", map[string]any{"session_id": "none"})
 	tasks := page["tasks"].([]any)
@@ -426,7 +439,7 @@ func TestWorkTaskListFilters(t *testing.T) {
 // instruction on, the session answers, and the parent explains it. Each step
 // touches its own fields and leaves the rest alone.
 func TestWorkTurnLifecycleAndOpenQueue(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	appended := mustWork(t, s, "turn_append", map[string]any{
 		"task_id": "task-a", "request_id": "t1", "expected_version": 1,
@@ -468,29 +481,23 @@ func TestWorkTurnLifecycleAndOpenQueue(t *testing.T) {
 			// started_at is not written again: the turn was taken above, and
 			// taking a turn somebody already holds is refused.
 			"instruction": "담당 세션에게 전달한 지시",
-			"question":    "둘 중 어느 쪽?", "choices": []any{
-				map[string]any{"label": "A 로", "request_text": "A 로 해 줘"},
-				map[string]any{"label": "B 로", "request_text": "B 로 해 줘"},
-			},
 		},
 	})["turn"].(map[string]any)
 	if patched["request"] != "이거 해 줘" || patched["instruction"] != "담당 세션에게 전달한 지시" {
 		t.Fatalf("patched = %v", patched)
 	}
-	if len(patched["choices"].([]any)) != 2 || patched["question"] != "둘 중 어느 쪽?" {
-		t.Fatalf("patched = %v", patched)
-	}
-	// Filling the answer in does not erase the question asked on the same turn.
-	answered := mustWork(t, s, "turn_patch", map[string]any{
+	// Explaining the answer leaves the instruction given on the same turn, and
+	// closing it writes the worker's end beside the answer already collected.
+	mustWork(t, s, "turn_patch", map[string]any{
 		"task_id": "task-a", "turn_id": turnID, "request_id": "p2", "expected_version": 1,
 		"turn": map[string]any{
-			"response": answer.FinalAnswer, "explanation": "부모의 사용자 설명",
-			"session_seq": answer.Seq, "artifacts": []any{"https://github.com/dlddu/x/pull/1"},
-			"ended_at": answer.EndedAt,
+			"explanation": "부모의 사용자 설명", "artifacts": []any{"https://github.com/dlddu/x/pull/1"},
 		},
-	})["turn"].(map[string]any)
-	if answered["question"] != "둘 중 어느 쪽?" || len(answered["choices"].([]any)) != 2 {
-		t.Fatalf("answering cleared the question or its choices: %v", answered)
+	})
+	answer.close()
+	answered := mustWork(t, s, "task_get", map[string]any{"id": "task-a"})["latest_turn"].(map[string]any)
+	if answered["instruction"] != "담당 세션에게 전달한 지시" {
+		t.Fatalf("answering cleared the instruction: %v", answered)
 	}
 	if answered["response"] != answer.FinalAnswer || answered["explanation"] != "부모의 사용자 설명" {
 		t.Fatalf("answered = %v", answered)
@@ -503,12 +510,13 @@ func TestWorkTurnLifecycleAndOpenQueue(t *testing.T) {
 	if len(open["turns"].([]any)) != 0 {
 		t.Fatalf("open queue after the answer = %v", open)
 	}
-	// An explicit null clears one field and only that one.
+	// An explicit null clears one field and only that one. A turn write may
+	// clear a question; it may not ask one (AC-N13).
 	cleared := mustWork(t, s, "turn_patch", map[string]any{
 		"task_id": "task-a", "turn_id": turnID, "request_id": "p3", "expected_version": 1,
-		"turn": map[string]any{"question": nil, "choices": nil},
+		"turn": map[string]any{"question": nil, "choices": nil, "artifacts": nil},
 	})["turn"].(map[string]any)
-	if cleared["question"] != nil || len(cleared["choices"].([]any)) != 0 || cleared["response"] == nil {
+	if cleared["question"] != nil || len(cleared["choices"].([]any)) != 0 || len(cleared["artifacts"].([]any)) != 0 || cleared["response"] == nil {
 		t.Fatalf("cleared = %v", cleared)
 	}
 	// A turn write holds the task's version but does not spend it.
@@ -532,7 +540,7 @@ func TestWorkTurnLifecycleAndOpenQueue(t *testing.T) {
 // Turn ids rise across the whole database, which is what makes ordering by id
 // the order things happened — in one task and between tasks.
 func TestWorkTurnIDsAreGlobalAndOrdered(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	newWorkTask(t, s, "task-b", "c2", nil)
 	ids := []float64{}
@@ -565,7 +573,7 @@ func TestWorkTurnIDsAreGlobalAndOrdered(t *testing.T) {
 // A turn needs a task: the database refuses an orphan rather than keeping a
 // record no reader can place.
 func TestWorkTurnRequiresItsTask(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	wantWorkCode(t, s, "turn_append", map[string]any{
 		"task_id": "absent", "request_id": "t1", "expected_version": 1,
 		"turn": map[string]any{"request": "r"},
@@ -583,7 +591,7 @@ func TestWorkTurnRequiresItsTask(t *testing.T) {
 }
 
 func TestWorkArgumentValidation(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	for name, args := range map[string]map[string]any{
 		"unknown field": {"id": "task-a", "nonsense": 1},
@@ -628,7 +636,7 @@ func TestWorkArgumentValidation(t *testing.T) {
 // The task and turn rows carry the agreed columns and nothing else: a field
 // that was deliberately left out of the schema must not reappear.
 func TestWorkSchemaHasOnlyTheAgreedColumns(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	ctx := context.Background()
 	db, err := s.handle(ctx)
@@ -670,7 +678,7 @@ func TestWorkSchemaHasOnlyTheAgreedColumns(t *testing.T) {
 
 // liveClaimToken reads the token currently holding one turn, or "" when nothing
 // holds it.
-func liveClaimToken(t *testing.T, s *sessionDB, turnID any) string {
+func liveClaimToken(t *testing.T, s *managerWorkDB, turnID any) string {
 	t.Helper()
 	ctx := context.Background()
 	db, err := s.handle(ctx)

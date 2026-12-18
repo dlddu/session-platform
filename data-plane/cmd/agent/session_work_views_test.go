@@ -70,10 +70,10 @@ type workTasksPage struct {
 	NextCursor string `json:"next_cursor"`
 }
 
-func workViewHandler(t *testing.T, s *sessionDB) http.Handler {
+func workViewHandler(t *testing.T, s *managerWorkDB) http.Handler {
 	t.Helper()
 	proxy := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
-	return withSessionDBMCP(proxy, s)
+	return withManagerWorkDBMCP(proxy, s)
 }
 
 // AC-N9 read side, end to end through the views the control plane reads: the
@@ -81,7 +81,7 @@ func workViewHandler(t *testing.T, s *sessionDB) http.Handler {
 // description, a completion criterion or anything a turn holds would show that
 // work exists but never the work itself.
 func TestWorkViewsCarryTheAgreedModelOutOfTheSession(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	newWorkTask(t, s, "task-fresh", "f1", map[string]any{
 		"title": "새 작업", "description": "무엇을 why", "completion_criteria": "머지되면 끝",
@@ -99,23 +99,23 @@ func TestWorkViewsCarryTheAgreedModelOutOfTheSession(t *testing.T) {
 	mustWork(t, s, "turn_patch", map[string]any{
 		"task_id": "task-fresh", "turn_id": int64(first["id"].(float64)), "request_id": "t1p",
 		"turn": map[string]any{
-			"instruction": "저장소를 읽고 패치를 만들어라", "response": answer.FinalAnswer,
+			"instruction": "저장소를 읽고 패치를 만들어라",
 			"explanation": "요청한 변경을 PR 로 올렸어요", "artifacts": []any{"pull/42"},
-			"ended_at": answer.EndedAt,
 		},
 	})
+	answer.close()
+	// The second turn asks something with two choices — written the way an
+	// older image's plain turn write left it, because no writer here may put a
+	// question on a task outside review now (AC-N13). The turn page keeps it as
+	// history; the task view does not offer it.
 	second := mustWork(t, s, "turn_append", map[string]any{
 		"task_id": "task-fresh", "request_id": "t2", "expected_version": 1,
-		"turn": map[string]any{
-			"request": "리뷰 반영도 해 줘", "question": "리뷰 코멘트 중 어디까지 반영할까요?",
-			"choices": []any{
-				map[string]any{"label": "전부", "request_text": "코멘트 전부 반영해 줘"},
-				map[string]any{"label": "필수만", "request_text": "필수 코멘트만 반영해 줘"},
-			},
-		},
+		"turn": map[string]any{"request": "리뷰 반영도 해 줘"},
 	})["turn"].(map[string]any)
+	workExec(t, s, `UPDATE sp_work_turns SET question=?, choices=? WHERE id=?`, "리뷰 코멘트 중 어디까지 반영할까요?",
+		`[{"label":"전부","request_text":"코멘트 전부 반영해 줘"},{"label":"필수만","request_text":"필수 코멘트만 반영해 줘"}]`, int64(second["id"].(float64)))
 
-	rec := workViewGet(t, h, sessionDBWorkTasksPath, "")
+	rec := workViewGet(t, h, managerWorkDBWorkTasksPath, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("work tasks view = %d %s", rec.Code, rec.Body.String())
 	}
@@ -133,15 +133,18 @@ func TestWorkViewsCarryTheAgreedModelOutOfTheSession(t *testing.T) {
 	if record.Task.CompletionCriteria == nil || *record.Task.CompletionCriteria != "머지되면 끝" {
 		t.Fatalf("completion_criteria did not reach the view: %+v", record.Task)
 	}
-	if record.TurnsTotal != 2 || record.LatestTurn == nil || record.LatestTurn.Question == nil {
+	if record.TurnsTotal != 2 || record.LatestTurn == nil || record.LatestTurn.ID != int64(second["id"].(float64)) {
 		t.Fatalf("turn tail did not reach the view: %+v", record)
+	}
+	if record.LatestTurn.Question != nil {
+		t.Fatalf("a task outside review offered a question: %+v", record.LatestTurn)
 	}
 	if record.Migrated {
 		t.Fatal("a task created in this image is reported as migrated")
 	}
 
 	// The turn page carries every agreed turn field, in the order they happened.
-	rec = workViewGet(t, h, sessionDBWorkTurnsPath, "task_id=task-fresh")
+	rec = workViewGet(t, h, managerWorkDBWorkTurnsPath, "task_id=task-fresh")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("work turns view = %d %s", rec.Code, rec.Body.String())
 	}
@@ -178,25 +181,25 @@ func TestWorkViewsCarryTheAgreedModelOutOfTheSession(t *testing.T) {
 
 	// A task this slot does not have is 404, not an empty page: an empty page
 	// reads as "no turns yet" and would hide a wrong id.
-	if rec = workViewGet(t, h, sessionDBWorkTurnsPath, "task_id=no-such"); rec.Code != http.StatusNotFound {
+	if rec = workViewGet(t, h, managerWorkDBWorkTurnsPath, "task_id=no-such"); rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown task = %d %s", rec.Code, rec.Body.String())
 	}
-	if rec = workViewGet(t, h, sessionDBWorkTurnsPath, ""); rec.Code != http.StatusBadRequest {
+	if rec = workViewGet(t, h, managerWorkDBWorkTurnsPath, ""); rec.Code != http.StatusBadRequest {
 		t.Fatalf("missing task_id = %d", rec.Code)
 	}
-	if rec = workViewGet(t, h, sessionDBWorkTasksPath, "limit=0"); rec.Code != http.StatusBadRequest {
+	if rec = workViewGet(t, h, managerWorkDBWorkTasksPath, "limit=0"); rec.Code != http.StatusBadRequest {
 		t.Fatalf("limit out of range = %d", rec.Code)
 	}
 
 	// Not GET, and not from loopback: the slot's work records are the pod's.
-	req := httptest.NewRequest(http.MethodPost, sessionDBWorkTasksPath, nil)
+	req := httptest.NewRequest(http.MethodPost, managerWorkDBWorkTasksPath, nil)
 	req.RemoteAddr = "127.0.0.1:1"
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("POST on the work task view = %d", rec.Code)
 	}
-	req = httptest.NewRequest(http.MethodGet, sessionDBWorkTurnsPath+"?task_id=task-fresh", nil)
+	req = httptest.NewRequest(http.MethodGet, managerWorkDBWorkTurnsPath+"?task_id=task-fresh", nil)
 	req.RemoteAddr = "10.1.2.3:4567"
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -209,11 +212,11 @@ func TestWorkViewsCarryTheAgreedModelOutOfTheSession(t *testing.T) {
 // somebody writes one. The page has to serve it rather than fail on the
 // aggregate over zero rows.
 func TestWorkViewsServeTasksWithNoTurns(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	newWorkTask(t, s, "task-quiet", "q1", map[string]any{"title": "아직 아무 말도 없는 작업"})
 
-	rec := workViewGet(t, h, sessionDBWorkTasksPath, "")
+	rec := workViewGet(t, h, managerWorkDBWorkTasksPath, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("work tasks view = %d %s", rec.Code, rec.Body.String())
 	}
@@ -224,7 +227,7 @@ func TestWorkViewsServeTasksWithNoTurns(t *testing.T) {
 	if len(page.Tasks) != 1 || page.Tasks[0].TurnsTotal != 0 || page.Tasks[0].LatestTurn != nil {
 		t.Fatalf("a task with no turns = %+v", page.Tasks)
 	}
-	rec = workViewGet(t, h, sessionDBWorkTurnsPath, "task_id=task-quiet")
+	rec = workViewGet(t, h, managerWorkDBWorkTurnsPath, "task_id=task-quiet")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("turns of a quiet task = %d %s", rec.Code, rec.Body.String())
 	}
@@ -243,7 +246,7 @@ func TestWorkViewsServeTasksWithNoTurns(t *testing.T) {
 // so the state under test is the one it left: the origin record stands on its
 // own, and the view still reads it after the move's bookkeeping is dropped.
 func TestWorkViewsNameTheOriginOfACarriedTurn(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	seedRetiredSlot(t, s)
 	turn := mustWork(t, s, "turn_append", map[string]any{
@@ -253,7 +256,7 @@ func TestWorkViewsNameTheOriginOfACarriedTurn(t *testing.T) {
 	workExec(t, s, "INSERT INTO sp_work_turn_origin (turn_id,origin,source_id,author) VALUES (?,?,?,?)",
 		int64(turn["id"].(float64)), workTurnOriginUserRequest, "ledger-request-1", "person")
 
-	rec := workViewGet(t, h, sessionDBWorkTurnsPath, "task_id=task-a")
+	rec := workViewGet(t, h, managerWorkDBWorkTurnsPath, "task_id=task-a")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("turns view = %d %s", rec.Code, rec.Body.String())
 	}
@@ -278,7 +281,7 @@ func TestWorkViewsNameTheOriginOfACarriedTurn(t *testing.T) {
 // or skipping a turn. The oldest-first default is untouched, because that is
 // what a parent folding the record reads.
 func TestWorkViewsPageTurnsFromEitherEnd(t *testing.T) {
-	s, _ := newTestSessionDB(t)
+	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
 	newWorkTask(t, s, "task-ends", "e1", map[string]any{"title": "양쪽 끝"})
 	ids := make([]int64, 0, 5)
@@ -292,7 +295,7 @@ func TestWorkViewsPageTurnsFromEitherEnd(t *testing.T) {
 
 	read := func(query string) workTurnsPage {
 		t.Helper()
-		rec := workViewGet(t, h, sessionDBWorkTurnsPath, query)
+		rec := workViewGet(t, h, managerWorkDBWorkTurnsPath, query)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("turns view %q = %d %s", query, rec.Code, rec.Body.String())
 		}
@@ -370,7 +373,7 @@ func TestWorkViewsPageTurnsFromEitherEnd(t *testing.T) {
 		"task_id=task-ends&before_turn_id=-1",
 		"task_id=task-ends&before_turn_id=lots",
 	} {
-		rec := workViewGet(t, h, sessionDBWorkTurnsPath, query)
+		rec := workViewGet(t, h, managerWorkDBWorkTurnsPath, query)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("%s = %d, want 400", query, rec.Code)
 		}
