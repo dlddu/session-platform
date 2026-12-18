@@ -121,7 +121,6 @@ func TestLanesRouteIsPassive(t *testing.T) {
 	if page.Paired || len(page.Lanes) != 0 {
 		t.Fatalf("a snapshot reported lanes %+v; it has no live pod to ask", page)
 	}
-	// And it stayed a snapshot: the read did not restore it.
 	resp, err := http.Get(srv.URL + "/api/v1/sessions/" + s.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -249,7 +248,6 @@ func TestLaneWriteAndToolApprovalsAreMutuallyExclusive(t *testing.T) {
 	if message, _ := body["error"].(string); !strings.Contains(message, "lane") {
 		t.Fatalf("the refusal %q must say what the conflict is", message)
 	}
-	// Nothing was written to either conversation.
 	if writes := stub.LaneWrites(podOf(t, srv, s.ID), session.LaneMonitor); len(writes) != 0 {
 		t.Fatalf("a refused write still reached the monitor lane: %v", writes)
 	}
@@ -268,14 +266,12 @@ func TestMonitorLaneIsOnlyAManagers(t *testing.T) {
 		map[string]any{"payload": "x", "lane": "monitor"}); status != http.StatusNotImplemented {
 		t.Fatalf("monitor lane on a shell session = %d, want 501", status)
 	}
-	// Its own chat still writes exactly as it did.
 	if status, _ := postJSON(t, srv.URL+"/api/v1/sessions/"+s.ID+"/write",
 		map[string]any{"payload": "echo hi"}); status != http.StatusOK {
 		t.Fatalf("a write with no lane on a shell session = %d, want 200", status)
 	}
 }
 
-// readLane reads one lane through the API and returns its cursor and payload.
 func readLane(t *testing.T, srv *httptest.Server, id, lane string, offset int64) (int64, string) {
 	t.Helper()
 	body := map[string]any{"offset": offset}
