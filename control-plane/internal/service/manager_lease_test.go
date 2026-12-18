@@ -176,7 +176,6 @@ func TestRestoreStopsWhenOwnershipIsLost(t *testing.T) {
 	h := newLeaseHarness(t, 4*time.Second, 40*time.Millisecond)
 	id := h.snapshotted(t)
 
-	// Hand the Lease to someone else the moment the round is mid-flight.
 	h.client.PrependReactor("get", "leases", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		select {
 		case <-h.gate.entered:

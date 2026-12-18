@@ -116,7 +116,6 @@ func (m *memAutoArchives) ArchiveWriter(_ context.Context, ref string) (string, 
 	return writer, ok, nil
 }
 
-// write overwrites the session's archive key as writer would.
 func (m *memAutoArchives) write(id, writer string) string {
 	ref, _ := m.ArchiveRef(id)
 	m.mu.Lock()
@@ -219,7 +218,7 @@ func (f *autoFixture) losePod(t *testing.T, sess *session.Session, uploaded bool
 	}
 }
 
-// AC-B5: a created pod is handed its upload URL at once.
+// AC-B5.
 func TestAutoArchiveURLIsDeliveredOnCreate(t *testing.T) {
 	f := newAutoFixture()
 	sess := f.create(t, "armed")
@@ -229,8 +228,7 @@ func TestAutoArchiveURLIsDeliveredOnCreate(t *testing.T) {
 	}
 }
 
-// AC-B5: the URL is re-sent while valid and replaced once an hour or less of
-// it remains.
+// AC-B5.
 func TestAutoArchiveURLIsRenewedBeforeItExpires(t *testing.T) {
 	ctx := context.Background()
 	f := newAutoFixture()
@@ -264,9 +262,7 @@ func TestAutoArchiveURLIsRenewedBeforeItExpires(t *testing.T) {
 	}
 }
 
-// AC-B5 + AC-C5: a session whose pod was lost after writing its automatic
-// archive is frozen onto that archive and the read is served from a restored
-// pod instead of a 404.
+// AC-B5 + AC-C5.
 func TestLostPodWithAutomaticArchiveIsRestored(t *testing.T) {
 	for _, op := range []string{"read", "write"} {
 		t.Run(op, func(t *testing.T) {
@@ -303,7 +299,7 @@ func TestLostPodWithAutomaticArchiveIsRestored(t *testing.T) {
 	}
 }
 
-// AC-C5 still holds when the pod left no archive.
+// AC-C5.
 func TestLostPodWithoutAutomaticArchiveIsNotFound(t *testing.T) {
 	ctx := context.Background()
 	f := newAutoFixture()
@@ -317,7 +313,7 @@ func TestLostPodWithoutAutomaticArchiveIsNotFound(t *testing.T) {
 	}
 }
 
-// AC-B5: the idle reaper resolves a lost pod without waiting for a client.
+// AC-B5.
 func TestReaperAdoptsALostPodsAutomaticArchive(t *testing.T) {
 	ctx := context.Background()
 	f := newAutoFixture()
@@ -358,9 +354,7 @@ func TestSnapshotWithdrawsTheAutomaticArchiveURL(t *testing.T) {
 	}
 }
 
-// AC-B4 + AC-B5: a deleted session's manifest names its pod's automatic
-// archive and keeps the last snapshot as the fallback; recover prefers the
-// automatic archive when it was written.
+// AC-B4 + AC-B5.
 func TestDeletedSessionRecoversFromItsAutomaticArchive(t *testing.T) {
 	ctx := context.Background()
 	f := newAutoFixture()
@@ -432,8 +426,7 @@ func TestDeletedSessionRecoversFromItsAutomaticArchive(t *testing.T) {
 	})
 }
 
-// AC-B4 + AC-B5: a session deleted before it was ever frozen is recoverable
-// only when its pod uploaded.
+// AC-B4 + AC-B5.
 func TestNeverFrozenDeletedSessionNeedsItsUpload(t *testing.T) {
 	ctx := context.Background()
 	f := newAutoFixture()
@@ -454,8 +447,7 @@ func TestNeverFrozenDeletedSessionNeedsItsUpload(t *testing.T) {
 	}
 }
 
-// AC-B5: the key still holding the last snapshot (the pod's upload never
-// landed) is not taken for the lost pod's archive; AC-C5 applies.
+// AC-B5 + AC-C5.
 func TestLostPodIsNotAdoptedFromAnOlderWrite(t *testing.T) {
 	ctx := context.Background()
 	f := newAutoFixture()

@@ -38,9 +38,7 @@ func (a *questioningAgent) AnswerQuestion(_ context.Context, pod, id string, ans
 	return nil
 }
 
-// AC-E2: a claude-code session's waiting questions are listed and answered
-// through its pod's agent; other types and frozen sessions have none, and
-// listing never wakes a frozen session.
+// AC-E2.
 func TestQuestions(t *testing.T) {
 	ctx := context.Background()
 	ckpt := archive.NewStubCheckpointer(true)

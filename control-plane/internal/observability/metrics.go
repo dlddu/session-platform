@@ -93,7 +93,6 @@ func NewMetrics() *Metrics {
 	}
 }
 
-// RoundFinished records one completed provisioning round and how long it took.
 func (m *Metrics) RoundFinished(operation, result string, d time.Duration) {
 	if m == nil {
 		return
@@ -123,7 +122,6 @@ func (m *Metrics) LeaseRenewFailed(kind string) {
 	m.leaseRenews[[2]string{k, ""}]++
 }
 
-// PodsReclaimed records pods a round deleted after failing, by why.
 func (m *Metrics) PodsReclaimed(reason string, n int) {
 	if m == nil || n <= 0 {
 		return
