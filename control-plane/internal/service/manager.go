@@ -1443,7 +1443,9 @@ func (s *Service) recoverSnapshotLocked(ctx context.Context, sess *session.Sessi
 			}
 			sess, txn = &next, claimedTxn
 		}
-		if err := s.abortSnapshotGeneration(ctx, sess.WorkloadType, txn.SourcePod, txn.Generation); err != nil {
+		if err := s.abortPreparingGeneration(ctx, txn.SourcePod, func() error {
+			return s.abortSnapshotGeneration(ctx, sess.WorkloadType, txn.SourcePod, txn.Generation)
+		}); err != nil {
 			return nil, err
 		}
 		if err := ctx.Err(); err != nil {
@@ -1487,7 +1489,9 @@ func (s *Service) rollbackPreparingSnapshot(ctx context.Context, sess *session.S
 	}
 	rollbackCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := s.abortSnapshotGenerationWithCheckpointer(rollbackCtx, ckpt, txn.SourcePod, txn.Generation); err != nil {
+	if err := s.abortPreparingGeneration(rollbackCtx, txn.SourcePod, func() error {
+		return s.abortSnapshotGenerationWithCheckpointer(rollbackCtx, ckpt, txn.SourcePod, txn.Generation)
+	}); err != nil {
 		return errors.Join(cause, err)
 	}
 	if err := rollbackCtx.Err(); err != nil {
@@ -1502,6 +1506,34 @@ func (s *Service) rollbackPreparingSnapshot(ctx context.Context, sess *session.S
 		return errors.Join(cause, err)
 	}
 	return cause
+}
+
+// abortPreparingGeneration runs a prepare-phase abort, which reopens the source
+// pod's admission barrier so an interrupted prepare leaves nothing fenced.
+//
+// A prepare holds no committed archive, and the barrier it closed lives in the
+// source pod. So when that pod is definitively gone the barrier went with it and
+// there is nothing left to reopen: the abort is vacuously satisfied and the
+// caller may clear the transaction. Only a confirmed absent pod gets this; an
+// abort that failed for any other reason still fails, so a reachable pod — or
+// one whose state nobody could read — is never left fenced behind a transaction
+// the control plane quietly dropped.
+//
+// Without this, a session whose pod was reclaimed mid-prepare wedges
+// permanently: the transaction makes every read, write and idle freeze run the
+// same abort against a pod that will never answer, and each one fails before it
+// can reach the lost-pod handling that would resolve the session (AC-C5).
+func (s *Service) abortPreparingGeneration(ctx context.Context, pod string, abort func() error) error {
+	err := abort()
+	if err == nil {
+		return nil
+	}
+	if !s.podDefinitivelyGone(ctx, pod) {
+		return err
+	}
+	slog.Warn("snapshot prepare abort target pod is gone; clearing the transaction",
+		"pod", pod, "err", err)
+	return nil
 }
 
 func (s *Service) abortSnapshotGeneration(ctx context.Context, workload session.WorkloadType, pod, generation string) error {
@@ -1827,8 +1859,17 @@ func (s *Service) Recover(ctx context.Context, id string, opts session.RestoreOp
 	return s.restore(ctx, id, opts)
 }
 
-// reinstate writes the frozen record under the session lock, refusing an id
-// that is still in use.
+// reinstate writes the frozen record under the session lock.
+//
+// An id with no record left is the plain recovery of a deleted session. An id
+// that still has one is reinstated in place only when that record is
+// definitively stranded — its workload pod confirmed gone — and only for the
+// owner it already names. That is what brings back a session stranded by a
+// reclaimed node whose automatic archive could not be adopted: its record is
+// the only copy of its metadata, so deleting it to satisfy the refusal would
+// destroy what the recovery needs (AC-C5, AC-B4). Anything else is still
+// refused as already existing — a session that is still running, a pod whose
+// existence cannot be read, a record another tenant holds (AC-K2).
 func (s *Service) reinstate(ctx context.Context, frozen *session.Session) error {
 	token, err := newID()
 	if err != nil {
@@ -1838,12 +1879,53 @@ func (s *Service) reinstate(ctx context.Context, frozen *session.Session) error 
 		return err
 	}
 	defer s.unlockBestEffort(frozen.ID, token)
-	if _, err := s.store.Get(ctx, frozen.ID); err == nil {
-		return fmt.Errorf("%w: %s", session.ErrAlreadyExists, frozen.ID)
-	} else if !errors.Is(err, session.ErrNotFound) {
+	existing, err := s.store.Get(ctx, frozen.ID)
+	switch {
+	case errors.Is(err, session.ErrNotFound):
+		return s.store.Put(ctx, frozen)
+	case err != nil:
 		return err
 	}
+	if existing.Tenant != frozen.Tenant || !s.strandedByALostPod(ctx, existing) {
+		return fmt.Errorf("%w: %s", session.ErrAlreadyExists, frozen.ID)
+	}
+	// Reclaim what is left of the dead round before the record stops naming it,
+	// so the restore that follows does not leave it behind. The workload pod is
+	// already gone — that is what was just established — so this only clears
+	// pods that outlived it. Leaking one must not fail a recovery, so it is
+	// best effort.
+	var sourcePod string
+	if txn := existing.SnapshotTransaction; txn != nil {
+		sourcePod = txn.SourcePod
+	}
+	s.stopPodsBestEffort(sessionReclaimRefs(existing, sourcePod))
 	return s.store.Put(ctx, frozen)
+}
+
+// strandedByALostPod reports whether a record is left over from a round whose
+// workload pod is definitively gone, so nothing is still being served under it.
+// A record holding no pod is not stranded: a snapshot comes back through
+// restore, and a round still provisioning one may yet produce it.
+func (s *Service) strandedByALostPod(ctx context.Context, sess *session.Session) bool {
+	return sess.Pod != "" && s.podDefinitivelyGone(ctx, sess.Pod)
+}
+
+// podDefinitivelyGone reports whether a pod is certainly no longer there. Only
+// the orchestrator's unambiguous answer counts: a lookup that failed — an RBAC
+// denial, an unreachable API server, a timeout — is not evidence of absence and
+// reports false. The repair paths that key off this keep a session whose state
+// is merely unknown, because reading a transient failure as a dead pod is the
+// expensive mistake, not the other way round (AC-C5).
+func (s *Service) podDefinitivelyGone(ctx context.Context, pod string) bool {
+	if pod == "" {
+		return false
+	}
+	gone, err := s.orch.Gone(ctx, k8s.PodRef{Name: pod})
+	if err != nil {
+		slog.Warn("pod existence unreadable; not treating it as gone", "pod", pod, "err", err)
+		return false
+	}
+	return gone
 }
 
 func (s *Service) getSessionBestEffort(id string) (*session.Session, error) {
