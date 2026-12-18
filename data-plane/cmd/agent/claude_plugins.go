@@ -41,7 +41,6 @@ type claudePlatform struct {
 	workRoot string
 	// probe reads the sidecar; a field so tests need no server.
 	probe func(proxyURL string) (codexSidecar, error)
-	// install runs the CLI's marketplace add and plugin install.
 	install func(marketplaceDir, home, cacheDir string, plugins []string) error
 	// setenv exports the plugin cache to the turns this agent starts.
 	setenv func(key, value string) error
