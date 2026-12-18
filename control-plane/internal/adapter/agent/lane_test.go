@@ -120,7 +120,6 @@ func TestLaneCallsLandOnTheLanesOwnPath(t *testing.T) {
 		t.Fatalf("/monitor/write got %v, want the monitor's prompt alone", got)
 	}
 
-	// A read on each lane sees that lane's conversation and no other.
 	chat, chatNext, err := c.ReadLane(ctx, "sess-ab12", session.LaneParent, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -258,7 +257,6 @@ func TestSteerReachesTheNamedLanesPath(t *testing.T) {
 	}
 }
 
-// A lane this deployment has no name for is refused before anything is sent.
 func TestSteerRefusesAnUnknownLaneBeforeSending(t *testing.T) {
 	client, pod := laneHarness(t, "pod-lane-bad")
 

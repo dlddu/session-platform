@@ -23,8 +23,6 @@ func manifestKey(id string) string {
 	return "manifests/" + id + ".json"
 }
 
-// PutManifest overwrites the session's manifest, so it always names the
-// archive of its latest snapshot (AC-B4).
 func (s *S3) PutManifest(ctx context.Context, m session.Manifest) error {
 	if !session.ValidSessionID(m.ID) {
 		return fmt.Errorf("manifest for malformed session id %q", m.ID)
@@ -45,8 +43,6 @@ func (s *S3) PutManifest(ctx context.Context, m session.Manifest) error {
 	return nil
 }
 
-// GetManifest reads the session's manifest, or session.ErrNotFound when the
-// id never committed a snapshot.
 func (s *S3) GetManifest(ctx context.Context, id string) (*session.Manifest, error) {
 	if !session.ValidSessionID(id) {
 		return nil, session.ErrNotFound

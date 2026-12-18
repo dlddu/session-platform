@@ -8,10 +8,6 @@ import (
 	"github.com/dlddu/session-platform/control-plane/internal/session"
 )
 
-// AC-E10: POST /sessions/{id}/github-credentials is for claude-code and
-// codex-task sessions, is scoped like every other session-id route, and says
-// plainly when the session's pod cannot issue a token (the stub agent has no
-// K3s MCP sidecar).
 func TestGitHubCredentialsEndpoint(t *testing.T) {
 	srv := newTenantServer(t)
 	create := func(workloadType string) session.Session {
