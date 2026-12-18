@@ -1,14 +1,6 @@
 name: e2e
 
-# Full-stack e2e against kind-deployed SUTs (deploy/overlays/e2e/): pull the two
-# images image.yml publishes for this PR's head SHA, load them into kind,
-# apply the e2e overlay, then run the Go API suite and the Playwright browser
-# suite against the NodePort-exposed control-plane.
 #
-# Reusable workflow — pr.yml calls it for PRs that touch the SUT (control-plane,
-# data-plane, web, deploy/, e2e scripts, Makefile, workflows). It starts beside
-# `image`, not after it: everything up to the image load needs no image, so the
-# pull waits for the tags inside the job and stops early if image.yml fails.
 # The file stays at this path on purpose: scripts/check-fidelity-allowlist.py
 # and the reconciler model tbm_session-platform-e2e-mock-policy both scan
 # `.github/workflows/e2e.yml`.
@@ -174,9 +166,6 @@ jobs:
           done
           docker image inspect session-platform/control-plane:dev session-platform/data-plane:dev > /dev/null
 
-      # Load the pulled images into kind, apply the overlay, wait for the
-      # rollouts, and poll the SUT at http://localhost:8080 (host :8080 -> node
-      # :30080 via the extraPortMapping). No port-forward needed.
       - name: deploy SUT
         env:
           SKIP_IMAGE_BUILD: "1"
