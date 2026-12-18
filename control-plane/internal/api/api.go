@@ -125,6 +125,13 @@ func (a *API) Routes(mux *http.ServeMux) {
 	// answer about tasks, and none of them can say whether anything is looking
 	// at one.
 	a.sessionRoute(mux, "GET /api/v1/sessions/{id}/work/monitor", a.readWorkMonitor)
+	// AC-P5: whether that monitor lane is coming back — its regular round, and
+	// the switch for it. The route above says what the lane is doing now, which
+	// cannot tell a lane resting between rounds from one with no rounds left;
+	// this says which of the two it is, and turns the round on and off without
+	// going through the model.
+	a.sessionRoute(mux, "GET /api/v1/sessions/{id}/work/monitor/round", a.readWorkMonitorRound)
+	a.sessionRoute(mux, "PUT /api/v1/sessions/{id}/work/monitor/round", a.setWorkMonitorRound)
 }
 
 // ---- request/response DTOs ----
