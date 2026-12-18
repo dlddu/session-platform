@@ -24,7 +24,11 @@ type codexStreamProjector struct {
 	// discarding is set while the rest of an oversized line is skipped.
 	discarding bool
 	// steer, when set, receives the runner's turn/steer replies (AC-J9).
-	steer          *steerDesk
+	steer *steerDesk
+	// turnSeq is the seq of the turn this projector is projecting, so an
+	// applied mid-turn message can be recorded against the turn a reader of
+	// the output is already following. Zero when the turn is not steerable.
+	turnSeq        int
 	finalAnswer    string
 	reply          parentReplyContext
 	ambiguousReply bool
@@ -85,14 +89,26 @@ func (p *codexStreamProjector) turnFinal() (string, parentReplyContext, bool) {
 }
 
 // withSteerDesk routes the runner's steer replies (AC-J9) to the desk. The
-// replies stay out of the session output either way — this only decides
-// whether anyone hears them.
+// reply line itself stays out of the session output either way; what does go
+// into the output is a marker for the ones codex applied (recordTurnSeq).
 func (p *codexStreamProjector) withSteerDesk(desk *steerDesk) *codexStreamProjector {
 	p.steer = desk
 	return p
 }
 
 func (p *codexStreamProjector) hearSteerReplies(desk *steerDesk) { p.withSteerDesk(desk) }
+
+// recordTurnSeq names the turn being projected, which is what lets an applied
+// mid-turn message be recorded in that turn's output (AC-J9).
+//
+// The marker is written here rather than by whoever accepted the HTTP request
+// on purpose. This projector is the single writer of the turn's output, and it
+// writes the marker at the point in its own stream where it learned codex had
+// applied the message — so the marker falls between the output records it had
+// already written and the ones it writes afterwards. Neither the time the
+// request arrived, nor the order a client happened to receive bytes in, is
+// used: the position is the one the session's own writer was at.
+func (p *codexStreamProjector) recordTurnSeq(seq int) { p.turnSeq = seq }
 
 func (p *codexStreamProjector) Write(chunk []byte) (int, error) {
 	originalLen := len(chunk)
@@ -185,6 +201,23 @@ func (p *codexStreamProjector) projectLine(line []byte) error {
 	case codexSteerType:
 		// A protocol line for the platform, not a line of the conversation:
 		// it is routed and never written to the session output.
+		// The applied message's place goes into the output before the reply
+		// is routed: routing is what tells the waiting request "applied", and a
+		// caller that then reads the output must already be able to find it.
+		if p.turnSeq > 0 {
+			var reply steerReply
+			if json.Unmarshal(line, &reply) == nil && reply.ID != "" && reply.Status == steerStatusApplied {
+				// Written as a marker, not as a line of output: writeLine would
+				// go out as model output, and the sink strips the sentinel from
+				// that — the record would become a plain sentence in the middle
+				// of the answer and would eat the answer's own byte budget. A
+				// pipeline that cannot carry markers records nothing rather
+				// than that (claude_stream.go, markerWriter).
+				if sink, ok := p.dst.(markerWriter); ok {
+					sink.WriteMarker(steerAppliedMarker(p.turnSeq, reply.ID) + "\n")
+				}
+			}
+		}
 		routeSteerReply(p.steer, line)
 		return nil
 	case codexNoticeType:
@@ -286,6 +319,24 @@ func (p *codexStreamProjector) writeError(message string) error {
 		message = "codex reported an error"
 	}
 	return p.writeLine("error: " + oneLine(message))
+}
+
+// steerAppliedMarker is the output record for one mid-turn message codex took
+// into the running turn (AC-J9, marker grammar in docs/prd/claude-code-workload.md
+// AC-E3).
+//
+// It carries the turn it belongs to and the id the platform gave that message —
+// the same id the desk routes the runner's reply by, so a retry or a replay of
+// the same request is the same id and a reader can tell one applied message
+// from the next without counting. It carries no text: the request's own words
+// are the caller's record, and repeating them here would put a second copy of
+// a person's words in the session output.
+//
+// A reader that does not know this kind skips it: the marker grammar's readers
+// match on kind, and an unknown kind is consumed without joining the turn's
+// answer. That is what keeps old consumers and stored history unchanged.
+func steerAppliedMarker(seq int, id string) string {
+	return strings.TrimSuffix(claudeTurnMarker("steer", seq, "id="+id), "\n")
 }
 
 func (p *codexStreamProjector) writeLine(text string) error {

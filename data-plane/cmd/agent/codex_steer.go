@@ -64,8 +64,16 @@ var _ steerable = codexCLI{}
 func (codexCLI) takesSteering() bool { return true }
 
 // steerOutcome is what one steered message did.
+//
+// ID is the platform's name for this message, and it is the same name the
+// applied marker carries in the turn's output (steerAppliedMarker). That is
+// what lets the caller find the place its own request was given: it asked, it
+// was told applied together with this id, and the id is in the record it reads
+// back — so one request is attached once, and a retry or a replay of the same
+// one is recognisable rather than counted again.
 type steerOutcome struct {
 	Status string `json:"status"`
+	ID     string `json:"id,omitempty"`
 	TurnID string `json:"turn_id,omitempty"`
 	Reason string `json:"reason,omitempty"`
 	// The receipt this delivery was for, when it named one (steer_target.go).
@@ -271,6 +279,11 @@ func routeSteerReply(desk *steerDesk, line []byte) {
 	}
 	var reply steerReply
 	if json.Unmarshal(line, &reply) == nil && reply.ID != "" {
-		desk.resolve(reply.ID, steerOutcome{Status: reply.Status, TurnID: reply.TurnID, Reason: reply.Reason})
+		// ID travels with the outcome: it is the same name the applied marker
+		// carries in the turn's output, so the caller told "applied" can find
+		// the place its own request was given (AC-J9).
+		desk.resolve(reply.ID, steerOutcome{
+			Status: reply.Status, ID: reply.ID, TurnID: reply.TurnID, Reason: reply.Reason,
+		})
 	}
 }

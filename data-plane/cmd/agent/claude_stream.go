@@ -398,6 +398,59 @@ func (s *claudeOutputSink) Close() error {
 	return nil
 }
 
+// markerWriter is a stage of the projected-output pipeline that can carry a
+// platform marker as well as model output. A marker has to travel the same
+// pipeline — every stage holds pending bytes, so a marker that jumped the queue
+// would land before output that came first — but it is not model output, and
+// the sink at the end treats it accordingly (claudeOutputSink.WriteMarker).
+type markerWriter interface {
+	WriteMarker(line string)
+}
+
+var (
+	_ markerWriter = (*utf8NormalizingWriter)(nil)
+	_ markerWriter = (*claudeOutputSink)(nil)
+)
+
+// WriteMarker releases what is already a whole rune and passes the marker on.
+// A marker is written at a line boundary, where nothing of a rune is pending;
+// draining first is what keeps that true if it ever is not.
+func (w *utf8NormalizingWriter) WriteMarker(line string) {
+	next, ok := w.dst.(markerWriter)
+	if !ok {
+		return
+	}
+	if out := w.drain(false); len(out) > 0 {
+		_, _ = w.dst.Write(out)
+	}
+	next.WriteMarker(line)
+}
+
+// WriteMarker records one platform marker at this point in the projected
+// stream (AC-E3). It differs from Write in exactly two ways, and in nothing
+// else:
+//
+//   - the sentinel that makes it a marker survives. Write strips the sentinel
+//     from everything the model produced, which is what stops model output
+//     from forging a marker; a marker this side generated is the one thing
+//     that may carry it.
+//   - its bytes are outside the invocation's output quota, so a marker can
+//     never be what truncates an answer, and an answer's length is still
+//     measured over the answer alone.
+//
+// It still goes through the redactor, and that is deliberate: the redactor sees
+// one continuous stream, so its pending tail is released in order ahead of the
+// marker, and a secret whose characters fall on both sides of the marker is
+// still caught instead of being split into two harmless-looking halves.
+func (s *claudeOutputSink) WriteMarker(line string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.sessionFull {
+		return
+	}
+	s.appendSession(s.redactor.Push([]byte(line)))
+}
+
 func (s *claudeOutputSink) appendSession(p []byte) {
 	if len(p) == 0 || s.sessionFull {
 		return
