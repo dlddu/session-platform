@@ -31,7 +31,9 @@ func registerAttachmentRoutes(mux *http.ServeMux, c *claudeWorkload) {
 		// at the limit" from "over it"; the reader stops there either way, so a
 		// sender cannot stream an unbounded body at this pod.
 		r.Body = http.MaxBytesReader(w, r.Body, maxAttachmentBytes+1)
-		stored, err := c.attachmentStore().Put(r.Body)
+		// The name is only a label for the turn ("[첨부 문서: 계약서.pdf]") and is
+		// sanitised before it is used; it never reaches a path.
+		stored, err := c.attachmentStore().Put(r.URL.Query().Get("filename"), r.Body)
 		if err != nil {
 			http.Error(w, c.redactString(err.Error()), attachmentStatus(err))
 			return
@@ -46,7 +48,12 @@ func registerAttachmentRoutes(mux *http.ServeMux, c *claudeWorkload) {
 // 422 is a message whose attachments do not fit one turn.
 func attachmentStatus(err error) int {
 	switch {
-	case errors.Is(err, errAttachmentUnsupported):
+	case errors.Is(err, errAttachmentUnsupported),
+		errors.Is(err, errNoExtractableText),
+		errors.Is(err, errNotUTF8Text):
+		// All three are "this file cannot become turn input": an unsupported
+		// format, a document with no readable text, and a file claiming to be
+		// text that is not. 415 is the sender's to act on in every case.
 		return http.StatusUnsupportedMediaType
 	case errors.Is(err, errAttachmentTooLarge):
 		return http.StatusRequestEntityTooLarge

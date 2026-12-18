@@ -1,7 +1,9 @@
-// Image attachments for a codex-manager turn (AC-J5's conversation input).
+// Attachments for a codex-manager turn (AC-J5's conversation input).
 //
-// A chat message can carry photos, and the model is shown them as input items
-// of that one turn — `{"type":"localImage","path":…}` in `turn/start` (AC-J2).
+// A chat message can carry photos and documents, and both are shown to the model
+// as input items of that one turn — a photo as `{"type":"localImage","path":…}`
+// in `turn/start` (AC-J2), a document as the text extracted from it beside the
+// prompt (codex_documents.go explains why a document cannot be a path).
 // What this file owns is everything between the bytes arriving and the runner
 // being handed a path: the format and size rules, where the bytes land, and
 // which turn may name them.
@@ -19,10 +21,11 @@
 //     place: a write that is retried after a failed dispatch cannot put the
 //     same attachment into a turn twice. Nothing a caller sends picks a path
 //     segment — the same rule session_mcp_files.go keeps for spilled bodies.
-//   - **Validation happens before a path exists.** A file whose magic bytes are
-//     not JPEG or PNG, or that is over the per-file ceiling, is refused with a
-//     reason and never written, so "the attachment was accepted" can never mean
-//     "something unreadable is in the turn".
+//   - **Validation happens before a path exists.** A file whose bytes are not a
+//     supported photo or document, or that is over the per-file ceiling, is
+//     refused with a reason and never written — and a document whose text
+//     cannot be read is refused too, so "the attachment was accepted" can never
+//     mean "something the turn cannot see is in it".
 //
 // The bytes never pass through a log, an error string or a tool result here —
 // only counts, digests and kinds do.
@@ -66,7 +69,7 @@ const (
 
 var (
 	// errAttachmentUnsupported is a file whose bytes are not a supported image.
-	errAttachmentUnsupported = errors.New("attachment is not a supported image")
+	errAttachmentUnsupported = errors.New("attachment is not a supported photo (JPEG, PNG) or document (PDF, UTF-8 text)")
 	// errAttachmentTooLarge is a file over the per-file ceiling.
 	errAttachmentTooLarge = errors.New("attachment is too large")
 	// errAttachmentEmpty is a request with no bytes at all.
@@ -126,6 +129,20 @@ func sniffImageKind(head []byte) (imageKind, bool) {
 	}
 }
 
+// attachmentKinds is every format a stored attachment can be, with the
+// extension it is stored under. One table so lookup and List cannot disagree
+// about what this session holds.
+var attachmentKinds = []struct {
+	name  string
+	ext   string
+	image bool
+}{
+	{imageJPEG.name, imageJPEG.ext, true},
+	{imagePNG.name, imagePNG.ext, true},
+	{documentPDF.name, documentPDF.ext, false},
+	{documentText.name, documentText.ext, false},
+}
+
 // storedAttachment is what a caller gets back: enough to name the file in a
 // later write and to check it arrived whole, and nothing of its content.
 type storedAttachment struct {
@@ -153,7 +170,7 @@ func newAttachmentStore(stateDir string) attachmentStore {
 // The file is written to a temporary name and renamed once complete and
 // verified, so a half-written file is never nameable by a write, and a failed
 // upload leaves no path behind.
-func (s attachmentStore) Put(r io.Reader) (storedAttachment, error) {
+func (s attachmentStore) Put(filename string, r io.Reader) (storedAttachment, error) {
 	if s.root == "" {
 		return storedAttachment{}, errors.New("no state directory is configured for attachments")
 	}
@@ -176,10 +193,13 @@ func (s attachmentStore) Put(r io.Reader) (storedAttachment, error) {
 	case err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF):
 		return storedAttachment{}, fmt.Errorf("read the attachment: %w", err)
 	}
-	kind, ok := sniffImageKind(head)
-	if !ok {
-		return storedAttachment{}, errAttachmentUnsupported
-	}
+	// A photo is decided by its signature alone, so it is classified here and
+	// its path below is byte-for-byte the one it had before documents existed.
+	// A document cannot be: a PDF needs its whole body to extract text from,
+	// and a text file is only recognisable by all of its bytes being text. So
+	// anything that is not a photo is streamed to disk first and classified
+	// from the finished file (classifyDocument, below).
+	imgKind, isImage := sniffImageKind(head)
 
 	tmp, err := os.CreateTemp(s.root, ".incoming-*")
 	if err != nil {
@@ -211,17 +231,83 @@ func (s attachmentStore) Put(r io.Reader) (storedAttachment, error) {
 	}
 
 	sum := hex.EncodeToString(digest.Sum(nil))
-	final := s.pathFor(sum, kind)
+
+	ext, kindName := imgKind.ext, imgKind.name
+	var documentText string
+	if !isImage {
+		// Not a photo: read the finished file back to classify it and, for a
+		// PDF, to pull its text out. Reading one completed file is bounded by
+		// the per-file ceiling, where buffering every upload in memory would
+		// have been twenty times that.
+		body, readErr := os.ReadFile(tmpName)
+		if readErr != nil {
+			return storedAttachment{}, fmt.Errorf("read the attachment: %w", readErr)
+		}
+		docKind, ok := sniffDocumentKind(head, body)
+		if !ok {
+			return storedAttachment{}, errAttachmentUnsupported
+		}
+		text, extractErr := extractDocumentText(docKind, body)
+		if extractErr != nil {
+			// A document whose text cannot be read is refused with that
+			// reason: the turn seeing nothing is exactly the empty success
+			// this path must not produce.
+			return storedAttachment{}, extractErr
+		}
+		// Rendered here, once, so what the model is shown is decided in one
+		// place: the runner reads this file verbatim.
+		documentText = documentTurnInput(attachmentLabel(filename, sum, docKind), text)
+		ext, kindName = docKind.ext, docKind.name
+	}
+
+	final := filepath.Join(s.root, sum+ext)
 	// Content-addressed: the same bytes already stored are the same file. A
 	// retry answers with Stored false and does not write a second copy.
 	if _, statErr := os.Lstat(final); statErr == nil {
-		return storedAttachment{Digest: sum, Bytes: size, Kind: kind.name, Stored: false}, nil
+		return storedAttachment{Digest: sum, Bytes: size, Kind: kindName, Stored: false}, nil
 	}
 	if err := os.Rename(tmpName, final); err != nil {
 		return storedAttachment{}, fmt.Errorf("store the attachment: %w", err)
 	}
 	committed = true
-	return storedAttachment{Digest: sum, Bytes: size, Kind: kind.name, Stored: true}, nil
+	if documentText != "" {
+		// The text a turn will be given, rendered once here beside the file.
+		// The runner reads this verbatim, so what the model is shown is decided
+		// in one place rather than assembled twice.
+		if err := os.WriteFile(s.textPathFor(sum), []byte(documentText), attachmentFilePerm); err != nil {
+			return storedAttachment{}, fmt.Errorf("store the attachment text: %w", err)
+		}
+	}
+	return storedAttachment{Digest: sum, Bytes: size, Kind: kindName, Stored: true}, nil
+}
+
+// attachmentLabel is the name the model is told a document's text came from.
+//
+// It is sanitised to one path-free segment and falls back to the digest when a
+// caller sent nothing usable: a turn that says "[첨부 문서: 계약서.pdf]" is worth
+// far more than one that says "[첨부 문서: 3f2a…]", but neither may let a
+// caller's text reach anywhere a name is used as a path.
+func attachmentLabel(filename, digest string, kind documentKind) string {
+	cleaned := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f || r == '/' || r == '\\' {
+			return -1
+		}
+		return r
+	}, filepath.Base(strings.TrimSpace(filename)))
+	cleaned = strings.TrimLeft(cleaned, ".")
+	if runes := []rune(cleaned); len(runes) > 80 {
+		cleaned = string(runes[:80])
+	}
+	if cleaned == "" {
+		return digest[:12] + kind.ext
+	}
+	return cleaned
+}
+
+// textPathFor is where a document's extracted text sits: beside the file, under
+// the same server-minted digest, so nothing a caller sent reaches a path.
+func (s attachmentStore) textPathFor(digest string) string {
+	return filepath.Join(s.root, digest+".extracted.txt")
 }
 
 // pathFor is the one place a digest becomes a path. The digest is 64 hex
@@ -251,7 +337,18 @@ type resolvedAttachment struct {
 	Digest string
 	Path   string
 	Bytes  int64
+	// Kind is what the bytes are ("jpeg", "png", "pdf", "text"). The runner
+	// needs it because a photo and a document reach the model differently: the
+	// photo as a `localImage` item, the document as the text extracted from it.
+	Kind string
+	// TextPath is the extracted text for a document, empty for a photo. It is
+	// the whole of what the model is shown for that file (codex_documents.go).
+	TextPath string
 }
+
+// IsDocument reports whether this attachment reaches the model as text rather
+// than as an image.
+func (a resolvedAttachment) IsDocument() bool { return a.TextPath != "" }
 
 // Resolve turns the digests a write names into the paths the runner will hand
 // codex, enforcing the per-message rules on the way.
@@ -298,13 +395,24 @@ func (s attachmentStore) lookup(digest string) (resolvedAttachment, error) {
 	if s.root == "" {
 		return resolvedAttachment{}, errAttachmentUnknown
 	}
-	for _, kind := range []imageKind{imageJPEG, imagePNG} {
-		path := s.pathFor(digest, kind)
+	for _, kind := range attachmentKinds {
+		path := filepath.Join(s.root, digest+kind.ext)
 		info, err := os.Lstat(path)
 		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		return resolvedAttachment{Digest: digest, Path: path, Bytes: info.Size()}, nil
+		found := resolvedAttachment{Digest: digest, Path: path, Bytes: info.Size(), Kind: kind.name}
+		if !kind.image {
+			// A document is only usable if its extracted text is there too: the
+			// text is what the turn is given, and a file without it would be an
+			// attachment the model cannot see.
+			textPath := s.textPathFor(digest)
+			if info, err := os.Lstat(textPath); err != nil || !info.Mode().IsRegular() {
+				return resolvedAttachment{}, fmt.Errorf("%w: %s", errAttachmentUnknown, digest)
+			}
+			found.TextPath = textPath
+		}
+		return found, nil
 	}
 	return resolvedAttachment{}, fmt.Errorf("%w: %s", errAttachmentUnknown, digest)
 }
@@ -348,7 +456,14 @@ func (s attachmentStore) List() ([]string, error) {
 		}
 		name := entry.Name()
 		ext := filepath.Ext(name)
-		if ext != imageJPEG.ext && ext != imagePNG.ext {
+		if strings.HasSuffix(name, ".extracted.txt") {
+			continue // a document's text, listed under the file it came from
+		}
+		known := false
+		for _, kind := range attachmentKinds {
+			known = known || ext == kind.ext
+		}
+		if !known {
 			continue
 		}
 		digest := strings.TrimSuffix(name, ext)

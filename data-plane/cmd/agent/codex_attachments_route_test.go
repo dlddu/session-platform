@@ -42,11 +42,11 @@ func codexAttachmentWorkload(t *testing.T) *claudeWorkload {
 func TestArgvCarriesAttachmentsAsImageFlags(t *testing.T) {
 	w := codexAttachmentWorkload(t)
 	store := w.attachmentStore()
-	first, err := store.Put(bytes.NewReader(syntheticPNG(512)))
+	first, err := store.Put("test-file", bytes.NewReader(syntheticPNG(512)))
 	if err != nil {
 		t.Fatalf("put first: %v", err)
 	}
-	second, err := store.Put(bytes.NewReader(syntheticJPEG(512)))
+	second, err := store.Put("test-file", bytes.NewReader(syntheticJPEG(512)))
 	if err != nil {
 		t.Fatalf("put second: %v", err)
 	}
@@ -137,11 +137,17 @@ func TestAttachmentRouteStoresAndRefuses(t *testing.T) {
 		body []byte
 		want int
 	}{
-		"pdf":        {[]byte("%PDF-1.7\n1 0 obj\n"), http.StatusUnsupportedMediaType},
-		"text":       {[]byte("not a photo"), http.StatusUnsupportedMediaType},
-		"empty":      {nil, http.StatusBadRequest},
-		"one over":   {syntheticPNG(maxAttachmentBytes + 1), http.StatusRequestEntityTooLarge},
-		"at the cap": {syntheticJPEG(maxAttachmentBytes), http.StatusOK},
+		// A PDF with no readable text and a too-short text file are both
+		// "cannot become turn input", which is 415 for the sender to act on.
+		"scanned pdf":   {[]byte("%PDF-1.7\n1 0 obj\n"), http.StatusUnsupportedMediaType},
+		"too short":     {[]byte("not a photo"), http.StatusUnsupportedMediaType},
+		"random binary": {append([]byte{0x00, 0x01}, bytes.Repeat([]byte{0xFE}, 64)...), http.StatusUnsupportedMediaType},
+		"empty":         {nil, http.StatusBadRequest},
+		"one over":      {syntheticPNG(maxAttachmentBytes + 1), http.StatusRequestEntityTooLarge},
+		"at the cap":    {syntheticJPEG(maxAttachmentBytes), http.StatusOK},
+		// A readable document goes through, which is the point of this branch.
+		"pdf with text": {syntheticPDF(pdfTestSentence, true), http.StatusOK},
+		"text document": {[]byte("계약서 초안 본문입니다. 충분히 긴 문장.\n"), http.StatusOK},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec, _ := post(tc.body)
@@ -157,7 +163,7 @@ func TestAttachmentRouteStoresAndRefuses(t *testing.T) {
 // rather than silently dropped.
 func TestWriteBindsOnlyThisSessionsAttachments(t *testing.T) {
 	w := codexAttachmentWorkload(t)
-	mine, err := w.attachmentStore().Put(bytes.NewReader(syntheticPNG(256)))
+	mine, err := w.attachmentStore().Put("test-file", bytes.NewReader(syntheticPNG(256)))
 	if err != nil {
 		t.Fatalf("put: %v", err)
 	}
@@ -172,7 +178,7 @@ func TestWriteBindsOnlyThisSessionsAttachments(t *testing.T) {
 	}
 
 	foreign := newAttachmentStore(t.TempDir())
-	other, err := foreign.Put(bytes.NewReader(syntheticJPEG(256)))
+	other, err := foreign.Put("test-file", bytes.NewReader(syntheticJPEG(256)))
 	if err != nil {
 		t.Fatalf("other put: %v", err)
 	}
@@ -252,7 +258,7 @@ func TestAttachmentOnlyMessageIsQueued(t *testing.T) {
 	w.accepting = true
 	w.mu.Unlock()
 
-	stored, err := w.attachmentStore().Put(bytes.NewReader(syntheticPNG(1024)))
+	stored, err := w.attachmentStore().Put("test-file", bytes.NewReader(syntheticPNG(1024)))
 	if err != nil {
 		t.Fatalf("put: %v", err)
 	}

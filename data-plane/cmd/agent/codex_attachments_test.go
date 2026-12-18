@@ -54,25 +54,27 @@ func TestSniffImageKindReadsTheBytesNotTheName(t *testing.T) {
 	}
 }
 
-// A PDF with a JPEG signature glued on front is still refused as a PDF by
-// anything that reads further, but the point here is the inverse: a file whose
-// *declared* type says image and whose bytes do not is refused, because only
-// the bytes are consulted.
+// Only the bytes are consulted, so a file whose declared type says photo and
+// whose bytes do not is refused as a photo.
+//
+// A PDF and a text file are no longer in this list: both are supported
+// documents now, and their own refusal cases are the unreadable ones
+// (TestPutRefusesUnreadableBinaries). What stays here is what is neither a
+// photo nor a readable document.
 func TestPutRefusesDisguisedAndUnsupportedFiles(t *testing.T) {
 	store := newAttachmentStore(t.TempDir())
 	for name, body := range map[string][]byte{
-		"pdf":           []byte("%PDF-1.7\n1 0 obj\n"),
-		"text":          []byte("plain text pretending to be a photo"),
 		"png magic cut": pngMagic[:3],
+		"random binary": append([]byte{0x00, 0x01}, bytes.Repeat([]byte{0xFE}, 64)...),
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := store.Put(bytes.NewReader(body))
+			_, err := store.Put("test-file", bytes.NewReader(body))
 			if !errors.Is(err, errAttachmentUnsupported) {
 				t.Fatalf("Put(%s) err = %v, want errAttachmentUnsupported", name, err)
 			}
 		})
 	}
-	if _, err := store.Put(bytes.NewReader(nil)); !errors.Is(err, errAttachmentEmpty) {
+	if _, err := store.Put("test-file", bytes.NewReader(nil)); !errors.Is(err, errAttachmentEmpty) {
 		t.Fatalf("empty Put err = %v, want errAttachmentEmpty", err)
 	}
 	// Nothing was written for any refusal: an accepted attachment is the only
@@ -86,7 +88,7 @@ func TestPutRefusesDisguisedAndUnsupportedFiles(t *testing.T) {
 func TestPutSizeBoundaryExactlyAtTheLimitIsAccepted(t *testing.T) {
 	store := newAttachmentStore(t.TempDir())
 	exact := syntheticPNG(maxAttachmentBytes)
-	got, err := store.Put(bytes.NewReader(exact))
+	got, err := store.Put("test-file", bytes.NewReader(exact))
 	if err != nil {
 		t.Fatalf("Put at the limit: %v", err)
 	}
@@ -98,7 +100,7 @@ func TestPutSizeBoundaryExactlyAtTheLimitIsAccepted(t *testing.T) {
 	}
 
 	over := syntheticPNG(maxAttachmentBytes + 1)
-	if _, err := store.Put(bytes.NewReader(over)); !errors.Is(err, errAttachmentTooLarge) {
+	if _, err := store.Put("test-file", bytes.NewReader(over)); !errors.Is(err, errAttachmentTooLarge) {
 		t.Fatalf("Put one byte over err = %v, want errAttachmentTooLarge", err)
 	}
 	// The rejected file left nothing behind, so only the accepted one is there.
@@ -114,7 +116,7 @@ func TestPutStoresTheExactBytes(t *testing.T) {
 	dir := t.TempDir()
 	store := newAttachmentStore(dir)
 	original := syntheticJPEG(5000)
-	got, err := store.Put(bytes.NewReader(original))
+	got, err := store.Put("test-file", bytes.NewReader(original))
 	if err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -145,11 +147,11 @@ func TestPutStoresTheExactBytes(t *testing.T) {
 func TestPutIsIdempotentForTheSameBytes(t *testing.T) {
 	store := newAttachmentStore(t.TempDir())
 	body := syntheticPNG(2048)
-	first, err := store.Put(bytes.NewReader(body))
+	first, err := store.Put("test-file", bytes.NewReader(body))
 	if err != nil || !first.Stored {
 		t.Fatalf("first Put = %+v, err %v", first, err)
 	}
-	second, err := store.Put(bytes.NewReader(body))
+	second, err := store.Put("test-file", bytes.NewReader(body))
 	if err != nil {
 		t.Fatalf("second Put: %v", err)
 	}
@@ -168,7 +170,7 @@ func TestPutIsIdempotentForTheSameBytes(t *testing.T) {
 func TestResolveRejectsMalformedAndForeignDigests(t *testing.T) {
 	store := newAttachmentStore(t.TempDir())
 	body := syntheticPNG(128)
-	mine, err := store.Put(bytes.NewReader(body))
+	mine, err := store.Put("test-file", bytes.NewReader(body))
 	if err != nil {
 		t.Fatalf("Put: %v", err)
 	}
@@ -178,7 +180,7 @@ func TestResolveRejectsMalformedAndForeignDigests(t *testing.T) {
 	// only accepted shape is 64 hex characters, which this store looks up in
 	// its own directory and nowhere else.
 	other := newAttachmentStore(t.TempDir())
-	foreign, err := other.Put(bytes.NewReader(syntheticJPEG(128)))
+	foreign, err := other.Put("test-file", bytes.NewReader(syntheticJPEG(128)))
 	if err != nil {
 		t.Fatalf("other Put: %v", err)
 	}
@@ -215,7 +217,7 @@ func TestResolveEnforcesPerMessageRules(t *testing.T) {
 	put := func(size int, seed byte) string {
 		body := syntheticPNG(size)
 		body[len(body)-1] = seed // a distinct digest per file
-		got, err := store.Put(bytes.NewReader(body))
+		got, err := store.Put("test-file", bytes.NewReader(body))
 		if err != nil {
 			t.Fatalf("Put: %v", err)
 		}
@@ -293,5 +295,203 @@ func TestTurnDigestCoversAttachments(t *testing.T) {
 	}
 	if turnDigest("hi", []resolvedAttachment{a}) != turnDigest("hi", []resolvedAttachment{a}) {
 		t.Fatal("the same message must digest the same, or a retry would not replay")
+	}
+}
+
+// A document is stored like a photo — same digest, same byte count — and its
+// extracted text is stored beside it, which is what the turn is given.
+func TestPutStoresDocumentsAndTheirText(t *testing.T) {
+	store := newAttachmentStore(t.TempDir())
+	pdf := syntheticPDF(pdfTestSentence, true)
+
+	got, err := store.Put("test-file", bytes.NewReader(pdf))
+	if err != nil {
+		t.Fatalf("Put a PDF: %v", err)
+	}
+	if got.Kind != "pdf" {
+		t.Fatalf("Kind = %q, want pdf", got.Kind)
+	}
+	if got.Bytes != int64(len(pdf)) || got.Digest != digestOf(pdf) {
+		t.Fatalf("stored %d bytes / %s, sent %d / %s",
+			got.Bytes, got.Digest[:12], len(pdf), digestOf(pdf)[:12])
+	}
+
+	resolved, err := store.Resolve([]string{got.Digest})
+	if err != nil || len(resolved) != 1 {
+		t.Fatalf("Resolve: %v (%d)", err, len(resolved))
+	}
+	one := resolved[0]
+	if !one.IsDocument() {
+		t.Fatal("a PDF must resolve as a document, so the runner sends text rather than a localImage")
+	}
+	// The file on disk is the document, byte for byte.
+	onDisk, err := os.ReadFile(one.Path)
+	if err != nil {
+		t.Fatalf("read the stored document: %v", err)
+	}
+	if len(onDisk) != len(pdf) || digestOf(onDisk) != digestOf(pdf) {
+		t.Fatalf("the stored document is not the uploaded bytes")
+	}
+	// And the text beside it carries the document's own sentence.
+	text, err := os.ReadFile(one.TextPath)
+	if err != nil {
+		t.Fatalf("read the extracted text: %v", err)
+	}
+	if !strings.Contains(string(text), pdfTestSentence) {
+		t.Fatal("the extracted text does not carry the document's test sentence")
+	}
+	if !strings.Contains(string(text), "<<<ATTACHMENT-TEXT") {
+		t.Fatal("the extracted text is not fenced for the turn")
+	}
+}
+
+func TestPutStoresTextDocuments(t *testing.T) {
+	store := newAttachmentStore(t.TempDir())
+	body := []byte("계약서 초안입니다.\nSECOND LINE MARKER 4K8\n")
+
+	got, err := store.Put("test-file", bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("Put a text file: %v", err)
+	}
+	if got.Kind != "text" || got.Bytes != int64(len(body)) {
+		t.Fatalf("stored %+v, want a text document of %d bytes", got, len(body))
+	}
+	resolved, _ := store.Resolve([]string{got.Digest})
+	text, err := os.ReadFile(resolved[0].TextPath)
+	if err != nil {
+		t.Fatalf("read the extracted text: %v", err)
+	}
+	if !strings.Contains(string(text), "SECOND LINE MARKER 4K8") {
+		t.Fatal("a text document's own words did not reach the turn text")
+	}
+}
+
+// Nothing changes for photos: the kind, the path's extension and the absence of
+// a text sidecar are all exactly as they were before documents existed.
+func TestPutKeepsThePhotoPathUnchanged(t *testing.T) {
+	store := newAttachmentStore(t.TempDir())
+	for name, body := range map[string][]byte{
+		"png":  syntheticPNG(2048),
+		"jpeg": syntheticJPEG(2048),
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := store.Put("test-file", bytes.NewReader(body))
+			if err != nil {
+				t.Fatalf("Put: %v", err)
+			}
+			if got.Kind != name {
+				t.Fatalf("Kind = %q, want %q", got.Kind, name)
+			}
+			resolved, err := store.Resolve([]string{got.Digest})
+			if err != nil || len(resolved) != 1 {
+				t.Fatalf("Resolve: %v", err)
+			}
+			if resolved[0].IsDocument() {
+				t.Fatal("a photo must not resolve as a document")
+			}
+			if resolved[0].TextPath != "" {
+				t.Fatal("a photo must have no extracted text beside it")
+			}
+		})
+	}
+}
+
+// A binary that is neither a photo nor a readable document is refused with a
+// reason, and leaves nothing behind.
+func TestPutRefusesUnreadableBinaries(t *testing.T) {
+	store := newAttachmentStore(t.TempDir())
+	for name, body := range map[string][]byte{
+		"random binary": append([]byte{0x00, 0x7F, 0x13}, bytes.Repeat([]byte{0xAB}, 256)...),
+		"zip":           append([]byte("PK\x03\x04"), bytes.Repeat([]byte{0x00}, 128)...),
+		"scanned pdf":   []byte("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< >>\n%%EOF\n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := store.Put("test-file", bytes.NewReader(body)); err == nil {
+				t.Fatalf("Put(%s) was accepted; an attachment the turn cannot read must be refused", name)
+			}
+		})
+	}
+	if list, err := store.List(); err != nil || len(list) != 0 {
+		t.Fatalf("List = %v (err %v), want nothing stored after refusals", list, err)
+	}
+}
+
+// A PDF renamed .png is still a PDF, and a photo renamed .pdf is still a photo:
+// only the bytes decide, so a disguise changes nothing.
+func TestPutIgnoresDisguisedNames(t *testing.T) {
+	store := newAttachmentStore(t.TempDir())
+	asPDF, err := store.Put("test-file", bytes.NewReader(syntheticPDF(pdfTestSentence, false)))
+	if err != nil {
+		t.Fatalf("Put a PDF: %v", err)
+	}
+	if asPDF.Kind != "pdf" {
+		t.Fatalf("Kind = %q, want pdf whatever the name claimed", asPDF.Kind)
+	}
+	asPNG, err := store.Put("test-file", bytes.NewReader(syntheticPNG(512)))
+	if err != nil {
+		t.Fatalf("Put a PNG: %v", err)
+	}
+	if asPNG.Kind != "png" {
+		t.Fatalf("Kind = %q, want png whatever the name claimed", asPNG.Kind)
+	}
+}
+
+// The per-file ceiling applies to documents exactly as it does to photos.
+func TestPutDocumentSizeBoundary(t *testing.T) {
+	store := newAttachmentStore(t.TempDir())
+	// A text document of exactly the ceiling, and one byte more.
+	exact := bytes.Repeat([]byte("a"), maxAttachmentBytes)
+	got, err := store.Put("test-file", bytes.NewReader(exact))
+	if err != nil {
+		t.Fatalf("Put at the limit: %v", err)
+	}
+	if got.Bytes != maxAttachmentBytes {
+		t.Fatalf("Bytes = %d, want %d", got.Bytes, maxAttachmentBytes)
+	}
+	over := bytes.Repeat([]byte("b"), maxAttachmentBytes+1)
+	if _, err := store.Put("test-file", bytes.NewReader(over)); !errors.Is(err, errAttachmentTooLarge) {
+		t.Fatalf("Put one byte over err = %v, want errAttachmentTooLarge", err)
+	}
+}
+
+// A retried message re-uploads the same document: same file, same text, no
+// second copy of either.
+func TestPutDocumentIsIdempotent(t *testing.T) {
+	store := newAttachmentStore(t.TempDir())
+	pdf := syntheticPDF(pdfTestSentence, true)
+	first, err := store.Put("test-file", bytes.NewReader(pdf))
+	if err != nil || !first.Stored {
+		t.Fatalf("first Put = %+v, err %v", first, err)
+	}
+	second, err := store.Put("test-file", bytes.NewReader(pdf))
+	if err != nil {
+		t.Fatalf("second Put: %v", err)
+	}
+	if second.Digest != first.Digest || second.Stored {
+		t.Fatalf("retry produced %+v, want the already-stored document", second)
+	}
+	if list, err := store.List(); err != nil || len(list) != 1 {
+		t.Fatalf("List = %v (err %v), want one document after a retry", list, err)
+	}
+}
+
+// A message may carry a photo and a document together, and each resolves as
+// what it is.
+func TestResolveMixesPhotosAndDocuments(t *testing.T) {
+	store := newAttachmentStore(t.TempDir())
+	photo, err := store.Put("test-file", bytes.NewReader(syntheticPNG(512)))
+	if err != nil {
+		t.Fatalf("Put a photo: %v", err)
+	}
+	doc, err := store.Put("test-file", bytes.NewReader(syntheticPDF(pdfTestSentence, false)))
+	if err != nil {
+		t.Fatalf("Put a document: %v", err)
+	}
+	resolved, err := store.Resolve([]string{photo.Digest, doc.Digest})
+	if err != nil || len(resolved) != 2 {
+		t.Fatalf("Resolve = %d, err %v; want both", len(resolved), err)
+	}
+	if resolved[0].IsDocument() || !resolved[1].IsDocument() {
+		t.Fatalf("the photo and the document were not told apart: %+v", resolved)
 	}
 }
