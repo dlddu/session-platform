@@ -15,9 +15,6 @@ import (
 	"github.com/dlddu/session-platform/control-plane/internal/tenancy"
 )
 
-// listWorkTasks reads one keyset page of the slot's work tasks: the agreed task
-// columns, how many turns each has, its latest turn, and whether it came from
-// the ledger.
 func (a *API) listWorkTasks(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
 	limit, err := workLimit(r.URL.Query().Get("limit"))
 	if err != nil {
@@ -36,11 +33,6 @@ func (a *API) listWorkTasks(w http.ResponseWriter, r *http.Request, _ tenancy.Ca
 	writeJSON(w, http.StatusOK, page)
 }
 
-// listWorkTurns reads one keyset page of one task's turns: what a person said,
-// what went to the session doing the work, that session's own answer, the
-// parent's explanation, its question and choices, the artifacts and the times.
-// open=true narrows it to the turns that still need the parent.
-//
 // The page comes oldest first by default, which is the order a parent folding
 // the record walks. before_turn_id — present even as zero — asks for it newest
 // first instead, for a screen that puts the latest exchange on top: zero is

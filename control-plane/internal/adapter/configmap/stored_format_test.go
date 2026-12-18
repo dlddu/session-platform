@@ -50,7 +50,6 @@ func TestStoredSessionRecordsStillDecode(t *testing.T) {
 		},
 	}
 	for _, fixture := range []string{
-		// Written by main 83268d2's encodeInto.
 		"session-2026-12-13.json",
 		// The same record as an image before MemoryMultiplier wrote it:
 		// doubleMemory: true meant tier 2.

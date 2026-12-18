@@ -1,15 +1,6 @@
 // The agreed work records as they leave the control plane (AC-N9, AC-N10): a
 // task row, a turn row, and the one write — a person's words, which become the
 // next turn of a task.
-//
-// These replaced the ledger shapes rather than sitting beside them. The ledger
-// page had nowhere to put what the agreed model holds — a task's description
-// and completion criteria, and a turn's instruction, the session's own final
-// answer, the parent's explanation, its question and the artifacts — so a
-// caller that only had it could show that work exists but never the work
-// itself. Keeping both would have meant two shapes for one truth, and the
-// slot's ledger is gone (AC-N10): there is nothing behind the second shape to
-// read.
 package session
 
 import "errors"
