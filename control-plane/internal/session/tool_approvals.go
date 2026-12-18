@@ -60,6 +60,8 @@ type ToolApprovalDecision struct {
 	DecidedBy string `json:"decidedBy"`
 }
 
+// Valid reports whether the decision names a decision and the call it was
+// taken on.
 func (d ToolApprovalDecision) Valid() bool {
 	if d.Decision != ToolApprovalApprove && d.Decision != ToolApprovalDeny {
 		return false
@@ -78,6 +80,9 @@ type WriteOptions struct {
 	// The zero value is the person's chat, so a caller that knows nothing about
 	// lanes writes where it always did.
 	Lane Lane
+	// TurnKey is the caller's own name for the turn (AC-C3). Empty is a write
+	// that a resend would queue again.
+	TurnKey string
 }
 
 var (

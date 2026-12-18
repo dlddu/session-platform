@@ -42,21 +42,28 @@ func workRow(id, status string) session.WorkTaskRecord {
 	}
 }
 
-func postWorkRequest(
+func postReviewAnswer(
 	t *testing.T, srv *httptest.Server, sessionID, taskID string, body map[string]any,
-) (int, session.WorkRequestStored) {
+) (int, session.ReviewAnswerStored) {
+	t.Helper()
+	return postReviewAnswerTo(t, srv, sessionID, taskID, "review-answers", body)
+}
+
+func postReviewAnswerTo(
+	t *testing.T, srv *httptest.Server, sessionID, taskID, route string, body map[string]any,
+) (int, session.ReviewAnswerStored) {
 	t.Helper()
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		t.Fatal(err)
 	}
-	target := srv.URL + "/api/v1/sessions/" + sessionID + "/work/tasks/" + taskID + "/requests"
+	target := srv.URL + "/api/v1/sessions/" + sessionID + "/work/tasks/" + taskID + "/" + route
 	resp, err := http.Post(target, "application/json", bytes.NewReader(encoded))
 	if err != nil {
 		t.Fatalf("store request: %v", err)
 	}
 	defer resp.Body.Close()
-	var stored session.WorkRequestStored
+	var stored session.ReviewAnswerStored
 	_ = json.NewDecoder(resp.Body).Decode(&stored)
 	return resp.StatusCode, stored
 }
@@ -73,12 +80,12 @@ func newCodexChat(t *testing.T, srv *httptest.Server, name string) session.Sessi
 // through the ledger, and nothing checked that the two ends agreed — which is
 // exactly how the control plane came to be calling a route the data plane no
 // longer served.
-func TestWorkRequests_BecomeTheNextTurnOfTheTask(t *testing.T) {
+func TestReviewAnswers_BecomeTheNextTurnOfTheTask(t *testing.T) {
 	srv, stub := workServer(t)
 	workFixture(stub)
 	s := newCodexChat(t, srv, "write")
 
-	status, stored := postWorkRequest(t, srv, s.ID, "task-moved", map[string]any{
+	status, stored := postReviewAnswer(t, srv, s.ID, "task-moved", map[string]any{
 		"id": "req-1", "text": "이것도 해 줘", "author": "user-1",
 	})
 	if status != http.StatusCreated {
@@ -95,8 +102,8 @@ func TestWorkRequests_BecomeTheNextTurnOfTheTask(t *testing.T) {
 	}
 	// A turn a person wrote through this route says so, which is how a reader
 	// tells it from one the session wrote itself.
-	if stored.Turn.Origin != "app_request" {
-		t.Fatalf("origin = %q, want app_request", stored.Turn.Origin)
+	if stored.Turn.Origin != "review_answer" {
+		t.Fatalf("origin = %q, want review_answer", stored.Turn.Origin)
 	}
 	code, page := getWorkTurns(t, srv, s.ID, "task-moved", "")
 	if code != http.StatusOK {
@@ -117,23 +124,23 @@ func TestWorkRequests_BecomeTheNextTurnOfTheTask(t *testing.T) {
 			t.Fatalf("task tail = %+v, want the new turn counted and latest", record)
 		}
 	}
-	if len(stub.WorkRequests) != 1 || stub.WorkRequests[0].TaskID != "task-moved" {
-		t.Fatalf("stored = %+v, want the task from the path", stub.WorkRequests)
+	if len(stub.ReviewAnswers) != 1 || stub.ReviewAnswers[0].TaskID != "task-moved" {
+		t.Fatalf("stored = %+v, want the task from the path", stub.ReviewAnswers)
 	}
 }
 
 // The idempotency contract an app's retry depends on: the same id with the same
 // words is the same turn answered 200, and the same id with different words is
 // a conflict rather than a second turn.
-func TestWorkRequests_RetryIsTheSameTurnAndNotASecondOne(t *testing.T) {
+func TestReviewAnswers_RetryIsTheSameTurnAndNotASecondOne(t *testing.T) {
 	srv, stub := workServer(t)
 	workFixture(stub)
 	s := newCodexChat(t, srv, "retry")
 
-	_, first := postWorkRequest(t, srv, s.ID, "task-moved", map[string]any{
+	_, first := postReviewAnswer(t, srv, s.ID, "task-moved", map[string]any{
 		"id": "req-1", "text": "같은 말", "author": "user-1",
 	})
-	status, again := postWorkRequest(t, srv, s.ID, "task-moved", map[string]any{
+	status, again := postReviewAnswer(t, srv, s.ID, "task-moved", map[string]any{
 		"id": "req-1", "text": "같은 말", "author": "user-1",
 	})
 	if status != http.StatusOK {
@@ -142,7 +149,7 @@ func TestWorkRequests_RetryIsTheSameTurnAndNotASecondOne(t *testing.T) {
 	if !again.Replayed || again.Turn.ID != first.Turn.ID {
 		t.Fatalf("retry = %+v, want the turn the first store made (%+v)", again, first.Turn)
 	}
-	if status, _ := postWorkRequest(t, srv, s.ID, "task-moved", map[string]any{
+	if status, _ := postReviewAnswer(t, srv, s.ID, "task-moved", map[string]any{
 		"id": "req-1", "text": "다른 말", "author": "user-1",
 	}); status != http.StatusConflict {
 		t.Fatalf("same id with different words = %d, want 409", status)
@@ -156,17 +163,17 @@ func TestWorkRequests_RetryIsTheSameTurnAndNotASecondOne(t *testing.T) {
 // A pick names the turn it was offered on. The slot refuses one from a turn the
 // task has moved past, and that refusal is its own class: the screen is out of
 // date, so the app re-reads the task and keeps the words the person typed.
-func TestWorkRequests_RefuseAPickFromATurnTheTaskMovedPast(t *testing.T) {
+func TestReviewAnswers_RefuseAPickFromATurnTheTaskMovedPast(t *testing.T) {
 	srv, stub := workServer(t)
 	workFixture(stub)
 	s := newCodexChat(t, srv, "pick")
 
-	if status, _ := postWorkRequest(t, srv, s.ID, "task-moved", map[string]any{
+	if status, _ := postReviewAnswer(t, srv, s.ID, "task-moved", map[string]any{
 		"id": "pick-1", "text": "코멘트 전부 반영해 줘", "author": "user-1", "choice_turn_id": 2,
 	}); status != http.StatusCreated {
 		t.Fatalf("a pick from the latest turn = %d, want 201", status)
 	}
-	status, _ := postWorkRequest(t, srv, s.ID, "task-moved", map[string]any{
+	status, _ := postReviewAnswer(t, srv, s.ID, "task-moved", map[string]any{
 		"id": "pick-2", "text": "코멘트 전부 반영해 줘", "author": "user-1", "choice_turn_id": 2,
 	})
 	if status != http.StatusConflict {
@@ -174,7 +181,7 @@ func TestWorkRequests_RefuseAPickFromATurnTheTaskMovedPast(t *testing.T) {
 	}
 	// Free text is never refused for staleness: the person's own words do not
 	// depend on which screen they were typed on.
-	if status, _ := postWorkRequest(t, srv, s.ID, "task-moved", map[string]any{
+	if status, _ := postReviewAnswer(t, srv, s.ID, "task-moved", map[string]any{
 		"id": "free-1", "text": "제 말로 쓸게요", "author": "user-1",
 	}); status != http.StatusCreated {
 		t.Fatalf("free text = %d, want 201", status)
@@ -182,7 +189,7 @@ func TestWorkRequests_RefuseAPickFromATurnTheTaskMovedPast(t *testing.T) {
 }
 
 // Every refusal the write can give, each with the status a caller branches on.
-func TestWorkRequests_RefusalsAreClassified(t *testing.T) {
+func TestReviewAnswers_RefusalsAreClassified(t *testing.T) {
 	srv, stub := workServer(t)
 	workFixture(stub)
 	s := newCodexChat(t, srv, "refuse")
@@ -201,7 +208,7 @@ func TestWorkRequests_RefusalsAreClassified(t *testing.T) {
 		{"empty words", "task-moved",
 			map[string]any{"id": "r2", "text": "   ", "author": "u"}, http.StatusBadRequest},
 		{"words past the bound", "task-moved",
-			map[string]any{"id": "r3", "text": strings.Repeat("가", session.WorkRequestTextMax+1), "author": "u"},
+			map[string]any{"id": "r3", "text": strings.Repeat("가", session.ReviewAnswerTextMax+1), "author": "u"},
 			http.StatusBadRequest},
 		{"no author", "task-moved",
 			map[string]any{"id": "r4", "text": "x"}, http.StatusBadRequest},
@@ -210,14 +217,14 @@ func TestWorkRequests_RefusalsAreClassified(t *testing.T) {
 		{"a field this route does not take", "task-moved",
 			map[string]any{"id": "r6", "text": "x", "author": "u", "choice_id": "c-1"}, http.StatusBadRequest},
 	} {
-		if status, _ := postWorkRequest(t, srv, s.ID, tc.taskID, tc.body); status != tc.want {
+		if status, _ := postReviewAnswer(t, srv, s.ID, tc.taskID, tc.body); status != tc.want {
 			t.Errorf("%s = %d, want %d", tc.name, status, tc.want)
 		}
 	}
 	// Nothing malformed reached the slot: a refusal here costs no hop into the
 	// pod, and no half-stored turn is left behind.
-	if len(stub.WorkRequests) != 0 {
-		t.Fatalf("stored = %+v, want none", stub.WorkRequests)
+	if len(stub.ReviewAnswers) != 0 {
+		t.Fatalf("stored = %+v, want none", stub.ReviewAnswers)
 	}
 }
 
@@ -232,7 +239,7 @@ func TestWorkRoutes_UnsupportedWorkloadIsNotEmptyWork(t *testing.T) {
 	if status, _ := getWorkTurns(t, srv, shell.ID, "task-moved", ""); status != http.StatusNotImplemented {
 		t.Errorf("shell turn read = %d, want 501", status)
 	}
-	if status, _ := postWorkRequest(t, srv, shell.ID, "task-moved",
+	if status, _ := postReviewAnswer(t, srv, shell.ID, "task-moved",
 		map[string]any{"id": "r1", "text": "x", "author": "u"}); status != http.StatusNotImplemented {
 		t.Errorf("shell write = %d, want 501", status)
 	}
@@ -256,20 +263,20 @@ func TestWorkRoutes_SnapshotIsUnavailableAndIsNotWoken(t *testing.T) {
 		t.Fatalf("snapshot = %d", resp.StatusCode)
 	}
 
-	reads, writes := stub.WorkReads, len(stub.WorkRequests)
+	reads, writes := stub.WorkReads, len(stub.ReviewAnswers)
 	if status, page := getWorkTasks(t, srv, s.ID, ""); status != http.StatusConflict {
 		t.Fatalf("snapshot task read = %d %+v, want 409", status, page)
 	}
 	if status, _ := getWorkTurns(t, srv, s.ID, "task-moved", ""); status != http.StatusConflict {
 		t.Fatalf("snapshot turn read = %d, want 409", status)
 	}
-	if status, _ := postWorkRequest(t, srv, s.ID, "task-moved",
+	if status, _ := postReviewAnswer(t, srv, s.ID, "task-moved",
 		map[string]any{"id": "r1", "text": "x", "author": "u"}); status != http.StatusConflict {
 		t.Fatalf("snapshot write = %d, want 409", status)
 	}
-	if stub.WorkReads != reads || len(stub.WorkRequests) != writes {
+	if stub.WorkReads != reads || len(stub.ReviewAnswers) != writes {
 		t.Fatalf("a snapshot call reached the pod: reads %d->%d, writes %d->%d",
-			reads, stub.WorkReads, writes, len(stub.WorkRequests))
+			reads, stub.WorkReads, writes, len(stub.ReviewAnswers))
 	}
 
 	// The session is still a snapshot: nothing on this path restored it or
@@ -308,7 +315,7 @@ func TestWorkRoutes_AreScopedToTheOwner(t *testing.T) {
 	}{
 		{"the task page", http.MethodGet, base + "/work/tasks", nil, http.StatusOK},
 		{"a task's turns", http.MethodGet, base + "/work/tasks/t1/turns", nil, http.StatusNotFound},
-		{"storing a request", http.MethodPost, base + "/work/tasks/t1/requests",
+		{"storing a review answer", http.MethodPost, base + "/work/tasks/t1/review-answers",
 			map[string]string{"id": "r1", "text": "x", "author": "u"}, http.StatusNotFound},
 	} {
 		for _, tc := range []struct {
@@ -371,7 +378,7 @@ func TestWorkRoutes_TakeOnlyTheirOwnMethod(t *testing.T) {
 func TestWorkTasks_PageWithACursor(t *testing.T) {
 	srv, stub := workServer(t)
 	stub.WorkRows = []session.WorkTaskRecord{
-		workRow("t1", "running"), workRow("t2", "blocked"), workRow("t3", "review"),
+		workRow("t1", "running"), workRow("t2", "review"), workRow("t3", "review"),
 	}
 	s := newCodexChat(t, srv, "page")
 
@@ -484,5 +491,41 @@ func TestLedgerRoutesAreGone(t *testing.T) {
 		if resp.StatusCode != http.StatusNotFound {
 			t.Errorf("%s %s = %d, want 404: the route is gone", tc.method, tc.path, resp.StatusCode)
 		}
+	}
+}
+
+// The route's name from before the rename is gone: an app build that still
+// calls it is answered as an unknown route, and nothing is stored.
+func TestReviewAnswers_TheOldRouteNameIsGone(t *testing.T) {
+	srv, stub := workServer(t)
+	workFixture(stub)
+	s := newCodexChat(t, srv, "legacy-route")
+
+	status, _ := postReviewAnswerTo(t, srv, s.ID, "task-moved", "requests", map[string]any{
+		"id": "req-old", "text": "이대로 진행해 줘", "author": "user-1",
+	})
+	if status != http.StatusNotFound && status != http.StatusMethodNotAllowed {
+		t.Fatalf("old route = %d, want 404 or 405", status)
+	}
+	if len(stub.ReviewAnswers) != 0 {
+		t.Fatalf("stored = %+v, want nothing stored", stub.ReviewAnswers)
+	}
+}
+
+// Only a task in review is waiting on an answer: a planned task asked nobody
+// anything, so words for it are refused rather than left on a turn.
+func TestReviewAnswers_ATaskNotInReviewIsRefused(t *testing.T) {
+	srv, stub := workServer(t)
+	workFixture(stub)
+	s := newCodexChat(t, srv, "not-in-review")
+
+	status, _ := postReviewAnswer(t, srv, s.ID, "task-fresh", map[string]any{
+		"id": "req-planned", "text": "이것도 해 줘", "author": "user-1",
+	})
+	if status != http.StatusConflict {
+		t.Fatalf("planned task = %d, want 409", status)
+	}
+	if len(stub.ReviewAnswers) != 0 {
+		t.Fatalf("stored = %+v, want nothing stored", stub.ReviewAnswers)
 	}
 }

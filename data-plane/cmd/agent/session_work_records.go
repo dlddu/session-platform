@@ -25,8 +25,8 @@ import (
 var workID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 // workError is a refusal a caller acts on, by code: invalid_argument,
-// not_found, conflict, schema_version, stale_choice or storage_error. A storage
-// error never carries SQL or a payload.
+// not_found, conflict, schema_version, stale_choice, task_closed, not_in_review or
+// storage_error. A storage error never carries SQL or a payload.
 type workError struct {
 	Code      string `json:"code"`
 	ErrorText string `json:"error"`
@@ -130,12 +130,12 @@ func writeWorkViewError(w http.ResponseWriter, status int, code, message string)
 
 // workViewStatus maps a refusal onto the status a reader outside the session
 // acts on. It is one function so that every view — tasks, turns, a stored
-// request — classifies the same refusal the same way.
+// review answer — classifies the same refusal the same way.
 func workViewStatus(code string) int {
 	switch code {
 	case "not_found":
 		return http.StatusNotFound
-	case "conflict", "schema_version", "stale_choice":
+	case "conflict", "schema_version", "stale_choice", "task_closed", "not_in_review":
 		return http.StatusConflict
 	default:
 		return http.StatusBadRequest
