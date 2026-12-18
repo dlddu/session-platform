@@ -26,7 +26,6 @@ func helperPod(name, uid, session, role string) *corev1.Pod {
 	}}
 }
 
-// reviewing makes the fake answer TokenReview from a table keyed by token.
 func reviewing(c *fake.Clientset, answers map[string]authv1.TokenReviewStatus) {
 	c.PrependReactor("create", "tokenreviews", func(a k8stesting.Action) (bool, runtime.Object, error) {
 		tr := a.(k8stesting.CreateAction).GetObject().(*authv1.TokenReview)

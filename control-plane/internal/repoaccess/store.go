@@ -150,8 +150,6 @@ func (s *Store) Allowed(ctx context.Context, rawRepo string) (bool, error) {
 	return err == nil, err
 }
 
-// Add puts repo on the list directly. created is false when it was already
-// there; the existing entry is returned unchanged.
 func (s *Store) Add(ctx context.Context, rawRepo string) (Entry, bool, error) {
 	repo, err := NormalizeRepo(rawRepo)
 	if err != nil {

@@ -28,8 +28,7 @@ func (f *autoFixture) scanStale(t *testing.T, listed ...*session.Session) {
 	}
 }
 
-// AC-C5: a pod reclaimed by a snapshot is not a lost pod. A scan that listed
-// the session before the snapshot must leave the frozen session alone.
+// AC-C5.
 func TestReaperKeepsASessionFrozenAfterItWasListed(t *testing.T) {
 	ctx := context.Background()
 	f := newAutoFixture()
@@ -47,7 +46,7 @@ func TestReaperKeepsASessionFrozenAfterItWasListed(t *testing.T) {
 	}
 }
 
-// AC-C5: nor is the pod a session was restored away from.
+// AC-C5.
 func TestReaperKeepsASessionRestoredAfterItWasListed(t *testing.T) {
 	ctx := context.Background()
 	f := newAutoFixture()
@@ -67,9 +66,7 @@ func TestReaperKeepsASessionRestoredAfterItWasListed(t *testing.T) {
 	}
 }
 
-// AC-C5: a snapshot that committed and reclaimed its pod, but was cut off
-// before the record said so, is durable. Neither a scan nor a read may delete
-// it; the read finishes the snapshot and is served from a restored pod.
+// AC-C5.
 func TestACommittedSnapshotWithoutItsPodIsFinishedNotDeleted(t *testing.T) {
 	ctx := context.Background()
 	f := newAutoFixture()
