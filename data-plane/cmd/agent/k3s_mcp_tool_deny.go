@@ -34,6 +34,11 @@ var k3sMCPDeniedTools = []string{
 const (
 	k3sMCPToolPolicyDenyList = "deny-list"
 	k3sMCPToolPolicyAllowAll = "allow-all"
+
+	// The two JSON-RPC methods this proxy reads rather than only forwards: one
+	// names a tool to call, the other asks what the tools are.
+	k3sMCPToolsCallMethod = "tools/call"
+	k3sMCPToolsListMethod = "tools/list"
 )
 
 func k3sMCPSessionFacing(upstream http.Handler, policy string, logger *slog.Logger) http.Handler {
@@ -142,22 +147,40 @@ func decodeK3SMCPRequest(body []byte) ([]k3sMCPRequestMessage, bool, error) {
 
 // k3sMCPCalledTool is the tool a tools/call names, or "" for any other method.
 func k3sMCPCalledTool(message k3sMCPRequestMessage) (string, error) {
-	if message.Method != "tools/call" {
-		return "", nil
-	}
-	var params struct {
-		Name string `json:"name"`
-	}
-	if err := json.Unmarshal(message.Params, &params); err != nil {
-		return "", err
-	}
-	return params.Name, nil
+	name, _, err := k3sMCPCalledToolWithArguments(message)
+	return name, err
 }
 
-// writeK3SMCPDenied answers with a tool result rather than a protocol error,
-// so the model reads why the call failed instead of the CLI reporting a broken
-// server.
+// k3sMCPCalledToolWithArguments is the same with the arguments the call
+// carries. The lane narrowing beside this needs them, because for two of the
+// server's reads whether a person is asked depends on what was asked for
+// (k3s_mcp_monitor_surface.go).
+func k3sMCPCalledToolWithArguments(message k3sMCPRequestMessage) (string, json.RawMessage, error) {
+	if message.Method != k3sMCPToolsCallMethod {
+		return "", nil, nil
+	}
+	var params struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	if err := json.Unmarshal(message.Params, &params); err != nil {
+		return "", nil, err
+	}
+	return params.Name, params.Arguments, nil
+}
+
+// writeK3SMCPDenied refuses a call the deployment's tool policy does not allow.
 func writeK3SMCPDenied(w http.ResponseWriter, id json.RawMessage, name string) {
+	writeK3SMCPDeniedReason(w, id,
+		fmt.Sprintf("K3s MCP tool %s is disabled in session-platform sessions.", name))
+}
+
+// writeK3SMCPDeniedReason answers with a tool result rather than a protocol
+// error, so the model reads why the call failed instead of the CLI reporting a
+// broken server. The reason is carried as given: a caller that may not make
+// this call has to learn which caller may, and that sentence differs between
+// the tool policy and a lane's narrowed surface.
+func writeK3SMCPDeniedReason(w http.ResponseWriter, id json.RawMessage, reason string) {
 	if len(id) == 0 {
 		id = json.RawMessage("null")
 	}
@@ -168,7 +191,7 @@ func writeK3SMCPDenied(w http.ResponseWriter, id json.RawMessage, name string) {
 			"isError": true,
 			"content": []map[string]string{{
 				"type": "text",
-				"text": fmt.Sprintf("K3s MCP tool %s is disabled in session-platform sessions.", name),
+				"text": reason,
 			}},
 		},
 	})

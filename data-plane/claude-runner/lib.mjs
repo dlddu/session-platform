@@ -4,6 +4,7 @@
 import { createHash } from "node:crypto";
 import { accessSync, constants, realpathSync } from "node:fs";
 import path from "node:path";
+import { finishMonitorArgs, newMonitorArgs, takeMonitorFlag } from "./monitor.mjs";
 
 export const PLATFORM_DEFAULT_MODEL = "platform-default";
 export const NOTICE_TYPE = "session_platform.notice";
@@ -71,6 +72,7 @@ export const HEADLESS_DENIAL =
 
 export class UsageError extends Error {}
 
+// --mode monitor takes the monitor lane's flags instead (monitor.mjs).
 // The prompt is the one argument after "--", so nothing in it is a flag.
 export function parseArgs(argv) {
   let model = PLATFORM_DEFAULT_MODEL;
@@ -81,6 +83,7 @@ export function parseArgs(argv) {
   let approvalsUrl = null;
   let resume = false;
   let checkCli = false;
+  const monitor = newMonitorArgs();
   const value = (i, flag) => {
     if (i + 1 >= argv.length || argv[i + 1] === "") {
       throw new UsageError(`${flag} needs a value`);
@@ -95,7 +98,12 @@ export function parseArgs(argv) {
         throw new UsageError("expected exactly one prompt argument after --");
       }
       requireK3sForGithub(githubAgent, k3sMcpUrl);
-      return { model, effort, k3sMcpUrl, githubAgent, questionsUrl, approvalsUrl, resume, prompt: rest[0], checkCli };
+      const args = { model, effort, k3sMcpUrl, githubAgent, questionsUrl, approvalsUrl, resume, prompt: rest[0], checkCli };
+      const lane = finishMonitorArgs(monitor, args);
+      return lane ? { ...args, monitor: lane } : args;
+    }
+    if (takeMonitorFlag(monitor, arg, () => value(i++, arg))) {
+      continue;
     }
     if (arg === "--model") {
       model = value(i++, "--model");
@@ -141,7 +149,7 @@ function requireK3sForGithub(githubAgent, k3sMcpUrl) {
 // loopbackHttpUrl accepts an address inside the pod only: the agent never
 // points a turn's K3s MCP anywhere but this pod's own sidecar (AC-E6), nor its
 // questions and tool approvals anywhere but itself (AC-E2).
-function loopbackHttpUrl(raw, flag) {
+export function loopbackHttpUrl(raw, flag) {
   let parsed;
   try {
     parsed = new URL(raw);
@@ -418,6 +426,8 @@ export class TurnInput {
   #sawBackground = false;
   #running = new Set();
   #quietTimer = null;
+  #steered = [];
+  #wake = () => {};
 
   constructor({ prompt, quietMs = BACKGROUND_QUIET_MS, setTimer = setTimeout, clearTimer = clearTimeout }) {
     this.#prompt = prompt;
@@ -435,12 +445,36 @@ export class TurnInput {
 
   async *messages() {
     yield userMessage(this.#prompt);
-    await this.#closed;
+    while (!this.#isClosed) {
+      const next = this.#steered.shift();
+      if (next !== undefined) {
+        yield userMessage(next);
+        continue;
+      }
+      await Promise.race([this.#closed, new Promise((resolve) => (this.#wake = resolve))]);
+    }
+  }
+
+  // steer adds a message to the turn in progress (AC-J9) and reports whether
+  // the turn took it. The CLI puts it in front of the model at the next tool
+  // boundary, or answers it right after the result it was already writing;
+  // either way that happens inside this turn, because a steered turn waits out
+  // the quiet spell after a result before its input closes.
+  steer(text) {
+    if (this.#isClosed) {
+      return false;
+    }
+    this.#sawBackground = true;
+    this.#steered.push(text);
+    this.#wake();
+    return true;
   }
 
   // observe feeds every SDK message of the turn, in order.
   observe(message) {
-    if (this.#isClosed || !message || typeof message !== "object") {
+    // command_lifecycle reports a steered message's own progress, and its last
+    // one can follow the turn's last result: it is not the turn moving on.
+    if (this.#isClosed || !message || typeof message !== "object" || message.type === "command_lifecycle") {
       return;
     }
     if (message.type === "system" && message.subtype === "background_tasks_changed") {

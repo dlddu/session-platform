@@ -75,7 +75,12 @@ func TestMonitorVerifierAcrossContainerUIDs(t *testing.T) {
 	if !slices.Equal(data, digest[:]) {
 		t.Fatal("shared file must contain only the binary verifier")
 	}
-	db := &managerWorkDB{monitorLane: &monitorLaneClient{}, reclaimURL: "http://control"}
+	db, err := newManagerWorkDB(t.TempDir(), false, testLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	db.monitorLane, db.reclaimURL = &monitorLaneClient{}, "http://control"
 	handler := withManagerWorkDBMCP(http.NotFoundHandler(), db)
 	for _, tc := range []struct {
 		lane, bearer string
@@ -103,6 +108,9 @@ func TestMonitorReclaimPreservesReceipts(t *testing.T) {
 	for _, mode := range []string{"success", "lost response", "unpreserved", "foreign worker", "open preserved", "open assignment", "refused"} {
 		t.Run(mode, func(t *testing.T) {
 			s, _ := newTestManagerWorkDB(t)
+			// An existing slot still carries the retired bookkeeping until its
+			// owner converts it; the live schema does not build it any more.
+			unmigratedSlot(t, s)
 			ctx := context.Background()
 			terminalFixture(t, s, workViewHandler(t, s), "task")
 			db, err := s.handle(ctx)
@@ -110,23 +118,24 @@ func TestMonitorReclaimPreservesReceipts(t *testing.T) {
 				t.Fatal(err)
 			}
 			err = s.workTx(ctx, db, func(tx *sql.Tx) error {
-				for _, stmt := range []string{
-					`UPDATE sp_work_turn_admin SET operation_target='worker-1'`,
-					`UPDATE sp_work_observed_turn SET operation_target='worker-1' WHERE operation_target IS NOT NULL`,
-				} {
-					if _, err := tx.ExecContext(ctx, stmt); err != nil {
-						return err
-					}
+				if _, err := tx.ExecContext(ctx, `UPDATE sp_work_turn_admin SET operation_target='worker-1'`); err != nil {
+					return err
 				}
 				if mode == "unpreserved" {
-					_, err := tx.ExecContext(ctx, "UPDATE sp_work_observed_turn SET final_text=NULL")
+					_, err := tx.ExecContext(ctx, "UPDATE sp_work_turns SET response=NULL")
 					return err
 				}
 				if mode == "open assignment" {
-					_, err := tx.ExecContext(ctx, "UPDATE sp_work_observed_turn SET ended_at=NULL")
+					// The worker had not finished: no end anywhere.
+					if _, err := tx.ExecContext(ctx, "UPDATE sp_work_turn_admin SET worker_ended_at=NULL"); err != nil {
+						return err
+					}
+					_, err := tx.ExecContext(ctx, "UPDATE sp_work_turns SET ended_at=NULL")
 					return err
 				}
 				if mode == "open preserved" {
+					// The answer is in and the worker's end is kept beside its
+					// receipt; only the turn is still open.
 					_, err := tx.ExecContext(ctx, "UPDATE sp_work_turns SET ended_at=NULL")
 					return err
 				}
