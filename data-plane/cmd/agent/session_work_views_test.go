@@ -99,11 +99,11 @@ func TestWorkViewsCarryTheAgreedModelOutOfTheSession(t *testing.T) {
 	mustWork(t, s, "turn_patch", map[string]any{
 		"task_id": "task-fresh", "turn_id": int64(first["id"].(float64)), "request_id": "t1p",
 		"turn": map[string]any{
-			"instruction": "저장소를 읽고 패치를 만들어라", "response": answer.FinalAnswer,
+			"instruction": "저장소를 읽고 패치를 만들어라",
 			"explanation": "요청한 변경을 PR 로 올렸어요", "artifacts": []any{"pull/42"},
-			"ended_at": answer.EndedAt,
 		},
 	})
+	answer.close()
 	// The second turn asks something with two choices — written the way an
 	// older image's plain turn write left it, because no writer here may put a
 	// question on a task outside review now (AC-N13). The turn page keeps it as

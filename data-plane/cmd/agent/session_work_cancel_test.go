@@ -30,8 +30,8 @@ func prepareRunningCancellation(t *testing.T, s *managerWorkDB, id, tag string) 
 	if taskTurnCount(t, s, id) != before+1 || taskStatusOf(t, s, id) != workStatusPlanned {
 		t.Fatalf("cancel request did not receive the task once: %+v", receipt)
 	}
-	decision := workRow(t, s, "SELECT result_turn_id FROM sp_work_decided_result WHERE task_id=? AND receipt_id=?", id, receipt.ID)
-	if decision["result_turn_id"] != turn {
+	decision := workRow(t, s, "SELECT choice_turn_id,action FROM sp_work_review_answer_decision WHERE turn_id=?", receipt.ID)
+	if decision["choice_turn_id"] != turn || decision["action"] != workDecisionCancel {
 		t.Fatalf("cancel receipt %d: %v", receipt.ID, decision)
 	}
 	_, answer := resumeOneReview(t, s, id, tag+"-resume", "취소 선택을 받았다", "요청대로 작업을 취소하고 닫는다")
@@ -58,6 +58,9 @@ func backfilled(t *testing.T, answer map[string]any, key string) map[string]map[
 // way the others are.
 func TestCancelledIsItsOwnSelectableStatus(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": "cancelled"})
 	newWorkTask(t, s, "task-b", "c2", map[string]any{"status": "completed"})
 	page := mustWork(t, s, "task_list", map[string]any{"status": "cancelled"})
@@ -108,11 +111,9 @@ func TestCancelBackfillWritesOnlyStructuredStatements(t *testing.T) {
 	bookWithDetails(t, s, "t3-not", "b3", map[string]any{"cancelled": false})
 	// Prose is not a statement. This is the line the rule is drawn at: a
 	// sentence a parent wrote for itself is not a machine-readable flag.
-	// MERGE (#284 + #274): seeded with the stored representation rather than
-	// through task_put. Under #284 the word `blocked` is an input alias that the
-	// writer stores as `review`, so `task_put` can no longer build a row an
-	// older image left — raw SQL is the only way, and it is what this fixture
-	// has always been about. The expectation below is unchanged.
+	// Seeded with the stored representation rather than through task_put,
+	// which refuses the retired word: raw SQL is the only way to build a row an
+	// older image left.
 	bookWithDetails(t, s, "t4-prose", "b4", map[string]any{"note": "사용자가 취소했다고 함"})
 	// A title prefix is not a statement either, and this is the task that would
 	// be wrecked if it were: it is *about* cancellation.
@@ -187,11 +188,10 @@ func TestCancelBackfillWritesOnlyStructuredStatements(t *testing.T) {
 	}
 	// What was left alone is still exactly as it was — including the status and
 	// the title of the task that is merely about cancellation.
-	// MERGE (#284 + #274): `want` is the byte on the row, which is what "still
-	// exactly as it was" means. Under the fold `task_get` answers the status the
-	// task is shown at and carries the stored byte beside it, so a legacy
-	// `blocked` reads as review over an untouched `blocked` — both are checked,
-	// and neither substitutes for the other.
+	// `want` is the byte on the row, which is what "still exactly as it was"
+	// means. `task_get` answers the status the task is shown at and carries the
+	// stored byte beside it, so a legacy `blocked` reads as unknown over an
+	// untouched `blocked` — both are checked.
 	for id, want := range map[string]string{
 		"t3-not": "running", "t4-prose": "blocked", "t5-title": "review",
 		"t6-string": "running", "t7-both": "running",
@@ -205,10 +205,10 @@ func TestCancelBackfillWritesOnlyStructuredStatements(t *testing.T) {
 		if stored != want || task["version"].(float64) != versions[id] {
 			t.Fatalf("%s = %v, want %s at version 1", id, task, want)
 		}
-		if want == workStatusBlockedLegacy && task["status"] != workStatusReview {
-			t.Fatalf("%s is shown at %v, want the fold to resolve the legacy byte to review", id, task["status"])
+		if want == legacyBlockedWord && task["status"] != "unknown" {
+			t.Fatalf("%s is shown at %v, want the retired byte shown as unknown", id, task["status"])
 		}
-		if want != workStatusBlockedLegacy && task["status"] != want {
+		if want != legacyBlockedWord && task["status"] != want {
 			t.Fatalf("%s is shown at %v, want %s", id, task["status"], want)
 		}
 	}
@@ -239,6 +239,9 @@ func TestCancelBackfillWritesOnlyStructuredStatements(t *testing.T) {
 // stays recorded.
 func TestCancelBackfillLeavesTurnsAndDispatchAlone(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	// Stopped, because that is the only kind the one-off writes — what this
 	// case is about is what cancelling does not touch.
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": "completed"})
@@ -279,6 +282,9 @@ func TestCancelBackfillLeavesTurnsAndDispatchAlone(t *testing.T) {
 // page is resumed with the cursor it was given.
 func TestCancelBackfillDryRunsPagesAndRepeats(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	versions := map[string]float64{}
 	for _, id := range []string{"task-a", "task-b", "task-c"} {
 		newWorkTask(t, s, id, "c-"+id, map[string]any{
@@ -360,6 +366,9 @@ func TestCancelBackfillDryRunsPagesAndRepeats(t *testing.T) {
 // scanned and passed over without being reported as refused.
 func TestCancelBackfillSaysNothingAboutTasksWithNoBookkeeping(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	answer := mustWork(t, s, taskCancelBackfillTool, map[string]any{"request_id": "run-1"})
 	if answer["scanned"].(float64) != 1 {
@@ -382,7 +391,7 @@ func TestCancelBackfillSaysNothingAboutTasksWithNoBookkeeping(t *testing.T) {
 // run: narrowing the rule must not cost the rule its purpose.
 func TestCancelBackfillRefusesLiveTasksAndChangesNothingAboutThem(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
-	for _, status := range []string{workStatusBlockedLegacy, "unknown"} {
+	for _, status := range []string{legacyBlockedWord, "unknown"} {
 		id := "live-" + status
 		seedStoredStatus(t, s, id, status)
 		workExec(t, s, "UPDATE sp_work_tasks SET title=? WHERE id=?", "[취소] 살아 있는 작업 "+status, id)
@@ -390,11 +399,9 @@ func TestCancelBackfillRefusesLiveTasksAndChangesNothingAboutThem(t *testing.T) 
 	live := []string{"planned", "running", "blocked", "review", "unknown"}
 	for _, status := range live {
 		id := "live-" + status
-		// MERGE (#284 + #274): `blocked` goes in as the stored byte. Through
-		// task_put it is an input alias that stores `review`, which would make
-		// this row a second copy of live-review and drop the legacy case the
-		// list is here to cover.
-		if status != workStatusBlockedLegacy && status != "unknown" {
+		// `blocked` goes in as the stored byte: task_put refuses the retired
+		// word, and the legacy case is what the list is here to cover.
+		if status != legacyBlockedWord && status != "unknown" {
 			newWorkTask(t, s, id, "seed-"+status, map[string]any{"status": status, "title": "[취소] 살아 있는 작업 " + status})
 		}
 		bookWithDetails(t, s, id, "book-"+status, map[string]any{"cancelled": true})
@@ -484,8 +491,11 @@ func TestCancelBackfillRefusesLiveTasksAndChangesNothingAboutThem(t *testing.T) 
 // not blocked by its narrowness.
 func TestCancelledIsReachedFromLiveWorkByTheOrdinaryWriteOnly(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	// planned is where a stored request leaves a task that had been in review
-	// (session_work_views.go, workRequestReceiptStatus).
+	// (session_work_views.go, reviewAnswerReceiptStatus).
 	newWorkTask(t, s, "task-live", "seed-1", map[string]any{"status": workStatusRunning})
 	offered := openResultReview(t, s, "task-live", "cancel-result")
 	receipt := submitTerminalChoice(t, s, "task-live", "cancel-choice", offered, cancelResultText, workDecisionCancel, 2)
@@ -501,7 +511,10 @@ func TestCancelledIsReachedFromLiveWorkByTheOrdinaryWriteOnly(t *testing.T) {
 
 	newWorkTask(t, s, "planned-row", "new-planned", nil)
 	bookWithDetails(t, s, "planned-row", "cancel-from-planned", map[string]any{"cancelled": true})
-	wantWorkCode(t, s, "task_put", terminalTaskPut(t, s, "planned-row", "cancel-planned", workStatusCancelled), "conflict")
+	mustWork(t, s, "task_put", terminalTaskPut(t, s, "planned-row", "cancel-planned", workStatusCancelled))
+	if got := storedStatusOf(t, s, "planned-row"); got != workStatusCancelled {
+		t.Fatalf("planned work called off by the ordinary write = %q, want cancelled", got)
+	}
 
 	// The parent's own write does, with the version it read.
 	_, received := resumeOneReview(t, s, "task-live", "cancel-choice", "취소 선택을 확인했다", "작업을 취소하고 기록한다")

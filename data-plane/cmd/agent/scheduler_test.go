@@ -563,7 +563,7 @@ func TestSchedulerURLsFromEnv(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"http://10.0.0.1:8090", "https://127.0.0.1:8090", ""} {
-		if _, err := newHTTPSchedulerAgent(bad, false); err == nil {
+		if _, err := newAgentLoopbackClient(bad, false); err == nil {
 			t.Errorf("agent URL %q accepted", bad)
 		}
 	}
@@ -594,7 +594,7 @@ func newTestClaudeWorkload(t *testing.T) *claudeWorkload {
 func TestSchedulerRunsThroughTheAgentQueue(t *testing.T) {
 	runner := newFakeClaudeRunner()
 	c, srv := newClaudeTestServer(t, runner, "m", false, nil)
-	agent, err := newHTTPSchedulerAgent(srv.URL, false)
+	agent, err := newAgentLoopbackClient(srv.URL, false)
 	if err != nil {
 		t.Fatal(err)
 	}
