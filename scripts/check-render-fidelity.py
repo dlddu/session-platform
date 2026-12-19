@@ -81,12 +81,9 @@ def git_files(*pathspecs: str) -> list[str]:
     return sorted(p for p in out.split("\0") if p)
 
 
-# --------------------------------------------------------------------------
 # 스캐너
-# --------------------------------------------------------------------------
 
 def scan_hex(files: list[str]) -> dict[tuple[str, str], int]:
-    """(파일, 정규화된 hex) -> 건수. 대소문자는 소문자로 정규화한다."""
     hits: dict[tuple[str, str], int] = {}
     for f in files:
         for m in HEX_RE.finditer((ROOT / f).read_text(encoding="utf-8")):
@@ -106,9 +103,7 @@ def scan_rgba(files: list[str]) -> dict[str, int]:
 
 
 def _style_props(src: str) -> list[str]:
-    """`style={{ ... }}` 안의 **최상위** 속성 키를 순서대로 뽑는다.
-
-    중괄호 깊이를 세어 중첩 객체 안의 키를 최상위로 오인하지 않는다.
+    """중괄호 깊이를 세어 중첩 객체 안의 키를 최상위로 오인하지 않는다.
     계산된 키(`["--p" as string]`)는 그 문자열 리터럴로 정규화한다.
     """
     props: list[str] = []
@@ -164,7 +159,6 @@ def _style_props(src: str) -> list[str]:
 
 
 def scan_inline(files: list[str]) -> dict[tuple[str, str], int]:
-    """(파일, style 속성명) -> 건수."""
     hits: dict[tuple[str, str], int] = {}
     for f in files:
         if not f.endswith((".tsx", ".ts")):
@@ -193,7 +187,6 @@ def norm_value(v: str) -> str:
 
 
 def canonical_tokens() -> dict[str, str]:
-    """정본 `tokens.css` 의 `:root` 토큰 이름 -> 정규화된 값."""
     m = ROOT_BLOCK_RE.search(TOKENS_CSS.read_text(encoding="utf-8"))
     if not m:
         return {}
@@ -201,9 +194,7 @@ def canonical_tokens() -> dict[str, str]:
 
 
 def scan_token_dupes(canon: dict[str, str]) -> dict[str, dict[str, str]]:
-    """정본 토큰을 재선언하는 파일 -> {토큰: 정규화된 값}.
-
-    스코프는 레포 전수의 tracked `*.html`/`*.css` 다(정본 자신은 제외). **모델의 as-is 스코프보다
+    """스코프는 레포 전수의 tracked `*.html`/`*.css` 다(정본 자신은 제외). **모델의 as-is 스코프보다
     넓은 것이 의도**다 — 복제는 as-is 밖(`docs/index.html` · `docs/journeys/`)에서 늘어났고,
     좁은 스코프가 바로 이 규칙이 참값을 거부하게 된 원인이었다. 여기서 세는 것은 "정합성 위반"이
     아니라 **"정본을 바꿀 때 함께 고쳐야 하는 자리"**이므로 위치를 가리지 않는다.
@@ -223,14 +214,11 @@ def scan_token_dupes(canon: dict[str, str]) -> dict[str, dict[str, str]]:
 
 
 def dupe_row(f: str, decls: dict[str, str], canon: dict[str, str]) -> tuple[int, int]:
-    """(공유 토큰 수, 값 불일치 수)."""
     return len(decls), sum(1 for n, v in decls.items() if canon[n] != v)
 
 
 def dupe_cost(dup_files: dict[str, dict[str, str]], canon: dict[str, str]) -> tuple[int, int]:
-    """DUP 파일만으로 계산한 (최소 곳수, 최대 곳수).
-
-    "토큰 1개를 바꾸면 몇 곳을 고쳐야 하는가"는 **토큰마다 다르다** — 그래서 하나의 스칼라가
+    """"토큰 1개를 바꾸면 몇 곳을 고쳐야 하는가"는 **토큰마다 다르다** — 그래서 하나의 스칼라가
     아니라 범위로 말한다. `+1` 은 정본 `tokens.css` 자신이다. 어느 정본 토큰도 복제하지 않는
     상태(=목표)면 (1, 1) 이 된다.
     """
@@ -255,7 +243,6 @@ def _strip_tags(html: str) -> str:
 
 
 def mockup_panels(path: Path) -> list[str]:
-    """mockup HTML 의 `<div class="panel">` 안 `<h4>` 제목을 문서 순서대로."""
     src = path.read_text(encoding="utf-8")
     titles: list[str] = []
     for m in re.finditer(r'<div class="panel[^"]*"[^>]*>', src):
@@ -269,7 +256,6 @@ def mockup_panels(path: Path) -> list[str]:
 
 
 def impl_panels(path: Path) -> list[str]:
-    """구현 TSX 의 `className=...panel...` 직후 `<h4>` 제목을 문서 순서대로."""
     src = path.read_text(encoding="utf-8")
     titles: list[str] = []
     for m in re.finditer(r'className=(?:"|\{")([^"]*)"', src):
@@ -282,12 +268,9 @@ def impl_panels(path: Path) -> list[str]:
     return titles
 
 
-# --------------------------------------------------------------------------
 # 문서 파서 (표 = | a | b | ... | 형태)
-# --------------------------------------------------------------------------
 
 def section(doc: str, heading: str) -> str:
-    """`## <heading>` 부터 다음 같은 수준 헤딩 전까지."""
     m = re.search(rf"^##\s+{re.escape(heading)}\s*$", doc, re.M)
     if not m:
         return ""
@@ -301,9 +284,7 @@ def _is_sep(cells: list[str]) -> bool:
 
 
 def rows(block: str, ncols: int) -> list[list[str]]:
-    """열 수가 `ncols`인 표들의 **본문** 행만 셀 리스트로 돌려준다.
-
-    연속한 `|…|` 줄을 하나의 표로 묶고, 구분선(`|---|`) 바로 앞 줄을 헤더로 보아 함께 버린다.
+    """연속한 `|…|` 줄을 하나의 표로 묶고, 구분선(`|---|`) 바로 앞 줄을 헤더로 보아 함께 버린다.
     헤더를 걸러내지 않으면 헤더 텍스트가 데이터 행으로 새어 들어온다.
     """
     out: list[list[str]] = []
@@ -328,7 +309,6 @@ def rows(block: str, ncols: int) -> list[list[str]]:
 
 
 def code_cell(cell: str) -> str:
-    """``` `web/src/x.tsx` ``` -> web/src/x.tsx (여러 개면 콤마 분리 후 리스트는 호출부에서)."""
     return cell.replace("`", "").strip()
 
 
@@ -343,9 +323,7 @@ def declared_int(doc: str, label: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
-# --------------------------------------------------------------------------
 # 검사
-# --------------------------------------------------------------------------
 
 def main() -> int:
     emit = "--emit" in sys.argv
