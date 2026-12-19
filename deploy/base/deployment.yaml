@@ -3,18 +3,14 @@
 # client-go orchestrator. It runs as the control-plane ServiceAccount (see
 # rbac.yaml) and provisions session pods in this same namespace, resolving the
 # namespace from the mounted service account (no SESSION_NAMESPACE env needed).
-#
 # 이미지는 .github/workflows/image.yml 이 커밋 SHA 태그로 발행하고, 같은 워크플로의
 # `pin` job 이 main 푸시마다 아래 ghcr 참조(컨테이너 image + DATA_PLANE_*_IMAGE env)를
 # 그 커밋의 SHA 로 바꿔 `deploy` 브랜치로 발행한다(main 은 그대로). 그래서 deploy 브랜치의
 # 이 파일이 곧 "운영이 지금 어느 커밋을 돌리는가"의 단일 출처다 — 롤링 태그도 :latest 도 없다.
-#
 # 손으로 고칠 일은 롤백뿐이고, 그때는 되돌릴 커밋의 SHA 를 세 자리에 모두 적는다.
 # 태그가 불변이라 imagePullPolicy 는 기본값(IfNotPresent)이 그대로 옳다.
-#
 # PR 프리뷰 환경(flux-cd-apps 의 apps/session-platform-preview)은 이 base 를 그대로
 # 쓰되 세 자리를 PR head SHA 로 덮어쓴다.
-#
 # 네임스페이스는 flux-cd-apps(cluster/session-platform.yaml)가 만든다. GHCR 패키지는
 # 공개라 imagePullSecret 은 필요 없다. `gitops-repository` pod 애노테이션은 Flux 가
 # 주입한다.
@@ -134,7 +130,6 @@ spec:
             # minimax-code 워크로드(AC-G1~G4). 이 세 항목은 env 목록 **맨 끝**에 둔다 —
             # deploy/overlays/e2e/ 오버레이가 env 를 인덱스로 잡고 있어서, 앞에 끼워 넣으면 그쪽 패치가
             # 엉뚱한 항목을 덮어쓴다.
-            #
             # 이미지는 같은 멀티 워크로드 data plane 이미지다(DATA_PLANE_WORKLOAD 로 분기).
             # 문자열이 위 이미지와 같아서 CI `pin` job 의 sed 가 이 자리도 함께 SHA 로 고정한다.
             - name: DATA_PLANE_MINIMAX_CODE_IMAGE
