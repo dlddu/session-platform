@@ -500,7 +500,7 @@ as-is 지문과 달랐다 — 포함 목록(`control-plane`·`data-plane`·`web/
 | 2026-11-04 | `control-plane/test/e2e_e1_workload_type_test.go` | 1 | `fd769cde8eb1` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. |
 | 2026-11-04 | `control-plane/test/e2e_e6_credential_placement_test.go` | 1 | `6683435ec82c` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. |
 | 2026-11-05 | `control-plane/test/e2e_f4_helper_pod_test.go` | 1 | `95bb434bce09` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-11-05 `approval-gated` 타입 제거에서 들어온 파일(승인 게이트 e2e 하네스 또는 그 이식분). |
-| 2026-11-04 | `control-plane/test/e2e_f6_credential_split_test.go` | 1 | `3466c59acb86` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. |
+| 2026-12-14 | `control-plane/test/e2e_f6_credential_split_test.go` | 1 | `3466c59acb86` | 완료 | 1줄 판정, 제거 0 · 유지 1 — 클러스터 없이 이 시험이 조용히 끝나도 되는 이유(선 계약은 create 가 이미 단정하고 나머지 단언은 클러스터가 필요함)를 말한다 — 조용한 반환을 버그로 오판하지 않게 하는 값이다. [상세](./passes/2026-12-14-e-surface-trailing-slice.md) |
 | 2026-11-04 | `control-plane/test/e2e_state_api_5_wire_validation_test.go` | 1 | `7b278100811a` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. |
 | 2026-11-04 | `control-plane/test/integration_test.go` | 1 | `b2535c63333a` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. |
 | 2026-11-04 | `data-plane/cmd/agent/checkpoint.go` | 4 | `1a96fc2c76f0` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. |
@@ -511,11 +511,11 @@ as-is 지문과 달랐다 — 포함 목록(`control-plane`·`data-plane`·`web/
 | 2026-11-04 | `data-plane/cmd/agent/credential_proxy.go` | 1 | `98a30b860a21` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. |
 | 2026-11-04 | `data-plane/cmd/agent/main.go` | 10 | `27363cb9c504` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. |
 | 2026-11-04 | `data-plane/cmd/agent/main_test.go` | 1 | `b868df41e3ae` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. |
-| 2026-11-14 | `data-plane/cmd/agent/prompt_harness_guard_test.go` | 9 | `f6a22dd4e6ae` | — | 등록 — 2026-11-14 신규 파일(프롬프트 하네스 금지, AC-A5·E2·J8). 필요성 기준 판정 대기. |
+| 2026-12-14 | `data-plane/cmd/agent/prompt_harness_guard_test.go` | 9 | `f6a22dd4e6ae` | 완료 | 9줄 판정, 제거 0 · 유지 9 — 각 금지 문자열이 실제로 사는 곳(MCP initialize·codex config·codex app-server thread params·Agent SDK 옵션·Claude Code 플래그·메모리 파일)을 적어 이 목록이 왜 그렇게 좁은지를 보여준다 — 이름이 비슷한 스네이크 표기와 카멜 표기가 서로 다른 곳에서 온다는 사실은 이름만으로는 알 수 없다. [상세](./passes/2026-12-14-e-surface-trailing-slice.md) |
 | 2026-11-27 | `data-plane/cmd/agent/scheduler_lane_test.go` | 1 | `71e996f3a6c6` | — | 등재 — 2026-11-27 신규 파일(AC-P4 레인 쌍 격리 시험). 필요성 기준 판정 대기. |
 | 2026-11-09 | `data-plane/cmd/agent/scheduler_test.go` | 9 | `a98f3b087d90` | — | 등록 — 2026-11-09 신규 파일(세션 스케줄러, AC-P1~P3). 필요성 기준 판정 대기. *2026-11-27 재측정(AC-P4 — 회차는 등록한 레인의 대화에서 돈다: 레인 주소가 목적지를 정하고, 레인별 준비·큐·재시도와 접수 번호 소유): 이 범위의 주석이 바뀌었다 — 7→9줄. 판정하지 않았다 — 판정 칸 `—`.* *2026-11-27 재측정(AC-P4 — 회차는 등록한 레인의 대화에서 돈다: 레인 주소가 목적지를 정하고, 레인별 준비·큐·재시도와 접수 번호 소유): 이 범위의 주석이 바뀌었다 — 9→9줄. 판정하지 않았다 — 판정 칸 `—`.* |
-| 2026-12-04 | `data-plane/cmd/agent/scrollback_mirror_test.go` | 2 | `f7816a642875` | — | 등재 — 2026-12-04 신규 파일(거울 파일의 시험 — 컨테이너 재시작·복원 뒤 재시작의 커서 연속, 죽은 턴 canceled 닫기·번호 이어 세기, 한도 넘는 파일 폐기, 쓰기 실패 시 파일 제거; AC-E3 커서 연속성 개정). 필요성 기준 판정 대기. |
-| 2026-11-04 | `data-plane/cmd/agent/session_mcp_git_push.go` | 2 | `efbad520777b` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. |
+| 2026-12-14 | `data-plane/cmd/agent/scrollback_mirror_test.go` | 2 | `f7816a642875` | 완료 | 2줄 판정, 제거 0 · 유지 2 — 미러 파일을 일부러 닫아 쓰기 실패를 만드는 시험 순서와, 그 뒤의 쓰기가 미러 없이 스크롤백으로만 가며 다시 오류를 내지 않는다는 기대를 말한다 — 닫고 에러를 버리는 코드가 버그가 아니라 시험의 준비임을 알려 준다. [상세](./passes/2026-12-14-e-surface-trailing-slice.md) |
+| 2026-12-14 | `data-plane/cmd/agent/session_mcp_git_push.go` | 2 | `efbad520777b` | 완료 | 2줄 판정, 제거 0 · 유지 2 — push 요청의 두 출발점을 구분한다(`source` 는 클론의 작업 트리이고 `remote` 는 허용 목록에 질의한 URL이다) — 어느 URL이 검증됐는지가 실제 push 대상과 다를 수 있어 둘을 같은 것으로 읽으면 안 되는 계약이다. [상세](./passes/2026-12-14-e-surface-trailing-slice.md) |
 | 2026-11-04 | `data-plane/cmd/agent/session_mcp_tools.go` | 1 | `617a6fc3176e` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. |
 | 2026-12-15 | `data-plane/cmd/agent/session_work_preserved_fields_test.go` | 2 | `425bc0af2a33` | — | 등록 — 신규 파일의 줄 끝 주석(합성 fixture 의 역할 표시). 필요성 판정 대기. |
 | 2026-12-15 | `data-plane/cmd/agent/session_work_preserved_observation.go` | 2 | `0b648995fb39` | — | 등록 — 범주 표의 줄 끝 주석(각 범주가 무엇에 대한 관측인지 표시). 필요성 판정 대기. |
