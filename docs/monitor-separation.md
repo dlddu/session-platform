@@ -141,7 +141,7 @@ PocketAide 백엔드가 맡으면 분리의 실질 이득(부모 pod 생존과 �
    `revision`이 비면(`when known`) `unknown`으로 남기고 적용 성공으로 세지 않는다. **지금 가능.**
 2. **적용**: 머지 SHA 확인 후 각 세션이 자기 refresh를 **한 번** 호출하고, 응답의
    `revision`·`added/updated/removed`를 `ledger_put`의 **같은 `request_id`**로 커밋한다.
-   응답 유실은 동일 인자 재시도로 최초 영수증을 되받는다(`sqlite-ledger.md:14`). **지금 가능.**
+   응답 유실은 동일 인자 재시도로 처음 커밋된 답을 되받는다(`sqlite-ledger.md:14`). **지금 가능.**
 3. **확인**: 변경된 스킬을 `read_skill`로 재독해 기대 문장이 있는지 보고, 그 결과를
    `verified_at`으로 적는다. 재독 실패는 **검증 미완료**이며 적용 성공과 구분한다. **지금 가능.**
 4. **불일치 판정**: 부모와 모니터의 `observed`가 다르면 `skill_revision_divergent`를 기록하고,

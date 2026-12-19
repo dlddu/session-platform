@@ -122,7 +122,7 @@ type codexProfile struct {
 }
 
 func (o *ClientOrchestrator) codexProfileFor(workload session.WorkloadType) codexProfile {
-	if workload == session.WorkloadTypeCodexTask {
+	if podProfile(workload).codexTaskConfig {
 		return o.codexTask
 	}
 	return codexProfile{
@@ -160,8 +160,8 @@ func (o *ClientOrchestrator) codexPod(container *corev1.Container, sessionID str
 	}
 	container.Env = append(container.Env, effortEnv)
 	// codex-task has a shell, so a token in its environment is the model's to
-	// read: telemetry is wired for codex-manager only.
-	if workloadType == session.WorkloadTypeCodexManager {
+	// read: telemetry is wired only for a codex type without one (codex-manager).
+	if !podProfile(workloadType).hasShell {
 		container.Env = append(container.Env,
 			optionalConfigMapEnv(CodexOTelEndpointEnvVar, profile.configConfigMap, CodexOTelEndpointConfigKey),
 			optionalConfigMapEnv(CodexOTelUsernameEnvVar, profile.configConfigMap, CodexOTelUsernameConfigKey),

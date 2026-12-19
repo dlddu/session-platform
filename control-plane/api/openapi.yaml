@@ -487,7 +487,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Session" }
         "400":
-          description: Malformed body, trailing JSON, an unknown field, or a memoryMultiplier outside 1, 2, 4, 8
+          description: Malformed body, trailing JSON, an unknown field, or a memoryMultiplier outside 1, 2, 4, 8, 16, 32
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -631,7 +631,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Session" }
         "400":
-          description: Malformed body, trailing JSON, an unknown field, or a memoryMultiplier outside 1, 2, 4, 8
+          description: Malformed body, trailing JSON, an unknown field, or a memoryMultiplier outside 1, 2, 4, 8, 16, 32
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -714,6 +714,88 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "502":
           description: The marketplace could not be fetched again; the session keeps the skills it had
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503": { $ref: "#/components/responses/AuthPoolExhausted" }
+  /sessions/{id}/attachments:
+    post:
+      summary: Upload one image for this session's next message (AC-J5)
+      operationId: uploadSessionAttachment
+      description: >
+        codex-manager sessions only. The request body is the raw file; it is
+        streamed to the session's own pod, which reads the format out of the
+        bytes themselves (not the declared type or a file name), bounds it at
+        10,485,760 bytes per file, and stores it under the session's state tree.
+
+
+        Two kinds are accepted. A **photo** (JPEG or PNG magic bytes) is shown
+        to the model as a `localImage` input item of the turn that names it. A
+        **document** (a PDF, or a file whose bytes are valid UTF-8 text) has its
+        text extracted in the pod and that text becomes one more `text` input
+        item of the turn — the model has no tool that reads a file, so a
+        document reaches it as text or not at all (AC-J5). A document whose text
+        cannot be read — a scan, an encrypted PDF — is refused with 415 rather
+        than stored, so an accepted attachment is never one the turn cannot see.
+        Anything that is neither a photo nor a readable document is 415 too. The response carries the digest a later write
+        uses to name the file, its size and the format its bytes are — never the
+        content. Like a write, it brings an idle session active and restores a
+        snapshotted one first, so the file is in the tree the next turn reads.
+
+
+        Storage is content-addressed, so uploading the same bytes again is the
+        same file: a retried message cannot show one turn the same photo twice,
+        and the answer's `stored` is false for the second upload. The digest is
+        meaningful only inside this session — a digest another session uploaded
+        is unknown here, and a path, URI or URL is not a digest and is refused,
+        so a write can only show the model what was uploaded to this session.
+        Naming the attachments in `POST /sessions/{id}/write` is what binds them
+        to one turn; a message's attachments together are bounded at 20,971,520
+        bytes there.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+        - name: filename
+          in: query
+          required: false
+          schema: { type: string }
+          description: >
+            The file's name, used only as the label a document's text is
+            introduced to the model under ("[첨부 문서: 계약서.pdf]"). It is
+            sanitised to one path-free segment and never reaches a path; omitted,
+            the digest stands in. Ignored for a photo.
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: What was stored
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/AttachmentResult" }
+        "400":
+          description: The body carried no bytes
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Not found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: The file is over 10,485,760 bytes
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: The bytes are not a JPEG or a PNG
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "501":
+          description: This session's workload type takes no attachments
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -1498,11 +1580,14 @@ components:
       properties:
         memoryMultiplier:
           type: integer
-          enum: [1, 2, 4, 8]
+          enum: [1, 2, 4, 8, 16, 32]
           description: >
             The memory tier of the restored pod (see
-            CreateSessionRequest.memoryMultiplier), kept for later restores.
-            On a session that already holds a pod only its current tier is
+            CreateSessionRequest.memoryMultiplier), kept for later restores —
+            the restored pod's memory request and limit come out of the same
+            computation a create's do, so the same tier is the same bytes
+            whichever path starts the pod. On a session that already holds a
+            pod only its current tier is
             accepted (another → 422). Any other value → 400.
     Session:
       type: object
@@ -1545,12 +1630,16 @@ components:
             Absent means the CLI's own default. A restore keeps it.
         memoryMultiplier:
           type: integer
-          enum: [2, 4, 8]
+          enum: [2, 4, 8, 16, 32]
           description: >
-            The session's memory tier: the workload container's memory
-            request/limit is the platform default times this value. Set at
+            The session's memory tier (see
+            CreateSessionRequest.memoryMultiplier): the workload container's
+            memory request and limit are both the tier unit times this value
+            at the 9/10 factor. Set at
             creation and carried across snapshot/restore; a restore from
-            snapshot (switch or recover) may change it. Absent means 1.
+            snapshot (switch or recover) may change it. Absent means 1 — the
+            tier a session created before the tiers existed, or created
+            without naming one, runs at.
         pod:
           type: string
           description: >
@@ -1627,16 +1716,29 @@ components:
             invalid name → 400, as is a list on `shell`.
         memoryMultiplier:
           type: integer
-          enum: [1, 2, 4, 8]
+          enum: [1, 2, 4, 8, 16, 32]
           description: >
-            Optional memory tier: the workload container's memory
-            request/limit is the platform default (currently 512Mi/1Gi) times
-            this value — 2 → 1Gi/2Gi, 4 → 2Gi/4Gi, 8 → 4Gi/8Gi. Carried across
+            Optional memory tier. The workload container's memory request and
+            limit are **the same quantity**: the tier unit (512Mi) times this
+            value, taken at the 9/10 headroom factor and floored to whole
+            bytes. So a tier reserves exactly what it may use — 1 →
+            0.45GiB (483183820 bytes), 2 → 0.9GiB (966367641), 4 → 1.8GiB
+            (1932735283), 8 → 3.6GiB (3865470566), 16 → 7.2GiB (7730941132),
+            32 → 14.4GiB (15461882265). The GiB figures are the display of an
+            exact byte count, not the count itself: 9/10 of a power of two is
+            never whole, so each tier's exact value carries a fractional byte
+            (tier 1 is 483183820.8) that is floored, never rounded up, to keep
+            the tier inside its budget. The quantity is sent as a plain byte
+            integer. An omitted tier runs under the same policy and the same
+            request/limit equality as an explicit one. Carried across
             snapshot/restore and changeable only when a snapshot is restored
             (switch or recover). Omitted means the type's default: 2 for
             codex-manager (and its alias codex-chat), 1 for every other
-            type. A deployment may schedule tiers above 1 onto dedicated
-            nodes (SESSION_HIGH_MEMORY_NODE_SELECTOR / _TOLERATIONS). Any
+            type. CPU is untouched at every tier. A deployment may schedule
+            tiers above 1 onto dedicated
+            nodes (SESSION_HIGH_MEMORY_NODE_SELECTOR / _TOLERATIONS), so a
+            tier no node can hold leaves the pod Pending rather than being
+            refused. Any
             other value is rejected with 400 before any pod is provisioned.
         reasoningEffort:
           type: string
@@ -1744,6 +1846,17 @@ components:
             minimax-code, codex-manager, codex-task) are limited to 1 MiB of UTF-8 bytes
 
             per prompt; larger writes return 413.
+        attachments:
+          type: array
+          items: { type: string }
+          description: >
+            codex-manager sessions only. Digests from POST
+            /sessions/{id}/attachments that this turn shows the model as
+            `localImage` input items (AC-J5). They name files this session's own
+            pod stored: a digest another session uploaded is unknown there, and
+            a path, URI or URL is not a digest and is refused. Naming one twice
+            shows it once. A message's attachments together are bounded at
+            20,971,520 bytes, and at most 20 files.
         toolApprovals:
           type: boolean
           description: >
@@ -1761,12 +1874,35 @@ components:
             refused with 400 and nothing is written.
         lane:
           $ref: "#/components/schemas/Lane"
+        turnKey:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{1,128}$"
+          description: >
+            Optional, for workload types whose write is a turn: the caller's
+            own name for this turn (AC-C3). The session keeps it in its state,
+            so writing the same key with the same payload again returns the
+            first write's receipt with `replayed: true` instead of running a
+            second turn — after a lost response, and after the session's pod
+            was replaced. The same key with a different payload is a 400.
+            The response echoes it as `turn_key`; a response without that echo
+            came from a session image that does not keep keys, and resending
+            to it would run the turn again.
     ReadRequest:
       type: object
       additionalProperties: false
       properties:
         lane:
           $ref: "#/components/schemas/Lane"
+        turnKey:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{1,128}$"
+          description: >
+            Optional: answer `turn` for the write that carried this key. It
+            resolves after the session's pod was replaced too, where a receipt
+            answers `unknown_run`. `state` is queued, running, done,
+            `not_started` (the session took the prompt and its run ended before
+            running it; writing the key again queues it) or `absent` (this
+            session has no record of the key). Not together with a ticket.
         offset:
           type: integer
           format: int64
@@ -1833,6 +1969,42 @@ components:
         removed:
           type: array
           items: { type: string }
+    AttachmentResult:
+      type: object
+      required: [session, path, attachment]
+      properties:
+        session: { $ref: "#/components/schemas/Session" }
+        path:
+          type: string
+          description: Which state branch served the upload, as for a write (e.g. `active`, `snapshot->restore->attachments`).
+        attachment: { $ref: "#/components/schemas/Attachment" }
+    Attachment:
+      type: object
+      required: [digest, bytes, kind, stored]
+      description: One stored image, as metadata only — the bytes stay in the session's pod.
+      properties:
+        digest:
+          type: string
+          description: >
+            The SHA-256 of the stored bytes, lowercase hex. This is the name a
+            write uses for the file, and it is also the file's name inside the
+            session, so nothing a caller sends picks a path segment.
+        bytes:
+          type: integer
+          format: int64
+          description: How many bytes were stored, for checking the file arrived whole.
+        kind:
+          type: string
+          enum: [jpeg, png, pdf, text]
+          description: >
+            The format read out of the bytes themselves, not a declared content
+            type. `jpeg`/`png` reach the model as an image; `pdf`/`text` reach it
+            as the text extracted from them.
+        stored:
+          type: boolean
+          description: >
+            False when the session already held these exact bytes, so a retried
+            message reads as the same attachment rather than a second one.
     GitHubCredentialsResult:
       type: object
       required: [session, path, files]
