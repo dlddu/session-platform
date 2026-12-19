@@ -14,6 +14,8 @@
 - AC-J7: 수동 플러그인 새로고침 — 대화를 유지한 채 스킬을 다시 받는다 (PRD: Codex 워크로드)
 - AC-J8: 턴이 띄운 하위 에이전트는 답 뒤에도 마저 돌고, 결과는 같은 대화로 돌아온다 (PRD: Codex 워크로드)
 
+> 📌 **AC-J6의 프로세스별 메모리 계약**(2026-12-06 개정 — agent 가 15초마다 컨테이너 안 프로세스 메모리를 Codex 텔레메트리 목적지로 보내고 마지막 샘플을 상태 디렉터리 옆(`/session/.memory-sample.json`)에 남기는 것)은 data plane 단위 테스트가 확인한다 — `data-plane/cmd/agent/process_memory_test.go`의 `TestProcessMemorySampleGroupsByLaneAndProgram`(레인·프로그램별 묶음과 인자 비노출)·`TestProcessMemoryGroupsFoldPastTheCap`(상위 8개 묶음 뒤 나머지 `other` 접기)·`TestProcessMemorySampleOutlivesTheContainer`(마지막 샘플이 컨테이너 뒤까지 남고 다음 컨테이너가 직전 샘플을 로그로 낸다)·`TestProcessMemoryWarnsAtMostOncePerMinute`(한도 80% 경고가 1분에 한 번)·`TestProcessMemoryExportIsOTLPJSON`(OTLP/HTTP JSON 본문·경로·헤더)·`TestProcessMemoryExporterOffWithoutDestination`(목적지가 없으면 마지막 샘플만 파일에 남는다). 이 계약은 컨테이너 안에서 계산되므로 파드 스펙(e2e `control-plane/test/e2e_codex_2_pod_shape_test.go`)에서는 보이지 않는다.
+
 > ⚠️ **e2e 범위 주의**: kind SUT는 codex 세션 파드를 실물로 띄울 수 있지만(같은 로컬 빌드 data plane 이미지,
 > 오버레이가 `DATA_PLANE_CODEX_IMAGE`를 그 이미지로 바꾼다) **ChatGPT 로그인은 할 수 없다** — device code 승인은
 > 사람의 브라우저와 실 ChatGPT 계정이 필요하다. 그래서 로그인 뒤의 대화 왕복·복원 후 로그인 유지·하위 에이전트 왕복(시나리오 3·5·8)은
