@@ -80,6 +80,10 @@ type Metrics struct {
 	roundSeconds  map[string]*histogram
 	leaseRenews   map[[2]string]uint64
 	podsReclaimed map[string]uint64
+	// snapshotFailures counts idle snapshots that did not happen, and
+	// stuckSessions is how many sessions are failing them over and over.
+	snapshotFailures uint64
+	stuckSessions    uint64
 }
 
 // NewMetrics returns an empty registry. A nil *Metrics is usable and discards
@@ -134,6 +138,38 @@ func (m *Metrics) PodsReclaimed(reason string, n int) {
 	m.podsReclaimed[r] += uint64(n)
 }
 
+// IdleSnapshotFailed records one idle snapshot that did not happen.
+//
+// Counting these is the point of this pair. A snapshot that fails leaves the
+// session active and its pod running, so the cost of the failure is a node that
+// is never released — and until now the only trace was a WARN line the reaper
+// repeated every scan. One session failed this way every six minutes for
+// fifteen days without anything saying so.
+func (m *Metrics) IdleSnapshotFailed() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.snapshotFailures++
+}
+
+// IdleSnapshotStuckSessions sets how many sessions have failed their snapshot
+// enough times in a row to count as stuck.
+//
+// It is a gauge and not a counter because what matters is how many are stuck
+// right now, not how many ever were: a retry that finally succeeds should take
+// the alert back down on its own. It carries no session label — which sessions
+// they are is in the reaper's log, where an unbounded key belongs.
+func (m *Metrics) IdleSnapshotStuckSessions(n int) {
+	if m == nil || n < 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stuckSessions = uint64(n)
+}
+
 // WritePrometheus renders the registry in the Prometheus text exposition
 // format. It is the whole exposition surface: this package serves no HTTP and
 // decides nothing about who may read it.
@@ -164,6 +200,12 @@ func (m *Metrics) WritePrometheus(w io.Writer) error {
 	for _, r := range sortedKeys(m.podsReclaimed) {
 		fmt.Fprintf(b, "session_platform_pods_reclaimed_total{reason=%q} %d\n", r, m.podsReclaimed[r])
 	}
+	writeHeader(b, "session_platform_idle_snapshot_failures_total", "counter",
+		"Idle snapshots that did not happen, leaving the session active and its pod running.")
+	fmt.Fprintf(b, "session_platform_idle_snapshot_failures_total %d\n", m.snapshotFailures)
+	writeHeader(b, "session_platform_idle_snapshot_stuck_sessions", "gauge",
+		"Sessions whose idle snapshot has failed enough times in a row to count as stuck.")
+	fmt.Fprintf(b, "session_platform_idle_snapshot_stuck_sessions %d\n", m.stuckSessions)
 	_, err := io.WriteString(w, b.String())
 	return err
 }
