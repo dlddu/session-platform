@@ -1,7 +1,7 @@
-# deploy/base 매니페스트 축 주석 필요성 판정 (2026-12-11)
+# deploy/base 매니페스트 축 주석 필요성 판정 (2026-12-19)
 
 정의 「판정 슬라이스」가 정한 덩어리 하나를 통째로 가져갔다 — `deploy/base/` 의 예시·운영 매니페스트
-10파일의 L 표면 **390줄**이다. 제거 **33줄** · 유지 **357줄**.
+10파일의 L 표면 **400줄**이다. 제거 **33줄** · 유지 **367줄**.
 
 이 축은 **배포 매니페스트**다. 예시 ConfigMap·Secret 과 control-plane Deployment·RBAC·kustomization 이
 모두 「값을 어디서 읽고 누구에게 넘기는가」를 주석으로 고정해 둔 곳이고, 그 고정 대부분은 **코드 형태만으로는
@@ -12,7 +12,9 @@
 - 판정 기준: reconciler 모델 `tbm_session-platform-comment-necessity`의 「필요성 시험」 — 이 주석을 지우면
   이 매니페스트를 고치러 온 사람이 틀린 판단을 하거나 그 판단에 필요한 사실을 확인하는 데 상당한 비용을
   치르는가?
-- 범위: `deploy/base/` 아래 L 표면 10행(390줄). D·E 표면은 이 축에 없다(Python·줄 끝 주석 없음).
+- 범위: `deploy/base/` 아래 L 표면 10행(400줄). D·E 표면은 이 축에 없다(Python·줄 끝 주석 없음).
+- 기준선: 2026-12-19 의 `main` `3988d02`. 그 main 의 원장이 등재한 이 10행의 줄 수 합이 400줄로 정의
+  「판정 슬라이스」의 예산(400줄)과 정확히 같다 — 예산보다 작게 끝내지 않았다.
 - 좌표: 줄 번호를 쓰지 않는다(R6) — 자리 이름은 파일 경로와 YAML 키·필드 이름으로 가리킨다.
 
 ## 걷은 것 — 33줄
@@ -71,7 +73,7 @@
 | 게이트웨이 credential 은 사이드카 전용(AC-E6) | 토큰이 워크로드 컨테이너까지 따라가지 않는다는 경계가 다른 자리에 없다. |
 | 프로비저닝 명령 | 실값을 넣는 명령 형태가 여기만 있다. |
 
-### `deploy/base/codex-config-configmap.example.yaml` (48줄)
+### `deploy/base/codex-config-configmap.example.yaml` (58줄)
 
 | 묶음 | 유지 사유 |
 | --- | --- |
@@ -82,6 +84,7 @@
 | `k3s-mcp-url` · `plugin-marketplace-url` — 사이드카가 전달하는 주소와 기본값 · 플러그인 선택은 세션 몫 | 기본 주소가 무엇이고 무엇이 세션 선택인지가 다른 자리에 없다. |
 | `manager-work-db-raw-sql` — `debug` 하나만 허용 · 부모 레인에만 raw_query/raw_exec · 오타 값은 꺼짐이 아니라 기동 실패 | 이 스위치의 경계와 실패 방식(AC-N6 개정)이 코드에 없고, 실패가 곧바로 드러나지 않는다. |
 | `manager-monitor-lane` — 왜 배포 키인가(대화는 자신에게 두 번째 레인을 요구할 수 없다) · 슬롯 DB 를 든 사이드카도 같은 키를 읽는다 | 이 키의 성격과 두 곳이 같은 규칙으로 읽는다는 사실(AC-N11)이 manifest 에 없다. |
+| `manager-monitor-runner` · `manager-monitor-claude-model` · `manager-monitor-claude-effort` — 모니터 레인이 어느 CLI·어느 모델·어느 effort 로 돌지(AC-N11) | 모니터 회차의 실행 주체와 그 기본값이 manifest 값으로는 드러나지 않는다 — 잘못 엮으면 모니터가 다른 CLI·다른 모델로 돌아가고 회차 결과가 조용히 달라진다. |
 | `CODEX_CONFIG_CONFIGMAP` 이름·기본값 · EXAMPLE-ONLY | 이 ConfigMap 을 부르는 이름이 다른 타입과 겹치면 기동을 거부하는 계약이 코드에 없다. |
 
 ### `deploy/base/codex-credentials-secret.example.yaml` (15줄)
@@ -173,7 +176,12 @@
 
 - 원장 L 표의 이 10행은 판정 칸이 `완료` 가 되고, 각 행의 주석 줄 수와 지문이 이번 판정 뒤의 실측값으로
   갱신된다 — 제거한 줄은 이 패스에서만 세었고, 원장에는 남은 값이 적힌다.
-- 이 축의 남은 몫은 없다 — `deploy/base/` 의 L 행 10개가 이 슬라이스로 모두 판정되었다.
-  `deploy/overlays/` 와 나머지 축은 이 슬라이스의 범위 밖이며, 정의 「판정 슬라이스」가 정한 400줄 예산이
+- `deploy/base/` 의 L 행은 2026-12-19 기준 17행 552줄이고, 이 슬라이스가 그 가운데 **10행 400줄**을
+  가져갔다. 남은 **7행 152줄**(`minimax-code-config-configmap.example.yaml` 27 ·
+  `minimax-code-credentials-secret.example.yaml` 25 · `network-policy.yaml` 19 · `rbac.yaml` 36 ·
+  `service.yaml` 3 · `session-mcp-serviceaccount.yaml` 13 ·
+  `session-platform-tenants-configmap.example.yaml` 29)은 열린 형제 `rct_20261203-0001`(PR #409)의 PR head
+  원장에서 `완료` 로 올라가 있다 — 그 형제가 맡은 몫이다.
+- `deploy/overlays/` 와 나머지 축은 이 슬라이스의 범위 밖이며, 정의 「판정 슬라이스」가 정한 400줄 예산이
   다음 덩어리를 정한다.
 
