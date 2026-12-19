@@ -48,8 +48,6 @@ export function newMonitorArgs() {
   return { mode: null, dbMcpUrl: null, schedulerMcpUrl: null, skillsAgent: null, skillsAgentUrl: null };
 }
 
-// takeMonitorFlag reads one of the monitor lane's flags into state and reports
-// whether arg was one.
 export function takeMonitorFlag(state, arg, value) {
   if (arg === "--mode") {
     const mode = value();

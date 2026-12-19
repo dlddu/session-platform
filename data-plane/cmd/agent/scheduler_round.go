@@ -119,7 +119,6 @@ func (s *scheduler) standingLocked() *schedule {
 	return nil
 }
 
-// roundViewLocked describes the round as it stands.
 func (s *scheduler) roundViewLocked() roundView {
 	paired := s.agent.reaches(laneMonitor)
 	sched := s.standingLocked()
@@ -137,7 +136,6 @@ func (s *scheduler) roundViewLocked() roundView {
 	}
 }
 
-// round reads the standing round.
 func (s *scheduler) round() roundView {
 	s.mu.Lock()
 	defer s.mu.Unlock()

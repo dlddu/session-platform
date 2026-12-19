@@ -193,7 +193,6 @@ func sessionLanes(t *testing.T, id string) lanePage {
 	return page
 }
 
-// lanePage is GET /sessions/{id}/lanes on the wire.
 type lanePage struct {
 	Pod    string `json:"pod"`
 	Paired bool   `json:"paired"`
@@ -270,7 +269,6 @@ done
 printf 'BOTH %s\nMONITOR_IDLE %s\nPARENT_IDLE %s\n' "$both" "$mi" "$pi"
 `
 
-// probeField reads one `KEY value` line a probe printed.
 func probeField(t *testing.T, probe, key string) string {
 	t.Helper()
 	for _, line := range strings.Split(probe, "\n") {
