@@ -1,21 +1,33 @@
-# 주석 필요성 판정 슬라이스 — 컨트롤플레인 테스트 9파일 + 러너·에이전트 5파일 (2026-12-11)
+# 주석 필요성 판정 슬라이스 — 컨트롤플레인 테스트 4파일 + 러너·에이전트 4파일 (2026-12-11, 2026-12-19 재계획)
 
-이번 패스는 정의 「판정 슬라이스」의 규칙대로 **400줄 한도 안에서 400줄**을 가져왔다.
-원장 **L 표 11개 행**(단일 파일 8행 + 2파일 묶음 3행)이고, **제거 19줄 · 유지 381줄**이다.
+이번 패스는 정의 「판정 슬라이스」의 규칙대로 **400줄 한도 안에서 323줄**을 가져왔다.
+원장 **L 표 7개 행**(단일 파일 6행 + 2파일 묶음 1행)이고, **제거 19줄 · 유지 304줄**이다.
 
 가져온 범위:
 
-- `control-plane/internal/adapter/agent/work_error_test.go`
-- `control-plane/test/e2e_claude_code_3_serial_queue_test.go` · `control-plane/test/e2e_claude_code_4_stream_reconnect_test.go`
 - `control-plane/test/e2e_f2_egress_boundary_test.go`
 - `control-plane/test/e2e_f6_credential_split_test.go` · `control-plane/test/approval_gate_orchestrator_test.go`
-- `control-plane/test/e2e_state_api_6_stream_contract_test.go` · `control-plane/test/harness_shared_test.go`
 - `control-plane/test/harness_pocket_aide_test.go`
 - `data-plane/claude-runner/lib.mjs`
 - `data-plane/cmd/agent/archive_mtime.go`
 - `data-plane/cmd/agent/auto_archive_test.go`
 - `data-plane/cmd/agent/claude_process_linux_test.go`
-- `data-plane/cmd/agent/claude_otel_test.go`
+
+## 2026-12-19 재계획 — 범위가 11행에서 7행으로 줄었다
+
+직전 시도(2026-12-11, base `d5a50c1`)는 11행 400줄을 가져왔고 2026-12-18 에 리뷰가 거부했다.
+거부 사유 4·5항목(400줄 예산이 머지 트리에서 깨짐 · 열린 형제 PR과 같은 원장 행을 이중 소유)을 반영해,
+현재 main(`3988d02`) 위에 main 을 `merge --no-ff` 로 얹고 다음 네 행을 **빼고** 다시 준비했다.
+
+| 뺀 행 | 사유 | 실제 주체 |
+| --- | --- | --- |
+| `control-plane/internal/adapter/agent/work_error_test.go` (4줄) | 파일을 열린 PR #517 이 건드리고, 원장 행은 PR #495 가 `완료` 로 올린다 | rct_20261216-0002 (PR #495) · rct_20261110-0001 (PR #517) |
+| `control-plane/test/e2e_claude_code_3_serial_queue_test.go` · `..._4_stream_reconnect_test.go` (33줄) | 원장 행을 PR #399 가 `완료` 로 올린다 | rct_20261201-0001 (PR #399) |
+| `control-plane/test/e2e_state_api_6_stream_contract_test.go` · `control-plane/test/harness_shared_test.go` (48줄) | `harness_shared_test.go` 를 PR #414 가 건드리고, 원장 행을 PR #414·#399 가 `완료` 로 올린다 | rct_20261203-0003 (PR #414) · rct_20261201-0001 (PR #399) |
+| `data-plane/cmd/agent/claude_otel_test.go` (1줄) | 원장 행을 PR #412 가 `완료` 로 올린다 | rct_20261203-0002 (PR #412) |
+
+따라서 이 패스는 **7행 323줄**(제거 전 실측)이고, 정의 「판정 슬라이스」의 400줄 예산 안이다.
+남은 77줄 뒤의 자유 덩어리(`data-plane/cmd/agent/codex_plugin_refresh.go` 73줄 등)는 새 축이므로 옆으로 넓히지 않았다.
 
 ## 걷은 것 — 19줄
 
@@ -36,19 +48,13 @@
 
 ## 유지 — 같은 사유를 공유하는 묶음마다 한 문장
 
-- **`control-plane/internal/adapter/agent/work_error_test.go`** — 거절을 슬롯의 코드로만 분류한다는 결정. 끝난 작업(`task_closed`)은 다시 열 수 없으니 재확인 화면이 아니라 충돌로 보고해야 한다(AC-N7).
-- **`control-plane/test/e2e_claude_code_3…` · `…_4…`** — 직렬 큐와 재접속 시나리오의 크기·델타 상한을 코드에서 유도하지 않고 써 적는 이유. 한쪽이 바뀌면 서로 조용히 맞추는 대신 이쪽에서 깨져야 한다.
-- **`control-plane/test/e2e_f2_egress_boundary_test.go`** — AC-F2 네트워크 경계가 배포된 SUT에서 실제로 막는지, 그리고 거절이 의미를 가지려면 통제 연결이 먼저 열려야 한다는 것.
-- **`control-plane/test/e2e_f6_credential_split_test.go`** — AC-F6 자격증명 분할. 비밀값은 클러스터에서 읽고 이 파일에는 쓰지 않으며, 두 Secret 이 두 컨테이너에 따로 놓이는 이유와 변수의 이름이 아니라 **키**를 보는 이유.
-- **`control-plane/test/approval_gate_orchestrator_test.go`** — F 계열이 이 파일과 배포 SUT에 각각 속하는 분할, 게이트의 계약이 어느 타입에도 성립한다는 말, 헬퍼 파드의 신원이 워크로드 파드의 view 롤이 아닌 이유.
-- **`control-plane/test/e2e_state_api_6_stream_contract_test.go`** — 커서 계약 두 건의 겹침이 중복이 아닌 이유(실어 나르는 바이트가 다르다), 64KiB 프레임이 스캐너 토큰 한계에 걸리면 계약 실패가 파싱 실패로 뒤집히는 것.
-- **`control-plane/test/harness_shared_test.go`** — 검은 상자 하네스의 경계. 관찰이 러너의 kubeconfig 권한으로 이뤄지므로 SUT 권한의 증거가 아니며, 셸 출력 판정이 포함·점진적이어야 하는 이유.
-- **`control-plane/test/harness_pocket_aide_test.go`** — 승인자 쪽을 실제 PocketAide 사용자 API로만 두는 이유(앱과 같은 API만 건드리고 저장소를 직접 보지 않는다), 헬퍼 ServiceAccount 등록과 OIDC 토큰 발급 경로.
-- **`data-plane/claude-runner/lib.mjs`** — 러너의 계약. 권한 모드가 매 턴 `auto` 로 고정된 이유(플래그가 아니라 러너의 것이라 프롬프트로도 바꿀 수 없다), 사람 대기를 요하는 도구의 거부 문장, GitHub 자격증명이 K3s MCP 사이드카로만 오는 이유, SDK와 CLI 버전이 드리프트하면 빌드를 거부하는 이유.
-- **`data-plane/cmd/agent/archive_mtime.go`** — 복원이 아카이브 시점의 mtime·atime을 보존하는 이유, 심볼릭 링크는 대상을 스탬프하게 되므로 건드리지 않는 이유, 디렉터리는 내용물이 다 만들어진 뒤 스탬프해야 하는 순서.
-- **`data-plane/cmd/agent/auto_archive_test.go`** — AC-B5 자동 아카이브. `preStop` 이 셸을 아카이브·업로드하고 죽어가는 셸은 입력을 받지 않는다는 계약, 에이전트 워크로드의 아카이브는 진행 중 턴을 기다리지 않는다는 계약, 게이트 헬퍼는 워크로드 목적지로만 전달하고 업로드 통보 전에는 종료하지 않는다는 계약.
-- **`data-plane/cmd/agent/claude_process_linux_test.go`** — 워커가 러너의 종료 뒤에 조향 파이프를 닫으므로 `Run` 은 파이프가 열려 있는 동안 러너의 종료로 돌아와야 한다.
-- **`data-plane/cmd/agent/claude_otel_test.go`** — 자격증명이 반쪽만 전달되면 텔레메트리는 꺼지는 것이지 파드가 실패하는 것이 아니다.
+- `control-plane/test/e2e_f2_egress_boundary_test.go` — AC-F2 네트워크 경계가 배포된 SUT에서 실제로 막는지, 그리고 거절이 의미를 가지려면 통제 연결이 먼저 열려야 한다는 것.
+- `control-plane/test/e2e_f6_credential_split_test.go` · `approval_gate_orchestrator_test.go` — AC-F6 자격증명 분할. 비밀값은 클러스터에서 읽고 이 파일에는 쓰지 않으며, 두 Secret 이 두 컨테이너에 따로 놓이는 이유와 변수의 이름이 아니라 **키**를 보는 이유. 게이트 쪽에는 F 계열이 이 파일과 배포 SUT에 각각 속하는 분할, 게이트의 계약이 어느 타입에도 성립한다는 말, 헬퍼 파드의 신원이 워크로드 파드의 view 롤이 아닌 이유.
+- `control-plane/test/harness_pocket_aide_test.go` — 승인자 쪽을 실제 PocketAide 사용자 API로만 두는 이유(앱과 같은 API만 건드리고 저장소를 직접 보지 않는다), 헬퍼 ServiceAccount 등록과 OIDC 토큰 발급 경로.
+- `data-plane/claude-runner/lib.mjs` — 러너의 계약. 권한 모드가 매 턴 `auto` 로 고정된 이유(플래그가 아니라 러너의 것이라 프롬프트로도 바꿀 수 없다), 사람 대기를 요하는 도구의 거부 문장, GitHub 자격증명이 K3s MCP 사이드카로만 오는 이유, SDK와 CLI 버전이 드리프트하면 빌드를 거부하는 이유. `--mode monitor` 의 플래그가 `monitor.mjs` 에 있다는 포인터는 남겼다.
+- `data-plane/cmd/agent/archive_mtime.go` — 복원이 아카이브 시점의 mtime·atime을 보존하는 이유, 심볼릭 링크는 대상을 스탬프하게 되므로 건드리지 않는 이유, 디렉터리는 내용물이 다 만들어진 뒤 스탬프해야 하는 순서.
+- `data-plane/cmd/agent/auto_archive_test.go` — AC-B5 자동 아키이브. `preStop` 이 셸을 아카이브·업로드하고 죽어가는 셸은 입력을 받지 않는다는 계약, 에이전트 워크로드의 아카이브는 진행 중 턴을 기다리지 않는다는 계약, 게이트 헬퍼는 워크로드 목적지로만 전달하고 업로드 통보 전에는 종료하지 않는다는 계약.
+- `data-plane/cmd/agent/claude_process_linux_test.go` — 워커가 러너의 종료 뒤에 조향 파이프를 닫으므로 `Run` 은 파이프가 열려 있는 동안 러너의 종료로 돌아와야 한다.
 
 ## 남기는 형태 — 포인터
 
@@ -58,17 +64,19 @@
 - `approval_gate_orchestrator_test.go` 헤더 → `docs/test/e2e.md` 의 F 계열 매핑
 - `e2e_f6_credential_split_test.go` 헤더 → `docs/test/e2e.md` 의 매핑 행과 남은 미검증 분기
 - `harness_pocket_aide_test.go` 헤더 → `deploy/overlays/e2e/e2e-pocket-aide.yaml`
-- `e2e_state_api_6_stream_contract_test.go` 헤더 → `docs/test/e2e.md` 매핑 행과 `claude-code-workload.md#시나리오 4` 의 저작 대기 행
+- `claude-runner/lib.mjs` `parseArgs` → `monitor.mjs` 의 `--mode monitor` 플래그 포인터
 
 ## 원장 반영
 
-- 이 슬라이스의 **11개 행**의 판정 칸을 `완료` 로 올렸다. 줄 수와 지문은 제거 후의 실측값이다.
-- 주석을 걷은 네 행(`e2e_f6_credential_split_test.go` 묶음 · `harness_pocket_aide_test.go` ·
-  `data-plane/claude-runner/lib.mjs` · `data-plane/cmd/agent/auto_archive_test.go`)은 줄 수와 지문이
-  함께 바뀌어 **R2 갱신 대상**이었다 — 같은 PR 안에서 등재 값도 현재 값으로 고쳤다.
+- 이 슬라이스의 **7개 행**의 판정 칸을 `완료` 로 올렸다. 줄 수와 지문은 **현재 main 합병 트리**의 실측값이다 —
+  `e2e_f2_egress_boundary_test.go` 12줄 `970464cc033d` · `e2e_f6_credential_split_test.go` 묶음 84줄 `6da146c3e3a5` ·
+  `harness_pocket_aide_test.go` 25줄 `a3b068f63648` · `claude-runner/lib.mjs` 161줄 `3f72adb37a5d` ·
+  `archive_mtime.go` 13줄 `f6ecd9fa7ec6` · `auto_archive_test.go` 7줄 `8e5b076107af` ·
+  `claude_process_linux_test.go` 2줄 `e8797bfec762`.
+- 주석을 걷은 네 행은 줄 수·지문이 함께 바뀌어 **R2 갱신 대상**이었다 — 같은 PR 안에서 등재 값도 현재 값으로 고쳤다.
 - 주석이 0줄이 된 파일은 없다 — **행을 삭제하지 않았다.**
 - `control-plane/test/e2e_f6_credential_split_test.go` 는 **E 표면**에도 1줄로 올라가 있으나 이번에
-  손댄 줄은 전부 L 표면의 줄머리 주석이라 E 행의 줄 수와 지문은 그대로 두고 판정 칸도 `—` 로
+  손댄 줄은 전부 L 표면의 줄머리 주석이라 E 행의 줄 수·지문은 그대로 두고 판정 칸도 `—` 로
   남겼다. E 표면 잔여는 다른 슬라이스의 몫이다.
 
 ## 코드 동작은 변하지 않는다
