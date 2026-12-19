@@ -115,7 +115,6 @@ func looksLikeText(b []byte) bool {
 	return true
 }
 
-// extractDocumentText is the text a turn is given for one document.
 func extractDocumentText(kind documentKind, raw []byte) (string, error) {
 	var text string
 	switch kind {
