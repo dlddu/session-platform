@@ -11,7 +11,7 @@
 - **출력**: `session.Manager.ReclaimMonitorWorkloadPod`의 결과
 - **실패**: 호출 파드가 살아 있는 codex-manager 워크로드 파드가 아니면 거절한다(라벨 `LabelWorkloadType`, `app.kubernetes.io/managed-by`). 부모 참조가 없는 옛 작업자는 운영자가 만든 불변 ConfigMap `monitor-reclaim-<pod UID>`의 UID가 `MONITOR_RECLAIM_GRANT_UID`와 같고 `owner`·`session`·`uid`·`pod`·`node`가 모두 맞아야 하며, 아니면 `ErrForbidden`이다. 인증 슬롯 PVC·Lease 보유자도 맞아야 한다.
 - **지켜야 할 조건**: 경로는 항상 등록되지만 `MONITOR_RECLAIM_GRANT_UID`가 비어 있으면 허가 ConfigMap 경로는 모두 거절된다(`monitor_reclaim.go`). 핸들러가 `session.Manager`만이 아니라 client-go로 파드·ConfigMap·Lease를 직접 읽는다 — 점검의 "문서화되지 않은 의존" 항목 참고.
-- **사용 용어**: [레인](../glossary.md#레인-lane), [인증 슬롯](../glossary.md#인증-슬롯-auth-slot)
+- **사용 용어**: [레인](../manager-work-system/glossary.md#레인-lane), [인증 슬롯](../glossary.md#인증-슬롯-auth-slot)
 
 ## helperauth.Verifier
 

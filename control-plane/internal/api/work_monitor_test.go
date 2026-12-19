@@ -25,9 +25,8 @@ func getWorkMonitor(t *testing.T, srv *httptest.Server, id string) (int, session
 	return resp.StatusCode, view
 }
 
-// A session running one conversation has no monitor to be behind, and says so.
-// The alternative — an empty queue — reads as a monitor that is caught up, and
-// there is no monitor at all.
+// A session running one conversation has no monitor, and says so rather than
+// answering with a lane that reads as a resting monitor.
 func TestWorkMonitor_ASingleLaneSessionIsNotACaughtUpMonitor(t *testing.T) {
 	srv, stub := workServer(t)
 	stub.LanePaired(false)
@@ -40,39 +39,20 @@ func TestWorkMonitor_ASingleLaneSessionIsNotACaughtUpMonitor(t *testing.T) {
 	if view.Paired {
 		t.Fatal("a single-lane session was reported as running a monitor lane")
 	}
-	if view.Lane != nil || view.Queue != nil || view.Activity != nil {
+	if view.Lane != nil || view.Activity != nil {
 		t.Fatalf("a session with no monitor answered about one: %+v", view)
 	}
 }
 
 // The distinctions the shape exists for reach a reader outside the session
-// intact: a lane that did not answer, a prompt that went with a previous run,
-// and an activity list that says it is only this run's.
+// intact: the lane's own answer about itself, and an activity list that says
+// it is only this run's.
 func TestWorkMonitor_CarriesTheDistinctionsAReaderCannotRecover(t *testing.T) {
 	srv, stub := workServer(t)
 	stub.LanePaired(true)
 	stub.MonitorView = session.WorkMonitorView{
 		Lane: &session.WorkMonitorLane{
 			Observed: true, Epoch: "e7", Working: true, Finished: 12,
-		},
-		Queue: &session.WorkMonitorQueue{
-			Durable: true,
-			Handovers: []session.WorkMonitorHandover{
-				{
-					TurnID: 41, TaskID: "task-moved", SourceID: "app-req-1",
-					State: "delivered", Outcome: session.WorkMonitorOutcomeLost, Attempts: 2,
-					RecordedAt: "2026-12-03T00:00:00Z",
-				},
-				{
-					TurnID: 42, TaskID: "task-moved", SourceID: "app-req-2",
-					State: "pending", Outcome: session.WorkMonitorOutcomeWaiting, Attempts: 1,
-				},
-				{
-					TurnID: 43, TaskID: "task-fresh", SourceID: "app-req-3",
-					State: "delivered", Outcome: session.WorkMonitorOutcomeUnobserved, Attempts: 1,
-				},
-			},
-			Waiting: 1, Lost: 1, Total: 3, Truncated: true,
 		},
 		Activity: &session.WorkMonitorActivity{
 			Scope: session.WorkMonitorActivityScope, Observed: true,
@@ -93,32 +73,6 @@ func TestWorkMonitor_CarriesTheDistinctionsAReaderCannotRecover(t *testing.T) {
 		!view.Lane.Working || view.Lane.Finished != 12 {
 		t.Fatalf("the lane's own answer did not survive the hop: %+v", view.Lane)
 	}
-	if view.Queue == nil || !view.Queue.Durable || view.Queue.Total != 3 ||
-		len(view.Queue.Handovers) != 3 {
-		t.Fatalf("the queue did not survive the hop: %+v", view.Queue)
-	}
-	if !view.Queue.Truncated {
-		t.Error("a queue shown as a window lost the fact that it is one")
-	}
-	if view.Queue.Waiting != 1 || view.Queue.Lost != 1 {
-		t.Errorf("counts = waiting %d, lost %d; want 1 and 1",
-			view.Queue.Waiting, view.Queue.Lost)
-	}
-	// The three outcomes a reader must be able to tell apart arrive as three
-	// different words, not as one "not done".
-	outcomes := map[string]string{}
-	for _, row := range view.Queue.Handovers {
-		outcomes[row.SourceID] = row.Outcome
-	}
-	for request, want := range map[string]string{
-		"app-req-1": session.WorkMonitorOutcomeLost,
-		"app-req-2": session.WorkMonitorOutcomeWaiting,
-		"app-req-3": session.WorkMonitorOutcomeUnobserved,
-	} {
-		if outcomes[request] != want {
-			t.Errorf("request %s = %q, want %q", request, outcomes[request], want)
-		}
-	}
 	if view.Activity == nil || view.Activity.Scope != session.WorkMonitorActivityScope {
 		t.Fatalf("the activity's scope = %+v, want %q — without it the list reads as the monitor's history",
 			view.Activity, session.WorkMonitorActivityScope)
@@ -136,8 +90,8 @@ func TestWorkMonitor_CarriesTheDistinctionsAReaderCannotRecover(t *testing.T) {
 	if stub.MonitorReads == 0 {
 		t.Error("the stub served no monitor view")
 	}
-	if len(stub.WorkRequests) != 0 {
-		t.Fatalf("reading where the monitor stands stored something: %+v", stub.WorkRequests)
+	if len(stub.ReviewAnswers) != 0 {
+		t.Fatalf("reading where the monitor stands stored something: %+v", stub.ReviewAnswers)
 	}
 	if writes := stub.LaneWrites(s.Pod, session.LaneMonitor); len(writes) != 0 {
 		t.Fatalf("reading where the monitor stands wrote to the lane: %+v", writes)
@@ -154,7 +108,6 @@ func TestWorkMonitor_AnUnreachableLaneIsNotARestingOne(t *testing.T) {
 		Lane: &session.WorkMonitorLane{
 			Observed: false, Unobserved: "the monitor lane answered 503: not answering about itself",
 		},
-		Queue: &session.WorkMonitorQueue{Durable: true, Handovers: []session.WorkMonitorHandover{}},
 		Activity: &session.WorkMonitorActivity{
 			Scope: session.WorkMonitorActivityScope, Observed: false,
 			Unobserved: "the monitor lane answered 503: not answering about itself",

@@ -163,55 +163,6 @@ func TestTheReviewSurfaceDoesNotPromiseADirectExitFromReview(t *testing.T) {
 	}
 }
 
-// TestALegacyTechnicalWaitIsRefusedUnderTheStatusItIsShownAt pins the other text
-// a reader is handed on this path: the refusal's own basis note. A legacy
-// `blocked` row carrying a technical wait reads as `running`, and the note used
-// to say the basis read it "as review" — the opposite of the classification it
-// was explaining.
-func TestALegacyTechnicalWaitIsRefusedUnderTheStatusItIsShownAt(t *testing.T) {
-	s, _ := newTestManagerWorkDB(t)
-	seedStoredStatus(t, s, "wait", workStatusBlockedLegacy)
-	seedStoredStatus(t, s, "silent", workStatusBlockedLegacy)
-	newWorkTask(t, s, "anchor", "seed-anchor", map[string]any{"status": workStatusRunning})
-
-	seedTaskBook(t, s, "wait", map[string]any{
-		workTechnicalWaitKey: map[string]any{
-			"owner": "ci", "due": "2026-11-28T10:00:00Z", "retry": true,
-		},
-	})
-	if got := taskStatusOf(t, s, "wait"); got != workStatusRunning {
-		t.Fatalf("the technical wait is shown at %q, want running", got)
-	}
-	answer, code := workCall(t, s, taskReviewResumeTool,
-		closingArgs(t, s, taskReviewResumeTool, "wait", "wait-resume"))
-	if code != "conflict" {
-		t.Fatalf("resume on a task with no open review = %s %v, want conflict", code, answer)
-	}
-	reason := answer["error"].(string)
-	if !strings.Contains(reason, "reads it as "+workStatusRunning) {
-		t.Errorf("the basis note does not name the status the row is shown at: %q", reason)
-	}
-	if strings.Contains(reason, "reads it as "+workStatusReview) {
-		t.Errorf("the basis note still says review for a technical wait: %q", reason)
-	}
-
-	// A legacy row with no statement reads as review, and there the note does say
-	// review — so the fix is the resolved status travelling through, not the word
-	// being swapped for another constant.
-	seedTaskBook(t, s, "silent", map[string]any{"note": "승인 기다리는 중"})
-	if got := taskStatusOf(t, s, "silent"); got != workStatusReview {
-		t.Fatalf("the silent legacy row is shown at %q, want review", got)
-	}
-	quiet, code := workCall(t, s, taskReviewResumeTool,
-		closingArgs(t, s, taskReviewResumeTool, "silent", "silent-resume"))
-	if code != "conflict" {
-		t.Fatalf("resume on a shown-review legacy row = %s %v, want conflict", code, quiet)
-	}
-	if reason := quiet["error"].(string); !strings.Contains(reason, "reads it as "+workStatusReview) {
-		t.Errorf("the silent legacy row's note = %q, want review named", reason)
-	}
-}
-
 // closingArgs is one well-formed call to either closing tool, so a refusal under
 // test is the rule being checked and not a missing argument.
 func closingArgs(t *testing.T, s *managerWorkDB, tool, id, tag string, receipt ...workTurnView) map[string]any {

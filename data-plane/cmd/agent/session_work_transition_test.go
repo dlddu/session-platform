@@ -11,6 +11,44 @@ import (
 // behind: the tools that wrote the ledger and the move's own bookkeeping are
 // not in this image, so raw SQL is the only way to build the state this one has
 // to deal with.
+// workRows is workRow for a query that answers more than one.
+func workRows(t *testing.T, s *managerWorkDB, query string, args ...any) []map[string]any {
+	t.Helper()
+	ctx := context.Background()
+	db, err := s.handle(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.QueryContext(ctx, query, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	names, err := rows.Columns()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []map[string]any
+	for rows.Next() {
+		cells := make([]any, len(names))
+		for i := range cells {
+			cells[i] = new(any)
+		}
+		if err := rows.Scan(cells...); err != nil {
+			t.Fatal(err)
+		}
+		row := map[string]any{}
+		for i, name := range names {
+			row[name] = *(cells[i].(*any))
+		}
+		out = append(out, row)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
 func workRow(t *testing.T, s *managerWorkDB, query string, args ...any) map[string]any {
 	t.Helper()
 	ctx := context.Background()
@@ -158,8 +196,8 @@ func TestOpeningAPastSlotEndsTheTransitionRecords(t *testing.T) {
 	// Opening again is the same answer: the step is idempotent, and a second
 	// open must not move a version it did not step.
 	mustWork(t, s, "task_list", map[string]any{})
-	if version := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); version != workSchemaVersionEnforced {
-		t.Fatalf("the chain did not settle on the fenced version: %d", version)
+	if version := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); version != workSchemaVersionNoMonitorRow {
+		t.Fatalf("the chain did not settle on the current version: %d", version)
 	}
 }
 
@@ -169,8 +207,8 @@ func TestANewSlotIsBornPastTheMove(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "seed-a", map[string]any{"title": "작업"})
 
-	if version := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); version != workSchemaVersionEnforced {
-		t.Fatalf("new slot version = %d, want %d", version, workSchemaVersionEnforced)
+	if version := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); version != workSchemaVersionNoMonitorRow {
+		t.Fatalf("new slot version = %d, want %d", version, workSchemaVersionNoMonitorRow)
 	}
 	if workColumnIsThere(t, s, "sp_work_meta", "state") {
 		t.Fatal("a new slot was given a transition state")
@@ -178,6 +216,55 @@ func TestANewSlotIsBornPastTheMove(t *testing.T) {
 	for _, table := range workTransitionTables {
 		if workTableIsThere(t, s, table) {
 			t.Fatalf("a new slot was given %s", table)
+		}
+	}
+}
+
+// A slot an AC-N15 image left at version 5 carries the transition fence: an
+// intent table and two triggers that abort any status change without an
+// intent row. This image writes no intent rows, so opening such a slot has to
+// take the fence down before the first write — otherwise every status move
+// would hit a SQLite abort.
+func TestOpeningAFencedSlotDropsTheTransitionFence(t *testing.T) {
+	s, _ := newTestManagerWorkDB(t)
+	newWorkTask(t, s, "task-a", "seed-a", map[string]any{"title": "작업"})
+	for _, statement := range []string{
+		`CREATE TABLE sp_work_transition_intent (task_id TEXT NOT NULL, from_status TEXT,
+		  to_status TEXT NOT NULL, to_version INTEGER NOT NULL, event TEXT NOT NULL,
+		  evidence TEXT, recorded_at TEXT NOT NULL, PRIMARY KEY (task_id, to_version))`,
+		`CREATE TRIGGER sp_work_tasks_insert_is_planned BEFORE INSERT ON sp_work_tasks
+		 WHEN NEW.status <> 'planned' OR NOT EXISTS (SELECT 1 FROM sp_work_transition_intent
+		   WHERE task_id = NEW.id AND to_version = NEW.version)
+		 BEGIN SELECT RAISE(ABORT, 'sp_work_tasks: a task is created at planned by an event, not by an insert'); END`,
+		`CREATE TRIGGER sp_work_tasks_status_needs_an_event BEFORE UPDATE OF status ON sp_work_tasks
+		 WHEN NEW.status IS NOT OLD.status AND NOT EXISTS (SELECT 1 FROM sp_work_transition_intent
+		   WHERE task_id = NEW.id AND to_version = NEW.version)
+		 BEGIN SELECT RAISE(ABORT, 'sp_work_tasks: a status moves on a recorded event, not on a bare update'); END`,
+		`INSERT INTO sp_work_transition_intent VALUES ('task-a', NULL, 'planned', 1, 'create', NULL, '2026-12-01T00:00:00Z')`,
+	} {
+		workExec(t, s, statement)
+	}
+	workExec(t, s, "UPDATE sp_work_meta SET version=?", workSchemaVersionEnforced)
+
+	// The first write after the open moves a status with no intent row, which
+	// the old update trigger would have aborted.
+	put := mustWork(t, s, "task_put", map[string]any{
+		"id": "task-a", "request_id": "after-fence", "expected_version": 1,
+		"task": map[string]any{"session_id": "worker-1", "title": "작업", "description": "목적과 요구",
+			"completion_criteria": "PR 이 머지되면 끝", "status": workStatusRunning},
+	})
+	if got := put["task"].(map[string]any)["status"]; got != workStatusRunning {
+		t.Fatalf("status after the open = %v, want %s", got, workStatusRunning)
+	}
+	if version := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); version != workSchemaVersionNoMonitorRow {
+		t.Fatalf("schema version = %d, want %d", version, workSchemaVersionNoMonitorRow)
+	}
+	if workTableIsThere(t, s, "sp_work_transition_intent") {
+		t.Fatal("the intent table survived the step")
+	}
+	for _, trigger := range []string{"sp_work_tasks_insert_is_planned", "sp_work_tasks_status_needs_an_event"} {
+		if n := workRow(t, s, "SELECT count(*) AS n FROM sqlite_master WHERE type='trigger' AND name=?", trigger)["n"].(int64); n != 0 {
+			t.Fatalf("%s survived the step", trigger)
 		}
 	}
 }
@@ -244,7 +331,7 @@ func TestASlotLeftMidMoveIsRefusedWithAnUpgradePath(t *testing.T) {
 func TestAnUnknownSchemaVersionIsRefused(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "seed-a", map[string]any{"title": "작업"})
-	workExec(t, s, "UPDATE sp_work_meta SET version=?", workSchemaVersionEnforced+1)
+	workExec(t, s, "UPDATE sp_work_meta SET version=?", workSchemaVersionNoMonitorRow+1)
 
 	wantWorkCode(t, s, "task_list", map[string]any{}, "schema_version")
 }
@@ -313,5 +400,32 @@ func TestCallingARemovedToolIsAnsweredWithoutANewTool(t *testing.T) {
 				t.Fatalf("%s points at %s, which is also gone: %q", name, dead, resp.Error.Message)
 			}
 		}
+	}
+}
+
+// A slot already past the final step can still hold a transition table — an
+// older image could write a later version without having dropped them. Opening
+// it clears them, so no reader has to read around them, and leaves the records
+// and their bookkeeping as they were.
+func TestOpeningASlotPastTheMoveClearsTransitionLeftovers(t *testing.T) {
+	s, _ := newTestManagerWorkDB(t)
+	newWorkTask(t, s, "task-a", "seed-a", map[string]any{"title": "남은 이관 표 옆의 작업"})
+	workExec(t, s, "CREATE TABLE sp_work_task_legacy (task_id TEXT PRIMARY KEY, document TEXT NOT NULL)")
+	workExec(t, s, "INSERT INTO sp_work_task_legacy VALUES (?,?)", "task-a", `{"stage":"running"}`)
+	workExec(t, s, "CREATE TABLE sp_work_turn_legacy (turn_id INTEGER PRIMARY KEY, document TEXT NOT NULL)")
+	before := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64)
+
+	page := mustWork(t, s, "task_list", map[string]any{})
+
+	for _, table := range workTransitionTables {
+		if workTableIsThere(t, s, table) {
+			t.Fatalf("%s survived an open of a slot past the move", table)
+		}
+	}
+	if tasks, _ := page["tasks"].([]any); len(tasks) != 1 {
+		t.Fatalf("tasks = %+v, want the task untouched", page["tasks"])
+	}
+	if after := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); after != before {
+		t.Fatalf("schema version moved from %d to %d; clearing leftovers is not a version step", before, after)
 	}
 }
