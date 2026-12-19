@@ -579,6 +579,8 @@ e2e 자동 검증이 곤란해 전용 파일을 두지 않는 시나리오. 등�
 | `claude-code-workload.md#시나리오 12` | **전용 spec 미저작 — 두 번째 행위자가 필요하다.** 기대 결과가 「턴이 올린 호출을 **소유자가** 결정한다」라서, 턴이 호출을 올려 둔 동안 다른 신원으로 control plane 을 부르는 단계가 하네스에 있어야 한다. 모델이 자기 호출을 승인하지 못하는 것이 이 기능의 요점이므로 한 행위자만으로는 밟을 수 없다. | 없음 | 이 모델 | 하네스에 「턴을 띄운 채 다른 토큰으로 결정한다」 단계가 서면 `web/e2e/` 최상위 전용 spec 을 둔다. 그때 이 행을 같은 PR 에서 제거한다. | AC-E2 (2026-11-16 신설). 현재 검증은 매칭 공간 밖의 단위 테스트다 — 데스크·경로·출력은 `data-plane/cmd/agent/claude_approvals_test.go` 의 `TestClaudeToolApprovalRoundTrip`·`TestClaudeToolApprovalDenial`, control plane 경로는 `control-plane/internal/service/tool_approvals_test.go`·`control-plane/internal/api/tool_approvals_test.go`. |
 | `claude-code-workload.md#시나리오 13` | **전용 spec 미저작 — 시나리오 12 와 같은 선행.** 결정의 결속(인자·실행)을 밟으려면 먼저 소유자 결정 단계가 하네스에 서야 하고, 창 만료는 운영 기준(30분)으로 스위트 시간 안에 밟을 수 없다. | 없음 | 이 모델 | 시나리오 12 의 단계와 창을 줄인 SUT 가 서면 전용 spec 을 둔다. | AC-E2 (2026-11-16 신설). 현재 검증은 단위 테스트 `data-plane/cmd/agent/claude_approvals_test.go` 의 `TestClaudeToolApprovalBindsToTheArguments`·`TestClaudeToolApprovalBindsToTheRun`·`TestClaudeToolApprovalExpires` 와 `control-plane/internal/service/tool_approvals_test.go` 의 `TestToolApprovalDecisionIsBound`. |
 | `claude-code-workload.md#시나리오 14` | **전용 spec 미저작 — 파드 안 관측 의존.** 「모델이 자기 호출을 승인하지 못한다」는 세션 파드 안에서 loopback·파드 IP 로 결정 경로를 부르는 단계(exec)가 필요해 브라우저로도 control-plane HTTP API 로도 닿지 않는다. 규칙 4 의 **예외 전환 후보**다. | 없음 | 이 모델 | 세션 파드 exec 단계가 하네스에 서면 전용 spec 착지 **또는** 규칙 4 예외로 전환. 어느 쪽이든 이 행을 같은 PR 에서 제거한다. | AC-E2 (2026-11-16 신설). 현재 검증은 단위 테스트 `data-plane/cmd/agent/claude_approvals_test.go` 의 `TestClaudeToolApprovalPermissionBoundary` 와 `TestClaudeTurnWithoutApprovalsHasNoRelay`. |
+| `manager-work-system.md#시나리오 15` | **전용 spec 미저작 — 매니저 판단 의존.** 기능은 착지했고 예외 사유도 없다. 기대 결과의 절반은 **매니저가 조용히 있는지**(모델 요청이 이벤트와 예약된 확인에서만 나오고 빈 대기 호출이 0건이며 남은 예약이 많아야 하나) 라 — 그 관측 경로(매니저 레인의 대화·예약 목록)는 브라우저도 control-plane HTTP API 도 닿지 않는다. | 없음 | 이 모델 | 직접 맡은 작업 하나를 결과까지 진행한 **실파드 텔레메트리**를 하네스가 세울 수 있게 되면 `web/e2e/` 최상위 전용 spec 을 저작하고 이 행을 같은 PR 에서 제거한다. | 지금의 검증: 단위 `data-plane/cmd/agent/session_work_direct_events_test.go` 의 `TestDirectWorkerResumption`(작업자 종료·비정상 종료·승인 대기·검토 답변이 부모를 한 번씩 잇고, 도는 동안에는 부모와 모니터 어느 쪽에도 턴이 생기지 않으며, 사이드카 복원과 인계를 건너는 것)·`data-plane/cmd/agent/session_work_direct_test.go`(쥔 지목·반납)·`data-plane/cmd/agent/session_work_review_test.go`(검토 열기·답변). 매니저 레인의 텔레메트리는 머지·배포 뒤에 확인한다. |
+| `manager-work-system.md#시나리오 16` | **전용 spec 미저작 — 매니저 판단 의존.** 기능은 착지했고 예외 사유도 없다. 기대 결과의 핵심(범위 밖의 일을 이어 하지 않기·멈추고 검토를 열기·내려놓을 때 반납하기)은 **매니저의 판단**이라 플랫폼 계측으로 확정할 수 없고, 그 판단은 실파드에서 직접 맡긴 작업의 대화를 보아야 한다. | 없음 | 이 모델 | 직접 맡긴 작업의 검토·반납 왕복을 **실파드 텔레메트리**로 세울 수 있게 되면 `web/e2e/` 최상위 전용 spec 을 저작하고 이 행을 같은 PR 에서 제거한다. | 지금의 검증: 단위 `data-plane/cmd/agent/session_work_direct_events_test.go` 의 `TestDirectWorkerResumption`(review 모드 — `kind=review_answer`·`kind=review_reply_collected`)·`data-plane/cmd/agent/session_work_direct_test.go`(쥔 지목·반납·generation)·`data-plane/cmd/agent/session_work_review_test.go`(검토 열기·답변). 매니저 판단 부분은 머지·배포 뒤 텔레메트리로 확인한다. |
 <!-- scenario-deferred:end -->
 
 > **이 표가 비는 날 완전 1:1이다.** 현재 잔여는 두 갈래다 — 이관 26(매칭 공간 축소가 만든 부채, 검증은
@@ -618,9 +620,9 @@ e2e 자동 검증이 곤란해 전용 파일을 두지 않는 시나리오. 등�
 ## 집계
 
 <!-- scenario-summary:begin -->
-- 시나리오 총계: 94
+- 시나리오 총계: 96
 - 예외: 13
-- 유예: 75
+- 유예: 77
 - 시나리오 매칭 파일: 6
 - 공백: 0
 <!-- scenario-summary:end -->
