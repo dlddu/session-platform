@@ -217,7 +217,10 @@ func main() {
 
 	// AC-B1: the operational idle->snapshot trigger. Manual snapshots reach the
 	// same manager operation through the product API, without the idle wait.
-	reaper := service.NewIdleReaper(mgr, session.MaxIdle, cfg.idleScanInterval, nil, logger)
+	// A snapshot that keeps failing holds a pod, and its node, indefinitely —
+	// so the reaper reports that to the same registry the rounds report to.
+	reaper := service.NewIdleReaper(mgr, session.MaxIdle, cfg.idleScanInterval, nil, logger).
+		WithStuckSnapshotMetrics(metrics, 0)
 
 	mux := http.NewServeMux()
 	claudeDefaultModel, claudeModels := cfg.claudeAuth.claudeCodeModelConfig(cfg.claudeCodeDefaultModel, cfg.claudeCodeModels)
