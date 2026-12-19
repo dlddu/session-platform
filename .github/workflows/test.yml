@@ -77,6 +77,13 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 scripts/check-docs-hub.py
 
+      # 정리된 PRD(docs/prd/README.md 정리 현황 표) ↔ 그 README 가 정한 모양: AC 는 설명·가치·
+      # 구체화 대상만, 보완 단락·미결정 문장 없음, AC 하나의 길이 상한, 완료 조건·검증 방법은 짝
+      # 테스트 문서에. PRD 가 덧붙이는 단락으로 다시 불어나는 것을 막는다.
+      - name: PRD shape (docs/prd <-> docs/test)
+        if: ${{ !cancelled() }}
+        run: python3 scripts/check-prd-shape.py
+
   control-plane:
     name: control-plane (lint + unit)
     runs-on: ubuntu-24.04-arm
