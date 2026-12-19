@@ -15,7 +15,7 @@
 //     are minted here and passed to the runner as argv. So widening what the
 //     model can read is not possible through this route — it can only be shown
 //     what a write already named. That is why this is an input path and not a
-//     restored `view_image` (2026-12-17 decision).
+//     restored `view_image`.
 //   - **Storage is content-addressed.** A file's name is the SHA-256 of its own
 //     bytes, so storing the same photo twice is the same file in the same
 //     place: a write that is retried after a failed dispatch cannot put the
@@ -47,12 +47,12 @@ import (
 
 const (
 	// maxAttachmentBytes is one file's ceiling. Exactly this many bytes is
-	// accepted; one more is refused (2026-12-17 confirmed design).
-	maxAttachmentBytes = 10 * 1024 * 1024 // 10,485,760
+	// accepted; one more is refused.
+	maxAttachmentBytes = 10 * 1024 * 1024
 	// maxMessageAttachmentBytes is the ceiling on one message's attachments
 	// together. Checked where a write names them, because the files arrive in
 	// separate requests and only the write says which belong to one turn.
-	maxMessageAttachmentBytes = 20 * 1024 * 1024 // 20,971,520
+	maxMessageAttachmentBytes = 20 * 1024 * 1024
 	// maxAttachmentsPerMessage bounds how many one turn may name, so a message
 	// cannot grow the turn's argv without bound even with tiny files.
 	maxAttachmentsPerMessage = 20
@@ -78,7 +78,6 @@ var (
 	// including one that belongs to a different session, since a store only
 	// ever holds its own pod's files.
 	errAttachmentUnknown = errors.New("attachment is not stored for this session")
-	// errAttachmentDigest is a malformed digest in a write.
 	errAttachmentDigest = errors.New("attachment digest is malformed")
 	// errAttachmentsTooMany is a write naming more attachments than one message
 	// may carry.
