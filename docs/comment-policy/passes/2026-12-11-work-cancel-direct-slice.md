@@ -1,17 +1,20 @@
 # 주석 필요성 판정 슬라이스 — 작업 취소·직접 진행 2파일 (2026-12-11)
 
-이번 패스는 정의 「판정 슬라이스」의 규칙대로 **400줄 한도 안에서 400줄**을 가져왔다.
-원장 **L 표 2개 행**(단일 파일 2행)이고, **제거 37줄 · 유지 363줄**이다.
+이번 패스는 정의 「판정 슬라이스」의 규칙대로 **400줄 한도 안에서 390줄**을 가져왔다.
+원장 **L 표 2개 행**(단일 파일 2행)이고, **제거 42줄 · 유지 348줄**이다.
 
-가져온 범위:
+가져온 범위(main `3988d02d` 기준):
 
-- `data-plane/cmd/agent/session_work_cancel.go` (원장 205줄 → 182줄)
-- `data-plane/cmd/agent/session_work_direct.go` (원장 195줄 → 181줄)
+- `data-plane/cmd/agent/session_work_cancel.go` (원장 200줄 → 177줄)
+- `data-plane/cmd/agent/session_work_direct.go` (원장 190줄 → 171줄)
 
-두 파일은 같은 모델의 열린 슬라이스가 이미 집은 파일과 겹치지 않는다 — 열린 PR 42건의
+400줄 예산이 390줄이 된 것은 main 이 두 파일의 주석을 10줄 줄였기 때문이다(205+195=400 → 200+190=390).
+예산 안이며, 남은 몫은 같은 모델의 다음 판정 슬라이스가 이어받는다.
+
+두 파일은 같은 모델의 열린 슬라이스가 이미 집은 파일과 겹치지 않는다 — 열린 PR 128건의
 변경 파일 목록과 교집합이 0이다.
 
-## 걷은 것 — 37줄
+## 걷은 것 — 42줄
 
 모두 **선언 재진술**이었다 — 주석이 그 자리에서 말하는 바로 아래 선언(식별자 이름·타입·필드)이
 이미 말하는 것을 다시 진술한 줄이다. 필요성 시험에서 사유를 댈 수 없는 줄이다.
@@ -40,6 +43,8 @@
 | `session_work_direct.go` `checkDirectWrite` doc 2줄 | "checkDirectWrite is the boundary itself, run inside the write's own transaction for every record write that names one task." | **선언 재진술** — 이름과 호출 자리를 말한다. 제거. 아래 문단(트랜잭션 안에서 판정하는 이유)는 남겼다 |
 | `session_work_direct.go` `claimDirect` doc 2줄 | "claimDirect takes the writer role for one task and answers with what is already in flight on it." | **선언 재진술** — 이름과 시그니처가 말한다. 제거 |
 | `session_work_direct.go` doc 앞 빈 구분선 2줄 | doc 주석 첫 줄과 본문 사이에 있던 빈 `//` 줄 | **장식·구분선** — doc 주석의 첫 줄을 걷고 남은 빈 구분선. `gofmt` 정규화가 함께 지웠다. 제거 |
+
+| `session_work_direct.go` `directUnlockedWrites` doc 5줄 | "They are exactly the calls the direct path needs and nothing adjacent: … (turn_append, turn_patch), … (turn_dispatch), … (task_put), and keep the cursors and approval scope beside it (task_book_put). Collecting the worker's result needs no new call at all —" | **코드와 모순** — main 이 이 목록을 11개 호출로 늘렸는데 주석은 옛 5개만 열거한다. `turn_collect` 가 목록에 들어와 "결과 수집에 새 호출이 필요 없다"는 주장도 코드와 어긋난다. 열거는 코드(리스트 리터럴)가 이미 말하는 것이라 지우고, 이유를 담은 마지막 문장만 남겼다. |
 
 **포인터와 구분선은 남겼다.** 남은 쪽의 빈 `//` 구분선과 다른 파일·다른 심볼을 가리키는
 포인터(경로·심볼 이름)는 지우지 않았다 — 지시자가 가리키는 곳을 잃으면 안 되고, 구분선은 주제 단위를
@@ -77,12 +82,13 @@
 - **패키지 doc — AC-N11 의 레인 분할이 맞지 않는 한 경우** — 사람이 이름으로 지목한 한 작업에서는 매 홉마다 아무도 원하지 않았던 상태(「수락됨, 결과 불명»)가 쌓였다. 경계를 느슨하게 하지 않고 옮긴다.
 - **패키지 doc — 세 도구** — `task_direct_claim` 이 작성자 역할을 잡고 진행 중인 일을 물려주고, `task_direct_release` 가 되돌려주며, `task_direct_get` 이 지금 누구의 것인지 말한다.
 - **패키지 doc — 네 성질** — 단일 작성자·단일 보유(부분 유일 인덱스가 데이터베이스 제약이다)·재시작이 아니라 상속·반환이 기록으로 남는다는 것. 각각 설명이 아니라 강제된다.
-- **패키지 doc — 해제되지 않은 것** — 여섯 개의 호출만 해제한다. 승인도 도구도 머지도 세션 명령도 이 직접 보유가 주는 것이 아니다 — 한 작업에 대한 다섯 개의 기록을 어느 레인이 쓸지 정할 뿐이다.
 - **패키지 doc — DDL 과 롤백** — DDL 은 추가적이라 스키마 버전 상향이 없다. 롤백이 직접 진행 경로를 잃어도 기록을 잃지 않는다.
 - **패키지 doc — 반환된 행** — 직접 보유는 한 작업에 일어난 일이고, 세대 번호가 의미를 가지려면 그 행이 남아 있어야 한다.
 - **`directStateHeld/Released` doc** — `Held` 만 유일 인덱스가 세므로 두 번째 보유가 생기지 않는다.
 - **`directBasisMax` · `directNoteMax` doc** — 사람의 말을 담는 길이 상한이다. 같은 이유로 같은 상한이 붙는다.
-- **`directUnlockedWrites` doc** — 직접 경로에 필요한 호출과 그 옆의 것만이다. 작업자의 결과를 모으는 데는 새 호출이 필요 없다 — 접수 경로가 이미 호출한 레인의 턴을 읽는다.
+- **`directUnlockedWrites` doc** — 직접 보유가 풀어 주는 것은 레코드를 쓰는 호출이다. 이 목록의 이름만으로는 어느 레인이 그 레코드를 쓰는지 알 수 없다 — 직접 보유는 그 쓰기를 모니터 레인에서 부모 레인으로 옮긴다.
+- **`directUnlockedWrites` doc — 되읽기 경로** — 되읽기 경로(`session_work_remote_receipt.go`)가 호출한 레인의 턴을 읽으므로, 부모가 워커에게 넘긴 것을 부모 레인이 증명할 수 있다.
+- **`registersWorkTask` doc** — `expected_version` 0 은 저장된 작업을 맞힐 수 없다(`putWorkTask` 가 저장된 버전과 대조한다) — 그래서 직접 보유 없이 부모 레인이 이 호출을 해도 모니터가 이미 움직이는 작업을 바꿀 수 없다.
 - **`ClaimToken` doc** — 재발급이 상속이다. 모니터의 토큰은 부모의 토큰이 나오는 즉시 멈추고 `started_at` 은 재작성되지 않는다 — 이미 시작된 배정을 「방금 시작」처럼 보게 하지 않기 위해.
 - **`directToolDefinitions` 본문 doc** — 모니터에게는 읽기만 노출한다. 모니터를 고를 사람이 없고, 답이 「다른 레인이 없다」뿐인 호출은 보여 주지 않는다.
 - **`directToolDefinitions` 본문 doc** — 빈 required 목록도 장식이 아니다. 모든 정의의 스키마는 required 하나를 읽으므로 아무것도 요구하지 않는 호출도 그렇게 말해야 한다.
@@ -101,7 +107,9 @@
 
 ## 원장 반영
 
-- 이 슬라이스의 **2개 행**의 판정 칸을 `완료` 로 올렸다. 줄 수와 지문은 제거 후의 실측값이다.
+- 이 슬라이스의 **2개 행**의 판정 칸을 `완료` 로 올렸다. 줄 수와 지문은 제거 후의 실측값이다 — `session_work_cancel.go` 177줄 `dd067061ae63` · `session_work_direct.go` 171줄 `d23b9b47f64b`.
+- main 이 두 파일에 새로 넣은 `registersWorkTask` doc 4줄은 필요 사유가 있으므로 유지했고, 그 사유를 위 유지 목록에 적었다.
+- main 이 `directUnlockedWrites` 목록을 늘리면서 남긴 낡은 doc 5줄은 코드와 모순되어 걷었다.
 - 두 행 모두 이 패스에서 주석을 제거해 **줄 수와 지문이 함께 바뀌어 R2 갱신 대상**이었다 — 같은 PR 안에서
   등재 값도 현재 값으로 고쳤다.
 - 주석이 0줄이 된 파일은 없다 — **행을 삭제하지 않았다.**

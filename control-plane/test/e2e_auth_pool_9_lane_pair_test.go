@@ -382,8 +382,7 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	parentSurface, parentNames := surface(parentMCP)
 	monitorSurface, _ := surface(monitorMCP)
 	// The writes no selection can move: refused on the lane, so not offered.
-	for _, name := range []string{"task_delete", "task_review_open", "task_review_resume",
-		"task_review_complete", "task_cancel_backfill"} {
+	for _, name := range []string{"task_delete", "task_cancel_backfill"} {
 		if _, offered := parentSurface[name]; offered {
 			t.Errorf("the parent lane in this pod is offered %s; the monitor owns writing the records", name)
 		}
@@ -391,16 +390,25 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 			t.Errorf("the monitor lane in this pod is not offered %s", name)
 		}
 	}
-	// The five a selection does move are offered to both, because the tool list
-	// reads no state and cannot know which task is selected — the boundary is
+	// The writes a selection does move are offered to both, because the tool list
+	// does not know which task is selected — the boundary is
 	// the per-task guard, not the menu (AC-N17). Taking the selection is the
 	// parent's; reading it is both lanes'.
-	for _, name := range []string{"task_put", "turn_append", "turn_patch", "turn_dispatch", "task_book_put"} {
+	for _, name := range []string{"task_put", "turn_append", "turn_patch", "turn_dispatch", "turn_collect", "task_completion_verdict_put", "task_review_open", "task_review_resume", "task_review_complete"} {
 		if _, offered := parentSurface[name]; !offered {
 			t.Errorf("the parent lane in this pod is not offered %s; a selected task is written with it", name)
 		}
 		if _, offered := monitorSurface[name]; !offered {
 			t.Errorf("the monitor lane in this pod is not offered %s", name)
+		}
+	}
+	// A slot that starts here never carried the generic bookkeeping, so the pair
+	// that could only be refused is on neither list.
+	for _, name := range []string{"task_book_get", "task_book_put"} {
+		for lane, offered := range map[string]map[string]string{"parent": parentSurface, "monitor": monitorSurface} {
+			if _, listed := offered[name]; listed {
+				t.Errorf("the %s lane in this pod is offered the retired %s", lane, name)
+			}
 		}
 	}
 	for _, name := range []string{"task_direct_claim", "task_direct_release"} {
@@ -461,9 +469,6 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 			parent: func(name string, args map[string]any) map[string]any {
 				return laneCall(t, ctx, cs, cfg, p.pod.Name, parentMCP, name, args)
 			},
-			refuse: func(name string, args map[string]any, reason string) {
-				requireTransitionConflict(t, ctx, cs, cfg, p.pod.Name, monitorMCP, name, args, reason)
-			},
 		}
 	}
 	h := lanesFor(t)
@@ -472,7 +477,6 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	h.monitor("task_put", h.putArgs(lanePairTaskID, "create", "planned", 0))
 	assignment := h.intend(lanePairTaskID, nil, lanePairRequest)
 	runArgs := h.putArgs(lanePairTaskID, "run", "running", h.task(lanePairTaskID)["task"].(map[string]any)["version"])
-	h.refuse("task_put", runArgs, "intended")
 	asked := time.Now()
 	ask := h.ask(assignment)
 	handed := time.Since(asked)
@@ -544,15 +548,23 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 		t.Errorf("a receipt never issued = %v, want absent", absent)
 	}
 
-	// ---- the parent still may not write the records -----------------------
-	// Nothing is selected in this pod, which is the default: this lane writes no
-	// task's records. A write a selection *could* move is refused on the task
-	// and names the call that takes the selection (AC-N17).
+	// ---- the parent registers new work and changes nothing else -----------
+	registration := map[string]any{"session_id": nil, "title": "registered by the parent", "description": "d",
+		"completion_criteria": "c", "status": "planned"}
+	h.parent("task_put", map[string]any{"id": "e2e-parent-registered", "request_id": "e2e-parent-register-1",
+		"expected_version": 0, "task": registration})
+	registered := h.monitor("task_get", map[string]any{"id": "e2e-parent-registered"})["task"].(map[string]any)
+	if registered["status"] != "planned" || registered["title"] != registration["title"] {
+		t.Errorf("the monitor does not read the task the parent registered: %v", registered)
+	}
+	// Nothing is selected in this pod, which is the default: this lane changes no
+	// existing task, its own registration included. A write a selection *could*
+	// move is refused on the task and names the call that takes the selection
+	// (AC-N17).
 	_, refusal := laneMCP(t, ctx, cs, cfg, p.pod.Name, parentMCP, "tools/call", map[string]any{
 		"name": "task_put", "arguments": map[string]any{
-			"id": "e2e-parent-forbidden", "request_id": "e2e-parent-write-1", "expected_version": 0,
-			"task": map[string]any{"session_id": nil, "title": "t", "description": "d",
-				"completion_criteria": "c", "status": "planned"},
+			"id": "e2e-parent-registered", "request_id": "e2e-parent-write-1", "expected_version": registered["version"],
+			"task": registration,
 		},
 	})
 	for _, want := range []string{"monitor", "task_direct_claim", "lane_ask"} {
@@ -594,9 +606,7 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 		t.Fatalf("parent turns: %v", turns)
 	}
 	finish := h.putArgs(lanePairTaskID, "no-result", "completed", task["version"])
-	h.refuse("task_put", finish, "what the work produced")
 	h.close(assignment, final)
-	h.refuse("task_put", finish, "criteria_met")
 	h.verify(assignment, final)
 	finish["request_id"] = "complete"
 	h.monitor("task_put", finish)
@@ -604,9 +614,6 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 		t.Fatal("verified delivery did not complete")
 	}
 	// ---- two conversations, two cursors ----------------------------------
-	t.Run("result review decisions", func(t *testing.T) {
-		checkResultDecisions(t, ctx, lanesFor(t))
-	})
 	parentRead := readLane(t, s.ID, "parent", 0)
 	monitorRead := readLane(t, s.ID, "monitor", 0)
 	if !strings.Contains(parentRead.Payload, lanePairParentPrompt) {

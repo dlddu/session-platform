@@ -10,18 +10,17 @@
 //
 // The write is a POST of a person's words, which the slot turns into the next
 // turn of a task. It restores no snapshot and sends nothing into the person's
-// chat. What it can do, and says in its answer, is hand the task and the turn
-// to the session's own monitor lane when the task was waiting for a person's
-// judgement — a hop inside that pod, which this client neither makes nor needs
-// to know the shape of beyond relaying what came of it
-// (data-plane/cmd/agent/session_work_relay_wake.go).
+// chat. What the slot also does, without saying so in its answer, is send the
+// session's own monitor lane a notice naming the task and the turn — a hop
+// inside that pod, which this client neither makes nor sees
+// (data-plane/cmd/agent/session_work_answer_notice.go).
 //
 // Beside them is one more read, about the lane rather than the records: where
 // the session's monitor stands (AC-N16). It is passive in exactly the same way,
 // and it starts nothing, cancels nothing and re-sends nothing.
 //
 // Keep the paths in sync with data-plane/cmd/agent (agentWorkTasksPath,
-// agentWorkTurnsPath, agentWorkRequestsPath, agentWorkMonitorPath).
+// agentWorkTurnsPath, agentReviewAnswersPath, agentWorkMonitorPath).
 package agent
 
 import (
@@ -110,16 +109,16 @@ func (c *HTTPClient) WorkTurns(
 	return page, nil
 }
 
-// CreateWorkRequest stores one person's request as the next turn of a task.
+// CreateReviewAnswer stores one person's review answer as the next turn of a task.
 //
 // The slot answers 201 for a first store and 200 for a replay of the same id
 // with the same words, and the distinction is carried back rather than
 // flattened: a caller retrying an answer it never saw has to be able to tell
 // "stored now" from "already stored" without comparing the turn itself.
-func (c *HTTPClient) CreateWorkRequest(
-	ctx context.Context, pod string, in session.WorkRequestInput,
-) (session.WorkRequestStored, error) {
-	var empty session.WorkRequestStored
+func (c *HTTPClient) CreateReviewAnswer(
+	ctx context.Context, pod string, in session.ReviewAnswerInput,
+) (session.ReviewAnswerStored, error) {
+	var empty session.ReviewAnswerStored
 	ip, err := c.resolve(ctx, pod)
 	if err != nil {
 		return empty, err
@@ -128,33 +127,41 @@ func (c *HTTPClient) CreateWorkRequest(
 	if err != nil {
 		return empty, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		c.baseURL(ip)+"/work/requests", bytes.NewReader(body))
+	status, raw, err := c.postReviewAnswer(ctx, c.baseURL(ip)+"/work/review-answers", body)
 	if err != nil {
-		return empty, err
+		return empty, fmt.Errorf("store a review answer in session pod %s: %w", pod, err)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return empty, fmt.Errorf("store a work request in session pod %s: %w", pod, err)
+	if status != http.StatusCreated && status != http.StatusOK {
+		return empty, workWriteError(pod, status, raw)
 	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return empty, fmt.Errorf("store a work request in session pod %s: %w", pod, err)
-	}
-	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK {
-		return empty, workWriteError(pod, resp.StatusCode, raw)
-	}
-	var stored session.WorkRequestStored
+	var stored session.ReviewAnswerStored
 	if err := json.Unmarshal(raw, &stored); err != nil {
-		return empty, fmt.Errorf("store a work request in session pod %s: decode: %w", pod, err)
+		return empty, fmt.Errorf("store a review answer in session pod %s: decode: %w", pod, err)
 	}
 	// The slot's status is the authority on which of the two happened; the
 	// body's own flag is what it agrees with. Trusting only the body would make
 	// a future field rename silently report every store as a first one.
-	stored.Replayed = resp.StatusCode == http.StatusOK
+	stored.Replayed = status == http.StatusOK
 	return stored, nil
+}
+
+// postReviewAnswer makes one hop of the write and reads its answer.
+func (c *HTTPClient) postReviewAnswer(ctx context.Context, url string, body []byte) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return 0, nil, err
+	}
+	return resp.StatusCode, raw, nil
 }
 
 // workWriteError classifies a refused write by the slot's own error code rather
@@ -180,9 +187,10 @@ func workWriteError(pod string, status int, raw []byte) error {
 		return fmt.Errorf("%w: %s", session.ErrNotFound, message)
 	case "invalid_argument":
 		return fmt.Errorf("%w: %s", session.ErrInvalidInput, message)
-	case "conflict", "task_closed":
-		// task_closed is a request on a finished task (AC-N7): the task is right
-		// and will not change, so it is a conflict to report, not a retry.
+	case "conflict", "task_closed", "not_in_review":
+		// task_closed is an answer to a finished task and not_in_review one to a
+		// task nobody asked anything of (AC-N7): the task is right as it is, so
+		// both are a conflict to report, not a retry.
 		return fmt.Errorf("%w: %s", session.ErrConflict, message)
 	case "work_unavailable":
 		return fmt.Errorf("%w: %s", session.ErrWorkUnavailable, message)
@@ -201,7 +209,7 @@ func workWriteError(pod string, status int, raw []byte) error {
 	case http.StatusBadGateway, http.StatusServiceUnavailable:
 		return fmt.Errorf("%w: %s", session.ErrWorkUnavailable, message)
 	default:
-		return fmt.Errorf("store a work request in session pod %s: agent returned %d: %s", pod, status, message)
+		return fmt.Errorf("store a review answer in session pod %s: agent returned %d: %s", pod, status, message)
 	}
 }
 
