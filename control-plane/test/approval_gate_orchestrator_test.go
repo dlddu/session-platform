@@ -1,8 +1,5 @@
 //go:build integration
 
-// The approval gate's pod shapes (docs/prd/approval-gate.md AC-F2~F6), checked
-// on minimax-code, today the only type behind the gate (session.HasApprovalGate).
-// The type-specific half of that type's pods is minimax_code_orchestrator_test.go's.
 // Which parts of the F series this file owns and which need the deployed SUT are
 // in docs/test/e2e.md.
 package integration_test
