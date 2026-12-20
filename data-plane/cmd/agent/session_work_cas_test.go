@@ -50,6 +50,9 @@ func TestWorkTurnWritesExcludeASecondParentAtTheSameVersion(t *testing.T) {
 // loser would drop whatever the winner had just recorded.
 func TestWorkBookkeepingWritesExcludeASecondParentAtTheSameVersion(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	read := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": "task-a"})
 	book := int64(read["book_version"].(float64))
@@ -211,8 +214,9 @@ func TestWorkTurnDispatchIsOwnedBoundedAndIdempotent(t *testing.T) {
 	mustWork(t, s, "turn_patch", map[string]any{
 		"task_id": "task-a", "turn_id": turnID, "request_id": "done",
 		"expected_version": version, "expected_turn_version": seq,
-		"turn": map[string]any{"response": answer.FinalAnswer, "explanation": "설명", "ended_at": answer.EndedAt},
+		"turn": map[string]any{"explanation": "설명"},
 	})
+	answer.close()
 	_, seq = turnCursor(t, s, "task-a")
 	wantWorkCode(t, s, "turn_dispatch", map[string]any{
 		"task_id": "task-a", "turn_id": turnID, "request_id": "d4",
@@ -234,6 +238,9 @@ func TestWorkTurnDispatchIsOwnedBoundedAndIdempotent(t *testing.T) {
 // review (AC-N13), so the screen is a review card.
 func TestWorkBookkeepingAndTurnWritesKeepChoicesValid(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": "running"})
 	review := repoApproval()
 	review["question"] = "어떻게 할까요?"
@@ -262,13 +269,13 @@ func TestWorkBookkeepingAndTurnWritesKeepChoicesValid(t *testing.T) {
 	if nowVersion, _ := turnCursor(t, s, "task-a"); nowVersion != version {
 		t.Fatalf("a turn or bookkeeping write moved the task version: %d -> %d", version, nowVersion)
 	}
-	if stored, replayed, err := storeWorkRequest(t, s, "pick-1", "task-a", "전부 해 줘", &choiceTurn); err != nil {
+	if stored, replayed, err := storeReviewAnswer(t, s, "pick-1", "task-a", "전부 해 줘", &choiceTurn); err != nil {
 		t.Fatalf("a pick a screen was holding was refused after unrelated writes: %v (%v %v)", err, stored, replayed)
 	}
 
 	// The submission is what makes the old screen old: the choices on that
 	// turn have been answered, so the same pick again is not a current one.
-	_, _, err := storeWorkRequest(t, s, "pick-2", "task-a", "전부 해 줘", &choiceTurn)
+	_, _, err := storeReviewAnswer(t, s, "pick-2", "task-a", "전부 해 줘", &choiceTurn)
 	if err == nil {
 		t.Fatal("a pick from an answered review was accepted")
 	}
@@ -278,9 +285,9 @@ func TestWorkBookkeepingAndTurnWritesKeepChoicesValid(t *testing.T) {
 	}
 }
 
-// storeWorkRequest is the one write a reader outside the session has: a
+// storeReviewAnswer is the one write a reader outside the session has: a
 // person's words become the next turn of a task.
-func storeWorkRequest(
+func storeReviewAnswer(
 	t *testing.T, s *managerWorkDB, id, taskID, text string, choiceTurn *int64,
 ) (workTurnView, bool, error) {
 	t.Helper()
@@ -293,7 +300,7 @@ func storeWorkRequest(
 	var replayed bool
 	var inner error
 	err = s.workTx(ctx, db, func(tx *sql.Tx) error {
-		view, replayed, inner = storeRequestAsTurn(ctx, tx, id, taskID, text, "user-1", choiceTurn, workClock())
+		view, replayed, inner = storeReviewAnswerAsTurn(ctx, tx, id, taskID, text, "user-1", choiceTurn, workClock())
 		if inner != nil {
 			// Roll the transaction back but report the refusal itself, not a
 			// commit error standing in for it.

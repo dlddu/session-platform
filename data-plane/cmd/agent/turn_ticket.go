@@ -25,7 +25,7 @@
 //     scrollback is append-only within a run, so those bounds keep meaning the
 //     same bytes however many turns follow.
 //   - **A restart.** The receipt carries the run that issued it (agentEpoch,
-//     scheduler_agent.go). A lane that restarted has a new epoch and an empty
+//     below). A lane that restarted has a new epoch and an empty
 //     table, and the counter starts again from 1 — so yesterday's receipt would
 //     otherwise name today's first turn. Checking the epoch first turns that
 //     into `unknown_run`, which is a different answer from `absent` because the
@@ -45,6 +45,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -84,6 +85,12 @@ const (
 	// turnTicketExpired is a receipt this run issued and has since dropped.
 	turnTicketExpired = "expired"
 )
+
+// agentEpoch is this agent process's run. It changes when the process
+// restarts, which empties every lane's queue and receipt book, so it is the
+// first half of every receipt. The scheduler sidecar reads it from GET /queue
+// for the same fact: a run it was waiting on is over.
+var agentEpoch = strconv.FormatInt(time.Now().UnixNano(), 36)
 
 // turnTicket is one queued prompt as the lane tracks it.
 type turnTicket struct {
@@ -142,6 +149,12 @@ func (b *turnTicketBook) issue(now string) uint64 {
 		delete(b.byNum, b.oldest)
 	}
 	return n
+}
+
+func (b *turnTicketBook) withdraw(n uint64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.byNum, n)
 }
 
 func (b *turnTicketBook) begin(n uint64, seq, from int, now string) {
@@ -333,9 +346,11 @@ func parseTurnTicket(raw string) (n uint64, thisRun bool, err error) {
 
 // turnTicketAnswer is what a receipt resolves to.
 type turnTicketAnswer struct {
-	Ticket string `json:"ticket"`
-	State  string `json:"state"`
-	Epoch  string `json:"epoch"`
+	PendingApprovalIDs []string `json:"pending_approval_ids,omitempty"`
+	TurnKey            string   `json:"turn_key,omitempty"`
+	Ticket             string   `json:"ticket"`
+	State              string   `json:"state"`
+	Epoch              string   `json:"epoch"`
 	// Seq is the turn in the conversation, 0 before it started.
 	Seq int `json:"seq"`
 	// Status is the turn's end status once it is done.
@@ -354,6 +369,22 @@ type turnTicketAnswer struct {
 	Events          []turnPublicEvent `json:"events,omitempty"`
 	EventsDropped   int               `json:"events_dropped,omitempty"`
 	EventsCollected bool              `json:"events_collected,omitempty"`
+}
+
+// attachTurnProgress adds what that turn did, in the facts a reader outside the
+// session may see (AC-N16). Only here: this is the read a person's screen makes
+// about one named turn, where the sidecar's own /turn hop resolves receipts in
+// bulk for the monitor view and has no reader for these.
+func (c *claudeWorkload) attachTurnProgress(turn *turnTicketAnswer) {
+	turn.Events, turn.EventsDropped, turn.EventsCollected = c.publicTurnEvents(turn.Ticket)
+	if turn.State != turnTicketRunning {
+		return
+	}
+	for _, call := range c.toolApprovals.pending(time.Now()) {
+		if call.Turn == turn.Seq {
+			turn.PendingApprovalIDs = append(turn.PendingApprovalIDs, call.ID)
+		}
+	}
 }
 
 // answerTurnTicket resolves a receipt against this lane.
@@ -440,6 +471,16 @@ func serveAgentTurn(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(answer)
+		return
+	}
+	if r.URL.Query().Get("state_only") == "1" {
+		answer, err := c.ticketOutcome(raw, false)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"state": answer.State})
 		return
 	}
 	answer, err := c.answerTurnTicket(raw)
