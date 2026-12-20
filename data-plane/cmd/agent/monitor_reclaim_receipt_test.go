@@ -73,6 +73,12 @@ func TestReclaimAcceptsLedgerRecordedResultWithoutReceipt(t *testing.T) {
 // retry can put a result on it once the task is finished.
 func TestReclaimSkipsTurnThatEndedEmpty(t *testing.T) {
 	outcome, calls, err := receiptFixture(t, func(ctx context.Context, tx *sql.Tx) error {
+		// A turn cannot be added while the task is under review
+		// (sp_work_review_refuses_turn), and the task this really happened on
+		// was finished — which is why no retry can ever fill the empty turn in.
+		if _, err := tx.ExecContext(ctx, "UPDATE sp_work_tasks SET status='completed' WHERE id='task'"); err != nil {
+			return err
+		}
 		// The empty twin sits beside the real turn, assigned to the same worker.
 		_, err := tx.ExecContext(ctx, `INSERT INTO sp_work_turns(task_id,session_seq,response,requested_at,ended_at)
       VALUES('task',3,NULL,'2026-11-28T10:00:00Z','2026-11-28T10:02:36Z')`)
@@ -97,6 +103,9 @@ func TestReclaimSkipsTurnThatEndedEmpty(t *testing.T) {
 // the case this guard exists for.
 func TestReclaimStillRefusesWorkInFlight(t *testing.T) {
 	outcome, calls, err := receiptFixture(t, func(ctx context.Context, tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, "UPDATE sp_work_tasks SET status='completed' WHERE id='task'"); err != nil {
+			return err
+		}
 		// Same empty turn as above, minus the end: nothing says it finished.
 		_, err := tx.ExecContext(ctx, `INSERT INTO sp_work_turns(task_id,session_seq,response,requested_at)
       VALUES('task',3,NULL,'2026-11-28T10:00:00Z')`)
