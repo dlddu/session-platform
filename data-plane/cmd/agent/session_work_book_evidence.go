@@ -76,9 +76,7 @@ func workBookCheckLive(ctx context.Context, tx *sql.Tx, authorized string) error
 	return nil
 }
 
-// Include the entire target, the official records used by preflight/carry,
-// the four relations whose existing contents affect carry, and the stored
-// schema. Primary-key order makes this independent of VACUUM's row layout.
+// Primary-key order makes this independent of VACUUM's row layout.
 func workBookInputsDigest(ctx context.Context, tx *sql.Tx) (string, error) {
 	sum := sha256.New()
 	for _, query := range []string{
