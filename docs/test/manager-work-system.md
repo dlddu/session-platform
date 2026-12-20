@@ -55,17 +55,19 @@
 - **📌 보완 (2026-12-13) — 응답에 `notice` 가 없다**: (b) 의 「레인 짝이면 `notice` 가 붙는다」는 더 이상 기대가 아니다. 응답은 `{turn, replayed}` 뿐이다(AC-N14 2026-12-13 보완).
 - **검증 AC**: AC-N7
 
-### 시나리오 7: 선택지는 세션이 쓰고 작업이 바뀌면 사라지며, 이력은 일어난 순서대로 남는다
-- **사전 조건**: 파드가 살아 있는 `codex-chat` 세션과 그 원장의 작업 하나(`t1`, version 1)
-- **실행 단계**: (a) 세션에서 `ledger_choices_put`으로 `t1`의 선택지 둘을 현재 version 기준으로 쓴다 → (b) `ledger_get t1`과 control plane의 작업 목록을 본다 → (c) `ledger_put`으로 `t1`의 상태를 옮긴다 → (d) 다시 (b)를 본다 → (e) 낡은 version 기준으로 `ledger_choices_put`을 시도한다 → (f) 앱에서 선택지 하나를 골라 요청을 저장한다 → (f-2) (c)에서 작업이 움직이기 전에 열어 둔 화면처럼, **낡은 version 기준의 `choice_id`와 `choice_basis_version`으로** 요청 저장을 다시 시도한다 → (g) 세션이 (f)의 요청을 claim→dispatch→ack 한다 → (h) `GET /api/v1/sessions/{id}/ledger/tasks/t1/events`를 `limit=2`로 두 페이지 읽는다
-- **기대 결과**: (a) 응답에 `basis_version`과 쓴 순서의 선택지가 담긴다. (b) 작업 레코드가 그 선택지를 `request_text`까지 함께 싣는다. (c) version이 오른다. (d) 선택지가 **하나도 서빙되지 않는다**(지운 호출 없이). (e) `conflict`. (f) 요청이 `choice_id`와 함께 저장된다. (f-2) **409 `stale_choice`로 거부되고 아무것도 저장되지 않는다** — 재사용된 id 와 구별되므로 앱은 초안을 지우지 않고 작업을 다시 읽으면 된다. (g) 각 단계가 성공한다. (h) 이력이 `task_created`·`task_updated`(무엇이 움직였는지)·`choices_published`·`request_stored`(사람 원문)·`request_claimed`·`request_dispatched`·`request_settled` 순으로 보이고, 첫 페이지의 `next_cursor`로 이어 읽은 둘째 페이지가 겹치거나 빠지지 않으며, 어디에도 claim token·자격증명이 없다
+### 시나리오 7: 선택지는 검토를 연 호출 하나가 적고, 낡은 선택지는 거절되며, 이력은 그 작업의 턴들이다
+> 📌 **개정 (2026-12-20)**: 옛 본문(원장 선택지 쓰기·원장 요청 테이블·원장 이력 페이지)은 원장과 함께 퇴역한 경로를 시험했다 — 그 라우트와 도구는 지금 없다. 시나리오 번호는 e2e 등재표가 가리키므로 그대로 두고, AC-N8 의 지금의 계약(선택지는 `task_review_open` 하나가 적고 읽기는 검토 중인 작업의 선택지만 내놓으며 낡은 선택지는 `stale_choice` 로 거절된다)을 시험하도록 다시 썼다.
+- **사전 조건**: 파드가 살아 있는 `codex-manager` 세션 하나와 control plane 접근. 그 슬롯의 작업 셋 — ⑴ `t1`: 모니터가 `task_review_open` 으로 질문과 선택지 둘을 실어 `review` 에 둔 작업(그 턴을 `q`, 첫 선택지를 `c1` 이라 한다), ⑵ `t2`: `planned` 작업
+- **실행 단계**: (a) 세션에서 `task_review_open` 으로 `t1` 에 질문과 선택지 둘을 실어 검토를 연다 → (b) `t1` 과 그 턴 목록을 읽는다 → (c) `t2` 의 턴을 읽는다 → (d) `t1` 의 검토가 내놓은 선택지의 턴(`q`)이 아닌 `choice_turn_id` 로 검토 답을 저장한다 → (e) `t2` 로 검토 답을 저장한다
+- **기대 결과**: (a) 201 이고 `t1` 이 `review` 가 되고 그 턴에 질문과 선택지가 실린다. (b) `t1` 의 최신 턴에 질문과 선택지가 보이고, `t1` 은 `review` 다. (c) `t2` 의 최신 턴에는 질문도 선택지도 없다 — 검토 중인 작업의 선택지만 내놓는다. (d) 409 `stale_choice` 이고 어떤 턴도 남지 않는다 — 사람이 쓴 초안은 지워지지 않는다. (e) 409 `not_in_review` 이고 어떤 턴도 남지 않는다
 - **검증 AC**: AC-N8
 
-### 시나리오 8: 원장이 작업 레코드로 옮겨 가고, 앱은 그대로 쓰며, 되돌릴 길이 남는다
-- **사전 조건**: 파드가 살아 있는 `codex-chat` 세션과 그 원장의 작업 둘(하나는 선택지와 접수된 사용자 요청이 있고, 하나는 모니터 행), control plane 접근, 앱은 **갱신하지 않은 상태**
-- **실행 단계**: (a) 세션에서 `work_migrate({dry_run: true})`를 부르고 control plane의 작업 목록을 다시 읽는다 → (b) `work_migrate`를 실제로 부른다 → (c) 같은 `request_id`로 한 번 더, 이어서 다른 `request_id`로 한 번 더 부른다 → (d) **앱을 갱신하지 않은 채** control plane의 작업 목록을 읽고, 작업 하나에 `POST .../requests`로 사용자 요청을 저장한다 → (e) (a)에서 보던 화면의 낡은 `choice_id`로 요청 저장을 시도한다 → (f) 세션에서 `ledger_put`과 `ledger_get`을, 이어서 `task_get`·`turn_list({open: true})`를 부른다 → (g) `work_migration_report`를 부르고, 적힌 스냅샷 파일의 SHA-256을 직접 재계산한다 → (h) 이 세션을 아카이브했다가 **이 작업 전 이미지로** 복원해 control plane의 작업 목록을 읽는다
-- **기대 결과**: (a) 쓸 행 수와 못 옮길 요청이 보고되지만 목록은 **(a) 전과 한 글자도 다르지 않다**(아무것도 쓰이지 않았다). (b) 상태가 `migrated`가 되고, 응답에 스냅샷 경로·크기·체크섬과 행 수가 담기며, 모니터 행은 **작업이 되지 않고** 보존 수로만 세어지고, 못 옮긴 요청에는 사유가 붙는다. (c) **두 호출 모두** `already_migrated`와 현재 보고를 돌려주고 행이 늘지 않는다 — 옮기기가 끝난 DB 는 `request_id`를 보기 전에 상태로 답하므로 같은 id 인지는 영향이 없다(`request_id`의 replay 가 걸리는 곳은 펜스가 올라 있는 **재개** 경로다). (d) 목록은 **옮기기 전과 같은 모양**이고(stage·owner·세션 관계까지 제자리에 있다) 요청 저장은 201이며, 그 요청은 작업의 **다음 턴**으로 들어간다. (e) `stale_choice`(409)로 거부되고 아무것도 저장되지 않는다. (f) `ledger_put`은 쓸 작업 도구를 이름으로 알려 주며 `conflict`로 거절되고 `ledger_get`은 **그대로 읽히며**(모니터 행·작업 이력 포함), `task_get`은 합의한 컬럼만·`turns_total`·최신 턴을 주고 `turn_list({open: true})`가 (d)의 턴을 집는다. (g) 보고의 체크섬이 재계산한 값과 같고, 현재 행 수가 (b)의 수와 맞는다. (h) 옛 이미지가 **DB를 열고** 원장을 그대로 서빙해 옮기기 전 작업이 다시 보인다 — 커토버 뒤에 쓴 턴은 원장에 없고, 원장에 만들어 넣지도 않는다
-- **검증 AC**: AC-N9
+### 시나리오 8: 원장은 없고 작업 기록만 남으며, 옛 이름은 후속을 말하며 거절된다
+> 📌 **개정 (2026-12-20)**: 옛 본문(`work_migrate`·`work_migration_report`·원장 읽기·원장 쓰기·원장 이력 읽기)은 원장과 함께 퇴역한 경로를 시험했다 — 그 라우트와 도구는 지금 없다. 시나리오 번호는 e2e 등재표가 가리키므로 그대로 두고, AC-N9 의 지금의 계약(작업과 턴이 매니저 작업 DB 에 남고 사람이 읽는 경로는 작업·턴 읽기 경로다)과 AC-N10 의 지금의 계약(퇴역한 이름은 목록에 없고 부르면 후속을 말하며 거절된다)을 시험하도록 다시 썼다.
+- **사전 조건**: 파드가 살아 있는 `codex-manager` 세션 하나와 control plane 접근. 그 슬롯의 작업 하나(`t1`)와 그 턴 하나, 앱
+- **실행 단계**: (a) 세션에서 `tools/list` 를 부른다 → (b) 세션에서 `task_get`·`task_list`·`turn_list` 으로 `t1` 과 그 턴을 읽는다 → (c) control plane 의 `GET /api/v1/sessions/{id}/work/tasks` 와 `GET /api/v1/sessions/{id}/work/tasks/t1/turns` 를 부른다 → (d) 세션에서 옛 원장 도구 이름(`ledger_get`·`ledger_put`)과 옛 이관 이름(`work_migrate`)을 부른다 → (e) control plane 의 옛 원장 경로(`GET /api/v1/sessions/{id}/ledger/tasks`)를 부른다
+- **기대 결과**: (a) 목록에 작업 기록 도구만 있고 옛 원장·이관·퇴역 이름은 하나도 없다. (b) `t1` 은 합의한 컬럼만 싣고 그 턴들은 일어난 순서대로 읽힌다. (c) 두 경로가 같은 작업과 같은 턴을 싣고, 사람이 읽는 데 claim token·dispatch state 는 없다. (d) 각 호출이 목록에 없는 도구로 거절되지만 답은 무엇이 참인지다 — 옛 원장 이름은 후속 도구 이름을 말하고, 이관 이름은 옮길 것이 없다는 사실을 말한다. (e) 404 다
+- **검증 AC**: AC-N9, AC-N10
 
 ### 시나리오 9: 매니저 파드가 대화 둘을 한 파드에서 동시에 돌리고, 기록은 모니터가 쓰고 부모는 읽는다
 - **사전 조건**: `codex-chat` 풀이 있는 SUT와 배포가 `manager-monitor-lane: "1"`을 준 codex ConfigMap, control plane 접근, 그 클러스터의 kube 접근
@@ -179,6 +181,18 @@
 - **6.** **스키마 버전이 문을 지킨다.** `sp_work_meta` 는 이 네임스페이스의 버전 컬럼 하나만 든다. 이 이미지보다 높은 버전이 쓴 DB 는 읽지 않고 **거절**하고, 옛 원장 테이블이 하나라도 남은 슬롯도 서빙하지 않고 `schema_version` 으로 거절한다. 낮은 버전의 슬롯은 처음 열릴 때 호출자의 트랜잭션 안에서 한 번 옮긴다(버전별 내용은 AC-N18 10번·AC-N19 8번과 [설계 문서](../design/manager-work-system.md)). 이미 쓰인 데이터를 새 이미지가 읽어야 한다는 경계는 [제약 C2](../constraints.md)가 정한다.
 
 - **검증 방법**: 데이터 플레인 단위 테스트로 합의한 컬럼이 **정확히 그 컬럼인 것**·task/turn CRUD와 version CAS·은퇴·DB 전역 턴 순서·열린 턴 큐·동시 쓰기의 단일 승자·replay·인자 검증·상위 스키마 버전 거절을 확인하고(`data-plane/cmd/agent/session_work_test.go`), 턴의 점유·발송 규칙은 `session_work_cas_test.go`(`TestWorkTurnDispatchIsOwnedBoundedAndIdempotent`·`TestWorkTurnDispatchNeedsTheClaimThatHoldsTheTurn` 등)가 확인한다. 옛 저장 형식의 슬롯이 이 이미지에서 그대로 서빙되는 것은 C2 의 픽스처 테스트(`TestStoredManagerWorkDatabaseV10StillServes` 등)가 확인한다.
+
+### AC-N10 완료 조건
+
+> AC-N10: 옛 원장은 없다 — 퇴역한 이름은 후속을 말하며 거절된다
+
+- **1.** **옛 원장은 이 이미지에 없다.** 세션 DB 의 원장 표(작업과 턴을 원장에 적던 것)와 그 이관·보존 사본·퇴역 관리 도구가 이 이미지에는 없다. 기본 도구 표면은 **작업 기록(작업·턴)만** 내놓는다.
+- **2.** **퇴역한 이름은 목록에도, 다른 이름으로도 없다.** 옛 원장 도구 이름(원장 읽기·목록·쓰기·삭제·선택지·요청·이력)과 이관·이관 보고·롤백 내보내기·퇴역 관리 이름이 `tools/list` 에 실린다. 없던 도구를 이름만 바꿔 되살리지도 않는다 — 옮길 것도, 옮길 거리도, 보존할 스냅샷도 이 이미지에는 없다.
+- **3.** **부르면 거절하되, 무엇이 참인지를 말한다.** 목록에 없는 이름으로 부르면 거절이 돌아오고 그 답은 후속 도구 이름이다(원장 읽기→`task_get`·`task_list`·`turn_list`, 원장 쓰기→`task_put`·`task_delete`, 원장 선택지→`turn_patch`, 원장 이력→`turn_list`). 후속이 없는 이름(옛 이관·이관 보고·롤백 내보내기·퇴역 관리)은 남은 것이 없다는 사실을 말한다 — 가리킬 도구를 지목하지 않는다. 후속 도구 이름은 옛 이름이 다시 쓰이지 않는다는 뜻이지, 그 이름이 아직 있다는 뜻이 아니다.
+- **4.** **HTTP 로도 옛 길은 없다.** control plane 에는 옛 원장 라우트(원장 작업 목록·원장 요청 저장·원장 이력 읽기)가 등록돼 있지 않다 — 부르면 404 다. 작업과 그 이력은 그 작업의 턴이므로 이력 라우트도 따로 없다.
+- **5.** **퇴역이 기록을 없애지는 않는다.** 기록은 작업과 턴으로 남아 있고, 사람이 보는 경로는 작업·턴 읽기 경로다(AC-N9 4-2번). 옛 원장에서 옮겨 온 기록은 `migrated`·`origin` 으로 읽힌다 — 옮겨 온 것이 원장이 실제로 적은 것뿐이라는 뜻이다(AC-N9 4번).
+
+- **검증 방법**: 데이터 플레인 단위 테스트가 기본 도구 표면이 작업 기록 도구뿐이고 옛 원장·이관·퇴역 이름이 **목록에 없음**을 확인한다(`data-plane/cmd/agent/manager_work_db_mcp_test.go` `workToolNames`). 옛 이름으로 부른 호출이 거절되고 후속 도구 이름(또는 후속이 없다는 사실)을 답하는 것은 같은 파일의 퇴역 도구 거절 단위 테스트와 `data-plane/cmd/agent/session_work_transition_test.go` 가 확인한다. 옛 HTTP 경로가 404 인 것은 control plane 의 라우트 등록에 옛 원장 경로가 없음으로 확인한다(`control-plane/internal/api/api.go`).
 
 ### AC-N11 완료 조건
 
