@@ -36,8 +36,6 @@ CREATE TABLE IF NOT EXISTS sp_work_session_hold (
 );
 `
 
-// workSessionHold is one preserved relation as a reader gets it.
-//
 // Retained and HadCursor are reported as the marks they were, never collapsed
 // into a verdict: a caller has to be able to say "this was marked to keep" and
 // "a cursor had reached here" without either sentence turning into "its result
@@ -54,7 +52,6 @@ type workSessionHold struct {
 	Accounted bool `json:"accounted_by_official_records"`
 }
 
-// readSessionHolds answers the relations held against one task.
 func readSessionHolds(ctx context.Context, tx *sql.Tx, taskID string) ([]workSessionHold, error) {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT task_id,session_id,task_status,retained,had_cursor,recorded_at

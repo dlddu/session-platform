@@ -29,7 +29,6 @@ func workTaskCriteriaOf(t *testing.T, s *managerWorkDB, id string) string {
 	return criteria
 }
 
-// workTaskFieldsOf is the task as task_put wants it, at one status.
 func workTaskFieldsOf(t *testing.T, s *managerWorkDB, id, status string) map[string]any {
 	t.Helper()
 	task := mustWork(t, s, "task_get", map[string]any{"id": id})["task"].(map[string]any)
@@ -40,8 +39,6 @@ func workTaskFieldsOf(t *testing.T, s *managerWorkDB, id, status string) map[str
 	}
 }
 
-// reviewOpenOf is the decision this task is waiting on, read from the relation
-// the decisions live in.
 func reviewOpenOf(t *testing.T, s *managerWorkDB, id string) (map[string]any, bool, error) {
 	t.Helper()
 	open, waiting := reviewDetailsOf(t, s, id)[workReviewKey].(map[string]any)
