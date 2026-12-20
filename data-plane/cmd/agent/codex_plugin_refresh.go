@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -153,10 +154,16 @@ func (c codexCLI) fetchPluginSeed() (pluginSeed, error) {
 // pod cannot end up at two revisions: there is one clone, and this is applied
 // to each lane from it.
 func (c codexCLI) installPluginSeed(homeDir string, seed pluginSeed) (pluginRefresh, error) {
+	return installSkillsSeed(codexSkillsDir(homeDir), seed, c.log())
+}
+
+// installSkillsSeed syncs a fetched seed into one lane's skills directory,
+// wherever that lane's CLI looks for skills.
+func installSkillsSeed(skillsDir string, seed pluginSeed, logger *slog.Logger) (pluginRefresh, error) {
 	if !seed.configured {
 		return pluginRefresh{State: miniMaxSeedStateUnconfigured, Added: []string{}, Updated: []string{}, Removed: []string{}}, nil
 	}
-	changes, err := syncCodexSkills(codexSkillsDir(homeDir), codexSkillsFromSeed(seed.sidecar.plugins, c.log()), c.log())
+	changes, err := syncCodexSkills(skillsDir, codexSkillsFromSeed(seed.sidecar.plugins, logger), logger)
 	if err != nil {
 		return pluginRefresh{}, err
 	}
