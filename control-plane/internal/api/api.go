@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/dlddu/session-platform/control-plane/internal/observability"
 	"github.com/dlddu/session-platform/control-plane/internal/session"
 	"github.com/dlddu/session-platform/control-plane/internal/tenancy"
 )
@@ -268,7 +269,7 @@ type errResp struct {
 // ---- handlers ----
 
 func (a *API) health(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	writeJSON(r.Context(), w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 func (a *API) runtimeConfig(w http.ResponseWriter, r *http.Request) {
@@ -318,7 +319,7 @@ func (a *API) runtimeConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		resp.WorkloadTypes = append(resp.WorkloadTypes, entry)
 	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSON(r.Context(), w, http.StatusOK, resp)
 }
 
 // offeredOf keeps the types of a tenant's grant this deployment offers, in
@@ -409,7 +410,7 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, sess)
+	writeJSON(r.Context(), w, http.StatusCreated, sess)
 }
 
 func (a *API) listSessions(w http.ResponseWriter, r *http.Request) {
@@ -434,7 +435,7 @@ func (a *API) listSessions(w http.ResponseWriter, r *http.Request) {
 		}
 		visible = append(visible, sess)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"sessions": visible})
+	writeJSON(r.Context(), w, http.StatusOK, map[string]any{"sessions": visible})
 }
 
 func (a *API) getSession(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
@@ -443,7 +444,7 @@ func (a *API) getSession(w http.ResponseWriter, r *http.Request, _ tenancy.Calle
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, sess)
+	writeJSON(r.Context(), w, http.StatusOK, sess)
 }
 
 func (a *API) deleteSession(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
@@ -470,7 +471,7 @@ func (a *API) streamSession(w http.ResponseWriter, r *http.Request, _ tenancy.Ca
 	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		writeJSON(w, http.StatusInternalServerError, errResp{Error: "streaming is unsupported by this server"})
+		writeJSON(r.Context(), w, http.StatusInternalServerError, errResp{Error: "streaming is unsupported by this server"})
 		return
 	}
 	stream, err := a.mgr.StreamLane(r.Context(), r.PathValue("id"), lane, offset)
@@ -543,7 +544,7 @@ func (a *API) readSession(w http.ResponseWriter, r *http.Request, _ tenancy.Call
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, readResp{Session: res.Session, Path: res.Path, Payload: res.Payload, NextOffset: res.NextOffset, Turn: res.Turn, Turns: res.Turns})
+	writeJSON(r.Context(), w, http.StatusOK, readResp{Session: res.Session, Path: res.Path, Payload: res.Payload, NextOffset: res.NextOffset, Turn: res.Turn, Turns: res.Turns})
 }
 
 func (a *API) writeSession(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
@@ -563,7 +564,7 @@ func (a *API) writeSession(w http.ResponseWriter, r *http.Request, _ tenancy.Cal
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, writeResp{Session: res.Session, Path: res.Path, TurnAcceptance: res.TurnAcceptance})
+	writeJSON(r.Context(), w, http.StatusOK, writeResp{Session: res.Session, Path: res.Path, TurnAcceptance: res.TurnAcceptance})
 }
 
 func (a *API) switchSession(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
@@ -582,7 +583,7 @@ func (a *API) switchSession(w http.ResponseWriter, r *http.Request, _ tenancy.Ca
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, sess)
+	writeJSON(r.Context(), w, http.StatusOK, sess)
 }
 
 // snapshotSession freezes a session and reclaims its pod (AC-B1/AC-A3).
@@ -596,7 +597,7 @@ func (a *API) snapshotSession(w http.ResponseWriter, r *http.Request, _ tenancy.
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, sess)
+	writeJSON(r.Context(), w, http.StatusOK, sess)
 }
 
 // recoverSession puts a deleted session back (AC-B4). The id has no record to
@@ -629,7 +630,7 @@ func (a *API) recoverSession(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, sess)
+	writeJSON(r.Context(), w, http.StatusOK, sess)
 }
 
 // refreshPlugins fetches a codex session's plugin skills again, between
@@ -644,7 +645,7 @@ func (a *API) refreshPlugins(w http.ResponseWriter, r *http.Request, _ tenancy.C
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, pluginRefreshResp{
+	writeJSON(r.Context(), w, http.StatusOK, pluginRefreshResp{
 		Session:       res.Session,
 		Path:          res.Path,
 		PluginChanges: res.Changes,
@@ -704,7 +705,7 @@ func (a *API) uploadAttachment(w http.ResponseWriter, r *http.Request, _ tenancy
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	writeJSON(r.Context(), w, http.StatusOK, res)
 }
 
 func (a *API) installGitHubCredentials(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
@@ -723,7 +724,7 @@ func (a *API) installGitHubCredentials(w http.ResponseWriter, r *http.Request, _
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, githubCredentialsResp{Session: res.Session, Path: res.Path, GitHubCredentials: res.Credentials})
+	writeJSON(r.Context(), w, http.StatusOK, githubCredentialsResp{Session: res.Session, Path: res.Path, GitHubCredentials: res.Credentials})
 }
 
 // listQuestions lists what a claude-code session's running turn asked a
@@ -734,7 +735,7 @@ func (a *API) listQuestions(w http.ResponseWriter, r *http.Request, _ tenancy.Ca
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, questionsResp{Questions: questions})
+	writeJSON(r.Context(), w, http.StatusOK, questionsResp{Questions: questions})
 }
 
 // answerQuestion answers one waiting question; the turn goes on with it
@@ -749,7 +750,7 @@ func (a *API) answerQuestion(w http.ResponseWriter, r *http.Request, _ tenancy.C
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, answerQuestionResp{Status: "answered"})
+	writeJSON(r.Context(), w, http.StatusOK, answerQuestionResp{Status: "answered"})
 }
 
 // steerSession hands a message to the running turn rather than the queue
@@ -780,7 +781,7 @@ func (a *API) steerSession(w http.ResponseWriter, r *http.Request, _ tenancy.Cal
 	if !steered.Applied() {
 		status = http.StatusConflict
 	}
-	writeJSON(w, status, steered)
+	writeJSON(r.Context(), w, status, steered)
 }
 
 // listToolApprovals lists the tool calls a claude-code session's running turn
@@ -791,7 +792,7 @@ func (a *API) listToolApprovals(w http.ResponseWriter, r *http.Request, _ tenanc
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, page)
+	writeJSON(r.Context(), w, http.StatusOK, page)
 }
 
 // decideToolApproval relays the owner's decision on one waiting call; the turn
@@ -817,7 +818,7 @@ func (a *API) decideToolApproval(w http.ResponseWriter, r *http.Request, caller 
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, decideToolApprovalResp{Status: decision.Decision + "d"})
+	writeJSON(r.Context(), w, http.StatusOK, decideToolApprovalResp{Status: decision.Decision + "d"})
 }
 
 type decideToolApprovalReq struct {
@@ -876,6 +877,11 @@ func (a *API) caller(w http.ResponseWriter, r *http.Request) (tenancy.Caller, bo
 // runs only for a caller that sees the session, and gets that caller.
 func (a *API) sessionRoute(mux *http.ServeMux, pattern string, h func(http.ResponseWriter, *http.Request, tenancy.Caller)) {
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		// The server span opened upstream could only name itself by raw path,
+		// which carries the session and record ids. The pattern is the same
+		// route for every caller, so renaming here is what makes one route's
+		// spans aggregate instead of splitting one per session.
+		observability.SetName(r.Context(), pattern)
 		caller, ok := a.authorizedCaller(w, r)
 		if !ok {
 			return
@@ -896,11 +902,18 @@ func (a *API) authorizedCaller(w http.ResponseWriter, r *http.Request) (tenancy.
 	if caller.Operator {
 		return caller, true
 	}
-	sess, err := a.mgr.Get(r.Context(), r.PathValue("id"))
+	// Spanned apart from the handler's own read of the same session: both end
+	// up as store reads under one request, and a trace that shows them as two
+	// unnamed siblings cannot say that the second is the admission check rather
+	// than a retry.
+	ctx, span := observability.StartSpan(r.Context(), "authorize session caller", observability.SpanKindInternal)
+	defer span.End()
+	sess, err := a.mgr.Get(ctx, r.PathValue("id"))
 	if err == nil && !caller.Sees(sess.Tenant) {
 		err = session.ErrNotFound
 	}
 	if err != nil {
+		span.Fail(err)
 		writeErr(w, err)
 		return tenancy.Caller{}, false
 	}
@@ -1011,7 +1024,15 @@ func containsJSONNull(value any) bool {
 	return false
 }
 
-func writeJSON(w http.ResponseWriter, status int, v any) {
+// writeJSON writes v as the response body.
+//
+// The encode gets its own span because it is the one part of a read handler's
+// own time that grows with the answer: a page is serialised straight onto the
+// socket, so a large body and a slow reader are both paid for here rather than
+// in the store read or the hop the handler already spans.
+func writeJSON(ctx context.Context, w http.ResponseWriter, status int, v any) {
+	_, span := observability.StartSpan(ctx, "encode response", observability.SpanKindInternal)
+	defer span.End()
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
@@ -1073,8 +1094,8 @@ func writeErr(w http.ResponseWriter, err error) {
 		status = http.StatusConflict
 	case errors.Is(err, session.ErrAuthPoolExhausted):
 		// The wrapped cause names slots and holders; clients only get the class.
-		writeJSON(w, http.StatusServiceUnavailable, errResp{Error: session.ErrAuthPoolExhausted.Error()})
+		writeJSON(r.Context(), w, http.StatusServiceUnavailable, errResp{Error: session.ErrAuthPoolExhausted.Error()})
 		return
 	}
-	writeJSON(w, status, errResp{Error: err.Error()})
+	writeJSON(r.Context(), w, status, errResp{Error: err.Error()})
 }

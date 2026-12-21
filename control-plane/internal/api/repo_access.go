@@ -66,7 +66,7 @@ func (ra *RepoAccess) admin(h http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if ra.store == nil {
-			writeJSON(w, http.StatusServiceUnavailable, errResp{Error: errRepoAccessDisabled.Error()})
+			writeJSON(r.Context(), w, http.StatusServiceUnavailable, errResp{Error: errRepoAccessDisabled.Error()})
 			return
 		}
 		h(w, r)
@@ -78,7 +78,7 @@ type helperCtxKey struct{}
 func (ra *RepoAccess) helper(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if ra.store == nil || ra.helpers == nil {
-			writeJSON(w, http.StatusServiceUnavailable, errResp{Error: errRepoAccessDisabled.Error()})
+			writeJSON(r.Context(), w, http.StatusServiceUnavailable, errResp{Error: errRepoAccessDisabled.Error()})
 			return
 		}
 		id, err := ra.helpers.SessionID(r)
@@ -86,7 +86,7 @@ func (ra *RepoAccess) helper(h http.HandlerFunc) http.HandlerFunc {
 			if !errors.Is(err, helperauth.ErrUnauthenticated) {
 				ra.logger.Error("repo access: helper token review failed", "err", err)
 			}
-			writeJSON(w, http.StatusUnauthorized, errResp{Error: "unauthenticated"})
+			writeJSON(r.Context(), w, http.StatusUnauthorized, errResp{Error: "unauthenticated"})
 			return
 		}
 		h(w, r.WithContext(context.WithValue(r.Context(), helperCtxKey{}, id)))
@@ -124,7 +124,7 @@ func (ra *RepoAccess) overview(w http.ResponseWriter, r *http.Request) {
 		}
 		views = append(views, v)
 	}
-	writeJSON(w, http.StatusOK, overviewResp{Allowlist: list, Requests: views})
+	writeJSON(r.Context(), w, http.StatusOK, overviewResp{Allowlist: list, Requests: views})
 }
 
 // sessionLabels is best effort: a request outlives its session, and a failed
@@ -159,7 +159,7 @@ func (ra *RepoAccess) add(w http.ResponseWriter, r *http.Request) {
 	}
 	e, created, err := ra.store.Add(r.Context(), body.Repo)
 	if errors.Is(err, repoaccess.ErrInvalidRepo) {
-		writeJSON(w, http.StatusBadRequest, errResp{Error: err.Error()})
+		writeJSON(r.Context(), w, http.StatusBadRequest, errResp{Error: err.Error()})
 		return
 	}
 	if err != nil {
@@ -171,13 +171,13 @@ func (ra *RepoAccess) add(w http.ResponseWriter, r *http.Request) {
 		status = http.StatusCreated
 		ra.logger.Info("repo access: added", "repo", e.Repo)
 	}
-	writeJSON(w, status, e)
+	writeJSON(r.Context(), w, status, e)
 }
 
 func (ra *RepoAccess) remove(w http.ResponseWriter, r *http.Request) {
 	removed, err := ra.store.Remove(r.Context(), r.URL.Query().Get("repo"))
 	if errors.Is(err, repoaccess.ErrInvalidRepo) {
-		writeJSON(w, http.StatusBadRequest, errResp{Error: err.Error()})
+		writeJSON(r.Context(), w, http.StatusBadRequest, errResp{Error: err.Error()})
 		return
 	}
 	if err != nil {
@@ -193,7 +193,7 @@ func (ra *RepoAccess) remove(w http.ResponseWriter, r *http.Request) {
 func (ra *RepoAccess) approve(w http.ResponseWriter, r *http.Request) {
 	e, err := ra.store.Approve(r.Context(), r.PathValue("id"))
 	if errors.Is(err, repoaccess.ErrNotFound) {
-		writeJSON(w, http.StatusNotFound, errResp{Error: "request not found"})
+		writeJSON(r.Context(), w, http.StatusNotFound, errResp{Error: "request not found"})
 		return
 	}
 	if err != nil {
@@ -201,13 +201,13 @@ func (ra *RepoAccess) approve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ra.logger.Info("repo access: request approved", "repo", e.Repo)
-	writeJSON(w, http.StatusOK, e)
+	writeJSON(r.Context(), w, http.StatusOK, e)
 }
 
 func (ra *RepoAccess) reject(w http.ResponseWriter, r *http.Request) {
 	err := ra.store.Reject(r.Context(), r.PathValue("id"))
 	if errors.Is(err, repoaccess.ErrNotFound) {
-		writeJSON(w, http.StatusNotFound, errResp{Error: "request not found"})
+		writeJSON(r.Context(), w, http.StatusNotFound, errResp{Error: "request not found"})
 		return
 	}
 	if err != nil {
@@ -226,7 +226,7 @@ type checkResp struct {
 func (ra *RepoAccess) check(w http.ResponseWriter, r *http.Request) {
 	repo, err := repoaccess.NormalizeRepo(r.URL.Query().Get("repo"))
 	if err != nil {
-		writeJSON(w, http.StatusBadRequest, errResp{Error: err.Error()})
+		writeJSON(r.Context(), w, http.StatusBadRequest, errResp{Error: err.Error()})
 		return
 	}
 	ok, err := ra.store.Allowed(r.Context(), repo)
@@ -234,7 +234,7 @@ func (ra *RepoAccess) check(w http.ResponseWriter, r *http.Request) {
 		ra.internal(w, "check", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, checkResp{Repo: repo, Allowed: ok})
+	writeJSON(r.Context(), w, http.StatusOK, checkResp{Repo: repo, Allowed: ok})
 }
 
 type accessReq struct {
@@ -257,7 +257,7 @@ func (ra *RepoAccess) request(w http.ResponseWriter, r *http.Request) {
 	sessionID, _ := r.Context().Value(helperCtxKey{}).(string)
 	q, status, err := ra.store.Request(r.Context(), body.Repo, sessionID, body.Reason)
 	if errors.Is(err, repoaccess.ErrInvalidRepo) || errors.Is(err, repoaccess.ErrInvalidReason) {
-		writeJSON(w, http.StatusBadRequest, errResp{Error: err.Error()})
+		writeJSON(r.Context(), w, http.StatusBadRequest, errResp{Error: err.Error()})
 		return
 	}
 	if err != nil {
@@ -267,10 +267,10 @@ func (ra *RepoAccess) request(w http.ResponseWriter, r *http.Request) {
 	if status == repoaccess.StatusPending {
 		ra.logger.Info("repo access: requested", "repo", q.Repo, "session", sessionID, "request", q.ID)
 	}
-	writeJSON(w, http.StatusOK, accessResp{Repo: q.Repo, Status: status, RequestID: q.ID})
+	writeJSON(r.Context(), w, http.StatusOK, accessResp{Repo: q.Repo, Status: status, RequestID: q.ID})
 }
 
 func (ra *RepoAccess) internal(w http.ResponseWriter, op string, err error) {
 	ra.logger.Error("repo access: "+op, "err", err)
-	writeJSON(w, http.StatusInternalServerError, errResp{Error: "repo access store error"})
+	writeJSON(r.Context(), w, http.StatusInternalServerError, errResp{Error: "repo access store error"})
 }

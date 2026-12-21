@@ -245,9 +245,24 @@ func main() {
 	}
 	mux.Handle("/", static.Handler())
 
+	// Tracing wraps the logging handler rather than the other way round, so the
+	// server span covers everything the request is charged for inside this
+	// process. A caller's trace stopped at the gateway before this: the three
+	// store and pod reads under one task-detail read were a single opaque span
+	// (see internal/observability/trace.go).
+	var handler http.Handler = withLogging(logger, mux)
+	var traceExporter *observability.OTLPExporter
+	if cfg.tracesEndpoint != "" {
+		traceExporter = observability.NewOTLPExporter(cfg.tracesEndpoint, cfg.tracesService, logger)
+		go traceExporter.Run()
+		handler = observability.NewTracer(cfg.tracesService, traceExporter).Handler(handler)
+		logger.Info("distributed tracing enabled",
+			"endpoint", cfg.tracesEndpoint, "service", cfg.tracesService)
+	}
+
 	srv := &http.Server{
 		Addr:              cfg.addr,
-		Handler:           withLogging(logger, mux),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 	}
@@ -275,6 +290,13 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)
+	// After the server, so the spans of the requests it was still draining are
+	// queued before the exporter is told to stop. Its own flush is bounded by
+	// the same deadline: a collector that is not answering must not hold the
+	// process past shutdown.
+	if traceExporter != nil {
+		traceExporter.Shutdown(shutdownCtx)
+	}
 }
 
 type config struct {
@@ -322,6 +344,17 @@ type config struct {
 	// the control plane answers unauthenticated in-cluster callers, so a route
 	// is added only where someone has decided to scrape it.
 	metricsEnabled bool
+	// tracesEndpoint is the OTLP/HTTP base URL finished spans are posted to
+	// ("http://alloy.alloy.svc.cluster.local:4318"). Empty leaves tracing off
+	// entirely — no exporter goroutine and no spans — which is what every
+	// deployment without a collector gets. The name follows the OTLP env
+	// convention so an operator who knows OTLP does not have to learn ours.
+	tracesEndpoint string
+	// tracesService is the service.name finished spans are reported under. It
+	// is what a trace view groups this process's spans by, so it is
+	// configurable for a deployment that runs the control plane under another
+	// name.
+	tracesService string
 	// idleScanInterval is how often the reaper scans for sessions past their
 	// idle limit (AC-B1). The 60m limit itself is session.MaxIdle; this only
 	// bounds how promptly a newly-idle session is noticed.
@@ -478,6 +511,8 @@ func loadConfig() (config, error) {
 		shellArchiveEnabled:      envBool("SHELL_ARCHIVE_ENABLED", false),
 		autoArchiveEnabled:       envBool("AUTO_ARCHIVE_ENABLED", false),
 		metricsEnabled:           envBool("CP_METRICS_ENABLED", false),
+		tracesEndpoint:           env("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
+		tracesService:            env("OTEL_SERVICE_NAME", "control-plane"),
 		idleScanInterval:         envDuration("IDLE_SCAN_INTERVAL", time.Minute),
 		checkpointS3Endpoint:     env("CHECKPOINT_S3_ENDPOINT", ""),
 		checkpointS3Bucket:       env("CHECKPOINT_S3_BUCKET", ""),

@@ -34,6 +34,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/dlddu/session-platform/control-plane/internal/observability"
 	"github.com/dlddu/session-platform/control-plane/internal/session"
 )
 
@@ -221,8 +222,19 @@ func workWriteError(pod string, status int, raw []byte) error {
 func (c *HTTPClient) readWork(
 	ctx context.Context, pod, path string, query url.Values, what string, out any,
 ) error {
+	// The span covers the address lookup and the hop together, and names itself
+	// by path rather than target: the URL holds the pod's current IP and the
+	// query holds the cursor, neither of which a span should carry — the IP is
+	// not stable enough to mean anything later, and the path is what identifies
+	// the read.
+	ctx, span := observability.StartSpan(ctx, "GET "+path, observability.SpanKindClient)
+	defer span.End()
+	span.SetAttr("http.request.method", http.MethodGet)
+	span.SetAttr("url.path", path)
+	span.SetAttr("k8s.pod.name", pod)
 	ip, err := c.resolve(ctx, pod)
 	if err != nil {
+		span.Fail(err)
 		return err
 	}
 	target := c.baseURL(ip) + path
@@ -231,16 +243,28 @@ func (c *HTTPClient) readWork(
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
+		span.Fail(err)
 		return err
 	}
+	// Propagated so that instrumenting the data plane agent later lands its
+	// spans inside this one instead of starting a second trace for the same
+	// request. The agent ignores the header until then.
+	observability.Inject(ctx, req.Header)
 	resp, err := c.http.Do(req)
 	if err != nil {
+		span.Fail(err)
 		return fmt.Errorf("read %s in session pod %s: %w", what, pod, err)
 	}
 	defer resp.Body.Close()
+	span.SetAttr("http.response.status_code", resp.StatusCode)
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		message := strings.TrimSpace(string(body))
+		// The span is failed by status alone, while the error the caller gets
+		// keeps the agent's message: that message is a response body, and a
+		// refusal built from a cursor or a task id would put caller input into a
+		// trace that is retained outside this cluster.
+		span.Fail(fmt.Errorf("agent returned %d", resp.StatusCode))
 		switch resp.StatusCode {
 		case http.StatusNotImplemented:
 			return fmt.Errorf("%w: %s", session.ErrWorkUnsupported, message)
@@ -255,7 +279,14 @@ func (c *HTTPClient) readWork(
 				what, pod, resp.StatusCode, message)
 		}
 	}
+	// Decoding is spanned separately from the hop because the body is read here,
+	// not above: Do returns once the headers are in, so a session pod that is
+	// slow to produce a page shows up as decode time rather than as request
+	// time, and folding the two would hide which of them a slow read was.
+	_, decodeSpan := observability.StartSpan(ctx, "decode "+what, observability.SpanKindInternal)
+	defer decodeSpan.End()
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(out); err != nil {
+		decodeSpan.Fail(err)
 		return fmt.Errorf("read %s in session pod %s: decode: %w", what, pod, err)
 	}
 	return nil

@@ -45,5 +45,5 @@ func (a *API) listSessionLanes(w http.ResponseWriter, r *http.Request, _ tenancy
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, page)
+	writeJSON(r.Context(), w, http.StatusOK, page)
 }

@@ -85,7 +85,7 @@ func (h monitorReclaim) serve(w http.ResponseWriter, r *http.Request) {
 		reclaimError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"sessionId": worker, "target": target, "outcome": outcome})
+	writeJSON(r.Context(), w, http.StatusOK, map[string]any{"sessionId": worker, "target": target, "outcome": outcome})
 }
 
 func reclaimError(w http.ResponseWriter, err error) {

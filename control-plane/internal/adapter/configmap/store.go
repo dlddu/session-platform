@@ -25,6 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/dlddu/session-platform/control-plane/internal/observability"
 	"github.com/dlddu/session-platform/control-plane/internal/session"
 	"github.com/dlddu/session-platform/control-plane/internal/store"
 )
@@ -146,12 +147,23 @@ func (s *Store) Put(ctx context.Context, sess *session.Session) error {
 }
 
 // Get returns the session, or session.ErrNotFound if no ConfigMap exists.
+//
+// This read is spanned because it is the only place a session record is
+// fetched, and the apiserver is a remote the control plane shares with every
+// other client in the cluster: a request that spent its time waiting here was
+// not slow in anything this process computed, and nothing above this line can
+// tell the difference.
 func (s *Store) Get(ctx context.Context, id string) (*session.Session, error) {
+	_, span := observability.StartSpan(ctx, "store.get session", observability.SpanKindClient)
+	defer span.End()
+	span.SetAttr("session.id", id)
 	cm, err := s.client.CoreV1().ConfigMaps(s.namespace).Get(ctx, cmName(id), metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
+			span.SetAttr("session.found", false)
 			return nil, session.ErrNotFound
 		}
+		span.Fail(err)
 		return nil, fmt.Errorf("get configmap %s: %w", cmName(id), err)
 	}
 	return decode(cm)
