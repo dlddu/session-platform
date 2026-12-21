@@ -2272,20 +2272,33 @@ type workMonitorAgent interface {
 // asked. The records belong to the slot rather than to the session, so a
 // session with no live pod is unavailable rather than empty — the rows are
 // still on the volume, and claiming "no tasks" would be wrong.
+//
+// Spanned because it reads the session record a second time under the same
+// request — the admission check in the API layer read it first — and a trace
+// that shows two unnamed store reads in a row cannot say whether the second is
+// this gate or a retry of the first.
 func (s *Service) workReadable(ctx context.Context, id string) (*session.Session, workAgent, error) {
+	ctx, span := observability.StartSpan(ctx, "work records readable", observability.SpanKindInternal)
+	defer span.End()
 	sess, err := s.Get(ctx, id)
 	if err != nil {
+		span.Fail(err)
 		return sess, nil, err
 	}
 	if sess.WorkloadType != session.WorkloadTypeCodexManager {
-		return sess, nil, fmt.Errorf("%w: only codex-chat sessions keep work records", session.ErrWorkUnsupported)
+		err := fmt.Errorf("%w: only codex-chat sessions keep work records", session.ErrWorkUnsupported)
+		span.Fail(err)
+		return sess, nil, err
 	}
 	if sess.State == session.StateSnapshot || sess.Pod == "" {
+		span.Fail(session.ErrWorkUnavailable)
 		return sess, nil, session.ErrWorkUnavailable
 	}
 	agentW, ok := s.agent.(workAgent)
 	if !ok {
-		return sess, nil, fmt.Errorf("%w: this deployment's agent offers no work records", session.ErrWorkUnsupported)
+		err := fmt.Errorf("%w: this deployment's agent offers no work records", session.ErrWorkUnsupported)
+		span.Fail(err)
+		return sess, nil, err
 	}
 	return sess, agentW, nil
 }

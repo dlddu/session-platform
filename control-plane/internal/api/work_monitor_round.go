@@ -48,7 +48,7 @@ func (a *API) readWorkMonitorRound(w http.ResponseWriter, r *http.Request, _ ten
 		writeErr(w, err)
 		return
 	}
-	writeJSON(r.Context(), w, http.StatusOK, view)
+	writeJSON(w, http.StatusOK, view)
 }
 
 // setWorkMonitorRound turns the round on at an interval, or off, and answers
@@ -74,5 +74,5 @@ func (a *API) setWorkMonitorRound(w http.ResponseWriter, r *http.Request, _ tena
 		writeErr(w, err)
 		return
 	}
-	writeJSON(r.Context(), w, http.StatusOK, view)
+	writeJSON(w, http.StatusOK, view)
 }
