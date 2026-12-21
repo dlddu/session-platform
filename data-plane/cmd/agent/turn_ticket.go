@@ -351,7 +351,7 @@ type turnTicketAnswer struct {
 	State              string   `json:"state"`
 	Epoch              string   `json:"epoch"`
 	// Seq is the turn in the conversation, 0 before it started.
-	Seq int `json:"seq"`
+	Seq    int    `json:"seq"`
 	Status string `json:"status,omitempty"`
 	// Response is that turn's own output, and only that turn's: the bytes the
 	// scrollback holds between this turn's output marker and its end marker.
