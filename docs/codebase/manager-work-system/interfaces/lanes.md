@@ -36,9 +36,9 @@
 - **코드 위치**: `session_work_lane.go` `monitorLaneClient`, `newMonitorLaneClient`, `monitorWriteURLFromEnv`(`MANAGER_MONITOR_WRITE_URL`), 메서드 `ask`, `askQueued`, `answer`, `standing`, `recentTurns`, `readLane`, `replay`, `remember`, `rememberAssignment`, `assignmentFor`, 상수 `laneCallTimeout`(10초)
 - **소비 하위 영역**:
     - 저장소: `managerWorkDB.monitorLane` 필드
-    - 세션 밖 경로: 깨우기 전달은 `ask`, 재전달 판정은 `answer`, 모니터 보기는 `standing`·`recentTurns`
+    - 세션 밖 경로: 답변 통지 전달은 `ask`, 재전달 판정은 `answer`, 모니터 보기는 `standing`·`recentTurns`
     - 회수: 레인이 있는지만 본다
-- **출력**: 접수 번호(런 + 순번), `/turn` 답, 레인의 큐 상태(`agentQueueState`, [스케줄러](scheduler.md#agentqueuestate))
+- **출력**: 접수 번호(런 + 순번), `/turn` 답, 레인의 큐 상태(`agentQueueState`, [워크로드 실행](../../interfaces/workload.md#agentloopbackclient))
 - **지켜야 할 조건**:
     - 쓰기 주소는 루프백만 받는다.
     - `request_id`별 첫 접수 번호를 메모리에 최대 256개(`laneAskIdempotencyKept`) 기억해 재전송을 재생한다. 사이드카가 재시작하면 잊는다.
@@ -56,6 +56,6 @@
 - **지켜야 할 조건**:
     - `task_id`를 대면 두 가지를 먼저 본다.
         - [directRefusesHandover](parent.md#directrefuseshandover): 부모가 쥔 작업이면 거절한다.
-        - [captureLaneAssignment](results.md#관측-기록): 그 턴이 모니터 레인을 대상으로 한 `intended` 배정이어야 한다.
-    - 받아들여진 배정은 `lane_answer`에서 `observeWorkIntake`로 관측을 남긴다.
+        - [captureLaneAssignment](results.md#결과-턴과-결정): 그 턴이 모니터 레인을 대상으로 한 `intended` 배정이어야 한다.
+    - 받아들여진 배정은 `lane_answer`가 답하면서 그 턴에 수거한다(`recordWorkerResult`) — 모니터가 받으면 접수 번호와 seq를, 끝나면 final을 쓰고 답에 `collected`를 싣는다. 턴을 닫는 것은 `turn_collect`의 `close`다([turn_collect](results.md#turn_collect)).
 - **사용 용어**: [인계](../glossary.md#인계-handover)

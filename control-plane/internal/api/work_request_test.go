@@ -387,7 +387,7 @@ func TestWorkRoutes_TakeOnlyTheirOwnMethod(t *testing.T) {
 func TestWorkTasks_PageWithACursor(t *testing.T) {
 	srv, stub := workServer(t)
 	stub.WorkRows = []session.WorkTaskRecord{
-		workRow("t1", "running"), workRow("t2", "blocked"), workRow("t3", "review"),
+		workRow("t1", "running"), workRow("t2", "review"), workRow("t3", "review"),
 	}
 	s := newCodexChat(t, srv, "page")
 

@@ -54,7 +54,7 @@ func workOpenTurnsOf(ctx context.Context, tx *sql.Tx, taskID string) (workOpenTu
 
 // storeReviewAnswerAsTurn is the write side of the read path: a person's answer
 // to a task's open review becomes the next turn of that task. No turn is
-// started, and the monitor finds the answer through the wake or its own round.
+// started, and the monitor finds the answer through the notice or its own round.
 //
 // A task is answered only while it is shown as `review`: that is the one state
 // in which somebody asked the person something. Any other live status is
@@ -341,11 +341,10 @@ func checkReviewAnswerChoiceTurn(
 // knows the ledger still holds history and parent bookkeeping about it — a task
 // created after the cutover has neither and is not shown as if it did.
 type workTaskView struct {
-	Observation *roundTaskView `json:"monitor_observation,omitempty"`
-	Task        workTaskAnswer `json:"task"`
-	TurnsTotal  int64          `json:"turns_total"`
-	LatestTurn  *workTurnView  `json:"latest_turn,omitempty"`
-	Migrated    bool           `json:"migrated,omitempty"`
+	Task       workTaskAnswer `json:"task"`
+	TurnsTotal int64          `json:"turns_total"`
+	LatestTurn *workTurnView  `json:"latest_turn,omitempty"`
+	Migrated   bool           `json:"migrated,omitempty"`
 }
 
 // workTurnView is one turn with where it came from. Origin is empty for a turn
@@ -361,7 +360,7 @@ type workTurnView struct {
 }
 
 func projectUnknownWorkStatus(answer workTaskAnswer) workTaskAnswer {
-	if answer.Status != workStatusBlockedLegacy && !isWorkStatus(answer.Status) {
+	if !isWorkStatus(answer.Status) {
 		answer.StoredStatus = answer.Status
 		answer.Status = "unknown"
 		answer.StatusBasis = "unrecognized stored status"
@@ -369,9 +368,8 @@ func projectUnknownWorkStatus(answer workTaskAnswer) workTaskAnswer {
 	return answer
 }
 
-// Exclude blocked separately: its resolver always answers review.
 func unknownWorkCandidates() (string, []any) {
-	args := []any{workStatusBlockedLegacy}
+	args := []any{}
 	for _, s := range workStatuses {
 		if s != "unknown" {
 			args = append(args, s)
@@ -436,8 +434,7 @@ func workTaskViewOf(ctx context.Context, tx *sql.Tx, task workTaskAnswer) (workT
 		return workTaskView{}, err
 	}
 	view.Migrated = migrated
-	view.Observation, err = latestRoundObservation(ctx, tx, task.ID)
-	return view, err
+	return view, nil
 }
 
 // workTurnsView answers one page of one task's turns. The task has to exist:

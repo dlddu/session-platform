@@ -19,6 +19,7 @@ package main
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -76,10 +77,8 @@ func everyExitFromShownReviewIsRefused(t *testing.T, s *managerWorkDB, id string
 }
 
 // No writer leaves a task shown as `review` without the person's own submitted
-// request: not the two review calls, not the ordinary task writer, and not the
-// legacy alias. Three starting shapes, because the guard asks the read path and
-// a row an older image wrote is shown as review just as a formally opened one
-// is.
+// request: not the two review calls and not the ordinary task writer. Two
+// starting shapes, because the guard asks the read path rather than the record.
 func TestNoWriterLeavesShownReviewWithoutASubmission(t *testing.T) {
 	for _, fixture := range []reviewExitFixture{
 		{
@@ -90,23 +89,11 @@ func TestNoWriterLeavesShownReviewWithoutASubmission(t *testing.T) {
 			},
 		},
 		{
-			// No formal review recorded — the alias is the one door into review
-			// that records nothing. The guard must not depend on the record.
+			// No formal review recorded: a row an older image's task_put moved
+			// to review bare. The guard must not depend on the record.
 			id: "task-no-record", shown: workStatusReview,
 			build: func(t *testing.T, s *managerWorkDB, _ http.Handler, id string) {
 				seedStoredStatus(t, s, id, workStatusReview)
-			},
-		},
-		{
-			// The byte on disk is the old word, written by an image this one
-			// replaced. It is shown as review because nothing explains it.
-			id: "task-raw-blocked", shown: workStatusReview,
-			build: func(t *testing.T, s *managerWorkDB, _ http.Handler, id string) {
-				// A live task first: the work tables are created on the first
-				// work call, and raw SQL is how a row an older image left is
-				// built — there is no tool in this image that writes that word.
-				seedStoredStatus(t, s, id, workStatusBlockedLegacy)
-				newWorkTask(t, s, "task-live", "c-live", nil)
 			},
 		},
 	} {
@@ -151,7 +138,7 @@ func TestNoWriterLeavesShownReviewWithoutASubmission(t *testing.T) {
 			if now := taskVersionOf(t, s, fixture.id); now != version {
 				t.Fatalf("after 3/3 refusals the version is %v, was %v", now, version)
 			}
-			if _, kept := taskBookDetails(t, s, fixture.id)[workReviewHistoryKey]; kept {
+			if _, kept := reviewDetailsOf(t, s, fixture.id)[workReviewHistoryKey]; kept {
 				t.Fatalf("a refused exit wrote history")
 			}
 		})
@@ -159,14 +146,12 @@ func TestNoWriterLeavesShownReviewWithoutASubmission(t *testing.T) {
 }
 
 // A write that keeps the task shown as `review` is bookkeeping about the
-// question rather than an answer to it, so it is not refused — including the
-// legacy alias, which resolves to `review` and must never be refused by a raw
-// string comparison against the shown word.
+// question rather than an answer to it, so it is not refused.
 func TestShownReviewMetaUpdatesAreNotRefused(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": workStatusRunning})
 	openOneReview(t, s, "task-a", "a", repoApproval())
-	for i, status := range []string{workStatusReview, workStatusBlockedLegacy, workStatusReview} {
+	for i, status := range []string{workStatusReview, workStatusReview} {
 		before := taskVersionOf(t, s, "task-a")
 		answer, code := workCall(t, s, "task_put", map[string]any{
 			"id": "task-a", "request_id": "meta-" + status + "-" + string(rune('a'+i)),
@@ -186,48 +171,12 @@ func TestShownReviewMetaUpdatesAreNotRefused(t *testing.T) {
 		if task["version"].(float64) != before+1 {
 			t.Fatalf("[%d] version %v → %v", i, before, task["version"])
 		}
-		if status == workStatusBlockedLegacy && answer["alias_applied"] != workStatusBlockedLegacy {
-			t.Fatalf("[%d] the alias was not reported: %v", i, answer)
-		}
 		if on := storedStatusOf(t, s, "task-a"); on != workStatusReview {
 			t.Fatalf("[%d] a meta update wrote the byte %q", i, on)
 		}
-		if _, open := taskBookDetails(t, s, "task-a")[workReviewKey]; !open {
+		if _, open := reviewDetailsOf(t, s, "task-a")[workReviewKey]; !open {
 			t.Fatalf("[%d] a meta update closed the review", i)
 		}
-	}
-}
-
-// A legacy row whose bookkeeping states a technical wait in the shape an
-// earlier image read as `running` is review now: the key no longer resumes
-// anything, so the review guard holds the row like any other legacy one and the
-// key itself is left where it was.
-func TestALegacyTechnicalWaitKeyNoLongerResumesTheRow(t *testing.T) {
-	s, _ := newTestManagerWorkDB(t)
-	seedStoredStatus(t, s, "task-wait", workStatusBlockedLegacy)
-	newWorkTask(t, s, "task-live", "c0", nil)
-	wait := map[string]any{"owner": "ci", "due": "2026-11-30T14:00:00Z", "retry": true}
-	seedTaskBook(t, s, "task-wait", map[string]any{"technical_wait": wait})
-	if got := taskStatusOf(t, s, "task-wait"); got != workStatusReview {
-		t.Fatalf("a legacy row with a technical wait is shown as %q, want review", got)
-	}
-	moved, code := workCall(t, s, "task_put", map[string]any{
-		"id": "task-wait", "request_id": "wait-done", "expected_version": taskVersionOf(t, s, "task-wait"),
-		"task": map[string]any{
-			"session_id": "worker-1", "title": "옛 이미지가 적은 작업 task-wait",
-			"description": "목적과 요구", "completion_criteria": "PR 이 머지되면 끝",
-			"status": workStatusCompleted,
-		},
-	})
-	if code == "" {
-		t.Fatalf("a legacy row shown at review was completed by a plain put: %v", moved)
-	}
-	if got := storedStatusOf(t, s, "task-wait"); got != workStatusBlockedLegacy {
-		t.Fatalf("the refused put moved the stored byte to %q", got)
-	}
-	kept, _ := taskBookDetails(t, s, "task-wait")["technical_wait"].(map[string]any)
-	if kept["owner"] != "ci" {
-		t.Fatalf("the technical wait key was not left in the book: %v", kept)
 	}
 }
 
@@ -248,7 +197,7 @@ func TestASubmittedReviewAnswerIsTheOneExitFromReview(t *testing.T) {
 			if taskOpenRequests(t, s, "task-a") != 0 {
 				t.Fatal("a request is already stored")
 			}
-			if _, kept := taskBookDetails(t, s, "task-a")[workReviewHistoryKey]; kept {
+			if _, kept := reviewDetailsOf(t, s, "task-a")[workReviewHistoryKey]; kept {
 				t.Fatal("history exists before anything was settled")
 			}
 
@@ -324,4 +273,82 @@ func taskOpenRequests(t *testing.T, s *managerWorkDB, id string) int {
 		}
 	}
 	return stored
+}
+
+// task_put does not put a task into review: the question would be missing, and
+// once there the task is out of every writer's reach. The answered row is the
+// one this was seen on — the person had answered, the old review record was
+// still open, task_review_open refused, and a bare write went through instead.
+func TestTaskPutDoesNotEnterReviewWithoutAQuestion(t *testing.T) {
+	put := func(t *testing.T, s *managerWorkDB, id, requestID string, version float64, title string) (map[string]any, string) {
+		t.Helper()
+		return workCall(t, s, "task_put", map[string]any{
+			"id": id, "request_id": requestID, "expected_version": version,
+			"task": map[string]any{
+				"session_id": "worker-1", "title": title, "description": "목적과 요구",
+				"completion_criteria": "PR 이 머지되면 끝", "status": workStatusReview,
+			},
+		})
+	}
+	refused := func(t *testing.T, decoded map[string]any, code string) {
+		t.Helper()
+		message, _ := decoded["error"].(string)
+		if code != "conflict" || !strings.Contains(message, taskReviewOpenTool) {
+			t.Fatalf("task_put → review = %q %v, want a conflict naming %s", code, decoded, taskReviewOpenTool)
+		}
+	}
+	for _, from := range []struct {
+		name  string
+		shown string
+		build func(t *testing.T, s *managerWorkDB, h http.Handler, id string)
+	}{
+		{"planned", workStatusPlanned, func(t *testing.T, s *managerWorkDB, _ http.Handler, id string) {
+			newWorkTask(t, s, id, "c-"+id, nil)
+		}},
+		{"running", workStatusRunning, func(t *testing.T, s *managerWorkDB, _ http.Handler, id string) {
+			newWorkTask(t, s, id, "c-"+id, map[string]any{"status": workStatusRunning})
+		}},
+		{"answered", workStatusPlanned, func(t *testing.T, s *managerWorkDB, h http.Handler, id string) {
+			newWorkTask(t, s, id, "c-"+id, map[string]any{"status": workStatusRunning})
+			receiveReviewAnswerState(t, s, h, id, id, repoApproval())
+		}},
+		{"unknown", "unknown", func(t *testing.T, s *managerWorkDB, _ http.Handler, id string) {
+			seedStoredStatus(t, s, id, legacyBlockedWord)
+		}},
+	} {
+		t.Run(from.name, func(t *testing.T) {
+			s, _ := newTestManagerWorkDB(t)
+			id := "task-" + from.name
+			from.build(t, s, workViewHandler(t, s), id)
+			version, stored := taskVersionOf(t, s, id), storedStatusOf(t, s, id)
+			decoded, code := put(t, s, id, "bare", version, "작업 '하나'")
+			refused(t, decoded, code)
+			if got := taskStatusOf(t, s, id); got != from.shown {
+				t.Fatalf("a refused write moved the task to %q, want %q", got, from.shown)
+			}
+			if storedStatusOf(t, s, id) != stored || taskVersionOf(t, s, id) != version {
+				t.Fatalf("a refused write changed the row")
+			}
+		})
+	}
+	t.Run("created", func(t *testing.T) {
+		s, _ := newTestManagerWorkDB(t)
+		decoded, code := put(t, s, "task-new", "create", 0, "작업 '하나'")
+		refused(t, decoded, code)
+		wantWorkCode(t, s, "task_get", map[string]any{"id": "task-new"}, "not_found")
+	})
+	// Correcting a task while its question stays open is not an entry.
+	t.Run("kept", func(t *testing.T) {
+		s, _ := newTestManagerWorkDB(t)
+		newWorkTask(t, s, "task-kept", "c1", map[string]any{"status": workStatusRunning})
+		openOneReview(t, s, "task-kept", "kept", repoApproval())
+		decoded, code := put(t, s, "task-kept", "retitle", taskVersionOf(t, s, "task-kept"), "고친 제목")
+		if code != "" || decoded["task"].(map[string]any)["title"] != "고친 제목" {
+			t.Fatalf("correcting a task at review = %q %v", code, decoded)
+		}
+		latest := mustWork(t, s, "task_get", map[string]any{"id": "task-kept"})["latest_turn"].(map[string]any)
+		if latest["question"] == nil {
+			t.Fatal("correcting the task lost its open question")
+		}
+	})
 }

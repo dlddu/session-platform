@@ -48,6 +48,20 @@ RUN npm ci --omit=dev --omit=optional --ignore-scripts && npm cache clean --forc
 COPY data-plane/claude-runner/*.mjs ./
 RUN node --test
 
+# The monitor lane's own SDK and CLI (AC-N11). Claude Opus 5.5 refuses Claude
+# Code older than 2.1.280, and moving the CLI above would move every claude-code
+# session — its tools and what its `opus` alias means — with it. Here the SDK's
+# bundled binary is the CLI, so the two cannot drift; the musl build the SDK also
+# installs is dropped, as the runtime is glibc.
+FROM node:22-trixie-slim AS claude-monitor-runner-build
+WORKDIR /opt/claude-monitor-runner
+COPY data-plane/claude-monitor-runner/package.json data-plane/claude-monitor-runner/package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force \
+ && rm -rf node_modules/@anthropic-ai/claude-agent-sdk-linux-*-musl \
+ && ln -s node_modules/@anthropic-ai/claude-agent-sdk-linux-*/claude claude
+COPY data-plane/claude-runner/*.mjs ./
+RUN node --test
+
 FROM node:22-trixie-slim AS codex-build
 WORKDIR /opt/codex-runner
 COPY data-plane/codex-runner/package.json data-plane/codex-runner/package-lock.json ./
@@ -138,6 +152,10 @@ COPY --from=claude-runner-build /opt/claude-runner /opt/claude-runner
 RUN printf '#!/bin/sh\nexec node /opt/claude-runner/runner.mjs "$@"\n' > /usr/local/bin/claude-runner \
  && chmod 0755 /usr/local/bin/claude-runner \
  && claude-runner --check-cli
+COPY --from=claude-monitor-runner-build /opt/claude-monitor-runner /opt/claude-monitor-runner
+RUN printf '#!/bin/sh\nCLAUDE_CODE_BIN=/opt/claude-monitor-runner/claude exec node /opt/claude-monitor-runner/runner.mjs "$@"\n' > /usr/local/bin/claude-monitor-runner \
+ && chmod 0755 /usr/local/bin/claude-monitor-runner \
+ && claude-monitor-runner --check-cli
 COPY --from=codex-build /opt/codex-runner /opt/codex-runner
 RUN printf '#!/bin/sh\nexec node /opt/codex-runner/runner.mjs "$@"\n' > /usr/local/bin/codex-runner \
  && chmod 0755 /usr/local/bin/codex-runner \

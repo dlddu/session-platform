@@ -85,25 +85,28 @@ func (a *API) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/config", a.runtimeConfig)
 	mux.HandleFunc("POST /api/v1/sessions", a.createSession)
 	mux.HandleFunc("GET /api/v1/sessions", a.listSessions)
-	mux.HandleFunc("GET /api/v1/sessions/{id}", a.getSession)
-	mux.HandleFunc("DELETE /api/v1/sessions/{id}", a.deleteSession)
-	mux.HandleFunc("GET /api/v1/sessions/{id}/stream", a.streamSession)
-	mux.HandleFunc("POST /api/v1/sessions/{id}/read", a.readSession)
-	mux.HandleFunc("POST /api/v1/sessions/{id}/write", a.writeSession)
-	mux.HandleFunc("POST /api/v1/sessions/{id}/steer", a.steerSession)
+	a.sessionRoute(mux, "GET /api/v1/sessions/{id}", a.getSession)
+	a.sessionRoute(mux, "DELETE /api/v1/sessions/{id}", a.deleteSession)
+	a.sessionRoute(mux, "GET /api/v1/sessions/{id}/stream", a.streamSession)
+	a.sessionRoute(mux, "POST /api/v1/sessions/{id}/read", a.readSession)
+	a.sessionRoute(mux, "POST /api/v1/sessions/{id}/write", a.writeSession)
+	a.sessionRoute(mux, "POST /api/v1/sessions/{id}/steer", a.steerSession)
 	// AC-N11: which conversations this session's pod runs. The lane itself is a
 	// parameter of read, write and stream above rather than a route of its own —
 	// a lane is a conversation inside one session, not a session beside it.
-	mux.HandleFunc("GET /api/v1/sessions/{id}/lanes", a.listSessionLanes)
-	mux.HandleFunc("POST /api/v1/sessions/{id}/switch", a.switchSession)
+	a.sessionRoute(mux, "GET /api/v1/sessions/{id}/lanes", a.listSessionLanes)
+	a.sessionRoute(mux, "POST /api/v1/sessions/{id}/switch", a.switchSession)
 
-	mux.HandleFunc("POST /api/v1/sessions/{id}/snapshot", a.snapshotSession)
-	mux.HandleFunc("POST /api/v1/sessions/{id}/plugins/refresh", a.refreshPlugins)
-	mux.HandleFunc("POST /api/v1/sessions/{id}/github-credentials", a.installGitHubCredentials)
-	mux.HandleFunc("GET /api/v1/sessions/{id}/questions", a.listQuestions)
-	mux.HandleFunc("POST /api/v1/sessions/{id}/questions/{questionId}/answer", a.answerQuestion)
-	mux.HandleFunc("GET /api/v1/sessions/{id}/tool-approvals", a.listToolApprovals)
-	mux.HandleFunc("POST /api/v1/sessions/{id}/tool-approvals/{approvalId}/decide", a.decideToolApproval)
+	a.sessionRoute(mux, "POST /api/v1/sessions/{id}/snapshot", a.snapshotSession)
+	a.sessionRoute(mux, "POST /api/v1/sessions/{id}/plugins/refresh", a.refreshPlugins)
+	a.sessionRoute(mux, "POST /api/v1/sessions/{id}/github-credentials", a.installGitHubCredentials)
+	a.sessionRoute(mux, "POST /api/v1/sessions/{id}/attachments", a.uploadAttachment)
+	a.sessionRoute(mux, "GET /api/v1/sessions/{id}/questions", a.listQuestions)
+	a.sessionRoute(mux, "POST /api/v1/sessions/{id}/questions/{questionId}/answer", a.answerQuestion)
+	a.sessionRoute(mux, "GET /api/v1/sessions/{id}/tool-approvals", a.listToolApprovals)
+	a.sessionRoute(mux, "POST /api/v1/sessions/{id}/tool-approvals/{approvalId}/decide", a.decideToolApproval)
+	// recover is the one {id} route outside sessionRoute: the session record may
+	// be gone, so it decides visibility from the manifest's tenant itself (AC-K2).
 	mux.HandleFunc("POST /api/v1/sessions/{id}/recover", a.recoverSession)
 	// AC-N9/AC-N10: the agreed work records, which are the whole task surface.
 	// The ledger routes that used to sit beside these are gone with the ledger
@@ -114,15 +117,22 @@ func (a *API) Routes(mux *http.ServeMux) {
 	// A task's turns are its history, so there is no separate history route — a
 	// past management event was never a turn, and dressing one up as a turn
 	// would put words in a person's mouth.
-	mux.HandleFunc("GET /api/v1/sessions/{id}/work/tasks", a.listWorkTasks)
-	mux.HandleFunc("GET /api/v1/sessions/{id}/work/tasks/{taskID}/turns", a.listWorkTurns)
-	mux.HandleFunc("POST /api/v1/sessions/{id}/work/tasks/{taskID}/review-answers", a.createReviewAnswer)
+	a.sessionRoute(mux, "GET /api/v1/sessions/{id}/work/tasks", a.listWorkTasks)
+	a.sessionRoute(mux, "GET /api/v1/sessions/{id}/work/tasks/{taskID}/turns", a.listWorkTurns)
+	a.sessionRoute(mux, "POST /api/v1/sessions/{id}/work/tasks/{taskID}/review-answers", a.createReviewAnswer)
 	// AC-N16: where that session's monitor lane stands. It sits under work/
 	// because it is about the lane that writes those records and is only
 	// meaningful beside them, but it is not a task read — the three routes above
 	// answer about tasks, and none of them can say whether anything is looking
 	// at one.
-	mux.HandleFunc("GET /api/v1/sessions/{id}/work/monitor", a.readWorkMonitor)
+	a.sessionRoute(mux, "GET /api/v1/sessions/{id}/work/monitor", a.readWorkMonitor)
+	// AC-P5: whether that monitor lane is coming back — its regular round, and
+	// the switch for it. The route above says what the lane is doing now, which
+	// cannot tell a lane resting between rounds from one with no rounds left;
+	// this says which of the two it is, and turns the round on and off without
+	// going through the model.
+	a.sessionRoute(mux, "GET /api/v1/sessions/{id}/work/monitor/round", a.readWorkMonitorRound)
+	a.sessionRoute(mux, "PUT /api/v1/sessions/{id}/work/monitor/round", a.setWorkMonitorRound)
 }
 
 // ---- request/response DTOs ----
@@ -170,11 +180,19 @@ type writeReq struct {
 	// Lane is which conversation of a manager pod this prompt is for (AC-N11).
 	// Omitted is the person's chat, so a caller that knows nothing about lanes
 	// writes where it always did.
-	Lane string `json:"lane"`
+	Lane    string `json:"lane"`
+	TurnKey string `json:"turnKey"`
+	// Attachments are digests from POST /sessions/{id}/attachments that this
+	// turn shows the model (AC-J5). They name files this session's own pod
+	// stored: a digest another session uploaded is unknown there, and a path,
+	// URI or URL is not a digest and is refused, so a write can only show the
+	// model what was uploaded to this session.
+	Attachments []string `json:"attachments"`
 }
 
 type readReq struct {
-	Ticket string `json:"ticket,omitempty"`
+	Ticket  string `json:"ticket,omitempty"`
+	TurnKey string `json:"turnKey,omitempty"`
 	// Offset is the read cursor defined by AC-D3.
 	Offset int64 `json:"offset"`
 	// Lane is which conversation of a manager pod to read (AC-N11). Each lane
@@ -419,10 +437,7 @@ func (a *API) listSessions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"sessions": visible})
 }
 
-func (a *API) getSession(w http.ResponseWriter, r *http.Request) {
-	if !a.authorizeSession(w, r) {
-		return
-	}
+func (a *API) getSession(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
 	sess, err := a.mgr.Get(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, err)
@@ -431,10 +446,7 @@ func (a *API) getSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, sess)
 }
 
-func (a *API) deleteSession(w http.ResponseWriter, r *http.Request) {
-	if !a.authorizeSession(w, r) {
-		return
-	}
+func (a *API) deleteSession(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
 	if err := a.mgr.Terminate(r.Context(), r.PathValue("id")); err != nil {
 		writeErr(w, err)
 		return
@@ -445,10 +457,7 @@ func (a *API) deleteSession(w http.ResponseWriter, r *http.Request) {
 // streamSession proxies the selected pod's passive SSE output feed. The
 // Last-Event-ID header wins over the query cursor so a native EventSource
 // reconnect resumes from the last event the browser accepted.
-func (a *API) streamSession(w http.ResponseWriter, r *http.Request) {
-	if !a.authorizeSession(w, r) {
-		return
-	}
+func (a *API) streamSession(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
 	offset, err := outputStreamOffset(r)
 	if err != nil {
 		writeErr(w, session.ErrInvalidInput)
@@ -507,10 +516,7 @@ func outputStreamOffset(r *http.Request) (int64, error) {
 	return offset, nil
 }
 
-func (a *API) readSession(w http.ResponseWriter, r *http.Request) {
-	if !a.authorizeSession(w, r) {
-		return
-	}
+func (a *API) readSession(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
 	var req readReq
 	if err := decodeRequestBody(r.Body, &req, false); err != nil {
 		writeErr(w, err)
@@ -527,9 +533,9 @@ func (a *API) readSession(w http.ResponseWriter, r *http.Request) {
 	}
 	var res *session.ReadResult
 	if reader, ok := a.mgr.(interface {
-		ReadLaneTicket(context.Context, string, session.Lane, int64, string) (*session.ReadResult, error)
-	}); ok && req.Ticket != "" {
-		res, err = reader.ReadLaneTicket(r.Context(), r.PathValue("id"), lane, req.Offset, req.Ticket)
+		ReadLaneTurn(context.Context, string, session.Lane, int64, session.TurnRef) (*session.ReadResult, error)
+	}); ok && (req.Ticket != "" || req.TurnKey != "") {
+		res, err = reader.ReadLaneTurn(r.Context(), r.PathValue("id"), lane, req.Offset, session.TurnRef{Ticket: req.Ticket, Key: req.TurnKey})
 	} else {
 		res, err = a.mgr.ReadLane(r.Context(), r.PathValue("id"), lane, req.Offset)
 	}
@@ -540,10 +546,7 @@ func (a *API) readSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, readResp{Session: res.Session, Path: res.Path, Payload: res.Payload, NextOffset: res.NextOffset, Turn: res.Turn, Turns: res.Turns})
 }
 
-func (a *API) writeSession(w http.ResponseWriter, r *http.Request) {
-	if !a.authorizeSession(w, r) {
-		return
-	}
+func (a *API) writeSession(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
 	var req writeReq
 	if err := decodeRequestBody(r.Body, &req, false); err != nil {
 		writeErr(w, err)
@@ -555,7 +558,7 @@ func (a *API) writeSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := a.mgr.WriteTurn(r.Context(), r.PathValue("id"), req.Payload,
-		session.WriteOptions{ToolApprovals: req.ToolApprovals, Lane: lane})
+		session.WriteOptions{ToolApprovals: req.ToolApprovals, Lane: lane, TurnKey: req.TurnKey, Attachments: req.Attachments})
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -563,10 +566,7 @@ func (a *API) writeSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, writeResp{Session: res.Session, Path: res.Path, TurnAcceptance: res.TurnAcceptance})
 }
 
-func (a *API) switchSession(w http.ResponseWriter, r *http.Request) {
-	if !a.authorizeSession(w, r) {
-		return
-	}
+func (a *API) switchSession(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
 	var req restoreReq
 	if err := decodeRequestBody(r.Body, &req, false); err != nil {
 		writeErr(w, err)
@@ -586,10 +586,7 @@ func (a *API) switchSession(w http.ResponseWriter, r *http.Request) {
 }
 
 // snapshotSession freezes a session and reclaims its pod (AC-B1/AC-A3).
-func (a *API) snapshotSession(w http.ResponseWriter, r *http.Request) {
-	if !a.authorizeSession(w, r) {
-		return
-	}
+func (a *API) snapshotSession(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
 	if err := decodeRequestBody(r.Body, &struct{}{}, false); err != nil {
 		writeErr(w, err)
 		return
@@ -637,10 +634,7 @@ func (a *API) recoverSession(w http.ResponseWriter, r *http.Request) {
 
 // refreshPlugins fetches a codex session's plugin skills again, between
 // turns, without ending its conversation (AC-J7).
-func (a *API) refreshPlugins(w http.ResponseWriter, r *http.Request) {
-	if !a.authorizeSession(w, r) {
-		return
-	}
+func (a *API) refreshPlugins(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
 	if err := decodeRequestBody(r.Body, &struct{}{}, false); err != nil {
 		writeErr(w, err)
 		return
@@ -673,10 +667,47 @@ type githubCredentialsResp struct {
 // short-lived GitHub token for its git and gh (AC-E10). The token is issued
 // and written inside that session's pod; neither this API nor its caller sees
 // it.
-func (a *API) installGitHubCredentials(w http.ResponseWriter, r *http.Request) {
-	if !a.authorizeSession(w, r) {
+// attachmentManager is the manager capability behind a chat message's images
+// (AC-J5). It is not part of session.Manager, so a deployment whose manager
+// lacks it refuses rather than pretending to have stored the photo.
+type attachmentManager interface {
+	UploadAttachment(ctx context.Context, id string, body io.Reader) (*session.AttachmentResult, error)
+}
+
+// maxAttachmentUploadBytes mirrors the pod's per-file ceiling
+// (data-plane/cmd/agent maxAttachmentBytes). Kept in step deliberately rather
+// than shared: the pod's copy is the one that decides what is stored, and this
+// one only stops an unbounded body at the edge.
+const maxAttachmentUploadBytes = 10 * 1024 * 1024
+
+// uploadAttachment takes one image's bytes for a session's next message
+// (AC-J5). The body is the raw file, streamed to the session's own pod, which
+// is where the magic-byte and size rules live; the answer is the digest a
+// write uses to name it, and never the content.
+//
+// The upload is a separate call from the write because the turn does not exist
+// yet when the bytes arrive, and it is content-addressed because a retried
+// message sends the same bytes again — the second upload resolves to the same
+// stored file, so one turn cannot be shown the same photo twice.
+func (a *API) uploadAttachment(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
+	uploader, ok := a.mgr.(attachmentManager)
+	if !ok {
+		writeErr(w, session.ErrAttachmentsUnsupported)
 		return
 	}
+	// One byte past the pod's ceiling: enough for the pod to tell "exactly at
+	// the limit" from "over it", and a bound on what this process relays.
+	body := http.MaxBytesReader(w, r.Body, maxAttachmentUploadBytes+1)
+	defer func() { _ = body.Close() }()
+	res, err := uploader.UploadAttachment(r.Context(), r.PathValue("id"), body)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (a *API) installGitHubCredentials(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
 	var in session.GitHubCredentialsRequest
 	if err := decodeRequestBody(r.Body, &in, false); err != nil {
 		writeErr(w, err)
@@ -697,10 +728,7 @@ func (a *API) installGitHubCredentials(w http.ResponseWriter, r *http.Request) {
 
 // listQuestions lists what a claude-code session's running turn asked a
 // person (AC-E2).
-func (a *API) listQuestions(w http.ResponseWriter, r *http.Request) {
-	if !a.authorizeSession(w, r) {
-		return
-	}
+func (a *API) listQuestions(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
 	questions, err := a.mgr.Questions(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, err)
@@ -711,10 +739,7 @@ func (a *API) listQuestions(w http.ResponseWriter, r *http.Request) {
 
 // answerQuestion answers one waiting question; the turn goes on with it
 // (AC-E2).
-func (a *API) answerQuestion(w http.ResponseWriter, r *http.Request) {
-	if !a.authorizeSession(w, r) {
-		return
-	}
+func (a *API) answerQuestion(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
 	var req answerQuestionReq
 	if err := decodeRequestBody(r.Body, &req, true); err != nil {
 		writeErr(w, err)
@@ -730,12 +755,14 @@ func (a *API) answerQuestion(w http.ResponseWriter, r *http.Request) {
 // steerSession hands a message to the running turn rather than the queue
 // behind it (AC-J9). The answer tells applied from rejected: a caller that
 // wanted the running turn to see it must not treat a rejection as delivery.
-func (a *API) steerSession(w http.ResponseWriter, r *http.Request) {
-	if !a.authorizeSession(w, r) {
-		return
-	}
+func (a *API) steerSession(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
 	var req steerReq
 	if err := decodeRequestBody(r.Body, &req, true); err != nil {
+		writeErr(w, err)
+		return
+	}
+	lane, err := session.NormalizeLane(strings.TrimSpace(req.Lane))
+	if err != nil {
 		writeErr(w, err)
 		return
 	}
@@ -743,6 +770,7 @@ func (a *API) steerSession(w http.ResponseWriter, r *http.Request) {
 		Text:   strings.TrimSpace(req.Text),
 		Ticket: strings.TrimSpace(req.Ticket),
 		Seq:    req.Seq,
+		Lane:   lane,
 	})
 	if err != nil {
 		writeErr(w, err)
@@ -757,10 +785,7 @@ func (a *API) steerSession(w http.ResponseWriter, r *http.Request) {
 
 // listToolApprovals lists the tool calls a claude-code session's running turn
 // put to its owner (AC-E2).
-func (a *API) listToolApprovals(w http.ResponseWriter, r *http.Request) {
-	if !a.authorizeSession(w, r) {
-		return
-	}
+func (a *API) listToolApprovals(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
 	page, err := a.mgr.ToolApprovals(r.Context(), r.PathValue("id"))
 	if err != nil {
 		writeErr(w, err)
@@ -772,11 +797,7 @@ func (a *API) listToolApprovals(w http.ResponseWriter, r *http.Request) {
 // decideToolApproval relays the owner's decision on one waiting call; the turn
 // goes on with it (AC-E2). The decision has to name the call it was taken on,
 // and the agent refuses one that names any other.
-func (a *API) decideToolApproval(w http.ResponseWriter, r *http.Request) {
-	caller, ok := a.authorizedCaller(w, r)
-	if !ok {
-		return
-	}
+func (a *API) decideToolApproval(w http.ResponseWriter, r *http.Request, caller tenancy.Caller) {
 	var req decideToolApprovalReq
 	if err := decodeRequestBody(r.Body, &req, true); err != nil {
 		writeErr(w, err)
@@ -824,6 +845,10 @@ type steerReq struct {
 	Text   string `json:"text"`
 	Ticket string `json:"ticket"`
 	Seq    int    `json:"seq"`
+	// Lane is which conversation of a manager pod this message is for (AC-N11),
+	// read with the same vocabulary as readReq.Lane. Omitted is the person's
+	// chat, which is what every caller that predates the pair sends.
+	Lane string `json:"lane"`
 }
 
 type answerQuestionResp struct {
@@ -846,16 +871,23 @@ func (a *API) caller(w http.ResponseWriter, r *http.Request) (tenancy.Caller, bo
 	return caller, true
 }
 
-// authorizeSession admits a session-id route only for a caller that sees the
-// session. Another tenant's session answers exactly like a missing one, so a
-// tenant cannot learn which ids exist (AC-K2).
-func (a *API) authorizeSession(w http.ResponseWriter, r *http.Request) bool {
-	_, ok := a.authorizedCaller(w, r)
-	return ok
+// sessionRoute registers a /api/v1/sessions/{id} route behind the tenant check,
+// so a new session route cannot forget it (constraint C7, AC-K2). The handler
+// runs only for a caller that sees the session, and gets that caller.
+func (a *API) sessionRoute(mux *http.ServeMux, pattern string, h func(http.ResponseWriter, *http.Request, tenancy.Caller)) {
+	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		caller, ok := a.authorizedCaller(w, r)
+		if !ok {
+			return
+		}
+		h(w, r, caller)
+	})
 }
 
-// authorizedCaller is authorizeSession for a route that also has to say who
-// the caller is — the identity it proved, not one it sent in a body.
+// authorizedCaller resolves the caller of a session-id route and admits it only
+// when it sees the session. Another tenant's session answers exactly like a
+// missing one, so a tenant cannot learn which ids exist (AC-K2). The caller it
+// returns is the identity the request proved, not one it sent in a body.
 func (a *API) authorizedCaller(w http.ResponseWriter, r *http.Request) (tenancy.Caller, bool) {
 	caller, ok := a.caller(w, r)
 	if !ok {
@@ -1018,6 +1050,11 @@ func writeErr(w http.ResponseWriter, err error) {
 		status = http.StatusBadGateway
 	case errors.Is(err, session.ErrGitHubCredentialsUnavailable):
 		status = http.StatusServiceUnavailable
+	case errors.Is(err, session.ErrAttachmentsUnsupported):
+		// The session exists and answers; its turns just have no conversation
+		// input for a photo (AC-J5). 501 says that, where 404 would say the
+		// session is not there and 200 would be an attachment the model never sees.
+		status = http.StatusNotImplemented
 	case errors.Is(err, session.ErrWorkUnsupported):
 		status = http.StatusNotImplemented
 	case errors.Is(err, session.ErrLanesUnsupported):

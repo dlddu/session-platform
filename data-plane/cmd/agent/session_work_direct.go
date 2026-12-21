@@ -23,7 +23,7 @@
 // Four properties are the whole point, and each is enforced rather than
 // described:
 //
-//   - **One writer.** While a direct hold is in place, the five record writes
+//   - **One writer.** While a direct hold is in place, the task-scoped writes
 //     it unlocks are refused *for that task* on the monitor lane and allowed
 //     on the parent lane. The right moves; it is never held twice. Every other
 //     task is exactly as it was: the monitor keeps writing them and the parent
@@ -41,15 +41,6 @@
 //     hold's own version, it bumps the generation, and the released row stays
 //     — so "who held this, from when, until when, and why they let go"
 //     survives the next claim instead of being overwritten by it.
-//
-// What this deliberately does not do. It unlocks five calls and no more
-// (directUnlockedWrites): deleting a task retires its id for good, the
-// monitoring rows and the cancellation one-off are not one task's, and the
-// three review calls are where a person's judgement is recorded, which
-// belongs to the monitor. A parent that needs one of those releases the
-// direct hold and hands the task back. And a direct hold grants nothing
-// outside this database: no approval, no tool, no merge, no session command.
-// It decides which lane may write five records about one task.
 package main
 
 import (
@@ -124,7 +115,8 @@ const (
 // lane's own turn (session_work_remote_receipt.go), so a parent that wrote to
 // a worker inside its own turn is the lane that can prove what came back.
 var directUnlockedWrites = []string{
-	"task_put", "turn_append", "turn_patch", "turn_dispatch", taskBookPutTool,
+	"task_put", "turn_append", "turn_patch", "turn_dispatch", turnSendTool, turnCollectTool, taskBookPutTool,
+	taskCompletionVerdictTool, taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool,
 }
 
 func isDirectUnlockedWrite(name string) bool { return containsString(directUnlockedWrites, name) }
@@ -169,6 +161,7 @@ type workDirect struct {
 // the time it was taken over.
 type directInflightTurn struct {
 	TurnID          int64   `json:"turn_id"`
+	Ticket          *string `json:"ticket"`
 	SessionSeq      *int64  `json:"session_seq"`
 	StartedAt       *string `json:"started_at"`
 	HadClaim        bool    `json:"had_claim"`
@@ -211,12 +204,13 @@ func directToolDefinitions(lane string) []map[string]any {
 				"While you hold it, " + fmt.Sprintf("%v", directUnlockedWrites) + " are yours for this task and refused for the monitor; every other task is unchanged — still the monitor's to write and not yours. " +
 				"The answer is what is already in flight, so you continue that work instead of starting it again: each open turn comes back with a reissued claim_token (the monitor's stops working) " +
 				"and with whatever its dispatch record already says left, so an assignment that has gone out is not sent twice. " +
-				"expected_version is the task version you read, selection_id names this selection in your own bookkeeping, and basis is why the person chose it. " +
+				"expected_version is the task version you read (zero plus a planned task payload creates and selects it atomically), selection_id names this selection in your own bookkeeping, and basis is why the person chose it. " +
 				"request_id replays the original answer, so a lost reply costs a repeated call and never a second generation. " +
-				"One direct hold is in place at a time: claiming while another task is held is a conflict naming it. This grants no approval, no tool and no merge — it decides which lane writes five records about one task.",
+				"One direct hold is in place at a time: claiming while another task is held is a conflict naming it. This grants no approval, no tool and no merge — it decides which lane writes one task's records.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 				"task_id": str(), "request_id": str(), "selection_id": str(),
-				"expected_version": map[string]any{"type": "integer", "minimum": 1},
+				"expected_version": map[string]any{"type": "integer", "minimum": 0},
+				"task":             directNewTaskSchema(),
 				"basis": map[string]any{"type": "string",
 					"description": fmt.Sprintf("Why this task is being carried here, in the person's words where they gave them (1..%d characters).", directBasisMax)},
 			}, "required": []string{"task_id", "request_id", "selection_id", "expected_version", "basis"},
@@ -226,7 +220,7 @@ func directToolDefinitions(lane string) []map[string]any {
 			"name": directReleaseTool,
 			"description": "Hands the writer role for the directly held task back to the monitor lane, which picks it up on its own round. " +
 				"Call it when the person's request is done, when they switch to something else, and when what is left needs a call a direct hold does not unlock — deleting the task, " +
-				"or recording a decision only they can make (the three review calls). expected_direct_version is the version task_direct_claim or " + directGetTool + " returned, so of two calls holding the same value one succeeds. " +
+				"or handing off on their explicit request. expected_direct_version is the version task_direct_claim or " + directGetTool + " returned, so of two calls holding the same value one succeeds. " +
 				"reason and next_action are recorded on the row, which stays readable after the release: the next claim raises the generation rather than overwriting who held it before. " +
 				"The answer carries open_turns — the turns still unfinished, with the seq and dispatch record of each — which is the handover note to put in your final report. " +
 				"Releasing ends nothing else — an open turn stays open, a dispatch that went out stays recorded, and no request is cancelled by it.",
@@ -305,7 +299,8 @@ func scanDirect(row *sql.Row) (*workDirect, error) {
 // the write landed. The lane check still runs first and still refuses the
 // calls no direct hold unlocks, so an argument is only ever read once the
 // lane could have made this call at all.
-func checkDirectWrite(ctx context.Context, tx *sql.Tx, caller workCaller, name string, taskID string) error {
+func checkDirectWrite(ctx context.Context, tx *sql.Tx, caller workCaller, name string, a workArgs) error {
+	taskID := workNamedTask(name, a)
 	if taskID == "" || caller.lane == "" {
 		// A manager running a single lane owns every record; there is no other
 		// lane for a direct hold to move anything to (directToolDefinitions).
@@ -318,16 +313,22 @@ func checkDirectWrite(ctx context.Context, tx *sql.Tx, caller workCaller, name s
 	held := hold != nil && hold.State == directStateHeld
 	switch caller.lane {
 	case laneParent:
+		if !held && registersWorkTask(name, a) {
+			if *a.Task.Status != workStatusPlanned {
+				return workFail("invalid_argument", "a task this parent lane creates starts planned: "+
+					"the monitor's round assigns it and moves it from there")
+			}
+			return nil
+		}
 		if !held {
 			return workFail("conflict", name+" writes a work record, which is the monitor lane's by default: "+
-				"this parent lane may write only the one task a person has selected for it. Take that selection with "+
-				directClaimTool+" (it answers with what is already in flight so you continue it), or hand this task to the monitor with "+
-				laneAskTool)
+				"this parent lane may create a planned task (task_put with expected_version 0) and write the one task a person has selected for it. "+
+				"Take that selection with "+directClaimTool+" (it answers with what is already in flight so you continue it), "+
+				"or hand this task to the monitor with "+laneAskTool)
 		}
 		if !isDirectUnlockedWrite(name) {
 			return workFail("conflict", name+" is not one of the calls a direct hold unlocks ("+
-				fmt.Sprintf("%v", directUnlockedWrites)+"): deleting a task retires its id for good, and a decision only the person can make "+
-				"is recorded by the monitor. Hand the task back with "+directReleaseTool+" and the monitor's round takes it from there")
+				fmt.Sprintf("%v", directUnlockedWrites)+"): deleting a task retires its id for good. Hand the task back with "+directReleaseTool+" and the monitor's round takes it from there")
 		}
 	case laneMonitor:
 		if held {
@@ -340,6 +341,14 @@ func checkDirectWrite(ctx context.Context, tx *sql.Tx, caller workCaller, name s
 	return nil
 }
 
+// registersWorkTask reports a task_put that can only create. expected_version 0
+// never matches a stored task (putWorkTask), so letting the parent lane make
+// this call without a direct hold gives it no way to change a task the monitor
+// is already moving.
+func registersWorkTask(name string, a workArgs) bool {
+	return name == "task_put" && *a.ExpectedVersion == 0
+}
+
 // workNamedTask is the one task a call is about, or "" for a call that names
 // none. A direct hold decides who writes one task, so a call that is not
 // about one task is not something a direct hold can move — which is why the
@@ -349,7 +358,8 @@ func workNamedTask(name string, a workArgs) string {
 	switch name {
 	case "task_put", "task_delete":
 		return a.ID
-	case "turn_append", "turn_patch", "turn_dispatch", taskBookPutTool,
+	case "turn_append", "turn_patch", "turn_dispatch", turnSendTool, turnCollectTool, taskBookPutTool,
+		taskCompletionVerdictTool,
 		taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool:
 		return a.TaskID
 	}
@@ -366,8 +376,18 @@ func validateDirect(name string, a workArgs) error {
 		if !workID.MatchString(a.SelectionID) {
 			return bad("selection_id must be 1..128 letters, digits, _ or -")
 		}
-		if a.ExpectedVersion == nil || *a.ExpectedVersion < 1 {
+		if a.ExpectedVersion == nil || *a.ExpectedVersion < 0 {
 			return bad("expected_version must be the task version you read")
+		}
+		if *a.ExpectedVersion == 0 {
+			if err := validateWorkTaskInput(a.Task); err != nil {
+				return err
+			}
+			if *a.Task.Status != workStatusPlanned {
+				return bad("a new direct task starts planned")
+			}
+		} else if a.Task != nil {
+			return bad("task is only accepted when creating")
 		}
 		if l := len(a.Basis); l == 0 || l > directBasisMax {
 			return bad(fmt.Sprintf("basis must be 1..%d characters", directBasisMax))
@@ -423,7 +443,28 @@ func readDirect(ctx context.Context, tx *sql.Tx, a workArgs) (any, error) {
 	if len(history) > 0 {
 		current = &history[len(history)-1]
 	}
-	return map[string]any{"direct": current, "history": history, "unlocks": directUnlockedWrites}, nil
+	reply := map[string]any{"direct": current, "history": history, "unlocks": directUnlockedWrites}
+	if current != nil && current.State == directStateHeld {
+		waits, err := directReceipts(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		reply["waiting_for_worker"] = waits
+		inflight, err := openDirectTurns(ctx, tx, current.TaskID)
+		if err != nil {
+			return nil, err
+		}
+		reply["inflight"] = inflight
+		var kind, detail string
+		var turn int64
+		err = tx.QueryRowContext(ctx, "SELECT turn_id,kind,detail FROM sp_work_direct_event WHERE task_id=? AND generation=? ORDER BY rowid DESC LIMIT 1", current.TaskID, current.Generation).Scan(&turn, &kind, &detail)
+		if err == nil {
+			reply["last_event"] = map[string]any{"turn_id": turn, "kind": kind, "detail": detail}
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	}
+	return reply, nil
 }
 
 // claimDirect takes the writer role for one task and answers with what is
@@ -433,7 +474,12 @@ func claimDirect(ctx context.Context, tx *sql.Tx, caller workCaller, a workArgs,
 	if err != nil {
 		return nil, err
 	}
-	if !owned {
+	if !owned && *a.ExpectedVersion == 0 {
+		a.ID = a.TaskID
+		if _, err := putWorkTask(ctx, tx, a, now); err != nil {
+			return nil, err
+		}
+	} else if !owned {
 		return nil, workFail("not_found", "this slot has no work task with that id")
 	}
 	if version != *a.ExpectedVersion {
@@ -454,7 +500,7 @@ func claimDirect(ctx context.Context, tx *sql.Tx, caller workCaller, a workArgs,
 	}
 	if existing != nil && existing.State == directStateHeld {
 		// Already held on this task. A re-claim under the same selection is the
-		// same selection, and the receipt replay above has already handled the
+		// same selection, and write idempotency above has already handled the
 		// same request_id; a *different* selection on a task that is still held
 		// is refused rather than quietly renamed, because the generation and the
 		// release record are what say which selection did what.
@@ -480,7 +526,7 @@ func claimDirect(ctx context.Context, tx *sql.Tx, caller workCaller, a workArgs,
 			existing.HolderIncarnation = caller.incarnation
 			existing.Version++
 		}
-		inflight, err := inheritDirectTurns(ctx, tx, a.TaskID, now)
+		inflight, err := inheritDirectTurns(ctx, tx, a.TaskID, laneParent, now)
 		if err != nil {
 			return nil, err
 		}
@@ -509,7 +555,7 @@ func claimDirect(ctx context.Context, tx *sql.Tx, caller workCaller, a workArgs,
 		hold.Basis, hold.Version, hold.State, hold.OpenedAt); err != nil {
 		return nil, err
 	}
-	inflight, err := inheritDirectTurns(ctx, tx, a.TaskID, now)
+	inflight, err := inheritDirectTurns(ctx, tx, a.TaskID, laneMonitor, now)
 	if err != nil {
 		return nil, err
 	}
@@ -525,7 +571,10 @@ func claimDirect(ctx context.Context, tx *sql.Tx, caller workCaller, a workArgs,
 // started_at is not touched. It says when the turn was taken, and rewriting it
 // to the time of the handover would turn an assignment already running into
 // one that looks like it just started.
-func inheritDirectTurns(ctx context.Context, tx *sql.Tx, taskID string, now time.Time) ([]directInflightTurn, error) {
+func inheritDirectTurns(ctx context.Context, tx *sql.Tx, taskID, previousLane string, now time.Time) ([]directInflightTurn, error) {
+	if err := rememberDirectSources(ctx, tx, taskID, previousLane); err != nil {
+		return nil, err
+	}
 	inflight, err := openDirectTurns(ctx, tx, taskID)
 	if err != nil {
 		return nil, err
@@ -554,7 +603,7 @@ func inheritDirectTurns(ctx context.Context, tx *sql.Tx, taskID string, now time
 // say which turns are still open without taking them.
 func openDirectTurns(ctx context.Context, tx *sql.Tx, taskID string) ([]directInflightTurn, error) {
 	rows, err := tx.QueryContext(ctx,
-		`SELECT t.id,t.session_seq,t.started_at,c.turn_id IS NOT NULL,
+		`SELECT t.id,a.ticket,t.session_seq,t.started_at,c.turn_id IS NOT NULL,
 		        a.operation_key,a.operation_target,a.dispatch_state
 		 FROM sp_work_turns t
 		 LEFT JOIN sp_work_turn_claim c ON c.turn_id=t.id
@@ -567,7 +616,7 @@ func openDirectTurns(ctx context.Context, tx *sql.Tx, taskID string) ([]directIn
 	open := []directInflightTurn{}
 	for rows.Next() {
 		var turn directInflightTurn
-		if err := rows.Scan(&turn.TurnID, &turn.SessionSeq, &turn.StartedAt, &turn.HadClaim,
+		if err := rows.Scan(&turn.TurnID, &turn.Ticket, &turn.SessionSeq, &turn.StartedAt, &turn.HadClaim,
 			&turn.OperationKey, &turn.OperationTarget, &turn.DispatchState); err != nil {
 			return nil, err
 		}
@@ -644,6 +693,9 @@ func releaseDirect(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 	// (turn_patch, session_work_turns.go). Reading it here rather than making
 	// the parent ask again is what keeps "I handed it back" and "here is what
 	// was in flight when I did" from being two different answers.
+	if err := rememberDirectSources(ctx, tx, a.TaskID, laneParent); err != nil {
+		return nil, err
+	}
 	open, err := openDirectTurns(ctx, tx, a.TaskID)
 	if err != nil {
 		return nil, err
