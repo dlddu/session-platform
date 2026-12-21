@@ -178,9 +178,6 @@ func TestDecisionsOutsideTheLimitListReachTheOrdinaryRead(t *testing.T) {
 			byPath[one.SourcePath] = append(byPath[one.SourcePath], one)
 		}
 
-		// (1) Eight exclusions, each once, on this record's own action/target/
-		// source — including the three that are nowhere in the body, and no
-		// extra copy for the five that are.
 		seen := map[string]int{}
 		for _, one := range byPath["approval.excludes"] {
 			if one.StatementKind != workStatementLimit {
@@ -206,7 +203,6 @@ func TestDecisionsOutsideTheLimitListReachTheOrdinaryRead(t *testing.T) {
 			t.Fatalf("%s carried %d distinct exclusions, want %d", lane.lane, len(seen), len(decisionExcludes))
 		}
 
-		// (2) Two constraints as limits, one publication scope as a scope.
 		constraints := byPath["approval.constraints"]
 		if len(constraints) != 1 || constraints[0].StatementKind != workStatementLimit {
 			t.Fatalf("%s constraints = %+v", lane.lane, constraints)
@@ -226,8 +222,6 @@ func TestDecisionsOutsideTheLimitListReachTheOrdinaryRead(t *testing.T) {
 			t.Fatalf("%s a scope became a prohibition: %+v", lane.lane, publication[0])
 		}
 
-		// (3) The repo narrowing applies to this record's statements, keeps the
-		// plural entries, and the nested merge qualifier is not lost.
 		for _, path := range []string{"approval.excludes", "approval.constraints", "approval.publication_scope"} {
 			for _, one := range byPath[path] {
 				if !jsonFieldEquals(one.Qualifiers, "repo", decisionTopRepo) {
@@ -251,7 +245,6 @@ func TestDecisionsOutsideTheLimitListReachTheOrdinaryRead(t *testing.T) {
 		if merge[0].Action != "merge" || merge[0].AppliesTo != "merge" {
 			t.Fatalf("%s merge.excludes is not attributed to merge: %+v", lane.lane, merge[0])
 		}
-		// (4) The sibling action's exclude is its own and is not mixed in.
 		sibling := byPath["approval."+decisionAnotherAction+".exclude"]
 		if len(sibling) != 1 || sibling[0].Action != decisionAnotherAction {
 			t.Fatalf("%s the sibling action's limit is missing or misattributed: %+v", lane.lane, sibling)
@@ -265,7 +258,6 @@ func TestDecisionsOutsideTheLimitListReachTheOrdinaryRead(t *testing.T) {
 			}
 		}
 
-		// (5) The three previous boundaries are history, never current.
 		for _, path := range []string{
 			"approval.prior_limits",
 			"approval.scope_before_boundary_correction",
