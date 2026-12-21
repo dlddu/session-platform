@@ -125,7 +125,7 @@
 - **7.** 이 타입은 생성 요청의 `reasoningEffort` 를 받지 않는다(AC-E8). 추론 수준은 배포가 타입 전체에 정한다 — 파드는 ConfigMap `codex-config` 의 선택 키 `reasoning-effort`(`minimal`·`low`·`medium`·`high`·`xhigh`)를 `CODEX_REASONING_EFFORT` 로 받고 러너는 `--effort <값>` 으로 쓴다. 키가 없으면 모델의 기본값이고, 목록 밖 값은 에이전트가 기동을 거부한다. 값은 파드를 띄울 때 읽으므로 기존 세션은 다음 파드(복원 포함)부터 바뀐다.
 - **8.** 생성 요청이 `memoryMultiplier` 를 생략하면 이 타입은 **메모리 등급 2**(request 1Gi / limit 2Gi)로 뜬다 — 다른 타입의 생략값 1과 다르다. 명시한 값(1 포함)은 그대로 따르고, 등급이 1보다 크므로 배포의 고메모리 배치(`SESSION_HIGH_MEMORY_NODE_SELECTOR`·`_TOLERATIONS`)도 함께 적용된다. 이미 저장된 세션의 등급은 바꾸지 않는다 — 등급은 세션 레코드에 실려 복원마다 그대로 쓰이고, 바꾸는 길은 switch·recover 의 `memoryMultiplier` 다.
 
-- **검증 방법**: `workloadType=codex-manager` 로 세션을 만들면 컨테이너 둘(주 컨테이너 + `k3s-mcp-proxy`)의 워크로드 파드 하나만 뜨고 조회 응답의 타입·모델이 기대값임을 확인한다. 이미지 미설정 배포에서는 `GET /config` 에 타입이 없고 생성이 파드 없이 실패함을 확인한다. `memoryMultiplier` 를 생략한 생성은 응답·파드가 등급 2이고, 명시한 1은 1임을 확인한다.
+- **검증 방법**: `workloadType=codex-manager` 로 세션을 만들면 컨테이너 둘(주 컨테이너 + `k3s-mcp-proxy`)의 워크로드 파드 하나만 뜨고 조회 응답의 타입·모델이 기대값임을 확인한다. 이미지 미설정 배포에서는 `GET /config` 에 타입이 없고 생성이 파드 없이 실패함을 확인한다. `memoryMultiplier` 를 생략한 생성은 응답·파드가 등급 2이고, 명시한 1은 1임을 확인한다. `codex-manager` 파드의 주 컨테이너 env `CODEX_REASONING_EFFORT` 가 ConfigMap `codex-config` 의 선택 키 `reasoning-effort` 에서 오는지 확인한다(키가 없으면 그 env 가 없고 모델의 기본값을 쓴다 — 통합 테스트 `TestCodex_OnePodWithLoopbackK3SProxy`). 목록 밖 값이면 에이전트가 기동을 거부하는지 확인한다(`data-plane/cmd/agent/codex_test.go`).
 
 ### AC-J2 완료 조건
 
