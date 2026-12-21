@@ -21,14 +21,68 @@ import (
 	"strings"
 )
 
+// mountManagerWorkRoutes is the manager work system's one seam into an agent's
+// HTTP server (claude.go claudeRoutes). The workload calls it once and names
+// none of these handlers itself, so a route this domain adds or retires
+// changes this function and not the workload's server. monitor is the second
+// lane of a manager pod and nil everywhere else, as in claudeRoutes.
+func mountManagerWorkRoutes(mux *http.ServeMux, c, monitor *claudeWorkload) {
+	// Which conversations this pod runs. It is the pod's answer rather than a
+	// lane's, and it is passive: asking changes nothing and wakes nothing.
+	mux.HandleFunc("GET "+agentLanesPath, func(w http.ResponseWriter, _ *http.Request) {
+		serveManagerLanes(w, c, monitor)
+	})
+
+	// The sidecar's schedule count, relayed to the control plane's idle reaper
+	// (AC-P3, scheduler_agent.go).
+	mux.HandleFunc("GET "+agentSchedulerPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentScheduler(w, r, c)
+	})
+
+	// AC-N9/AC-N10: the agreed work records, relayed from the sidecar that
+	// mounts the slot's database. Read-only and passive — a read starts no turn,
+	// counts as no access and restores no snapshot.
+	mux.HandleFunc("GET "+agentWorkTasksPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentWorkTasks(w, r, c)
+	})
+	mux.HandleFunc("GET "+agentWorkTurnsPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentWorkTurns(w, r, c)
+	})
+
+	// AC-N16: where the monitor lane stands — what it is working on, what is
+	// still owed to it, and what became of each request. Read-only and passive
+	// like the two above, and it starts, cancels and re-sends nothing.
+	mux.HandleFunc("GET "+agentWorkMonitorPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentWorkMonitor(w, r, c)
+	})
+
+	// AC-P5: the monitor's regular round, read and switched by its owner. It is
+	// the one route in this group that is not passive — a PUT starts or ends
+	// the schedule — but it still starts no turn of its own, and it reaches the
+	// scheduler rather than the work database (scheduler_round_relay.go).
+	mux.HandleFunc("GET "+agentWorkMonitorRoundPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentMonitorRound(w, r, c)
+	})
+	mux.HandleFunc("PUT "+agentWorkMonitorRoundPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentMonitorRound(w, r, c)
+	})
+
+	// The one write: a person's review answer becomes the next turn of a task.
+	// It starts no turn of the session's own — the monitor picks it up from the
+	// notice or its next round.
+	mux.HandleFunc("POST "+agentReviewAnswersPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentReviewAnswers(w, r, c)
+	})
+}
+
 const (
 	// agentWorkTasksPath and agentWorkTurnsPath are the control plane's reads of
-	// the agreed work records, and agentWorkRequestsPath its one write. Keep in
+	// the agreed work records, and agentReviewAnswersPath its one write. Keep in
 	// sync with control-plane/internal/adapter/agent (WorkTasks, WorkTurns,
-	// CreateWorkRequest).
-	agentWorkTasksPath    = "/work/tasks"
-	agentWorkTurnsPath    = "/work/turns"
-	agentWorkRequestsPath = "/work/requests"
+	// CreateReviewAnswer).
+	agentWorkTasksPath     = "/work/tasks"
+	agentWorkTurnsPath     = "/work/turns"
+	agentReviewAnswersPath = "/work/review-answers"
 	// agentWorkMonitorPath is where the monitor lane's standing is read
 	// (AC-N16). It sits beside the work reads because it is read-only and
 	// passive in exactly the same way, and because the thing it is about — the
@@ -44,8 +98,8 @@ func sessionWorkTurnsURLFor(mcpURL string) string {
 	return sessionWorkURLFor(mcpURL, managerWorkDBWorkTurnsPath)
 }
 
-func sessionWorkRequestsURLFor(mcpURL string) string {
-	return sessionWorkURLFor(mcpURL, managerWorkDBWorkRequestsPath)
+func sessionReviewAnswersURLFor(mcpURL string) string {
+	return sessionWorkURLFor(mcpURL, managerWorkDBReviewAnswersPath)
 }
 
 func sessionWorkMonitorURLFor(mcpURL string) string {
@@ -65,15 +119,15 @@ func sessionWorkURLFor(mcpURL, path string) string {
 	return (&url.URL{Scheme: parsed.Scheme, Host: parsed.Host, Path: path}).String()
 }
 
-// serveAgentWorkRequests relays one stored request to the sidecar. It is a
+// serveAgentReviewAnswers relays one stored request to the sidecar. It is a
 // POST, and still passive: it starts no turn of the session's own and wakes
 // nothing — the parent picks the request up when it next reads the task's open
 // turns. The body is passed through unchanged and bounded, so the agent never
 // becomes a place where a request can be rewritten.
-func serveAgentWorkRequests(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
+func serveAgentReviewAnswers(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
 	target := ""
 	if reporter, ok := c.cli.(workReporter); ok {
-		target = sessionWorkRequestsURLFor(reporter.managerWorkDBMCPURL())
+		target = sessionReviewAnswersURLFor(reporter.managerWorkDBMCPURL())
 	}
 	if target == "" {
 		http.Error(w, "this session keeps no work records", http.StatusNotImplemented)

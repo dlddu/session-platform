@@ -204,9 +204,17 @@ func (c *HTTPClient) WriteQueued(ctx context.Context, pod, payload string, opts 
 	if err != nil {
 		return session.TurnAcceptance{}, err
 	}
-	var query url.Values
+	query := url.Values{}
 	if opts.ToolApprovals {
-		query = url.Values{ToolApprovalsParam: {"true"}}
+		query.Set(ToolApprovalsParam, "true")
+	}
+	if opts.TurnKey != "" {
+		query.Set(turnKeyParam, opts.TurnKey)
+	}
+	// Repeated rather than joined: a digest is 64 hex characters the pod minted,
+	// and one parameter per attachment keeps any separator out of the value.
+	for _, digest := range opts.Attachments {
+		query.Add(attachmentParam, digest)
 	}
 	return c.writeQueued(ctx, pod, prefix, payload, query)
 }
@@ -234,6 +242,8 @@ func (c *HTTPClient) writeQueued(ctx context.Context, pod, prefix, payload strin
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		message := strings.TrimSpace(string(body))
 		switch resp.StatusCode {
+		case http.StatusUnprocessableEntity:
+			return session.TurnAcceptance{}, fmt.Errorf("%w: %s", session.ErrInvalidInput, message)
 		case http.StatusTooManyRequests:
 			return session.TurnAcceptance{}, fmt.Errorf("write to session pod %s: %w: %s", pod, session.ErrWorkloadQueueFull, message)
 		case http.StatusRequestEntityTooLarge:
@@ -292,6 +302,60 @@ func (c *HTTPClient) RefreshPlugins(ctx context.Context, pod string) (session.Pl
 
 // githubCredentialsTimeout outlasts the agent's own wait on the K3s MCP,
 // which may hold the call for its own approval.
+// attachmentTimeout bounds one image upload. It is generous because the bytes
+// cross two hops (caller to control plane, control plane to pod) and a 10 MiB
+// photo on a slow link is a normal case, not a stuck one.
+const attachmentTimeout = 5 * time.Minute
+
+// UploadAttachment streams one image to the session pod, which validates and
+// stores it (AC-J5). The body is passed straight through: the control plane
+// does not buffer the whole photo, and the answer is metadata only.
+func (c *HTTPClient) UploadAttachment(ctx context.Context, pod string, body io.Reader) (session.Attachment, error) {
+	ip, err := c.resolve(ctx, pod)
+	if err != nil {
+		return session.Attachment{}, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, attachmentTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL(ip)+"/attachments", body)
+	if err != nil {
+		return session.Attachment{}, err
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	resp, err := c.stream.Do(req)
+	if err != nil {
+		return session.Attachment{}, fmt.Errorf("upload an attachment to session pod %s: %w", pod, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		detail, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return session.Attachment{}, attachmentError(resp.StatusCode, strings.TrimSpace(string(detail)))
+	}
+	var out session.Attachment
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&out); err != nil {
+		return session.Attachment{}, fmt.Errorf("decode the attachment answer: %w", err)
+	}
+	return out, nil
+}
+
+// attachmentError keeps the pod's reason and maps it to an error the API layer
+// already knows how to answer with, so "unsupported format" and "too large"
+// reach the caller as those and not as a bare 502.
+func attachmentError(status int, detail string) error {
+	if detail == "" {
+		detail = http.StatusText(status)
+	}
+	switch status {
+	case http.StatusUnsupportedMediaType, http.StatusRequestEntityTooLarge,
+		http.StatusBadRequest, http.StatusUnprocessableEntity, http.StatusNotFound:
+		return fmt.Errorf("%w: %s", session.ErrInvalidState, detail)
+	case http.StatusServiceUnavailable:
+		return fmt.Errorf("%w: %s", session.ErrAttachmentsUnsupported, detail)
+	default:
+		return fmt.Errorf("session pod refused the attachment (%d): %s", status, detail)
+	}
+}
+
 const githubCredentialsTimeout = 16 * time.Minute
 
 // InstallGitHubCredentials asks the agent to issue a GitHub token through its
@@ -346,6 +410,13 @@ func (c *HTTPClient) InstallGitHubCredentials(ctx context.Context, pod string, i
 // tool calls wait for the session owner's decision (AC-E2). Keep in sync with
 // data-plane/cmd/agent (claudeToolApprovalsParam).
 const ToolApprovalsParam = "toolApprovals"
+
+const turnKeyParam = "turnKey"
+
+// attachmentParam is the agent's /write query parameter naming one image this
+// turn shows the model (AC-J5). Keep in sync with data-plane/cmd/agent
+// (the "attachment" parameter attachmentsChosen reads).
+const attachmentParam = "attachment"
 
 // WriteWithToolApprovals queues one prompt whose turn puts every tool call the
 // platform policy allows to the session owner (AC-E2). Like PendingQuestions
@@ -432,6 +503,14 @@ func (c *HTTPClient) DecideToolApproval(ctx context.Context, pod, approvalID str
 // took (applied) from one that never reached it, so the caller can queue a
 // rejected message behind the turn instead of calling it delivered.
 func (c *HTTPClient) Steer(ctx context.Context, pod string, steer session.SteerRequest) (session.Steered, error) {
+	// Which lane's /steer to reach. The parent lane is the agent's own path, so
+	// a message that names no lane takes exactly the request it did before the
+	// pair existed; the monitor lane is the same route under its prefix, which
+	// the agent already serves (managerLanePaths).
+	prefix, err := lanePathPrefix(steer.Lane)
+	if err != nil {
+		return session.Steered{}, err
+	}
 	ip, err := c.resolve(ctx, pod)
 	if err != nil {
 		return session.Steered{}, err
@@ -450,7 +529,7 @@ func (c *HTTPClient) Steer(ctx context.Context, pod string, steer session.SteerR
 	if err != nil {
 		return session.Steered{}, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL(ip)+"/steer", strings.NewReader(string(body)))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL(ip)+prefix+"/steer", strings.NewReader(string(body)))
 	if err != nil {
 		return session.Steered{}, err
 	}
@@ -594,25 +673,28 @@ func (c *HTTPClient) Read(ctx context.Context, pod string, offset int64) (string
 // own conversation — the person's chat on a manager — and the lane's path
 // prefix for a second one (AC-N11, lane.go).
 func (c *HTTPClient) readLane(ctx context.Context, pod, prefix string, offset int64) (string, int64, error) {
-	page, err := c.readTurnPage(ctx, pod, prefix, offset, "")
+	page, err := c.readTurnPage(ctx, pod, prefix, offset, session.TurnRef{})
 	return page.Payload, page.NextOffset, err
 }
-func (c *HTTPClient) ReadPage(ctx context.Context, pod string, lane session.Lane, offset int64, ticket string) (session.OutputPage, error) {
+func (c *HTTPClient) ReadPage(ctx context.Context, pod string, lane session.Lane, offset int64, turn session.TurnRef) (session.OutputPage, error) {
 	prefix, err := lanePathPrefix(lane)
 	if err != nil {
 		return session.OutputPage{}, err
 	}
-	return c.readTurnPage(ctx, pod, prefix, offset, ticket)
+	return c.readTurnPage(ctx, pod, prefix, offset, turn)
 }
 
-func (c *HTTPClient) readTurnPage(ctx context.Context, pod, prefix string, offset int64, ticket string) (session.OutputPage, error) {
+func (c *HTTPClient) readTurnPage(ctx context.Context, pod, prefix string, offset int64, turn session.TurnRef) (session.OutputPage, error) {
 	ip, err := c.resolve(ctx, pod)
 	if err != nil {
 		return session.OutputPage{}, err
 	}
 	address := fmt.Sprintf("%s%s/read?offset=%d", c.baseURL(ip), prefix, offset)
-	if ticket != "" {
-		address += "&ticket=" + url.QueryEscape(ticket)
+	if turn.Ticket != "" {
+		address += "&ticket=" + url.QueryEscape(turn.Ticket)
+	}
+	if turn.Key != "" {
+		address += "&" + turnKeyParam + "=" + url.QueryEscape(turn.Key)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {

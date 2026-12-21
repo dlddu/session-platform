@@ -189,3 +189,149 @@ func TestSteerSession_SeqWithoutATicketIsRefused(t *testing.T) {
 		t.Fatalf("seq without a ticket = %d, want 400", status)
 	}
 }
+
+// AC-J9 + AC-N11: a message may name which conversation of a manager pod its
+// receipt belongs to, with the read's vocabulary and the read's default.
+//
+// The lane travels because a receipt is a *lane's*: both lanes number their own
+// turns, so the same receipt string names a turn in either, and a lane guessed
+// wrong would reach the other lane's request.
+func TestSteerSession_LaneNamesWhichConversationTheReceiptIsIn(t *testing.T) {
+	srv, stub := steerServer(t)
+	defer srv.Close()
+	_, s := createRaw(t, srv.URL, map[string]any{"name": "steer-lane", "workloadType": "codex-manager"})
+
+	status, out := steer(t, srv.URL, s.ID, map[string]any{
+		"text": "이건 그만해 주세요", "ticket": "e7-9", "seq": 9, "lane": "monitor",
+	})
+	if status != http.StatusOK || !out.Applied() {
+		t.Fatalf("steer = %d %+v, want 200 applied", status, out)
+	}
+	got := stub.SteerRequests()
+	if len(got) != 1 {
+		t.Fatalf("want one relayed message, got %d", len(got))
+	}
+	if got[0].Request.Lane != session.LaneMonitor {
+		t.Fatalf("lane reached the agent as %q, want %q", got[0].Request.Lane, session.LaneMonitor)
+	}
+	if got[0].Request.Ticket != "e7-9" || got[0].Request.Seq != 9 {
+		t.Fatalf("the receipt must travel with its lane, got %+v", got[0].Request)
+	}
+}
+
+// Backward compatibility: a message that mentions no lane is the person's chat,
+// exactly as before the pair existed.
+func TestSteerSession_NoLaneIsTheParentChat(t *testing.T) {
+	srv, stub := steerServer(t)
+	defer srv.Close()
+	_, s := createRaw(t, srv.URL, map[string]any{"name": "steer-default", "workloadType": "codex-chat"})
+
+	if status, out := steer(t, srv.URL, s.ID, map[string]any{"text": "그대로"}); status != http.StatusOK || !out.Applied() {
+		t.Fatalf("steer = %d %+v, want 200 applied", status, out)
+	}
+	got := stub.SteerRequests()
+	if len(got) != 1 || !got[0].Request.Lane.IsDefault() {
+		t.Fatalf("a message with no lane must be the default lane, got %+v", got)
+	}
+}
+
+// A misspelt lane is refused rather than defaulted: a client that thinks it is
+// steering the monitor must never silently reach the chat.
+func TestSteerSession_UnknownLaneIsRefused(t *testing.T) {
+	srv, stub := steerServer(t)
+	defer srv.Close()
+	_, s := createRaw(t, srv.URL, map[string]any{"name": "steer-bad-lane", "workloadType": "codex-manager"})
+
+	status, _ := steer(t, srv.URL, s.ID, map[string]any{"text": "x", "lane": "moniter"})
+	if status != http.StatusBadRequest {
+		t.Fatalf("steer with a misspelt lane = %d, want 400", status)
+	}
+	if got := stub.SteerRequests(); len(got) != 0 {
+		t.Fatalf("nothing should have been relayed, got %+v", got)
+	}
+}
+
+// Naming the second conversation of a session that runs only one is its own
+// refusal — not a silent fall back to the chat.
+//
+// codex-task is the single-lane steerable workload: "codex-chat" is the legacy
+// spelling of codex-manager and folds to it (NormalizeWorkloadType), so it is
+// a paired session and would be the wrong case to assert here.
+func TestSteerSession_MonitorLaneOnASingleLaneSessionIsUnsupported(t *testing.T) {
+	srv, stub := steerServer(t)
+	defer srv.Close()
+	_, s := createRaw(t, srv.URL, map[string]any{"name": "steer-single", "workloadType": "codex-task"})
+
+	status, _ := steer(t, srv.URL, s.ID, map[string]any{"text": "x", "ticket": "r1-1", "lane": "monitor"})
+	if status == http.StatusOK {
+		t.Fatalf("a single-lane session must refuse the monitor lane, got %d", status)
+	}
+	if got := stub.SteerRequests(); len(got) != 0 {
+		t.Fatalf("nothing should have been relayed, got %+v", got)
+	}
+}
+
+// SERVER BOUNDARY. A message that names a lane must name the request too, for
+// **every** client — not just the one app that happens to send a ticket.
+//
+// Without this the lane would relay as the *untargeted* steer, which the agent
+// delivers to whichever turn is running in that lane. That would make the
+// monitor lane reachable as general input, which is a wider power than naming
+// one handed-over request — the only thing `lane` was opened for. The refusal
+// happens before the session is looked up and before the agent is called, so
+// nothing is forwarded.
+func TestSteerSession_MonitorLaneRequiresANamedRequest(t *testing.T) {
+	srv, stub := steerServer(t)
+	defer srv.Close()
+	_, s := createRaw(t, srv.URL, map[string]any{"name": "steer-lane-unnamed", "workloadType": "codex-manager"})
+
+	// No ticket at all, an explicitly empty one, and a whitespace-only one: the
+	// three shapes a caller can reach "named a lane but no request" by.
+	for _, body := range []map[string]any{
+		{"text": "일반 입력", "lane": "monitor"},
+		{"text": "일반 입력", "ticket": "", "lane": "monitor"},
+		{"text": "일반 입력", "ticket": "   ", "lane": "monitor"},
+	} {
+		status, _ := steer(t, srv.URL, s.ID, body)
+		if status != http.StatusBadRequest {
+			t.Fatalf("steer %v = %d, want 400", body, status)
+		}
+	}
+	if got := stub.SteerRequests(); len(got) != 0 {
+		t.Fatalf("an unnamed lane message must forward nothing, got %+v", got)
+	}
+}
+
+// And the two paths that must keep working: a correctly named monitor target
+// forwards exactly once, and the parent lane's own untargeted message — the
+// one every client that predates lanes sends — is untouched.
+func TestSteerSession_NamedMonitorForwardsOnceAndParentStaysUntargeted(t *testing.T) {
+	srv, stub := steerServer(t)
+	defer srv.Close()
+	_, s := createRaw(t, srv.URL, map[string]any{"name": "steer-lane-ok", "workloadType": "codex-manager"})
+
+	if status, out := steer(t, srv.URL, s.ID, map[string]any{
+		"text": "B만 그만", "ticket": "m7-9", "seq": 9, "lane": "monitor",
+	}); status != http.StatusOK || !out.Applied() {
+		t.Fatalf("named monitor steer = %d %+v, want 200 applied", status, out)
+	}
+	got := stub.SteerRequests()
+	if len(got) != 1 {
+		t.Fatalf("want exactly one forward, got %d", len(got))
+	}
+	if got[0].Request.Lane != session.LaneMonitor || got[0].Request.Ticket != "m7-9" {
+		t.Fatalf("the forward must carry the lane and its receipt, got %+v", got[0].Request)
+	}
+
+	// The parent lane keeps the untargeted path: no lane, no ticket, applied.
+	if status, out := steer(t, srv.URL, s.ID, map[string]any{"text": "부모 일반 입력"}); status != http.StatusOK || !out.Applied() {
+		t.Fatalf("parent untargeted steer = %d %+v, want 200 applied", status, out)
+	}
+	got = stub.SteerRequests()
+	if len(got) != 2 {
+		t.Fatalf("want a second forward for the parent, got %d", len(got))
+	}
+	if !got[1].Request.Lane.IsDefault() || got[1].Request.Ticket != "" {
+		t.Fatalf("the parent's own message must stay untargeted and lane-less, got %+v", got[1].Request)
+	}
+}
