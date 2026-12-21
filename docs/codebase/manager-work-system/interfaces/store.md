@@ -8,8 +8,8 @@ DB를 열고, 호출 하나를 트랜잭션 하나로 감싸고, 도구 이름�
 
 - **방식**: 함수 호출 (구조체와 메서드)
 - **코드 위치**: `manager_work_db_mcp.go` `managerWorkDB`, `newManagerWorkDB`, `managerWorkDB.handle`, `managerWorkDB.Close`
-- **소비 하위 영역**: 모든 영역. 트랜잭션 밖에서 DB에 닿는 함수는 `handle`로 연결을 받는다. 레인·인계 `callLaneHandover`, 결과 수거 `readCollectEvidence`·`captureLaneAssignment`, 직접 진행 `directRefusesHandover`, 회수 `callMonitorReclaim`, 세션 밖 경로의 보기·깨우기가 그렇다.
-- **필드로 묶인 다른 영역**: `parentAgent *httpSchedulerAgent`([스케줄러](scheduler.md#httpscheduleragent)), `monitorLane *monitorLaneClient`([레인·인계](lanes.md#monitorlaneclient)), `reclaimURL`([회수](monitor.md#callmonitorreclaim)). `main.go`가 사이드카를 시작할 때 채운다.
+- **소비 하위 영역**: 모든 영역. 트랜잭션 밖에서 DB에 닿는 함수는 `handle`로 연결을 받는다. 레인·인계 `callLaneHandover`, 결과 수거 `readCollectEvidence`·`captureLaneAssignment`, 직접 진행 `directRefusesHandover`, 회수 `callMonitorReclaim`, 세션 밖 경로의 보기·답변 통지가 그렇다.
+- **필드로 묶인 다른 영역**: `parentAgent *agentLoopbackClient`([워크로드 실행](../../interfaces/workload.md#agentloopbackclient)), `monitorLane *monitorLaneClient`([레인·인계](lanes.md#monitorlaneclient)), `reclaimURL`([회수](monitor.md#callmonitorreclaim)). `main.go`가 사이드카를 시작할 때 채운다.
 - **지켜야 할 조건**:
     - 연결은 열 때 한 번 만든다. 디렉터리가 아직 준비되지 않아 열기에 실패하면 다음 호출에서 다시 연다. 실패는 그 호출의 도구 오류로만 끝나고, 같은 사이드카의 K3s MCP proxy를 죽이지 않는다.
     - DSN은 `busy_timeout(5000)`, `journal_mode(DELETE)`, `foreign_keys(1)`이다. 연결은 하나뿐이다(`SetMaxOpenConns(1)`).
@@ -21,14 +21,14 @@ DB를 열고, 호출 하나를 트랜잭션 하나로 감싸고, 도구 이름�
 - **방식**: 함수 호출
 - **코드 위치**: `session_work.go` `managerWorkDB.workTx(ctx, db, body func(*sql.Tx) error) error`
 - **소비 하위 영역**: 도구 분배(`managerWorkDB.work`)를 거치지 않는 쓰기·읽기 전부.
-    - 세션 밖 경로: `storeReviewAnswer`, `workTasksView`, `workTurnsView`, 깨우기 행 claim·확인·반납, `workMonitorView`
+    - 세션 밖 경로: `storeReviewAnswer`, `workTasksView`, `workTurnsView`
     - 레인·인계: `lane_answer`의 `recordWorkerResult`
     - 결과 수거: `readCollectEvidence`, `captureLaneAssignment`, `directReplyContext`
     - 직접 진행: `directRefusesHandover`
     - 회수: `callMonitorReclaim` 두 단계
 - **입력**: 열린 `*sql.DB`와 트랜잭션 안에서 할 일
 - **출력**: `body`의 오류 또는 커밋 오류
-- **지켜야 할 조건**: 스키마 게이트(`migrateWork`)를 `body`보다 **먼저** 같은 트랜잭션에서 돈다. 그래서 이 이미지가 서비스하지 않는 DB의 행에는 어느 경로로도 닿지 않는다. 영수증은 다루지 않는다 — 영수증이 필요한 쓰기는 `managerWorkDB.work`를 거친다.
+- **지켜야 할 조건**: 스키마 게이트(`migrateWork`)를 `body`보다 **먼저** 같은 트랜잭션에서 돈다. 그래서 이 이미지가 서비스하지 않는 DB의 행에는 어느 경로로도 닿지 않는다. 쓰기 멱등성은 다루지 않는다 — 그것이 필요한 쓰기는 `managerWorkDB.work`를 거친다.
 - **사용 용어**: [스키마 게이트](../glossary.md#스키마-게이트-schema-gate)
 
 ## 도구 분배
@@ -47,8 +47,7 @@ DB를 열고, 호출 하나를 트랜잭션 하나로 감싸고, 도구 이름�
 | `task_review_open`·`resume`·`complete` | `runReviewTool` | [상태 전이·검토](transitions.md#runreviewtool) |
 | `task_cancel_backfill` | `backfillCancelledTasks` | [상태 전이·검토](transitions.md#backfillcancelledtasks) |
 | `task_direct_claim`·`release`·`get` | `runDirectTool` | [직접 진행](parent.md#rundirecttool) |
-| `monitor_get`·`list`·`put`·`delete` | `runMonitorTool` | [모니터 루프](monitor.md#runmonitortool) |
-| `monitor_round_*` 다섯 | `runRound` | [모니터 회차](monitor.md#runround) |
+| `monitor_round_inspect` | `runRound` | [모니터 회차](monitor.md#runround) |
 | `lane_ask`·`lane_answer` | `managerWorkDB.callLaneHandover` (트랜잭션 밖) | [레인·인계](lanes.md#calllanehandover) |
 | `reclaim_snapshot_workload_pod` | `managerWorkDB.callMonitorReclaim` (트랜잭션 밖) | [회수](monitor.md#callmonitorreclaim) |
 | `task_direct_reply_context` | `managerWorkDB.directReplyContext` (트랜잭션 밖) | [결과 수거](results.md#작업자-접수-색인) |
@@ -101,18 +100,18 @@ DB를 열고, 호출 하나를 트랜잭션 하나로 감싸고, 도구 이름�
 
 - **방식**: 함수 호출 (다른 영역의 DDL 상수를 모은다)
 - **코드 위치**: `session_work.go` `migrateWork`, `workSchemaLive`, `workLedgerTables`, `endWorkTransitionRecords`, 버전 상수 `workSchemaVersion*`
-- **모으는 DDL**: `workRoundDDL`(모니터 회차), `workCompletionCheckDDL`·`workReviewDecisionDDL`(상태 전이), `workDirectDDL`(직접 진행). 버전 8로 오르는 단계(`upgradeToCollected`)는 결과 수거의 것이다. 나머지 테이블은 이 파일이 직접 정의한다.
+- **모으는 DDL**: `workRoundDDL`(모니터 회차), `workCompletionVerdictDDL`·`workReviewDecisionDDL`(상태 전이), `workDirectDDL`(직접 진행). 7 이하에서 오르는 단계(`upgradeToCollected`)와 8에서 9로 오르는 단계(`upgradeToVerdict`)는 결과 수거 파일(`session_work_collect.go`)에 있다. 나머지 테이블은 이 파일이 직접 정의한다.
 - **지켜야 할 조건**:
     - 옛 원장 테이블(`sp_ledger_*`)이 하나라도 있으면 `schema_version`으로 거절하고 아무것도 바꾸지 않는다.
-    - 빈 DB에는 `workSchemaLive` 전체를 만들고 지금 버전(`workSchemaVersionEnforced`)을 적는다.
+    - 빈 DB에는 `workSchemaLive` 전체를 만들고 지금 버전(`workSchemaVersionVerdict`, 9)을 적는다.
     - 지금 버전의 DB에도 **호출마다** `workSchemaLive`를 다시 실행한다. `CREATE ... IF NOT EXISTS`라서 있는 것은 그대로 두고, 버전을 올리지 않고 덧붙인 테이블(`sp_work_direct`)이 여기서 생긴다.
     - 모르는 버전은 거절하고 버전을 내리지 않는다.
 - **사용 용어**: [스키마 게이트](../glossary.md#스키마-게이트-schema-gate), [원장](../retired-terms.md#원장-ledger)
 
-## 멱등 영수증
+## 쓰기 멱등성
 
-- **방식**: 함수 호출 (공유 데이터 `sp_work_receipts`)
-- **코드 위치**: `session_work.go` `workReceipt`, `storeWorkReceipt`, `isWorkMutation`
-- **소비 하위 영역**: 이 영역(`managerWorkDB.work`). 회수도 이 테이블을 직접 쓴다 — `callMonitorReclaim`이 트랜잭션 밖 호출 전에 `response='pending'` 행을 넣고, 끝나면 결과로 바꾸거나 지운다(`monitor_reclaim.go`, [데이터](../data.md#상태-사건과-카운터)).
-- **지켜야 할 조건**: 같은 `request_id`에 같은 지문(도구 이름 + 인자)이면 처음 커밋된 응답을 돌려주고 커밋한다. 지문이 다르면 `conflict`이다. 영수증은 결과와 같은 트랜잭션에서 저장된다.
-- **사용 용어**: [멱등 영수증](../glossary.md#멱등-영수증-receipt)
+- **방식**: 함수 호출 (공유 데이터 `sp_work_write_replies`)
+- **코드 위치**: `session_work.go` `replayWorkWrite`, `storeWorkWriteReply`, `isWorkMutation`
+- **소비 하위 영역**: 이 영역(`managerWorkDB.work`)만. 회수는 2026-12-13(버전 10)부터 자기 표 `sp_work_reclaim_claims`를 쓴다(`monitor_reclaim.go`, [데이터](../data.md#상태-사건과-카운터)).
+- **지켜야 할 조건**: 같은 `request_id`에 같은 지문(도구 이름 + 인자)이면 처음 커밋된 응답을 돌려주고 커밋한다. 지문이 다르면 `conflict`이다. 쓰기 응답은 결과와 같은 트랜잭션에서 저장된다.
+- **사용 용어**: [매니저 작업 DB 쓰기 멱등성](../glossary.md#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency)

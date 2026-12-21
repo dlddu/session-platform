@@ -345,7 +345,7 @@ func patchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 	// A judgement stands on a closed result. Reopening the turn it read, or
 	// handing that turn back, takes the judgement with it.
 	if input.cleared("ended_at") || handingBack {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM sp_work_completion_check WHERE task_id=? AND result_turn_id=?", turn.TaskID, turn.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM sp_work_completion_verdict WHERE task_id=? AND result_turn_id=?", turn.TaskID, turn.ID); err != nil {
 			return nil, err
 		}
 	}
@@ -564,6 +564,7 @@ func dispatchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time
 		 ON CONFLICT(turn_id) DO UPDATE SET
 		   ticket=CASE WHEN sp_work_turn_admin.operation_key=excluded.operation_key THEN sp_work_turn_admin.ticket END,
 		   worker_ended_at=CASE WHEN sp_work_turn_admin.operation_key=excluded.operation_key THEN sp_work_turn_admin.worker_ended_at END,
+		   turn_key=CASE WHEN sp_work_turn_admin.operation_key=excluded.operation_key THEN sp_work_turn_admin.turn_key END,
 		   operation_key=excluded.operation_key,operation_target=excluded.operation_target,
 		   dispatch_state=excluded.dispatch_state,dispatched_at=excluded.dispatched_at`,
 		*a.TurnID, a.OperationKey, a.OperationTarget, a.DispatchState, stamp); err != nil {

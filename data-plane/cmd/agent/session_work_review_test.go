@@ -134,8 +134,12 @@ func seedStoredStatusRaw(t *testing.T, s *managerWorkDB, id, status string) {
 
 // seedTaskBook writes the parent's own bookkeeping beside a task, the way an
 // older image left it.
+// seedTaskBook makes this slot an unmigrated one and puts a record on it. The
+// live schema does not build the retired table any more, so a slot that is
+// supposed to still carry it says so here.
 func seedTaskBook(t *testing.T, s *managerWorkDB, id string, details map[string]any) {
 	t.Helper()
+	workExec(t, s, workRetiredBookDDL)
 	encoded, err := json.Marshal(details)
 	if err != nil {
 		t.Fatal(err)
@@ -172,6 +176,73 @@ func taskGuardsOf(t *testing.T, s *managerWorkDB, id string) (float64, float64) 
 	got := mustWork(t, s, "task_get", map[string]any{"id": id})
 	return got["turn_version"].(float64), got["book_version"].(float64)
 }
+
+// reviewDetailsOf projects this task's review relation into the shape these
+// regressions were written against, so they keep asserting the behaviour — one
+// open decision at a time, settled entries kept in order — rather than the
+// storage that used to hold it.
+func reviewDetailsOf(t *testing.T, s *managerWorkDB, id string) map[string]any {
+	t.Helper()
+	out := map[string]any{}
+	if open := workRows(t, s, `SELECT target,scope,route,question,basis,turn_id,opened_at
+ FROM sp_work_review_subject WHERE task_id=? AND closed_at IS NULL`, id); len(open) == 1 {
+		record := open[0]
+		record["applied"] = false
+		out[workReviewKey] = record
+	}
+	var history []any
+	for _, row := range workRows(t, s, `SELECT m.seq,m.from_status,m.to_status,m.settled_at,m.evidence,
+ m.remaining,m.accepted,m.accepted_turn_id,m.accepted_request,
+ r.target,r.scope,r.route,r.question,r.basis,r.turn_id,r.opened_at
+ FROM sp_work_task_settlement m
+ LEFT JOIN sp_work_review_subject r ON r.task_id=m.task_id AND r.settlement_seq=m.seq
+ WHERE m.task_id=? ORDER BY m.seq`, id) {
+		entry := map[string]any{
+			"closed_at": row["settled_at"], "to_status": row["to_status"],
+			"from_status": row["from_status"], "evidence": row["evidence"], "applied": true,
+		}
+		for _, key := range []string{"remaining", "accepted_request", "accepted_turn_id"} {
+			if row[key] != nil {
+				entry[key] = row[key]
+			}
+		}
+		if row["accepted"] != nil {
+			entry["accepted"] = row["accepted"].(int64) != 0
+		}
+		if row["target"] == nil {
+			entry["review"] = map[string]any{"from_status": row["from_status"]}
+		} else {
+			record := map[string]any{"applied": true}
+			for _, key := range []string{"target", "scope", "route", "question", "basis", "turn_id", "opened_at"} {
+				record[key] = row[key]
+			}
+			entry["review"] = record
+		}
+		history = append(history, entry)
+	}
+	if history != nil {
+		out[workReviewHistoryKey] = history
+	}
+	return out
+
+}
+
+// seedOpenReview puts one open decision on a task directly, for the slots these
+// tests build before any current writer has opened them.
+func seedOpenReview(t *testing.T, s *managerWorkDB, id, target string) {
+	t.Helper()
+	workExec(t, s, workReviewSubjectCreate)
+	workExec(t, s, `INSERT INTO sp_work_review_subject
+ (task_id,seq,turn_id,target,scope,route,question,basis,opened_at)
+ VALUES (?,1,0,?,'','','','','2026-11-28T00:00:00Z')`, id, target)
+}
+
+// workReviewKey and workReviewHistoryKey named the two halves of the retired
+// blob. They survive here as the names these assertions read by.
+const (
+	workReviewKey        = "review"
+	workReviewHistoryKey = "review_history"
+)
 
 func taskBookDetails(t *testing.T, s *managerWorkDB, id string) map[string]any {
 	t.Helper()
@@ -399,16 +470,20 @@ func TestWorkStatusDomainRefusesTheRetiredBlockedWord(t *testing.T) {
 // that.
 func TestWorkRegistrationSynthesizesNoExecutionGate(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	newWorkTask(t, s, "task-feature", "reg-1", map[string]any{"status": workStatusPlanned})
 
-	// Exactly two rows exist: the task and its receipt. Every other record in
+	// Exactly two rows exist: the task and its write reply. Every other record in
 	// the namespace is still empty, so there is nothing a reader could take for
 	// "this task may not start".
 	for table, want := range map[string]int64{
-		"sp_work_tasks": 1, "sp_work_receipts": 1,
+		"sp_work_tasks": 1, "sp_work_write_replies": 1,
 		"sp_work_task_book": 0, "sp_work_task_guard": 0, "sp_work_task_origin": 0,
 		"sp_work_turns": 0, "sp_work_turn_claim": 0, "sp_work_turn_admin": 0,
-		"sp_work_turn_origin": 0, "sp_work_monitor": 0, "sp_work_retired": 0,
+		"sp_work_turn_origin": 0, "sp_work_retired": 0,
+		"sp_work_reclaim_claims": 0,
 	} {
 		if got := workRow(t, s, "SELECT count(*) AS n FROM "+table)["n"].(int64); got != want {
 			t.Fatalf("%s has %d rows after one registration, want %d", table, got, want)
@@ -474,6 +549,9 @@ func TestWorkRegistrationSynthesizesNoExecutionGate(t *testing.T) {
 // is new work.
 func TestWorkCompletedTaskIsNotReopened(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	startAndCollectFixtureWork(t, s, "task-a", "c1")
 	delivered, answer := takeWorkTurn(t, s, "task-a", "investigation")
 	target := fmt.Sprintf("task-a/turn/%d", delivered)
@@ -521,9 +599,7 @@ func TestWorkLegacyBlockedResolvesFromEvidenceAndIsNeverLost(t *testing.T) {
 	seedStoredStatus(t, s, "task-b-silent", legacyBlockedWord)
 	// (2) a recorded, unsettled decision
 	seedStoredStatus(t, s, "task-c-review", legacyBlockedWord)
-	seedTaskBook(t, s, "task-c-review", map[string]any{
-		workReviewKey: map[string]any{"target": "dlddu/session-platform", "applied": false},
-	})
+	seedOpenReview(t, s, "task-c-review", "dlddu/session-platform")
 	// (3)-(6) the retired technical_wait key, in the shapes an earlier image
 	// told apart. None of them states anything this image reads.
 	// (3) a technical wait that states all three facts
@@ -541,8 +617,8 @@ func TestWorkLegacyBlockedResolvesFromEvidenceAndIsNeverLost(t *testing.T) {
 	})
 	// (5) beside an open review, which is what decides
 	seedStoredStatus(t, s, "task-f-disagree", legacyBlockedWord)
+	seedOpenReview(t, s, "task-f-disagree", "t")
 	seedTaskBook(t, s, "task-f-disagree", map[string]any{
-		workReviewKey: map[string]any{"target": "t", "applied": false},
 		"technical_wait": map[string]any{
 			"owner": "ci", "due": "2026-11-28T10:00:00Z", "retry": true,
 		},
@@ -849,7 +925,7 @@ func TestWorkReviewIsOneApprovalFromPermissionToCompletion(t *testing.T) {
 	if got := taskStatusOf(t, s, "task-a"); got == workStatusRunning || got == workStatusCompleted {
 		t.Fatalf("a refused resume counted as execution: %v", got)
 	}
-	if _, open := taskBookDetails(t, s, "task-a")[workReviewKey]; !open {
+	if _, open := reviewDetailsOf(t, s, "task-a")[workReviewKey]; !open {
 		t.Fatalf("a refused resume closed the review")
 	}
 	// So is one that says nothing is left: that is a completion, not a resume.
@@ -875,7 +951,7 @@ func TestWorkReviewIsOneApprovalFromPermissionToCompletion(t *testing.T) {
 	// What the review was about is kept, with the confirmation beside it, and
 	// the open record is gone so the next ask is not a duplicate of a settled
 	// one.
-	details := taskBookDetails(t, s, "task-a")
+	details := reviewDetailsOf(t, s, "task-a")
 	if _, open := details[workReviewKey]; open {
 		t.Fatalf("the settled review is still open: %v", details)
 	}
@@ -916,6 +992,9 @@ func TestWorkReviewIsOneApprovalFromPermissionToCompletion(t *testing.T) {
 // an unapplied decision outranks all of it.
 func TestWorkReviewCompletionChecksTheCriteriaAndTheOpenWork(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	h := workViewHandler(t, s)
 	startAndCollectFixtureWork(t, s, "task-a", "c1")
 	openOneReview(t, s, "task-a", "a", repoApproval())
@@ -932,13 +1011,13 @@ func TestWorkReviewCompletionChecksTheCriteriaAndTheOpenWork(t *testing.T) {
 			"outcome": outcome,
 		})
 	}
-	// A completion that cannot say how the acceptance was observed is a claim
-	// rather than a record, whatever else is in order.
+	// A completion that does not say what the person's answer told the monitor
+	// leaves the closed review saying nothing, whatever else is in order.
 	decoded, code := attempt("done-no-evidence", map[string]any{
 		"accepted": true, "completion_criteria": criteria,
 	})
-	if code != "invalid_argument" || !strings.Contains(decoded["error"].(string), "observed") {
-		t.Fatalf("completion with no named acceptance = %q %v", code, decoded)
+	if code != "invalid_argument" || !strings.Contains(decoded["error"].(string), "person's answer") {
+		t.Fatalf("completion that does not say what the answer told the monitor = %q %v", code, decoded)
 	}
 	if got := taskStatusOf(t, s, "task-a"); got != workStatusReview {
 		t.Fatalf("a refused completion moved the task to %v", got)
@@ -1017,9 +1096,15 @@ func TestWorkReviewCompletionChecksTheCriteriaAndTheOpenWork(t *testing.T) {
 	if entry["to_status"] != workStatusCompleted || entry["accepted"] != true {
 		t.Fatalf("closed = %v", entry)
 	}
-	history := taskBookDetails(t, s, "task-a")[workReviewHistoryKey].([]any)
+	// Three settlements, in order. The third closed no decision — by then the
+	// task was running with their answer already read — so it carries the
+	// settlement without a review beside it rather than a question nobody asked.
+	history := reviewDetailsOf(t, s, "task-a")[workReviewHistoryKey].([]any)
 	if len(history) != 3 || history[0].(map[string]any)["to_status"] != workStatusRunning || history[1].(map[string]any)["to_status"] != workStatusRunning || history[2].(map[string]any)["to_status"] != workStatusCompleted {
 		t.Fatalf("history = %v", history)
+	}
+	if verdict := workRow(t, s, "SELECT count(*) AS n FROM sp_work_completion_verdict WHERE task_id=?", "task-a"); verdict["n"].(int64) != 1 {
+		t.Fatalf("the completion left no verdict to read: %v", verdict)
 	}
 }
 
@@ -1028,6 +1113,9 @@ func TestWorkReviewCompletionChecksTheCriteriaAndTheOpenWork(t *testing.T) {
 // send.
 func TestWorkACIWaitStaysRunning(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	newWorkTask(t, s, "task-ci", "c1", map[string]any{"status": workStatusRunning})
 	version := taskVersionOf(t, s, "task-ci")
 	_, bookVersion := taskGuardsOf(t, s, "task-ci")
@@ -1072,6 +1160,9 @@ func TestWorkACIWaitStaysRunning(t *testing.T) {
 // task_put alone carries it from planned to completed.
 func TestWorkPreApprovedPathNeedsNoJudgement(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	// The path still needs nobody's judgement — but each move needs its own
 	// event's evidence (AC-N15): the work taken on, then what it produced.
@@ -1086,7 +1177,7 @@ func TestWorkPreApprovedPathNeedsNoJudgement(t *testing.T) {
 		t.Fatalf("pre-approved path = %v", got)
 	}
 	// No review was opened anywhere on the way: the point of this path.
-	if _, open := openReviewOf(taskBookDetails(t, s, "task-a")); open {
+	if _, open := reviewDetailsOf(t, s, "task-a")[workReviewKey]; open {
 		t.Fatalf("the pre-approved path opened a review: %v", taskBookDetails(t, s, "task-a"))
 	}
 }
@@ -1159,7 +1250,7 @@ func TestWorkReviewOpenHasOneWinnerAndTheLoserDoesNotDuplicate(t *testing.T) {
 	if turns := mustWork(t, s, "turn_list", map[string]any{"task_id": "task-a"})["turns"].([]any); int64(len(turns)) != turnsAtOpen {
 		t.Fatalf("turns = %d, want the one the question was asked on", len(turns))
 	}
-	history, named := taskBookDetails(t, s, "task-a")[workReviewHistoryKey]
+	history, named := reviewDetailsOf(t, s, "task-a")[workReviewHistoryKey]
 	if named {
 		t.Fatalf("an open review was closed by a retry: %v", history)
 	}
@@ -1196,7 +1287,7 @@ func TestWorkLegacyBlockedSurvivesReopeningTheSlot(t *testing.T) {
 	})
 	before := mustWork(t, first, "task_list", map[string]any{"limit": 100})
 	versionBefore := workRow(t, first, "SELECT version AS v FROM sp_work_meta")["v"]
-	if versionBefore != int64(workSchemaVersionCollected) {
+	if versionBefore != int64(workSchemaVersionNoMonitorRow) {
 		t.Fatalf("after v3 migration: schema %v", versionBefore)
 	}
 	first.Close()
@@ -1369,7 +1460,7 @@ func submitPermissionRequest(t *testing.T, s *managerWorkDB, h http.Handler, id,
 	if got := taskStatusOf(t, s, id); got != workStatusPlanned {
 		t.Fatalf("receipt state = %q, want planned", got)
 	}
-	if _, open := taskBookDetails(t, s, id)[workReviewKey]; !open {
+	if _, open := reviewDetailsOf(t, s, id)[workReviewKey]; !open {
 		t.Fatalf("the receipt state lost the open review")
 	}
 }
@@ -1396,7 +1487,7 @@ func TestWorkReviewIsSettledFromTheReceiptStatus(t *testing.T) {
 	if got := taskStatusOf(t, s, "task-a"); got != workStatusPlanned {
 		t.Fatalf("a refused resume moved the receipt to %q", got)
 	}
-	if _, open := taskBookDetails(t, s, "task-a")[workReviewKey]; !open {
+	if _, open := reviewDetailsOf(t, s, "task-a")[workReviewKey]; !open {
 		t.Fatalf("a refused resume closed the review")
 	}
 	// A deferral is the same: the person left words, the permission is not in
@@ -1417,7 +1508,7 @@ func TestWorkReviewIsSettledFromTheReceiptStatus(t *testing.T) {
 	if resumed["task"].(map[string]any)["status"] != workStatusRunning {
 		t.Fatalf("resume from the receipt = %v", resumed["task"])
 	}
-	details := taskBookDetails(t, s, "task-a")
+	details := reviewDetailsOf(t, s, "task-a")
 	if _, open := details[workReviewKey]; open {
 		t.Fatalf("the settled review is still open: %v", details)
 	}
@@ -1448,6 +1539,9 @@ func TestWorkReviewIsSettledFromTheReceiptStatus(t *testing.T) {
 // status in one transaction.
 func TestWorkReviewCompletesFromTheReceiptStatus(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 
 	startAndCollectFixtureWork(t, s, "task-b", "c1")
 	offered, original := openCollectedResultReview(t, s, "task-b", "terminal-b")
@@ -1468,7 +1562,7 @@ func TestWorkReviewCompletesFromTheReceiptStatus(t *testing.T) {
 	if code != "" || done["task"].(map[string]any)["status"] != workStatusCompleted {
 		t.Fatalf("complete from the receipt = %q %v", code, done)
 	}
-	details := taskBookDetails(t, s, "task-b")
+	details := reviewDetailsOf(t, s, "task-b")
 	if _, open := details[workReviewKey]; open {
 		t.Fatalf("completion left the review open: %v", details)
 	}
@@ -1505,8 +1599,72 @@ func TestWorkReviewCompletesFromTheReceiptStatus(t *testing.T) {
 	if got := taskStatusOf(t, s, "task-c"); got != workStatusPlanned {
 		t.Fatalf("a refused completion moved the task to %q", got)
 	}
-	if _, kept := taskBookDetails(t, s, "task-c")[workReviewHistoryKey]; kept {
+	if _, kept := reviewDetailsOf(t, s, "task-c")[workReviewHistoryKey]; kept {
 		t.Fatalf("a refused completion wrote history")
+	}
+}
+
+// The platform does not read which choice the person picked: their own words,
+// matching no offered sentence, complete the task once the monitor has
+// answered them and recorded its completion verdict — with no outcome.accepted
+// at all (AC-N19).
+func TestWorkReviewCompletesOnTheMonitorsVerdictWhateverTheAnswer(t *testing.T) {
+	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
+	const id = "task-free"
+	startAndCollectFixtureWork(t, s, id, "c1")
+	offered, original := openCollectedResultReview(t, s, id, "terminal-free")
+	res := postReviewAnswer(t, workViewHandler(t, s), "free-answer", id, "결과 봤어요. 배포 로그까지 확인했으니 됐습니다", nil)
+	var stored struct{ Turn workTurnView }
+	if err := json.Unmarshal(res.Body.Bytes(), &stored); err != nil || res.Code != http.StatusCreated {
+		t.Fatalf("free answer: HTTP %d %s", res.Code, res.Body.String())
+	}
+	if decided := workRow(t, s, "SELECT count(*) AS n FROM sp_work_review_answer_decision WHERE turn_id=?", stored.Turn.ID)["n"].(int64); decided != 0 {
+		t.Fatalf("free words were recorded as a decision")
+	}
+	verifySubmittedResult(t, s, id, "verify-free", stored.Turn, offered, original)
+	_, bookVersion := taskGuardsOf(t, s, id)
+	done, code := workCall(t, s, taskReviewCompleteTool, map[string]any{
+		"task_id": id, "request_id": "done-free",
+		"expected_version": taskVersionOf(t, s, id), "expected_book_version": bookVersion,
+		"outcome": map[string]any{"completion_criteria": "PR 이 머지되면 끝", "evidence": "배포 로그까지 확인했다는 답을 읽었다"},
+	})
+	if code != "" || done["task"].(map[string]any)["status"] != workStatusCompleted {
+		t.Fatalf("completing on the verdict after free words = %q %v", code, done)
+	}
+}
+
+// Without a verdict, review completion is refused even when everything else
+// is in order, and dropping the verdict by writing work back into the book
+// takes the completion away again.
+func TestWorkReviewCompletionNeedsTheVerdict(t *testing.T) {
+	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
+	const id = "task-unjudged"
+	startAndCollectFixtureWork(t, s, id, "c1")
+	offered, original := openCollectedResultReview(t, s, id, "terminal-unjudged")
+	receipt := submitResultChoice(t, s, id, "pick-unjudged", offered)
+	verifySubmittedResult(t, s, id, "verify-unjudged", receipt, offered, original)
+	book := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id})
+	details := book["details"].(map[string]any)
+	details["criteria_met"], details["remaining"] = false, []any{"배포 확인"}
+	mustWork(t, s, taskBookPutTool, map[string]any{"task_id": id, "request_id": "work-left", "expected_book_version": book["book_version"],
+		"record": map[string]any{"stage": book["stage"], "owner": book["owner"], "sessions": book["sessions"], "details": details}})
+	_, bookVersion := taskGuardsOf(t, s, id)
+	refused, code := workCall(t, s, taskReviewCompleteTool, map[string]any{
+		"task_id": id, "request_id": "done-unjudged",
+		"expected_version": taskVersionOf(t, s, id), "expected_book_version": bookVersion,
+		"outcome": map[string]any{"accepted": true, "completion_criteria": "PR 이 머지되면 끝", "evidence": "수락을 골랐다"},
+	})
+	if code != "conflict" || !strings.Contains(refused["error"].(string), "completion verdict") {
+		t.Fatalf("completing with the verdict withdrawn = %q %v", code, refused)
+	}
+	if got := taskStatusOf(t, s, id); got == workStatusCompleted {
+		t.Fatal("a task completed with no verdict")
 	}
 }
 
@@ -1516,6 +1674,9 @@ func TestWorkReviewCompletesFromTheReceiptStatus(t *testing.T) {
 // record.
 func TestWorkStatusWriteWillNotOrphanAnOpenReview(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	h := workViewHandler(t, s)
 	startAndCollectFixtureWork(t, s, "task-a", "c1")
 	openOneReview(t, s, "task-a", "a", repoApproval())
@@ -1538,7 +1699,10 @@ func TestWorkStatusWriteWillNotOrphanAnOpenReview(t *testing.T) {
 			t.Fatalf("task_put → %s over an open review = %q %v", status, code, decoded)
 		}
 		message := decoded["error"].(string)
-		for _, name := range []string{taskReviewResumeTool, taskReviewCompleteTool, taskBookPutTool} {
+		// The two review tools are the whole answer now. There is no third way
+		// out that replaces the record by hand: the decision is a row, so
+		// "settle it or leave it open" is the only choice there is.
+		for _, name := range []string{taskReviewResumeTool, taskReviewCompleteTool} {
 			if !strings.Contains(message, name) {
 				t.Fatalf("the refusal does not name %s: %s", name, message)
 			}
@@ -1560,8 +1724,11 @@ func TestWorkStatusWriteWillNotOrphanAnOpenReview(t *testing.T) {
 		t.Fatalf("completion after settlement: %s", code)
 	}
 
-	// The other way past it: a task whose bookkeeping says there is nothing to
-	// settle. Replacing the record is the parent's own lane and always was.
+	// There is no other way past it. Replacing the parent's own bookkeeping
+	// used to be one: a record that said there was nothing to settle cleared
+	// the open review, because the review lived inside that record. It is a row
+	// of its own now, so the generic writer cannot reach it — and a task_put
+	// that would leave the question behind is still refused afterwards.
 	newWorkTask(t, s, "task-b", "c2", map[string]any{"status": workStatusRunning})
 	receiveReviewAnswerState(t, s, h, "task-b", "b", repoApproval())
 	_, bookVersion := taskGuardsOf(t, s, "task-b")
@@ -1572,6 +1739,9 @@ func TestWorkStatusWriteWillNotOrphanAnOpenReview(t *testing.T) {
 			"details": map[string]any{"note": "물어볼 것이 없어진 것을 확인했다"},
 		},
 	})
+	if _, open := reviewDetailsOf(t, s, "task-b")[workReviewKey]; !open {
+		t.Fatal("a generic bookkeeping write cleared the open decision")
+	}
 	requestB := mustWork(t, s, "task_get", map[string]any{"id": "task-b"})["latest_turn"].(map[string]any)
 	takeTaskTurn(t, s, "task-b", "assign-b", int64(requestB["id"].(float64)), "기록을 확인한다")
 	moved, code := workCall(t, s, "task_put", map[string]any{
@@ -1581,8 +1751,8 @@ func TestWorkStatusWriteWillNotOrphanAnOpenReview(t *testing.T) {
 			"completion_criteria": "PR 이 머지되면 끝", "status": workStatusRunning,
 		},
 	})
-	if code != "" || moved["task"].(map[string]any)["status"] != workStatusRunning {
-		t.Fatalf("task_put after the record was replaced = %q %v", code, moved)
+	if code != "conflict" {
+		t.Fatalf("task_put after a generic write = %q %v, want it still refused", code, moved)
 	}
 
 	// And the ordinary path is untouched: a task that never had a review moves
@@ -1633,7 +1803,7 @@ func TestWorkReviewFromTheReceiptIsExclusiveAndRoleBound(t *testing.T) {
 	if _, code := resume("monitor-2", version, bookVersion); code != "conflict" {
 		t.Fatalf("a stale resume = %q, want conflict", code)
 	}
-	history := taskBookDetails(t, s, "task-a")[workReviewHistoryKey].([]any)
+	history := reviewDetailsOf(t, s, "task-a")[workReviewHistoryKey].([]any)
 	if len(history) != 1 {
 		t.Fatalf("history = %v, want exactly one entry", history)
 	}
@@ -1643,24 +1813,23 @@ func TestWorkReviewFromTheReceiptIsExclusiveAndRoleBound(t *testing.T) {
 		t.Fatalf("a resume with nothing open = %q, want conflict", code)
 	}
 
-	// Role: the lane that talks to people may not settle a review even from the
-	// receipt — the records are the monitor lane's (AC-N11 3).
+	// A listed review operation still requires a hold on that exact task.
 	db, parent, monitor := newLaneTestDB(t)
-	if _, refusal := laneTool(t, db, monitor, "task_put", map[string]any{
-		"id": "task-x", "request_id": "c1", "expected_version": 0,
-		"task": map[string]any{
-			"session_id": "worker-1", "title": "t", "description": "d",
-			"completion_criteria": "c", "status": workStatusPlanned,
-		},
-	}); refusal != "" {
-		t.Fatalf("the monitor could not write the task: %s", refusal)
-	}
-	for _, name := range []string{taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool} {
-		_, refusal := laneTool(t, db, parent, name, map[string]any{"task_id": "task-x"})
-		if refusal == "" {
-			t.Fatalf("the parent lane was allowed to call %s", name)
+	first := seedDirectTask(t, db, monitor, "task-x")
+	seedDirectTask(t, db, monitor, "task-y")
+	mustDirectWork(t, db, parent, directClaimTool, claimArgs("task-x", "select", "selection", taskVersion(t, first)))
+	for _, role := range []struct {
+		caller workCaller
+		task   string
+	}{{parent, "task-y"}, {monitor, "task-x"}} {
+		args := map[string]any{"task_id": role.task, "request_id": "unselected-resume", "expected_version": 1, "expected_book_version": 1,
+			"outcome": map[string]any{"evidence": "received", "remaining": "implement"}}
+		result, denial := laneTool(t, db, role.caller, taskReviewResumeTool, args)
+		if denial != "" || result["code"] != "conflict" {
+			t.Fatalf("review fence: %v %q", result, denial)
 		}
 	}
+
 }
 
 // Negative control for the one exit (AC-N7 7번): with no request stored, **no**
@@ -1710,10 +1879,10 @@ func TestWorkNoWriterLeavesReviewWithoutTheRequest(t *testing.T) {
 		}, "conflict")
 
 		// Nothing above left review, and nothing above settled the record.
-		if _, open := taskBookDetails(t, s, id)[workReviewKey]; id == "task-formal" && !open {
+		if _, open := reviewDetailsOf(t, s, id)[workReviewKey]; id == "task-formal" && !open {
 			t.Fatalf("%s: a refused exit closed the review", id)
 		}
-		if _, kept := taskBookDetails(t, s, id)[workReviewHistoryKey]; kept {
+		if _, kept := reviewDetailsOf(t, s, id)[workReviewHistoryKey]; kept {
 			t.Fatalf("%s: a refused exit wrote history", id)
 		}
 	}
