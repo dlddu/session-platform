@@ -80,6 +80,8 @@
 | 2026-11-24 | `control-plane/internal/api/lane.go` | 25 | `c12aa12ad24e` | — | 등록 — 2026-11-24 신규 파일(AC-N11 매니저 파드의 두 레인 — 부모/모니터 동시 실행·릴레이·레인 진입점). 필요성 기준 판정 대기. |
 | 2026-11-24 | `control-plane/internal/api/lane_test.go` | 43 | `fbad28011ccd` | — | 등록 — 2026-11-24 신규 파일(AC-N11 매니저 파드의 두 레인 — 부모/모니터 동시 실행·릴레이·레인 진입점). 필요성 기준 판정 대기. |
 | 2026-11-02 | `control-plane/internal/api/minimax_code_test.go` | 2 | `52fd3fe72eeb` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 범위 개정(포함 목록 → 레포 전체 − 제외)으로 판정 범위에 들어온 파일. |
+| 2026-12-22 | `control-plane/internal/api/monitor_reclaim.go` | 29 | `6e311c220d8c` | — | 등록 — 2026-12-22 회수 게이트의 신원 확인을 슬롯 lease 홀더로 일원화하고 거절 사유를 보고하도록 고치며 판정 범위에 들어온 파일. 필요성 기준 판정 대기. |
+| 2026-12-22 | `control-plane/internal/api/monitor_reclaim_rotation_test.go` | 22 | `da33bf264b13` | — | 등록 — 2026-12-22 신규 파일(채팅 세션 교체 후에도 승인서가 유효한지, 비홀더는 여전히 거절되는지, 거절이 사유를 밝히는지). 필요성 기준 판정 대기. |
 | 2026-11-05 | `control-plane/internal/api/plugin_refresh_test.go` | 4 | `3db42fa308cf` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-11-05 codex 플러그인 새로고침(AC-J7) 슬라이스가 새로 둔 파일. |
 | 2026-11-07 | `control-plane/internal/api/plugins_test.go` | 6 | `9ae53fa17533` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-11-07 세션 플러그인 선택(AC-L1) 슬라이스가 새로 들인 파일. |
 | 2026-11-14 | `control-plane/internal/api/questions_test.go` | 2 | `997e240eb08c` | — | 등록 — 2026-11-14 신규 파일(claude-code AskUserQuestion 턴 중 응답, AC-E2). 필요성 기준 판정 대기. |
