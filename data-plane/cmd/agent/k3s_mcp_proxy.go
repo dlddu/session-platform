@@ -91,6 +91,15 @@ func newK3SMCPProxyWithTransport(rawURL, token, sessionID string, logger *slog.L
 	if err != nil {
 		return nil, err
 	}
+	// Whether this pod runs a manager pair decides whether the lane addresses
+	// mean anything here. It is read from the environment rather than carried
+	// from main for the reason the scheduler reads it again (main.go): it
+	// answers a different question in each place, and a misspelling has to fail
+	// the start rather than read as "not paired".
+	paired, err := managerPairOptIn()
+	if err != nil {
+		return nil, err
+	}
 	configured := token != ""
 	var upstream http.Handler
 	if configured {
@@ -130,7 +139,15 @@ func newK3SMCPProxyWithTransport(rawURL, token, sessionID string, logger *slog.L
 	if upstream != nil {
 		// Only what sessions send passes the deny filter; the seeder above
 		// calls the upstream directly for its marketplace token.
-		sessionFacing = k3sMCPSessionFacing(upstream, os.Getenv(k3sMCPToolPolicyEnv), logger)
+		//
+		// The lane routing wraps the tool policy rather than living inside it.
+		// That placement is load-bearing: the policy's allow-all returns the
+		// upstream untouched (AC-J6), and every codex and claude-code sidecar
+		// is given allow-all — so a lane rule put inside that switch would be
+		// skipped on exactly the deployments that have lanes.
+		sessionFacing = withK3SMCPLane(
+			k3sMCPSessionFacing(upstream, os.Getenv(k3sMCPToolPolicyEnv), logger),
+			mcpPath, paired, logger)
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if sessionFacing == nil {
