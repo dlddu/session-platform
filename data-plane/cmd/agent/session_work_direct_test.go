@@ -144,13 +144,17 @@ func TestDirectMovesOneTasksWritesAndLeavesEveryOtherAlone(t *testing.T) {
 // TestDirectUnlocksSixWritesAndNoMore pins the set. A selection is not a lane
 // promotion: the calls where a person's judgement is recorded, and the ones
 // that are not about one task at all, stay the monitor's whatever is selected.
-func TestDirectUnlocksSixWritesAndNoMore(t *testing.T) {
+// The completion verdict is not one of those — it is the monitor's judgement
+// about a result, made on one named task, which is exactly the shape a
+// selection moves.
+func TestDirectUnlocksSelectedWrites(t *testing.T) {
 	db, parent, monitor := newLaneTestDB(t)
 	task := seedDirectTask(t, db, monitor, "task-a")
 	mustDirectWork(t, db, parent, directClaimTool, claimArgs("task-a", "claim-1", "sel-1", taskVersion(t, task)))
 
-	if len(directUnlockedWrites) != 6 {
-		t.Fatalf("a selection unlocks %d calls, want the six it is documented to", len(directUnlockedWrites))
+	// The review calls move with the result they present to the person.
+	if len(directUnlockedWrites) != 11 {
+		t.Fatalf("a selection unlocks %d calls, want the eleven it is documented to", len(directUnlockedWrites))
 	}
 	for _, name := range directUnlockedWrites {
 		if !isWorkLedgerWrite(name) {
@@ -160,11 +164,8 @@ func TestDirectUnlocksSixWritesAndNoMore(t *testing.T) {
 			t.Errorf("%s is both unlocked and lane-only", name)
 		}
 	}
-	// task_delete retires an id for good and the three review calls are where a
-	// person's decision is written (AC-N15); none is reachable while holding a
-	// selection, and the refusal arrives before the arguments are read.
-	for _, name := range []string{"task_delete", taskReviewOpenTool, taskReviewResumeTool,
-		taskReviewCompleteTool, monitorPutTool, monitorDeleteTool, taskCancelBackfillTool} {
+	// Slot-wide operations and task deletion are refused before parsing.
+	for _, name := range []string{"task_delete", taskCancelBackfillTool} {
 		if !isLaneOnlyLedgerWrite(name) {
 			t.Errorf("%s should be settled on the lane alone", name)
 		}

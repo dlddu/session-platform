@@ -121,7 +121,7 @@ func TestOnlyTheTargetNamedIsSteeredAndTheOtherKeepsRunning(t *testing.T) {
 	// its turn. Across pods that is the epoch doing the work — a receipt names
 	// the run that issued it, and two pods are two runs. It is spelt with a
 	// foreign epoch here rather than with the other lane's receipt because
-	// agentEpoch is one process's (scheduler_agent.go): two lanes in one test
+	// agentEpoch is one process's (turn_ticket.go): two lanes in one test
 	// binary are one run, so the other lane's receipt would be refused for the
 	// wrong reason, or not at all.
 	crossed, target, err := second.steerTargeted(context.Background(), "wind down", "someotherpod-1", 0)
