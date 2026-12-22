@@ -565,7 +565,11 @@ paths:
     post:
       operationId: reclaimWorkloadPod
       summary: Reclaim a granted snapshot workload pod from the authenticated manager sidecar
-      description: Requires a pod-bound monitor audience token, current owner slot lease, and an immutable grant for this UID.
+      description: >-
+        Requires a pod-bound monitor audience token, the current slot lease and PVC,
+        and an approved immutable grant for this target. The grant's original owner
+        may have rotated. Only a 4xx with X-Session-Reclaim set to refused
+        confirms refusal before deletion.
       parameters:
         - $ref: "#/components/parameters/SessionId"
       requestBody:
@@ -595,7 +599,13 @@ paths:
         "400":
           description: Missing or invalid pod coordinates
         "403":
-          description: Invalid monitor identity, owner, slot or grant
+          description: Invalid monitor identity, slot or grant
+          headers:
+            X-Session-Reclaim:
+              schema: { type: string, enum: [refused] }
+            X-Session-Reclaim-Reason:
+              description: Optional refusal code such as grant-missing, grant-not-pinned or grant-pins-unavailable.
+              schema: { type: string }
         "404":
           description: Session missing or outside the tenant
         "409":
