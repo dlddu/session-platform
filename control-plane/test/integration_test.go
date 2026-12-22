@@ -30,8 +30,6 @@ import (
 
 func harness(t *testing.T) (*httptest.Server, *service.Service) {
 	t.Helper()
-	// TODO(kind): replace the stubs below with adapters pointed at the kind
-	// cluster brought up for the integration job. The ConfigMap state store
 	// already runs against a fake clientset here, so its contract is exercised
 	// in-process; only the pod orchestrator and the archive checkpointer remain
 	// stubs.
