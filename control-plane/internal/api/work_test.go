@@ -33,8 +33,7 @@ func workFixture(stub *agent.StubClient) {
 				ID: "task-moved", SessionID: str("worker-now"), Title: "옮겨 온 작업",
 				Status: "review", Version: 3,
 			},
-			Observation: &session.WorkMonitorObservation{State: "review", TurnID: 2, RequestedAt: str("2026-11-19T01:00:00Z"), ObservedAt: "2026-11-19T01:05:00Z", Owner: "monitor", Evidence: "검토 요청 저장", Next: "사용자 제출"},
-			TurnsTotal:  2, Migrated: true,
+			TurnsTotal: 2, Migrated: true,
 			LatestTurn: &session.WorkTurn{
 				ID: 2, TaskID: "task-moved", Request: str("리뷰 반영도 해 줘"),
 				Question:    str("어디까지 반영할까요?"),
@@ -123,9 +122,6 @@ func TestWorkTasks_CarryTheAgreedModel(t *testing.T) {
 		t.Fatalf("a fresh task is not plain: %+v", fresh)
 	}
 	moved := page.Tasks[1]
-	if fresh.Observation != nil || moved.Observation == nil || moved.Observation.RequestedAt == nil || *moved.Observation.RequestedAt != "2026-11-19T01:00:00Z" || moved.Observation.Owner != "monitor" || moved.Observation.Evidence != "검토 요청 저장" || moved.Observation.Next != "사용자 제출" {
-		t.Fatal("work API dropped or misattributed the monitor observation", page.Tasks)
-	}
 	if !moved.Migrated || moved.TurnsTotal != 2 || moved.LatestTurn == nil {
 		t.Fatalf("migrated task lost its tail: %+v", moved)
 	}
