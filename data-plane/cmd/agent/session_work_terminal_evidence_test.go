@@ -175,6 +175,9 @@ func completeArgs(t *testing.T, s *managerWorkDB, id string, turnID int64, reque
 // nothing.
 func TestFreeTextIsReceivedButIsNotADecision(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	h := workViewHandler(t, s)
 	terminalFixture(t, s, h, "freetext")
 

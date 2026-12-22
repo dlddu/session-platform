@@ -514,6 +514,18 @@ const (
 	ManagerMonitorLaneEnvVar = "MANAGER_MONITOR_LANE"
 	// CodexManagerMonitorLaneConfigKey is that ConfigMap key.
 	CodexManagerMonitorLaneConfigKey = "manager-monitor-lane"
+	// ManagerMonitorRunnerEnvVar and the three after it choose the CLI the
+	// monitor lane runs: unset or `codex`, or `claude` with its own model and
+	// effort and the claude-code type's subscription token. The parent lane is
+	// Codex either way. Keep in sync with data-plane/cmd/agent
+	// (managerMonitorRunnerEnv and its neighbours).
+	ManagerMonitorRunnerEnvVar               = "MANAGER_MONITOR_RUNNER"
+	CodexManagerMonitorRunnerConfigKey       = "manager-monitor-runner"
+	ManagerMonitorClaudeModelEnvVar          = "MANAGER_MONITOR_CLAUDE_MODEL"
+	CodexManagerMonitorClaudeModelConfigKey  = "manager-monitor-claude-model"
+	ManagerMonitorClaudeEffortEnvVar         = "MANAGER_MONITOR_CLAUDE_EFFORT"
+	CodexManagerMonitorClaudeEffortConfigKey = "manager-monitor-claude-effort"
+	ManagerMonitorClaudeOAuthTokenEnvVar     = "MANAGER_MONITOR_CLAUDE_OAUTH_TOKEN"
 	// ManagerMonitorStateDirEnvVar is where the monitor lane keeps its own
 	// conversation, HOME and managed config. It is on the pod's state volume
 	// and deliberately *outside* the archived tree (workloadStateDir): the
@@ -616,7 +628,7 @@ func attachManagerWorkDB(container *corev1.Container, sidecars []corev1.Containe
 		optionalConfigMapEnv(ManagerWorkDBRawSQLEnvVar, configMap, CodexManagerWorkDBRawSQLConfigKey),
 		// The sidecar does not need to be told which lane is calling it — the
 		// address a call arrives on says that. What it does need is the lane to
-		// wake when a handover commits, and the same opt-in the workload reads,
+		// notify when a review answer commits, and the same opt-in the workload reads,
 		// so the pair cannot be half on (AC-N11).
 		optionalConfigMapEnv(ManagerMonitorLaneEnvVar, configMap, CodexManagerMonitorLaneConfigKey),
 		managerMonitorWriteEnv(agentPort))
@@ -627,6 +639,24 @@ func attachManagerWorkDB(container *corev1.Container, sidecars []corev1.Containe
 		optionalConfigMapEnv(ManagerMonitorLaneEnvVar, configMap, CodexManagerMonitorLaneConfigKey),
 		corev1.EnvVar{Name: ManagerMonitorStateDirEnvVar, Value: managerMonitorStateDir})
 	return []corev1.Container{slotInitContainer(image)}, nil
+}
+
+// managerMonitorRunnerEnv chooses the monitor lane's runner (AC-N11) and hands
+// over what the Claude one needs. All of it is optional in the pod spec, so a
+// deployment without the keys or the Secret runs the Codex monitor; the agent
+// refuses to start a Claude monitor that has no token.
+//
+// The token goes to the workload container, which is where the lanes run —
+// constraint C3's exception for the subscription token, widened to this one
+// type. The agent takes it out of its own environment at start and gives it to
+// the monitor's runner alone, whose turns have no tool that reads it.
+func managerMonitorRunnerEnv(configMap, claudeCredentialsSecret string) []corev1.EnvVar {
+	return []corev1.EnvVar{
+		optionalConfigMapEnv(ManagerMonitorRunnerEnvVar, configMap, CodexManagerMonitorRunnerConfigKey),
+		optionalConfigMapEnv(ManagerMonitorClaudeModelEnvVar, configMap, CodexManagerMonitorClaudeModelConfigKey),
+		optionalConfigMapEnv(ManagerMonitorClaudeEffortEnvVar, configMap, CodexManagerMonitorClaudeEffortConfigKey),
+		optionalSecretEnv(ManagerMonitorClaudeOAuthTokenEnvVar, claudeCredentialsSecret, ClaudeCodeOAuthTokenSecretKey),
+	}
 }
 
 // managerMonitorWriteEnv is the monitor lane's write address on this pod's
