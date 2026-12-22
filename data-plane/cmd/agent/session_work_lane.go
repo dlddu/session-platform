@@ -304,7 +304,7 @@ func laneHandoverToolDefinitions(lane string) []map[string]any {
 			"name": laneAskTool,
 			"description": "Hands the person's request, as they put it, to this manager's monitor lane and returns at once with a receipt. " +
 				"It does not wait for the turn: you keep talking to the person, and you ask " + laneAnswerTool +
-				" what came of it when you need the answer. The monitor is the lane that writes the work records; you read them. " +
+				" what came of it when you need the answer. The monitor is the lane that moves the work records; you read them, and a new piece of work you register yourself with task_put. " +
 				"request_id makes a resend safe — the same id with the same request returns the receipt that was issued the first time rather than starting a second turn, " +
 				"and the same id with a different request is a conflict. A receipt belongs to the run of the lane that issued it: if that lane restarts, " +
 				laneAnswerTool + " says so rather than answering about some other turn, and whether to ask again is yours to decide with the person.",

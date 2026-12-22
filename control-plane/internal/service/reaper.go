@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/dlddu/session-platform/control-plane/internal/observability"
 	"github.com/dlddu/session-platform/control-plane/internal/session"
 )
 
@@ -20,7 +21,24 @@ type IdleReaper struct {
 	interval time.Duration
 	now      func() time.Time
 	log      *slog.Logger
+	// failures counts consecutive snapshot failures per session. A session id
+	// is an unbounded key, which is why it lives in a map here and in the log
+	// line, never in a metric label.
+	failures   map[string]int
+	stuckAfter int
+	metrics    *observability.Metrics
 }
+
+// DefaultStuckSnapshotRounds is how many consecutive failures make a session's
+// snapshot stuck rather than merely unlucky.
+//
+// A snapshot fails transiently often enough — a busy agent, a brief apiserver
+// hiccup — that treating the first failure as an incident would train everyone
+// to ignore it. What is not transient is a failure whose cause cannot change by
+// retrying: an archive over the size limit is the same size on the next scan,
+// and a session that exceeded it kept its pod, and its node, for fifteen days
+// while the reaper retried every six minutes.
+const DefaultStuckSnapshotRounds = 3
 
 type idleSnapshotManager interface {
 	SnapshotIfIdle(context.Context, string, time.Time) (*session.Session, bool, error)
@@ -46,7 +64,22 @@ func NewIdleReaper(mgr session.Manager, maxIdle, interval time.Duration, now fun
 	if log == nil {
 		log = slog.Default()
 	}
-	return &IdleReaper{mgr: mgr, maxIdle: maxIdle, interval: interval, now: now, log: log}
+	return &IdleReaper{
+		mgr: mgr, maxIdle: maxIdle, interval: interval, now: now, log: log,
+		failures: map[string]int{}, stuckAfter: DefaultStuckSnapshotRounds,
+	}
+}
+
+// WithStuckSnapshotMetrics attaches the registry the reaper reports stuck
+// snapshots to, and optionally overrides the threshold (0 keeps the default).
+// It returns the reaper so a caller can wire it inline, and is separate from
+// the constructor because every existing call site predates it.
+func (r *IdleReaper) WithStuckSnapshotMetrics(m *observability.Metrics, stuckAfter int) *IdleReaper {
+	r.metrics = m
+	if stuckAfter > 0 {
+		r.stuckAfter = stuckAfter
+	}
+	return r
 }
 
 // Run scans once per interval until ctx is cancelled.
@@ -80,9 +113,12 @@ func (r *IdleReaper) ScanOnce(ctx context.Context) (int, error) {
 	now := r.now()
 	cutoff := now.Add(-r.maxIdle)
 	snapshotted := 0
+	seen := make(map[string]struct{}, len(sessions))
 	for _, sess := range sessions {
+		seen[sess.ID] = struct{}{}
 		if sess.State == session.StateSnapshot {
-			continue // already frozen
+			delete(r.failures, sess.ID) // frozen: whatever failed before is settled
+			continue
 		}
 		if lost != nil {
 			handled, err := lost.ReconcileLostPod(ctx, sess)
@@ -111,14 +147,59 @@ func (r *IdleReaper) ScanOnce(ctx context.Context) (int, error) {
 				r.log.Debug("idle reaper: workload snapshot strategy disabled", "session", sess.ID)
 				continue
 			}
-			r.log.Warn("idle reaper: snapshot failed", "session", sess.ID, "idle", idle.String(), "err", snapshotErr)
+			r.failures[sess.ID]++
+			r.metrics.IdleSnapshotFailed()
+			// Past the threshold the line changes level, not just wording. A
+			// cause that cannot change by retrying produces an unbroken run of
+			// identical WARNs, and a run of WARNs is what nobody reads.
+			if n := r.failures[sess.ID]; n >= r.stuckAfter {
+				r.log.Error("idle reaper: snapshot keeps failing, the pod and its node stay held",
+					"session", sess.ID, "pod", sess.Pod, "idle", idle.String(), "consecutive", n, "err", snapshotErr)
+			} else {
+				r.log.Warn("idle reaper: snapshot failed", "session", sess.ID, "idle", idle.String(), "err", snapshotErr)
+			}
 			continue
 		}
+		// Anything that is not a failure breaks the run, including a guarded
+		// scan that decided not to snapshot: the counter measures consecutive
+		// failures, and that was not one.
+		delete(r.failures, sess.ID)
 		if !didSnapshot {
 			continue
 		}
 		snapshotted++
 		r.log.Info("idle reaper: snapshotted idle session (AC-B1)", "session", sess.ID, "idle", idle.String())
 	}
+	// A session that is gone stops being stuck. Without this the gauge would
+	// only ever climb, and a number that never falls is not a signal.
+	for id := range r.failures {
+		if _, ok := seen[id]; !ok {
+			delete(r.failures, id)
+		}
+	}
+	r.metrics.IdleSnapshotStuckSessions(r.stuckCount())
 	return snapshotted, nil
+}
+
+// StuckSnapshots reports the sessions whose snapshot has failed at least
+// stuckAfter times in a row, with their counts, so a caller can name them
+// without reading the log.
+func (r *IdleReaper) StuckSnapshots() map[string]int {
+	stuck := map[string]int{}
+	for id, n := range r.failures {
+		if n >= r.stuckAfter {
+			stuck[id] = n
+		}
+	}
+	return stuck
+}
+
+func (r *IdleReaper) stuckCount() int {
+	n := 0
+	for _, count := range r.failures {
+		if count >= r.stuckAfter {
+			n++
+		}
+	}
+	return n
 }
