@@ -114,7 +114,6 @@ func TestDirectMovesOneTasksWritesAndLeavesEveryOtherAlone(t *testing.T) {
 		t.Fatalf("first generation = %v, want 1", hold["generation"])
 	}
 
-	// The parent now writes the selected task.
 	renamed := mustDirectWork(t, db, parent, "task_put",
 		putStatusArgs(selected, "task-a", "p-1", "부모가 직접 쓴 제목"))["task"].(map[string]any)
 	if renamed["title"] != "부모가 직접 쓴 제목" {

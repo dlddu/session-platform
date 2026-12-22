@@ -28,7 +28,6 @@ func maintenanceSlot(t *testing.T) (*managerWorkDB, http.Handler) {
 	return db, withManagerWorkDBMCP(proxy, db)
 }
 
-// maintenanceCall is one operator call, the way an exec into the pod makes it.
 func maintenanceCall(t *testing.T, h http.Handler, method, path, body string) (int, map[string]any) {
 	t.Helper()
 	var reader *bytes.Reader

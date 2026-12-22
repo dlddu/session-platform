@@ -17,7 +17,6 @@ func laneCaller(lane, incarnation string) workCaller {
 	return workCaller{lane: lane, incarnation: incarnation}
 }
 
-// newLaneTestDB is a slot's database with both lanes' callers available.
 func newLaneTestDB(t *testing.T) (*managerWorkDB, workCaller, workCaller) {
 	t.Helper()
 	db, err := newManagerWorkDB(t.TempDir(), false, testLogger())
@@ -160,7 +159,6 @@ func TestParentLaneCannotWriteTheRecords(t *testing.T) {
 			t.Errorf("the lane refusal does not name %q: %s", want, laneRefusal)
 		}
 	}
-	// Nothing was written.
 	found, _ := laneTool(t, db, monitor, "task_get", map[string]any{"id": "t1"})
 	if task := found["task"].(map[string]any); task["title"] != seeded["title"] || task["version"] != seeded["version"] {
 		t.Errorf("the parent's refused task_put changed the task: %v", task)
@@ -512,7 +510,6 @@ func (r *lanePairRunner) Run(_ context.Context, argv []string, opts runnerOption
 	return nil
 }
 
-// mcpCall is one tools/call against a lane's MCP address over HTTP.
 func mcpCall(t *testing.T, url, name string, args map[string]any) map[string]any {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
