@@ -220,7 +220,6 @@ func (c *dropClient) exchangeKey(ctx context.Context, sessionID string, maxDays 
 	return out.Token, nil
 }
 
-
 // sharedRelPath 는 에이전트가 준 경로를 공유 볼륨 기준 상대 경로로 바꾼다. 볼륨의 마운트
 // 경로로 시작하는 절대 경로도 받는다(에이전트는 같은 볼륨을 같은 경로에 갖는다, AC-F5).
 // `..` 조각·볼륨 밖 절대 경로는 여기서 거절하고, 볼륨 밖을 가리키는 심볼릭 링크는 os.Root 가 막는다.
@@ -301,7 +300,6 @@ func dropSafeName(name string, index int) string {
 	}
 	return name
 }
-
 
 type dropUploadArgs struct {
 	Paths    []string `json:"paths"`
@@ -557,7 +555,6 @@ func (c *dropClient) chunkStatus(ctx context.Context, key, target string) (int64
 	}
 	return *out.Received, nil
 }
-
 
 type dropDownloadArgs struct {
 	ID        string            `json:"id"`
