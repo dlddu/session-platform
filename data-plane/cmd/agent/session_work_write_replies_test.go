@@ -2,12 +2,6 @@ package main
 
 import "testing"
 
-// A slot version 9 served kept the write replies and the monitor's reclaim
-// claims in one table, sp_work_receipts. Opening it splits that table: the
-// reclaim claims move to sp_work_reclaim_claims under their bare UID, the
-// replies stay under sp_work_write_replies and still replay, and the slot moves
-// to the current version. A slot holding the old table beside a new one is refused with
-// nothing changed.
 func TestAVersionNineSlotSplitsItsReceipts(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	const id = "version-nine"

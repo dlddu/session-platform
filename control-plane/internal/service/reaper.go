@@ -117,7 +117,7 @@ func (r *IdleReaper) ScanOnce(ctx context.Context) (int, error) {
 	for _, sess := range sessions {
 		seen[sess.ID] = struct{}{}
 		if sess.State == session.StateSnapshot {
-			delete(r.failures, sess.ID) // frozen: whatever failed before is settled
+			delete(r.failures, sess.ID)
 			continue
 		}
 		if lost != nil {
