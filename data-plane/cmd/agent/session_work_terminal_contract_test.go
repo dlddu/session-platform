@@ -15,6 +15,9 @@ func terminalTaskPut(t *testing.T, s *managerWorkDB, id, key, status string) map
 
 func TestTerminalCancelAndMetadataAmend(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	const id = "cancel-result"
 	question := terminalFixture(t, s, workViewHandler(t, s), id)
 	if status := submitReviewAnswer(t, workViewHandler(t, s), "cancel-receipt", id, "이 결과의 작업을 취소합니다", &question); status != http.StatusCreated {
@@ -43,6 +46,9 @@ func TestTerminalCancelAndMetadataAmend(t *testing.T) {
 // choices beside it, no request is stored on it, and review is not reopened.
 func TestTerminalCompletedResultIsNotReopened(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	const id = "correct-result"
 	newWorkTask(t, s, id, "create", nil)
 	answer := claimAndDispatch(t, s, id)
@@ -50,7 +56,7 @@ func TestTerminalCompletedResultIsNotReopened(t *testing.T) {
 	record := mustWork(t, s, "task_get", map[string]any{"id": id})
 	result := int64(record["latest_turn"].(map[string]any)["id"].(float64))
 	closeCollected(t, s, id, result, answer)
-	mustWork(t, s, taskBookPutTool, resultVerdictArgs(t, s, id, result, "verify-report"))
+	mustWork(t, s, taskCompletionVerdictTool, resultVerdictArgs(t, s, id, result, "verify-report"))
 	mustWork(t, s, "task_put", terminalTaskPut(t, s, id, "done", workStatusCompleted))
 	wantWorkCode(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": result, "request_id": "offer-correction", "turn": map[string]any{
 		"question": "Does this report need correction?", "choices": []any{map[string]any{"label": "Correct report", "request_text": "Correct the report"}}}}, "invalid_argument")

@@ -233,8 +233,8 @@ func managerPairEnabled(workload string) (bool, error) {
 
 // managerPairOptIn is the opt-in's value alone, without the workload it belongs
 // to. The manager's own container reads it through managerPairEnabled; the
-// sidecar beside it reads it here, because whether to sweep for a lane to wake
-// is the same question as whether that lane exists (session_work_relay_wake.go)
+// sidecar beside it reads it here, because whether to sweep for a lane to send
+// a review answer notice to is the same question as whether that lane exists (session_work_answer_notice.go)
 // and two opt-ins that could disagree would be one too many.
 func managerPairOptIn() (bool, error) {
 	switch raw := strings.TrimSpace(os.Getenv(managerMonitorLaneEnv)); raw {
