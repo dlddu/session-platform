@@ -52,7 +52,7 @@
         - 상태 전이: `validateTurnQuestion`
         - 결과 수거: `refuseUncollectedFields` — 돌아온 결과의 칸(`response`, 배정 턴의 `session_seq`·`ended_at`, 요청을 닫는 `ended_at`)은 `turn_patch`로 쓰지 못한다. `turn_collect`가 쓴다([수거한 칸의 거절](results.md#수거한-칸의-거절)). `appendWorkTurn`도 `response`를 받지 않는다.
     - 결과 턴을 다시 열거나(`ended_at` 비우기) 반납하면(`started_at` 비우기) 그 턴을 가리키던 완료 판정을 지운다.
-    - `dispatchWorkTurn`은 `claim_token`이 맞아야 하고, `intended` → `dispatched`로만 간다. 바깥 행동 **전에** 모니터 회차의 실행 허가를 다시 본다([guardRoundDispatch](monitor.md#guardrounddispatch)). 다른 키로 다시 발송하면 수거한 영수증·작업자 끝 시각을 비우고, 수거한 영수증이 있으면 `observed=not_accepted`를 거절한다. 끝난 턴이라도 같은 키·대상의 `dispatched`를 다시 말하는 것은 기록 그대로 답한다(수거가 이미 `dispatched`로 정했을 수 있다).
+    - `dispatchWorkTurn`은 `claim_token`이 맞아야 하고, `intended` → `dispatched`로만 간다. 바깥 행동 **전에** 모니터 회차의 실행 허가를 다시 본다([guardRoundDispatch](monitor.md#guardrounddispatch)). 다른 키로 다시 발송하면 수거한 접수 번호·작업자 끝 시각을 비우고, 수거한 접수 번호가 있으면 `observed=not_accepted`를 거절한다. 끝난 턴이라도 같은 키·대상의 `dispatched`를 다시 말하는 것은 기록 그대로 답한다(수거가 이미 `dispatched`로 정했을 수 있다).
     - 검토 중인 작업에 턴을 더하는 것은 트리거 `sp_work_review_refuses_turn`이 막는다([이 영역의 DDL](transitions.md#이-영역의-ddl)).
 - **사용 용어**: [턴](../glossary.md#작업-기록의-턴-work-turn), [claim 토큰](../glossary.md#claim-토큰-claim-token), [발송 기록](../glossary.md#발송-기록-dispatch)
 

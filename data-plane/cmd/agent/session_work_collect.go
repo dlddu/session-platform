@@ -74,6 +74,7 @@ type collectEvidence struct {
 	// stored is a dispatched turn whose answer and the worker's end are both
 	// already recorded: there is nothing left to read, only to close.
 	stored bool
+	lost   *sentTurn
 	reason string
 }
 
@@ -100,26 +101,52 @@ func (s *managerWorkDB) readCollectEvidence(ctx context.Context, caller workCall
 		return collectRefusal(ctx, "the work database could not be opened: "+err.Error())
 	}
 	var (
-		a                 workAssignment
-		target, sessionID sql.NullString
-		request, ticket   sql.NullString
-		ended, response   sql.NullString
-		taskVersion       int64
-		assigned, unbound bool
+		a                     workAssignment
+		target, sessionID     sql.NullString
+		request, ticket       sql.NullString
+		ended, response       sql.NullString
+		seq                   sql.NullInt64
+		taskVersion           int64
+		assigned, unbound     bool
+		directHistory         bool
+		sent                  *sentTurn
+		sourceLane, sourceKey sql.NullString
 	)
 	err = s.workTx(ctx, db, func(tx *sql.Tx) error {
 		row := tx.QueryRowContext(ctx, `SELECT k.version,k.session_id,t.request,t.instruction,a.operation_target,a.operation_key,
-		 c.claim_token,a.turn_id IS NOT NULL,a.ticket,a.worker_ended_at,t.response
+		 c.claim_token,a.turn_id IS NOT NULL,a.ticket,a.worker_ended_at,t.response,t.session_seq
 		 FROM sp_work_turns t JOIN sp_work_tasks k ON k.id=t.task_id
 		 LEFT JOIN sp_work_turn_admin a ON a.turn_id=t.id LEFT JOIN sp_work_turn_claim c ON c.turn_id=t.id
 		 WHERE t.task_id=? AND t.id=?`, args.TaskID, args.TurnID)
 		var instruction, key, token sql.NullString
-		if err := row.Scan(&taskVersion, &sessionID, &request, &instruction, &target, &key, &token, &assigned, &ticket, &ended, &response); err != nil {
+		if err := row.Scan(&taskVersion, &sessionID, &request, &instruction, &target, &key, &token, &assigned, &ticket, &ended, &response, &seq); err != nil {
 			return err
 		}
 		a = workAssignment{TaskID: args.TaskID, TurnID: args.TurnID, Version: taskVersion, SessionID: sessionID.String,
 			Instruction: instruction.String, ClaimToken: token.String, OperationKey: key.String, OperationTarget: target.String}
 		unbound = !token.Valid || !instruction.Valid
+		if assigned {
+			read, err := scanSentTurn(tx.QueryRowContext(ctx, sentTurnQuery+" WHERE t.id=?", a.TurnID))
+			if err != nil {
+				return err
+			}
+			if read.Key != "" {
+				sent = &read
+			}
+		}
+		if s.directEndpoint != "" && assigned {
+			hold, err := directOf(ctx, tx, args.TaskID)
+			if err != nil {
+				return err
+			}
+			directHistory = hold != nil
+			if directHistory && !ticket.Valid {
+				err = tx.QueryRowContext(ctx, "SELECT lane,lookup_key FROM sp_work_direct_source WHERE turn_id=? AND binding=?", a.TurnID, sourceBinding(a)).Scan(&sourceLane, &sourceKey)
+				if err != nil && !errors.Is(err, sql.ErrNoRows) {
+					return err
+				}
+			}
+		}
 		return nil
 	})
 	if errors.Is(err, sql.ErrNoRows) {
@@ -131,6 +158,8 @@ func (s *managerWorkDB) readCollectEvidence(ctx context.Context, caller workCall
 	switch {
 	case assigned && ticket.Valid && ended.Valid && response.Valid:
 		return context.WithValue(ctx, collectEvidenceKey{}, collectEvidence{stored: true})
+	case sent != nil:
+		return s.sentEvidence(ctx, *sent)
 	case assigned && s.monitorLane != nil && target.String == s.monitorLane.writeURL:
 		if unbound || !ticket.Valid || ticket.String == "" {
 			return collectRefusal(ctx, "this turn was handed to the monitor lane and no receipt is recorded on it yet — "+
@@ -161,9 +190,34 @@ func (s *managerWorkDB) readCollectEvidence(ctx context.Context, caller workCall
 			return collectRefusal(ctx, "this turn was dispatched to "+target.String+", which is not the task's session — "+
 				"only a worker session's receipt can be collected")
 		}
-		proof, reason := s.readWorkerReceipt(ctx, caller, a)
+		if directHistory && ticket.Valid && seq.Valid {
+			// A saved acceptance survives claim-token rotation and lane handoff.
+			r := remoteReceipt{Target: a.SessionID, Ticket: ticket.String, AcceptedSeq: int(seq.Int64)}
+			answer, err := readDirectTicket(ctx, s.directEndpoint, directReceipt{Worker: r.Target, Ticket: r.Ticket, Seq: r.AcceptedSeq})
+			if err != nil {
+				return collectRefusal(ctx, "worker ticket unavailable: "+err.Error())
+			}
+			if answer.Seq == r.AcceptedSeq {
+				r.Turn = &answer
+			}
+			proof := collectedRemote{a, r}
+			return context.WithValue(ctx, collectEvidenceKey{}, collectEvidence{worker: &proof})
+		}
+		lane, key := caller.lane, assignmentKey(a)
+		if sourceKey.Valid {
+			lane, key = sourceLane.String, sourceKey.String
+		}
+		proof, reason := s.readWorkerReceipt(ctx, lane, key, a)
 		if reason != "" {
 			return collectRefusal(ctx, reason)
+		}
+		if directHistory && proof.receipt.Turn == nil {
+			// A worker can finish between admission and registration. Return
+			// that result now, retaining acceptance even if the read fails.
+			r := proof.receipt
+			if answer, err := readDirectTicket(ctx, s.directEndpoint, directReceipt{Worker: r.Target, Ticket: r.Ticket, Seq: r.AcceptedSeq}); err == nil && answer.Seq == r.AcceptedSeq {
+				proof.receipt.Turn = &answer
+			}
 		}
 		return context.WithValue(ctx, collectEvidenceKey{}, collectEvidence{worker: &proof})
 	case request.Valid:
@@ -183,8 +237,8 @@ func (s *managerWorkDB) readCollectEvidence(ctx context.Context, caller workCall
 // worker's write receipt, and with it the worker's turn once the lane has read
 // it. The receipt is indexed by the assignment, so a receipt for another
 // claim, key, target or instruction is never returned for this one.
-func (s *managerWorkDB) readWorkerReceipt(ctx context.Context, caller workCaller, a workAssignment) (collectedRemote, string) {
-	endpoint := s.parentAgent.laneBase(caller.lane) + agentTurnPath + "?assignment=" + url.QueryEscape(assignmentKey(a))
+func (s *managerWorkDB) readWorkerReceipt(ctx context.Context, lane, key string, a workAssignment) (collectedRemote, string) {
+	endpoint := s.parentAgent.laneBase(lane) + agentTurnPath + "?assignment=" + url.QueryEscape(key)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return collectedRemote{}, err.Error()
@@ -244,6 +298,9 @@ func collectWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time)
 	if evidence.stored {
 		return closeStoredResult(ctx, tx, a.TaskID, *a.TurnID, a.closes(), now)
 	}
+	if evidence.lost != nil {
+		return closeLostTurn(ctx, tx, *evidence.lost, a.closes(), now)
+	}
 	if evidence.worker != nil {
 		var final *turnTicketAnswer
 		if t := evidence.worker.receipt.Turn; t != nil {
@@ -272,6 +329,17 @@ func workerFinal(t *turnTicketAnswer) (string, string, bool) {
 		return "", "", false
 	}
 	return final, t.EndedAt, true
+}
+
+// workerFailed is the end of a worker's turn that left no answer: it ended in
+// error, was canceled, or ended with nothing to say. The end is a fact to keep
+// and a turn to close; there is no response to write.
+func workerFailed(t *turnTicketAnswer) (string, bool) {
+	if t == nil || t.State != turnTicketDone || t.EndedAt == "" {
+		return "", false
+	}
+	_, _, answered := workerFinal(t)
+	return t.EndedAt, !answered
 }
 
 // recordWorkerResult writes a worker's receipt, accepted seq and — when its
@@ -310,14 +378,19 @@ func recordWorkerResult(ctx context.Context, tx *sql.Tx, a workAssignment, ticke
 		return nil, workFail("conflict", fmt.Sprintf("this turn records session_seq %d, and the worker's receipt says %d", *turn.SessionSeq, seq))
 	}
 	text, end, done := workerFinal(final)
-	if (turn.Response != nil || turn.EndedAt != nil) && !done {
+	failedEnd, failed := workerFailed(final)
+	closedFailed := failed && turn.Response == nil && (turn.EndedAt == nil || *turn.EndedAt == failedEnd)
+	if (turn.Response != nil || turn.EndedAt != nil) && !done && !closedFailed {
 		return nil, workFail("conflict", "this turn already carries a result, and the worker's receipt carries no final to match it against")
 	}
 	if done && ((turn.Response != nil && *turn.Response != text) || (turn.EndedAt != nil && *turn.EndedAt != end)) {
 		return nil, workFail("conflict", "this turn already records a different response or end than the worker's own final; "+
 			"it is not rewritten")
 	}
-	if close && !done {
+	if failed {
+		end = failedEnd
+	}
+	if close && !done && !failed {
 		return nil, workFail("conflict", "the worker has not finished this assignment, so there is no end to close the turn with — "+
 			"collect again once it has")
 	}
@@ -343,7 +416,7 @@ func recordWorkerResult(ctx context.Context, tx *sql.Tx, a workAssignment, ticke
 		}
 		changed = true
 	}
-	if done {
+	if done || failed {
 		// The worker's end is kept with its receipt, so the turn can be closed
 		// with it later without reading the lane again.
 		if _, err := tx.ExecContext(ctx, "UPDATE sp_work_turn_admin SET worker_ended_at=? WHERE turn_id=? AND worker_ended_at IS NULL",
@@ -363,8 +436,14 @@ func recordWorkerResult(ctx context.Context, tx *sql.Tx, a workAssignment, ticke
 		collected = collectedClosed
 	case done:
 		collected = collectedAnswered
+	case failed:
+		collected = collectedFailed
 	}
-	return finishCollection(ctx, tx, a.TaskID, a.TurnID, changed, collected, ticket, now)
+	result, err := finishCollection(ctx, tx, a.TaskID, a.TurnID, changed, collected, ticket, now)
+	if fields, ok := result.(map[string]any); ok && failed {
+		fields["worker_status"], fields["worker_ended_at"] = final.Status, end
+	}
+	return result, err
 }
 
 // recordParentReply closes a request with the reply the parent gave to it,
@@ -533,9 +612,9 @@ func addWorkReceiptColumn(ctx context.Context, tx *sql.Tx) error {
 
 // upgradeToCollected is the step past the observed shape, in the caller's
 // transaction: a crash leaves the observed shape or the collected one, never
-// half of each. It lands on workSchemaVersionVerdict rather than stopping at
-// workSchemaVersionCollected, because the verdicts it carries over go straight
-// into the table under its current name.
+// half of each. It lands on workSchemaVersionAnswerNotice rather than stopping
+// at workSchemaVersionCollected, because the verdicts it carries over go
+// straight into the table under its current name.
 func upgradeToCollected(ctx context.Context, tx *sql.Tx) error {
 	if err := addWorkReceiptColumn(ctx, tx); err != nil {
 		return err
@@ -546,7 +625,10 @@ func upgradeToCollected(ctx context.Context, tx *sql.Tx) error {
 	if err := collapseWorkObservation(ctx, tx); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionVerdict)
+	if err := carryReviewSubjects(ctx, tx); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionNoMonitorRow)
 	return err
 }
 
@@ -575,7 +657,10 @@ func upgradeToVerdict(ctx context.Context, tx *sql.Tx) error {
 	if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionVerdict)
+	if err := carryReviewSubjects(ctx, tx); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionNoMonitorRow)
 	return err
 }
 

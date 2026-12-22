@@ -65,8 +65,12 @@
 
 ### ③ 체크포인트 저장소 — durable S3
 - **선택**: agent의 archive stream을 control plane이 **S3로 업로드**하고
-  `session.Checkpoint.Ref`에 `s3://<bucket>/<prefix>/<pod>/.../checkpoint.tar`를 기록한다
-  (`claude-code`는 CP-owned generation도 key에 포함). snapshot 게이트를 켰는데 S3 설정이 없으면
+  `session.Checkpoint.Ref`에 `s3://<bucket>/<prefix>/sessions/<세션 id>/checkpoint.tar`를 기록한다
+  (*2026-11-15 개정, AC-B5* — 세션의 아카이브는 키 하나다: 정식 스냅샷과 자동 아카이브가 같은 키에
+  덮어쓴다). 파드 이름과 세대 이름은 키에 들어가지 않는다 — **누가 썼는지는 객체 메타데이터
+  `writer`**(S3 헤더 `x-amz-meta-writer` — 동결은 `generation:<세대>`, 자동 아카이브는
+  `pod:<파드 이름>`)가 가린다. 이 개정 전에 동결된 세션은 기록된 옛 키(`<파드>/<세대>/checkpoint.tar`)
+  에서 그대로 복원된다. snapshot 게이트를 켰는데 S3 설정이 없으면
   control plane이 fail-fast하며 node-local fallback은 없다.
 - **권한(코드)**: production은 **노드 인스턴스 프로파일(또는 IRSA)** 을 베이스 자격증명으로 쓰고,
   role ARN이 있으면 코드가 **STS AssumeRole**(`CHECKPOINT_S3_ROLE_ARN`)로 대상 역할을 위임받아 S3에 접근한다
