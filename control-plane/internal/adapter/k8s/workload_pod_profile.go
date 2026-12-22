@@ -27,9 +27,7 @@ type workloadPodProfile struct {
 	// defaultImage: with no image configured for the type, use the
 	// orchestrator's default image (DATA_PLANE_IMAGE) rather than refuse (AC-E1).
 	defaultImage bool
-	// assemble adds the type's environment, mounts and volumes to the workload
-	// container and returns its same-pod sidecars and volumes.
-	assemble func(o *ClientOrchestrator, container *corev1.Container, in podInputs) ([]corev1.Container, []corev1.Volume)
+	assemble     func(o *ClientOrchestrator, container *corev1.Container, in podInputs) ([]corev1.Container, []corev1.Volume)
 	// hardened runs the workload container as the non-root shell user with no
 	// privilege escalation, no capabilities and the runtime seccomp profile,
 	// and gives the pod that user's fsGroup (constraint C4 (b)).
@@ -50,9 +48,7 @@ type workloadPodProfile struct {
 	codexTaskConfig bool
 	// helperProxies are the helper pod's provider and K3s MCP proxies for a
 	// gated type; nil for a type without a helper pod (AC-G5, AC-G6).
-	helperProxies func(o *ClientOrchestrator, sessionID, image string, plugins []string) []corev1.Container
-	// helperMarketplaceScratch: the helper pod's K3s MCP proxy seeds plugins
-	// and needs the marketplace scratch volume.
+	helperProxies            func(o *ClientOrchestrator, sessionID, image string, plugins []string) []corev1.Container
 	helperMarketplaceScratch bool
 }
 
