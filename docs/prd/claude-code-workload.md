@@ -37,7 +37,7 @@
 - **구체화 대상**: AC-B1(동결)·AC-B2(복원)·AC-B3(무결성) — 메커니즘은 모든 타입이 이 아카이브이고, 타입마다 다른 것은 보존 대상이다(`shell` AC-D4 · `claude-code` 이 AC · 게이트를 쓰는 타입 AC-F5)
 
 ### AC-E6: 공급자 자격 증명은 credential-proxy sidecar, K3s MCP 토큰은 k3s-mcp-proxy sidecar, 플랫폼 모델은 optional ConfigMap
-- **설명**: 자격 증명은 플랫폼 Secret 에, 자격 증명이 아닌 설정은 ConfigMap 에 둔다. 공급자 토큰은 loopback credential-proxy 사이드카에만, K3s MCP 토큰은 loopback k3s-mcp-proxy 사이드카에만 들어가고, CLI·도구가 도는 주 컨테이너와 세션 출력에는 어떤 토큰도 없다. 모델은 생성 시 고정되고, 생략하면 플랫폼 기본값을 따른다.
+- **설명**: 자격 증명은 플랫폼 Secret 에, 자격 증명이 아닌 설정은 ConfigMap 에 둔다. 게이트웨이 모드에서 공급자 토큰은 loopback credential-proxy 사이드카에만, K3s MCP 토큰은 loopback k3s-mcp-proxy 사이드카에만 들어가고, CLI·도구가 도는 주 컨테이너와 세션 출력에는 어떤 토큰도 없다. 단 구독 모드(AC-E7)는 예외다 — 주 컨테이너가 그 Secret 의 `oauth-token` 을 받는다. 모델은 생성 시 고정되고, 생략하면 플랫폼 기본값을 따른다.
 - **달성 가치**: V1
 
 ### AC-E7: 공급자 인증 모드 — Claude 구독(OAuth 토큰) 또는 게이트웨이
