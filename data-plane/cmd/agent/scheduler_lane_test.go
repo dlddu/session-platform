@@ -67,7 +67,7 @@ func newSchedulerPairFixture(t *testing.T, onMonitorTurn func(prompt string)) *s
 	runner.monitorDir = monitor.stateDir
 	fixture.parent, fixture.monitor, fixture.srv = parent, monitor, srv
 
-	agent, err := newHTTPSchedulerAgent(srv.URL, true)
+	agent, err := newAgentLoopbackClient(srv.URL, true)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
 )
 
 // The monitor's latest completion verdict on a task, one row per task: which
@@ -57,10 +56,10 @@ func recordCompletionVerdict(ctx context.Context, tx *sql.Tx, a workArgs) error 
 		}
 		return nil
 	}
-	if verdict.ResultTurnID < 1 || strings.TrimSpace(verdict.Criteria) == "" || strings.TrimSpace(verdict.Evidence) == "" || len(verdict.Evidence) > workReviewTextMax || !noRemainingWork(a.Legacy.Details) {
-		return workFail("conflict", "record the result turn, the task's completion criteria, what you judged on, criteria_met=true and remaining=[]")
+	if !noRemainingWork(a.Legacy.Details) {
+		return workFail("conflict", "record criteria_met=true and remaining=[] beside the verdict, or send it with "+taskCompletionVerdictTool)
 	}
-	if err := requireCollectedResult(ctx, tx, a.TaskID, verdict.ResultTurnID, true); err != nil {
+	if err := requireJudgeableResult(ctx, tx, a.TaskID, *verdict); err != nil {
 		return err
 	}
 	// Which collected result meets the criteria is the monitor's judgement,
@@ -101,7 +100,7 @@ func requireCompletionVerdict(ctx context.Context, tx *sql.Tx, taskID string, cr
 	err := tx.QueryRowContext(ctx, "SELECT criteria FROM sp_work_completion_verdict WHERE task_id=?", taskID).Scan(&quoted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return workFail("conflict", "this task has no completion verdict — judge a collected, closed result against the task's completion criteria and record it with "+
-			taskBookPutTool+" (record.completion_verdict, details.criteria_met=true, details.remaining=[]) before completing it")
+			taskCompletionVerdictTool+" before completing it")
 	}
 	if err != nil {
 		return err
