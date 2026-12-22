@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Tear down the kind-based e2e SUT created by scripts/e2e/up.sh.
 set -euo pipefail
 
 CLUSTER="${KIND_CLUSTER:-session-platform}"

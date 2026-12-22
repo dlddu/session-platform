@@ -23,6 +23,12 @@ const monitorReclaimTool = "reclaim_snapshot_workload_pod"
 
 var errReclaimRefused = errors.New("control plane refused before deletion")
 
+// workReclaimClaimDDL keeps one claim per reclaimed pod UID. Until version 10
+// these rows sat beside the write replies under the key monitor-pod/<UID>;
+// they are a pod's outcome, not a tool's answer, so they have their own table.
+const workReclaimClaimDDL = `CREATE TABLE IF NOT EXISTS sp_work_reclaim_claims (uid TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, outcome TEXT NOT NULL);
+`
+
 type monitorProofKey struct{}
 type monitorPodTarget struct {
 	Session string `json:"session_id"`
@@ -103,15 +109,15 @@ func (s *managerWorkDB) reclaimStoredWorker(ctx context.Context, target monitorP
 	if err != nil {
 		return "", err
 	}
-	key := "monitor-pod/" + target.UID
+	key := target.UID
 	fingerprint := receiptDigest(os.Getenv(sessionIDEnv), target)
 	// Commit the claim before the network call. Any crash or lost response leaves
-	// one durable pending receipt; an ordinary round never reissues that call.
+	// one durable pending claim; an ordinary round never reissues that call.
 	claimed := false
 	var outcome string
 	err = s.workTx(ctx, db, func(tx *sql.Tx) error {
 		var previous string
-		err := tx.QueryRowContext(ctx, "SELECT fingerprint,response FROM sp_work_receipts WHERE id=?", key).Scan(&previous, &outcome)
+		err := tx.QueryRowContext(ctx, "SELECT fingerprint,outcome FROM sp_work_reclaim_claims WHERE uid=?", key).Scan(&previous, &outcome)
 		if err == nil {
 			if previous != fingerprint {
 				return errors.New("UID already claimed for different coordinates")
@@ -124,7 +130,7 @@ func (s *managerWorkDB) reclaimStoredWorker(ctx context.Context, target monitorP
 		if err := verifyWorkerResults(ctx, tx, target.Session); err != nil {
 			return err
 		}
-		_, err = tx.ExecContext(ctx, "INSERT INTO sp_work_receipts(id,fingerprint,response) VALUES(?,?,'pending')", key, fingerprint)
+		_, err = tx.ExecContext(ctx, "INSERT INTO sp_work_reclaim_claims(uid,fingerprint,outcome) VALUES(?,?,'pending')", key, fingerprint)
 		claimed = err == nil
 		return err
 	})
@@ -143,18 +149,34 @@ func (s *managerWorkDB) reclaimStoredWorker(ctx context.Context, target monitorP
 			refusal = err
 		}
 		if refusal != nil {
-			_, err := tx.ExecContext(ctx, "DELETE FROM sp_work_receipts WHERE id=? AND fingerprint=? AND response='pending'", key, fingerprint)
+			_, err := tx.ExecContext(ctx, "DELETE FROM sp_work_reclaim_claims WHERE uid=? AND fingerprint=? AND outcome='pending'", key, fingerprint)
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE sp_work_receipts SET response=? WHERE id=? AND fingerprint=? AND response='pending'", outcome, key, fingerprint)
+		_, err := tx.ExecContext(ctx, "UPDATE sp_work_reclaim_claims SET outcome=? WHERE uid=? AND fingerprint=? AND outcome='pending'", outcome, key, fingerprint)
 		return err
 	})
 	return outcome, errors.Join(err, refusal)
 }
 
 func verifyWorkerResults(ctx context.Context, tx *sql.Tx, sid string) error {
-	const tasks = `SELECT k.id,k.status FROM sp_work_tasks k LEFT JOIN sp_work_task_book b ON b.task_id=k.id
- WHERE k.session_id=?1 OR EXISTS(SELECT 1 FROM json_each(b.sessions) j WHERE json_extract(j.value,'$.id')=?1)
+	var heldTask string
+	err := tx.QueryRowContext(ctx, `SELECT task_id FROM sp_work_session_hold
+      WHERE session_id=? AND retained=1 ORDER BY task_id LIMIT 1`, sid).Scan(&heldTask)
+	if err == nil {
+		return fmt.Errorf("task %s has a retained session hold for %s", heldTask, sid)
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	// Which tasks this worker session touched, from the records that say so:
+	// the task's own session_id, and the dispatch record's target on any of its
+	// turns. The retired bookkeeping carried a third, hand-maintained list of
+	// session relations; it is not read any more, so a relation that exists
+	// *only* there is surfaced by the slot's preflight rather than silently
+	// widening or narrowing this check (session_work_task_book_retire.go).
+	const tasks = `SELECT k.id,k.status FROM sp_work_tasks k
+ WHERE k.session_id=?1
+ OR EXISTS(SELECT 1 FROM sp_work_preserved_obligation d WHERE d.task_id=k.id AND d.target IN (?1,'session/'||?1))
  OR EXISTS(SELECT 1 FROM sp_work_turns t JOIN sp_work_turn_admin a ON a.turn_id=t.id WHERE t.task_id=k.id AND a.operation_target IN (?1,'session/'||?1))`
 	rows, err := tx.QueryContext(ctx, tasks, sid)
 	if err != nil {
@@ -179,6 +201,16 @@ func verifyWorkerResults(ctx context.Context, tx *sql.Tx, sid string) error {
 		return errors.New("worker is absent from this slot")
 	}
 	for _, id := range ids {
+		// A preservation duty standing against this task forbids reclaiming its
+		// work, and says so by name. It is checked before the receipts because
+		// a refusal on the duty is the answer whatever the receipts say — and a
+		// task with no duty is unaffected.
+		if duty, forbidden, err := workReclaimForbidden(ctx, tx, id, sid); err != nil {
+			return err
+		} else if forbidden {
+			return fmt.Errorf("task %s is under a preservation duty (%s at %s) that forbids %s; "+
+				"nothing about this worker was changed", id, duty.Field, duty.SourcePath, duty.Forbids)
+		}
 		if err := verifyTaskWorkerTurns(ctx, tx, id, sid); err != nil {
 			return err
 		}
@@ -192,9 +224,15 @@ func verifyTaskWorkerTurns(ctx context.Context, tx *sql.Tx, id, sid string) erro
 	// there, and its accepted seq and final are on the turn — including a turn
 	// still open because a question about the result is pending on it
 	// (session_work_collect.go).
+	// ended and responded are read apart from preserved, which conflates them
+	// with the dispatch state and the accepted seq. Telling "this turn produced
+	// nothing" from "this turn's result has not arrived yet" needs them
+	// separately, and those two cases must not share an answer.
 	rows, err := tx.QueryContext(ctx, `SELECT t.id,coalesce(a.operation_target,''),length(trim(coalesce(a.ticket,'')))>0,
  COALESCE(a.dispatch_state='dispatched' AND t.session_seq>0 AND length(trim(coalesce(t.response,'')))>0
- AND length(trim(coalesce(t.ended_at,a.worker_ended_at,'')))>0,0)
+ AND length(trim(coalesce(t.ended_at,a.worker_ended_at,'')))>0,0),
+ length(trim(coalesce(t.ended_at,a.worker_ended_at,'')))>0,
+ length(trim(coalesce(t.response,'')))>0
  FROM sp_work_turns t LEFT JOIN sp_work_turn_admin a ON a.turn_id=t.id
  WHERE t.task_id=? AND (t.session_seq IS NOT NULL OR t.instruction IS NOT NULL OR a.turn_id IS NOT NULL)
  ORDER BY t.id`, id)
@@ -206,19 +244,42 @@ func verifyTaskWorkerTurns(ctx context.Context, tx *sql.Tx, id, sid string) erro
 	for rows.Next() {
 		var n int64
 		var assigned string
-		var received, preserved bool
-		if err := rows.Scan(&n, &assigned, &received, &preserved); err != nil {
+		var received, preserved, ended, responded bool
+		if err := rows.Scan(&n, &assigned, &received, &preserved, &ended, &responded); err != nil {
 			return err
 		}
-		if assigned == "" || !received {
+		if assigned != "" && assigned != sid && assigned != "session/"+sid && (received || preserved) {
+			continue
+		}
+		if assigned == "" {
 			return fmt.Errorf("task %s turn %d lacks a collected worker receipt", id, n)
 		}
-		if assigned == sid || assigned == "session/"+sid {
-			if !preserved {
-				return fmt.Errorf("task %s turn %d lacks its collected final and end", id, n)
-			}
-			bound = true
+		// A turn that ended holding neither a receipt nor an answer produced
+		// nothing, so there is nothing of it to lose. Reading it as unpreserved
+		// work made a duplicate dispatch — two turns sent to the same worker at
+		// the same moment, one of which never ran — block the reclaim of a pod
+		// forever, because the task it belongs to is finished and no retry can
+		// put a result on a turn that ended empty.
+		//
+		// `ended` is what keeps this narrow. A turn with no answer and no end is
+		// work still in flight, and that is the case this guard exists for.
+		if ended && !received && !responded {
+			continue
 		}
+		// A receipt and a recorded result are two ways of saying the same thing:
+		// the ledger holds what this turn produced. Requiring the receipt *and*
+		// nothing else on the worker's own turns — while accepting either on
+		// another worker's, four lines above — had no safety behind it. What it
+		// had was an era: turns from before the platform handed receipts to the
+		// sender carry none and never can, so one of them anywhere in a finished
+		// task sealed the pod in place.
+		if !received && !preserved {
+			return fmt.Errorf("task %s turn %d lacks a collected worker receipt", id, n)
+		}
+		if !preserved {
+			return fmt.Errorf("task %s turn %d lacks its collected final and end", id, n)
+		}
+		bound = true
 	}
 	if err := rows.Err(); err != nil {
 		return err
@@ -251,6 +312,15 @@ func (s *managerWorkDB) submitMonitorReclaim(ctx context.Context, target monitor
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.Header.Get("X-Session-Reclaim") == "refused" {
+		reason := resp.Header.Get("X-Session-Reclaim-Reason")
+		switch reason {
+		case "caller-not-manager-pod", "target-malformed", "grant-absent-or-not-pinned",
+			"grant-missing", "grant-read-failed", "grant-not-immutable-or-deleting",
+			"grant-not-pinned", "grant-pins-unavailable", "grant-does-not-name-this-target",
+			"caller-is-the-target", "grant-slot-malformed", "caller-does-not-mount-the-slot",
+			"caller-does-not-hold-the-slot-lease", "grant-names-no-worker-tenant":
+			return "", fmt.Errorf("%w (HTTP %d): %s", errReclaimRefused, resp.StatusCode, reason)
+		}
 		return "", fmt.Errorf("%w (HTTP %d)", errReclaimRefused, resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {

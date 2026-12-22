@@ -52,24 +52,13 @@ func recordFixtureCompletion(t *testing.T, call func(string, map[string]any) map
 	if !found || page["next_cursor"] != nil {
 		t.Fatalf("cannot verify collected result %s/%d from %v", id, resultID, page)
 	}
-	book := call(taskBookGetTool, map[string]any{"task_id": id})
-	details := book["details"].(map[string]any)
-	if remaining, exists := details["remaining"]; exists {
-		steps, ok := remaining.([]any)
-		if !ok || len(steps) != 0 {
-			t.Fatalf("outstanding ledger work: %v", remaining)
-		}
-	}
-	details["criteria_met"], details["remaining"] = true, []any{}
+	// The counter the verdict swaps on is answered beside the task, so this
+	// fixture needs no retired call to record one.
+	bookVersion := call("task_get", map[string]any{"id": id})["book_version"]
 	evidence := fmt.Sprintf("Turn %d ticket %s reported %s. All assignments and requests closed.", resultID, answer.Ticket, observation)
-	call(taskBookPutTool, map[string]any{
-		"task_id": id, "request_id": key, "expected_book_version": book["book_version"],
-		"record": map[string]any{
-			"stage": book["stage"], "owner": book["owner"], "sessions": book["sessions"], "details": details,
-			"completion_verdict": map[string]any{
-				"result_turn_id": resultID, "completion_criteria": criterion, "evidence": evidence,
-			},
-		},
+	call(taskCompletionVerdictTool, map[string]any{
+		"task_id": id, "request_id": key, "expected_book_version": bookVersion,
+		"result_turn_id": resultID, "completion_criteria": criterion, "evidence": evidence,
 	})
 }
 
@@ -78,7 +67,11 @@ func verifyWorkResult(t *testing.T, s *managerWorkDB, id, key string, turn int64
 	recordFixtureCompletion(t, func(name string, args map[string]any) map[string]any { return mustWork(t, s, name, args) }, id, key, turn, answer)
 }
 
-func resultVerdictArgs(t *testing.T, s *managerWorkDB, id string, turn int64, key string) map[string]any {
+// legacyVerdictRecordArgs is the verdict as the generic bookkeeping write
+// carried it. It is kept for the checks that are about that write's own shape —
+// the retired completion_check alias and the refusal to accept a record on
+// task_put — and for nothing else.
+func legacyVerdictRecordArgs(t *testing.T, s *managerWorkDB, id string, turn int64, key string) map[string]any {
 	t.Helper()
 	book := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id})
 	task := mustWork(t, s, "task_get", map[string]any{"id": id})["task"].(map[string]any)
@@ -89,19 +82,32 @@ func resultVerdictArgs(t *testing.T, s *managerWorkDB, id string, turn int64, ke
 			"completion_verdict": map[string]any{"result_turn_id": turn, "completion_criteria": task["completion_criteria"], "evidence": "Compared the collected result to the recorded criterion."}}}
 }
 
+func resultVerdictArgs(t *testing.T, s *managerWorkDB, id string, turn int64, key string) map[string]any {
+	t.Helper()
+	answer := mustWork(t, s, "task_get", map[string]any{"id": id})
+	task := answer["task"].(map[string]any)
+	return map[string]any{"task_id": id, "request_id": key,
+		"expected_book_version": answer["book_version"],
+		"result_turn_id":        turn, "completion_criteria": task["completion_criteria"],
+		"evidence": "Compared the collected result to the recorded criterion."}
+}
+
 // A completion verdict is the monitor's judgement on one collected result,
 // written with task_book_put and validated there, and completing a task
 // requires it (AC-N19): task_put cannot write completed without one, nor with
 // one that quotes criteria the write is replacing.
 func TestCompletionNeedsTheMonitorsVerdict(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	const id = "verified-result"
 	newWorkTask(t, s, id, "seed", nil)
 	answer := claimAndDispatch(t, s, id)
 	mustWork(t, s, "task_put", terminalTaskPut(t, s, id, "start", workStatusRunning))
 	turn := int64(mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)["id"].(float64))
 	closeCollected(t, s, id, turn, answer)
-	verdict := resultVerdictArgs(t, s, id, turn, "verify")
+	verdict := legacyVerdictRecordArgs(t, s, id, turn, "verify")
 	record := verdict["record"].(map[string]any)
 	finish := terminalTaskPut(t, s, id, "finish", workStatusCompleted)
 	finish["record"] = record
@@ -132,12 +138,15 @@ func TestCompletionNeedsTheMonitorsVerdict(t *testing.T) {
 // is read the same way; sending both names with different values is refused.
 func TestACompletionCheckIsReadAsTheVerdict(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	const id = "old-name"
 	newWorkTask(t, s, id, "seed", nil)
 	answer := claimAndDispatch(t, s, id)
 	turn := int64(mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)["id"].(float64))
 	closeCollected(t, s, id, turn, answer)
-	verdict := resultVerdictArgs(t, s, id, turn, "both")
+	verdict := legacyVerdictRecordArgs(t, s, id, turn, "both")
 	record := verdict["record"].(map[string]any)
 	other := map[string]any{}
 	for k, v := range record["completion_verdict"].(map[string]any) {
@@ -146,7 +155,7 @@ func TestACompletionCheckIsReadAsTheVerdict(t *testing.T) {
 	other["evidence"] = "something else"
 	record["completion_check"] = other
 	wantWorkCode(t, s, taskBookPutTool, verdict, "invalid_argument")
-	old := resultVerdictArgs(t, s, id, turn, "old")
+	old := legacyVerdictRecordArgs(t, s, id, turn, "old")
 	oldRecord := old["record"].(map[string]any)
 	oldRecord["completion_check"] = oldRecord["completion_verdict"]
 	delete(oldRecord, "completion_verdict")

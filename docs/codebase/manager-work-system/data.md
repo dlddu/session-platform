@@ -6,7 +6,7 @@
 
 ## 테이블
 
-영역 이름 줄임: 저장소 · 기록(작업·턴 기록) · 전이(상태 전이·검토·종단) · 결과(결과 수거) · 기장(부모 기장·직접 진행) · 밖(세션 밖 경로·깨우기) · 모니터(모니터 루프·회차·회수).
+영역 이름 줄임: 저장소 · 기록(작업·턴 기록) · 전이(상태 전이·검토·종단) · 결과(결과 수거) · 기장(부모 기장·직접 진행) · 밖(세션 밖 경로·답변 통지) · 모니터(회차·회수).
 
 ### 작업과 턴
 
@@ -14,7 +14,7 @@
 |---|---|---|---|---|---|
 | `sp_work_tasks` | 저장소 | 기록, 전이, 밖 | 기록 | 모니터, 기장, 결과, 전이 | [작업과 턴](../data.md#작업과-턴) |
 | `sp_work_turns` | 저장소 | 기록, 전이 | 기록 | 모니터, 밖, 기장, 결과, 전이 | [작업과 턴](../data.md#작업과-턴) |
-| `sp_work_retired` | 저장소 | 기록 | — | 밖 | [멱등 영수증과 은퇴 id](../data.md#멱등-영수증과-은퇴-id) |
+| `sp_work_retired` | 저장소 | 기록 | — | 밖 | [쓰기 응답과 은퇴 id](../data.md#쓰기-응답과-은퇴-id) |
 
 - `sp_work_tasks`를 쓰는 영역이 셋이다.
     - 기록: `putWorkTask`, `touchWorkTask`, `deleteWorkTask`
@@ -28,11 +28,12 @@
 | 테이블 | 정의 | 쓰기 | 지우기 | 읽기 | 상세 |
 |---|---|---|---|---|---|
 | `sp_work_task_guard` | 저장소 | 저장소, 밖 | 저장소 | 모니터 | [작업과 턴](../data.md#작업과-턴) |
-| `sp_work_receipts` | 저장소 | 저장소, 모니터(회수) | 모니터(회수) | 저장소, 모니터 | [멱등 영수증과 은퇴 id](../data.md#멱등-영수증과-은퇴-id) |
+| `sp_work_write_replies` | 저장소 | 저장소 | — | 저장소 | [쓰기 응답과 은퇴 id](../data.md#쓰기-응답과-은퇴-id) |
+| `sp_work_reclaim_claims` | 모니터(회수) | 모니터(회수) | 모니터(회수) | 모니터(회수) | [파드 회수 기록](../data.md#파드-회수-기록) |
 | `sp_work_meta` | 저장소 | 저장소 | — | 저장소 | [스키마 버전](../data.md#스키마-버전) |
 
 - `sp_work_task_guard`의 밖 쪽 쓰기는 요청 저장이 `turn_version`을 직접 하나 올리는 것이다(`storeReviewAnswerAsTurn`). `swapWorkGuard`를 거치지 않는다. 호출자가 들고 있는 값이 없는 쓰기라 비교할 것이 없다.
-- `sp_work_receipts`는 키 공간이 둘이다. 도구의 `request_id`(저장소)와 `monitor-pod/<UID>`(회수)이다. 같은 테이블이고 키가 겹치지 않는 것은 `workID` 모양(`/` 없음)에 기댄다(**추정**).
+- 쓰기 응답과 파드 회수 기록은 버전 10 전에 `sp_work_receipts` 한 표에 있었다. 키 공간이 `request_id`와 `monitor-pod/<UID>`로 갈렸고, 겹치지 않는 것은 `workID` 모양(`/` 없음)에 기댔다. 버전 10이 두 표로 나눴다(`splitWorkReceipts`).
 
 ### 턴 부기와 출처
 
@@ -42,7 +43,6 @@
 | `sp_work_turn_admin` | 저장소 | 기록 | — | 모니터, 기장, 결과, 전이 | [턴 부기](../data.md#턴-부기) |
 | `sp_work_turn_origin` | 저장소 | 기장(`recordTurnOrigin`, 검토 답변 경로가 부른다) | — | 전이 | [턴 부기](../data.md#턴-부기) |
 | `sp_work_review_answer_decision` | 저장소 | 밖 | — | 기록, 결과, 전이 | [턴 부기](../data.md#턴-부기) |
-| `sp_work_review_answer_wake` | 저장소 | 밖 | 밖 | 모니터 | [깨우기 의도](../data.md#깨우기-의도) |
 
 ### 부모 기장
 
@@ -51,7 +51,7 @@
 | `sp_work_task_book` | 저장소 | 기장, 전이(`writeReviewDetails`) | — | 모니터 | [부모 기장](../data.md#부모-기장) |
 | `sp_work_task_origin` | 저장소 | 없음 — 지금 코드에는 쓰는 곳이 없고, 원장 이관이 남긴 행만 있다 | — | 기장 | [부모 기장](../data.md#부모-기장) |
 | `sp_work_task_title_original` | 저장소 | 전이(취소 백필) | — | 전이 | [부모 기장](../data.md#부모-기장) |
-| `sp_work_task_legacy`·`sp_work_turn_legacy` | 없음 — 옛 이관이 만든 테이블. 버전 2 → 3 단계에서 지운다 | — | — | 기장(`workTableExists`로 있을 때만) | [스키마 버전](../data.md#스키마-버전) |
+| `sp_work_task_legacy`·`sp_work_turn_legacy` | 없음 — 옛 이관이 만든 테이블. 버전 2 → 3 단계에서 지우고, 버전 3 이상을 열 때도 남아 있으면 지운다(`dropWorkTransitionLeftovers`) | — | — | 읽는 곳 없음 | [스키마 버전](../data.md#스키마-버전) |
 
 - `sp_work_task_book`의 전이 쪽 쓰기는 `details`만 바꾼다. stage·owner·sessions는 기장 영역만 쓴다. 둘 다 `book_version`을 잡는다.
 
@@ -60,7 +60,7 @@
 | 테이블 | 정의 | 쓰기 | 지우기 | 읽기 | 상세 |
 |---|---|---|---|---|---|
 | `sp_work_turns`의 `response`·`session_seq`·`ended_at`(배정 턴), `explanation`·`ended_at`(부모가 답한 요청) | 기록 | 결과(`turn_collect`, `lane_answer`) | — | 모두 | [작업과 턴](../data.md#작업과-턴) |
-| `sp_work_turn_admin`의 `ticket`·`worker_ended_at` | 기록 | 결과 | 기록(다른 키로 다시 발송하면 비움) | 결과, 모니터, 회수 | [수거와 완료 판정](../data.md#수거와-완료-판정) |
+| `sp_work_turn_admin`의 `ticket`·`worker_ended_at`·`turn_key` | 기록 | 결과 | 기록(다른 키로 다시 발송하면 비움) | 결과, 모니터, 회수 | [수거와 완료 판정](../data.md#수거와-완료-판정) |
 | `sp_work_completion_verdict` | 전이 | 전이 | 전이(남은 일이 생기면), 기록(작업 삭제, 결과 턴을 다시 열거나 반납) | 기장 | 같음 |
 
 - 버전 7까지 결과 영역이 쓰던 관측 묶음 일곱 테이블(`sp_work_observed_turn` 등)과 트리거는 버전 8에서 지웠다. 버전 7 이하 슬롯을 처음 열 때 결과 영역의 `collapseWorkObservation`이 옮기고 지운다.
@@ -71,15 +71,12 @@
 |---|---|---|---|---|---|
 | `sp_work_direct` | 기장 | 기장 | — | 모니터(`roundDirectOwner`) | [직접 진행](../data.md#직접-진행) |
 
-### 모니터 루프와 회차
+### 모니터 회차
 
 | 테이블 | 정의 | 쓰기 | 지우기 | 읽기 | 상세 |
 |---|---|---|---|---|---|
-| `sp_work_monitor` | 저장소 | 모니터 | 모니터 | 모니터 | [모니터 루프와 회차](../data.md#모니터-루프와-회차) |
-| `sp_work_round`·`_item`·`_scope`·`_effect`·`_permit` | 모니터 | 모니터 | — | 모니터. `_effect`는 기장·기록이 `roundEffects`·`guardRoundDispatch`로 읽는다 | 같음 |
+| `sp_work_round`·`_item`·`_scope`·`_effect`·`_permit` | 모니터 | 새 행은 쓰지 않는다. `_permit`의 `linked_turn`만 모니터 | — | 모니터. `_effect`는 기장·기록이 `roundEffects`·`guardRoundDispatch`로 읽는다 | [모니터 회차](../data.md#모니터-회차) |
 | `sp_work_round_retry` | 모니터 | 모니터 | — | 읽지 않는다. `INSERT OR IGNORE`의 반영 행 수로 "이 증거를 이미 썼는가"만 판정한다(`consumeRoundRefusal`) | 같음 |
-
-- `sp_work_monitor`는 저장소의 `workSchemaLive`에 정의돼 있지만, 쓰고 읽는 코드는 모니터 영역뿐이다.
 
 ### 이관 흔적
 
