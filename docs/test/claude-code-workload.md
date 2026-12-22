@@ -270,12 +270,12 @@
 > AC-E8: 세션 추론 수준(`reasoningEffort`) — 생성 시 고정
 
 - **1.** 생성 요청의 선택 필드 `reasoningEffort` 는 `claude-code` 와 `codex-task`(AC-M4)만 받는다. 다른 타입에 주면 파드 생성 전 400 이다.
-- **2.** `claude-code` 의 값은 `low`·`medium`·`high`·`xhigh`·`max`(CLI `--effort`) 중 하나이고, 빈 문자열·비문자열·목록 밖은 400 이다. 생략하면 세션에 저장하지 않고 CLI 기본값을 쓴다.
+- **2.** `claude-code` 의 값은 `low`·`medium`·`high`·`xhigh`·`max`(CLI `--effort`) 중 하나이고, 빈 문자열·비문자열·목록 밖은 400 이다. 생략하면 세션에 저장하지 않지만 **기본값의 출처는 타입마다 다르다** — `claude-code` 는 CLI 기본값을 쓰고, `codex-task`(AC-M4)는 ConfigMap `codex-task-config` 의 선택 키 `reasoning-effort` 를 받고 그 키도 없으면 모델의 기본값을 쓴다.
 - **3.** 값은 생성 시 고정이다 — 세션 레코드의 `reasoningEffort` 로 조회 응답에 나오고, 동결·복원을 건너 유지되며, 바꾸려면 새 세션을 만든다.
 - **4.** `GET /config` 의 각 타입 항목은 `reasoningEfforts` 배열을 내놓고(받지 않는 타입은 빈 배열), 세션 생성 화면은 그 목록이 빈 타입에서 선택지를 숨긴다.
 - **5.** `claude-code` 파드는 값을 `CLAUDE_CODE_EFFORT` 로 받고 모든 실행 argv 에 `--effort <값>` 을 붙인다.
 
-- **검증 방법**: `reasoningEffort=max` 로 만든 `claude-code` 세션의 조회 응답·파드 env·실행 argv 에 그 값이 있음을 확인한다. `shell`·`minimax-code`·`codex-manager` 에 주면 400 이고 파드가 없음을 확인한다. `GET /config` 가 타입별 목록을 내놓고, 세션 생성 화면이 그 목록이 빈 타입에서 선택지를 숨김을 확인한다.
+- **검증 방법**: `reasoningEffort=max` 로 만든 `claude-code` 세션의 조회 응답·파드 env·실행 argv 에 그 값이 있음을 확인한다. `shell`·`minimax-code`·`codex-manager` 에 주면 400 이고 파드가 없음을 확인한다. `GET /config` 가 타입별 목록을 내놓고, 세션 생성 화면이 그 목록이 빈 타입에서 선택지를 숨김을 확인한다. `codex-task` 세션이 `reasoningEffort` 를 생략하면 그 주 컨테이너가 `CODEX_REASONING_EFFORT` 를 `codex-task-config` 의 선택 키 `reasoning-effort` 에서 받는지 확인한다(그 키가 없으면 그 env 가 없고 모델의 기본값을 쓴다 — 통합 테스트 `TestCodexTask_DefaultEffortFromConfigMap`). `claude-code` 세션은 같은 env 를 `codex-task-config` 에서 받지 않는지 확인한다.
 
 ### AC-E9 완료 조건
 
