@@ -1,6 +1,5 @@
 # Example ConfigMap for the codex-task workload's non-credential settings
 # (docs/prd/codex-task-workload.md). Every key is optional.
-#
 #   model                   The model platform-default sessions run, projected
 #                           into the Codex container as CODEX_MODEL. Omit it to
 #                           let Codex pick its own default for the signed-in plan.
@@ -14,12 +13,10 @@
 #   plugin-marketplace-url  Git remote of the plugin marketplace whose skills
 #                           sessions get (default the dlddu plugin-marketplace).
 #                           Which plugins is the session's own selection; none by default.
-#
 #   reasoning-effort        Default reasoning effort (minimal, low, medium,
 #                           high or xhigh) for sessions that name none,
 #                           projected as CODEX_REASONING_EFFORT. Omit it for
 #                           the model's own default; a session's effort wins (AC-M4).
-#
 # Named by CODEX_TASK_CONFIG_CONFIGMAP (default `codex-task-config`), which must
 # differ from codex-manager's `codex-config`. EXAMPLE-ONLY, not in kustomization.yaml.
 apiVersion: v1
