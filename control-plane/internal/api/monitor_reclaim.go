@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/kubernetes"
@@ -24,7 +26,11 @@ import (
 const (
 	refuseCallerNotManager = "caller-not-manager-pod"
 	refuseTargetMalformed  = "target-malformed"
-	refuseGrantUnusable    = "grant-absent-or-not-pinned"
+	refuseGrantMissing     = "grant-missing"
+	refuseGrantRead        = "grant-read-failed"
+	refuseGrantInvalid     = "grant-not-immutable-or-deleting"
+	refuseGrantNotPinned   = "grant-not-pinned"
+	refusePinsUnavailable  = "grant-pins-unavailable"
 	refuseGrantMismatch    = "grant-does-not-name-this-target"
 	refuseCallerIsTarget   = "caller-is-the-target"
 	refuseSlotMalformed    = "grant-slot-malformed"
@@ -33,18 +39,44 @@ const (
 	refuseTenantAbsent     = "grant-names-no-worker-tenant"
 )
 
-func RegisterMonitorReclaim(mux *http.ServeMux, client kubernetes.Interface, namespace string, mgr session.Manager, grantUID string) {
+func RegisterMonitorReclaim(mux *http.ServeMux, client kubernetes.Interface, namespace string, mgr session.Manager, grantUID, grantSource string) {
 	verifier := helperauth.New(client, namespace, k8s.DataPlaneServiceAccountName, k8s.MonitorReclaimAudience, k8s.LabelSessionID, k8s.LabelPodRole, k8s.PodRoleWorkload)
-	h := monitorReclaim{client, namespace, mgr, verifier.Pod, grantUID}
+	h := monitorReclaim{client, namespace, mgr, verifier.Pod, grantUID, grantSource}
 	mux.HandleFunc("POST /api/v1/internal/monitor/sessions/{id}/reclaim-workload-pod", h.serve)
 }
 
 type monitorReclaim struct {
-	client    kubernetes.Interface
-	namespace string
-	mgr       session.Manager
-	boundPod  func(*http.Request) (*corev1.Pod, error)
-	grantUID  string
+	client      kubernetes.Interface
+	namespace   string
+	mgr         session.Manager
+	boundPod    func(*http.Request) (*corev1.Pod, error)
+	grantUID    string
+	grantSource string
+}
+
+const reclaimPinPrefix = "monitor-reclaim.session-platform.io/"
+
+func (h monitorReclaim) checkGrantPin(ctx context.Context, uid string) string {
+	if uid == "" {
+		return refuseGrantNotPinned
+	}
+	switch h.grantSource {
+	case "":
+		if uid == h.grantUID {
+			return ""
+		}
+	case "deployment":
+		deployment, err := h.client.AppsV1().Deployments(h.namespace).Get(ctx, "control-plane", metav1.GetOptions{})
+		if err != nil || deployment.DeletionTimestamp != nil {
+			return refusePinsUnavailable
+		}
+		if deployment.Annotations[reclaimPinPrefix+uid] == "approved" {
+			return ""
+		}
+	default:
+		return refusePinsUnavailable
+	}
+	return refuseGrantNotPinned
 }
 
 func (h monitorReclaim) serve(w http.ResponseWriter, r *http.Request) {
@@ -67,8 +99,20 @@ func (h monitorReclaim) serve(w http.ResponseWriter, r *http.Request) {
 	owner := pod.Labels[k8s.LabelSessionID]
 	worker := r.PathValue("id")
 	grant, err := h.client.CoreV1().ConfigMaps(h.namespace).Get(ctx, "monitor-reclaim-"+target.UID, metav1.GetOptions{})
-	if err != nil || h.grantUID == "" || string(grant.UID) != h.grantUID || grant.Immutable == nil || !*grant.Immutable || grant.DeletionTimestamp != nil {
-		h.refuse(w, session.ErrForbidden, refuseGrantUnusable, worker, pod.Name)
+	if err != nil {
+		reason := refuseGrantRead
+		if apierrors.IsNotFound(err) {
+			reason = refuseGrantMissing
+		}
+		h.refuse(w, session.ErrForbidden, reason, worker, pod.Name)
+		return
+	}
+	if grant.Immutable == nil || !*grant.Immutable || grant.DeletionTimestamp != nil {
+		h.refuse(w, session.ErrForbidden, refuseGrantInvalid, worker, pod.Name)
+		return
+	}
+	if reason := h.checkGrantPin(ctx, string(grant.UID)); reason != "" {
+		h.refuse(w, session.ErrForbidden, reason, worker, pod.Name)
 		return
 	}
 	// What the grant pins is the *pod it authorizes*: the session it belongs to,
