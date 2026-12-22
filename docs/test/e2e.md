@@ -504,6 +504,7 @@ e2e 자동 검증이 곤란해 전용 파일을 두지 않는 시나리오. 등�
 <!-- scenario-deferred:begin -->
 | 시나리오 | 사유 | 현행 대체 검증 | 소관 | 해제 조건 | 근거 |
 | --- | --- | --- | --- | --- | --- |
+| `lifecycle.md#시나리오 7` | **전용 e2e spec 미착지 — control plane 내부 판정.** 이 시나리오의 기대 결과는 control plane 이 세션 기록과 워크로드 파드를 대조해 낸 구별 결과다. 그 결과는 브라우저나 HTTP API 로는 볼 수 없고 control plane 내부 단위 테스트가 읽는 판정이다. | 없음 | 이 모델 | control plane 의 구별 결과를 관측할 수 있는 표면(진단 경로)이 생기면 전용 spec 을 둔다. | 현재 검증은 매칭 공간 밖의 단위 테스트다 — `control-plane/internal/service/stale_pod_test.go`·`lost_pod_stale_test.go`(구별 규칙 7종·회수 후보 집합·읽기 실패 처리)·`leftover_archive_test.go`(격리 백업의 키·객체 존재·기록자 확인·거절). |
 | `approval-gate.md#시나리오 3` | **Playwright 이관 미완료.** 매칭 공간 축소로 Go 파일이 매칭 단위에서 빠졌다. 검증 자체는 그 파일에 그대로 있다. | `control-plane/test/e2e_approval_gate_3_approval_path_test.go` | 이 모델 | `web/e2e/` 최상위 전용 spec 착지 + **같은 PR 에서 `control-plane/test/e2e_approval_gate_3_approval_path_test.go` 제거**. 두 스위트가 같은 시나리오를 동시에 들고 있는 창을 남기지 않는다. | control-plane HTTP API 만 쓰므로 Playwright `request` 픽스처로 이관 가능하다. |
 | `approval-gate.md#시나리오 7` | **Playwright 이관 미완료 — kube 관측 의존.** 이 시나리오의 기대 결과는 pod 파일시스템·프로세스 트리·`remotecommand` exec 처럼 브라우저로도 control-plane HTTP API 로도 관측되지 않는다. 규칙 4의 **예외 전환 후보**이며, 어느 쪽인지는 이 행을 집는 슬라이스가 판정한다. | `control-plane/test/e2e_f4_helper_pod_test.go` | 이 모델 | `web/e2e/` 최상위 전용 spec 착지 **또는** 규칙 4 예외로 전환(대체 검증 수단 = `control-plane/test/e2e_f4_helper_pod_test.go`). 어느 쪽이든 이 행을 같은 PR 에서 제거한다. 이관을 택하면 관측 경로를 최소 테스트 계측으로 내야 하고, 그것이 제품 동작을 바꾸면 경계를 넘은 것이라 예외로 간다. | `control-plane/test/e2e_f4_helper_pod_test.go` 가 지금 이 시나리오를 온전히 검증한다 — 이관·예외 어느 판정이 나도 그 단언 내용은 옮겨 적을 재료다. |
 | `approval-gate.md#시나리오 8` | **Playwright 이관 미완료 — kube 관측 의존.** 이 시나리오의 기대 결과는 pod 파일시스템·프로세스 트리·`remotecommand` exec 처럼 브라우저로도 control-plane HTTP API 로도 관측되지 않는다. 규칙 4의 **예외 전환 후보**이며, 어느 쪽인지는 이 행을 집는 슬라이스가 판정한다. | `control-plane/test/e2e_f6_credential_split_test.go` | 이 모델 | `web/e2e/` 최상위 전용 spec 착지 **또는** 규칙 4 예외로 전환(대체 검증 수단 = `control-plane/test/e2e_f6_credential_split_test.go`). 어느 쪽이든 이 행을 같은 PR 에서 제거한다. 이관을 택하면 관측 경로를 최소 테스트 계측으로 내야 하고, 그것이 제품 동작을 바꾸면 경계를 넘은 것이라 예외로 간다. | `control-plane/test/e2e_f6_credential_split_test.go` 가 지금 이 시나리오를 온전히 검증한다 — 이관·예외 어느 판정이 나도 그 단언 내용은 옮겨 적을 재료다. |
@@ -618,9 +619,9 @@ e2e 자동 검증이 곤란해 전용 파일을 두지 않는 시나리오. 등�
 ## 집계
 
 <!-- scenario-summary:begin -->
-- 시나리오 총계: 94
+- 시나리오 총계: 95
 - 예외: 13
-- 유예: 75
+- 유예: 76
 - 시나리오 매칭 파일: 6
 - 공백: 0
 <!-- scenario-summary:end -->
