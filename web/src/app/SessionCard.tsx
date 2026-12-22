@@ -108,11 +108,9 @@ function SnapshotBody({ s, now }: { s: Session; now: number }) {
       </div>
       <div className="snap-hint">
         <ClockIcon size={13} />{" "}
-        {isGatedWorkload(s.workloadType)
-          ? "open to restore the archive — the gate is re-armed on resume"
-          : isAgentWorkload(s.workloadType)
-            ? "open to restore the archive and continue the conversation"
-            : "open to restore the archive — a fresh shell with your home files and output history"}
+        {isAgentWorkload(s.workloadType)
+          ? "open to restore the archive and continue the conversation"
+          : "open to restore the archive — a fresh shell with your home files and output history"}
       </div>
     </>
   );

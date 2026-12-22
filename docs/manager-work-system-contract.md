@@ -1,24 +1,41 @@
 # Manager work system contract
 
-The `db` MCP on the codex-manager loopback sidecar offers `ledger_get`,
-`ledger_list`, `ledger_put`, and `ledger_delete`. These four are the whole
-default surface: `raw_query` and `raw_exec` are debug tools, left out of
-`tools/list` and refused in `tools/call` unless the deployment opted that
-sidecar in with `MANAGER_WORK_DB_RAW_SQL=debug` (ConfigMap key
-`manager-work-db-raw-sql`). Even then the pair is the parent lane's alone (or a
-single-lane manager's): a paired manager's monitor lane is neither shown nor
-allowed it. The ledger API is unchanged either way.
+> **Read this first (2026-12-13).** The ledger is gone: its tables, its tools
+> (`ledger_*`), its HTTP views (`/session-db/ledger/...`) and the move off it
+> were removed at schema version 3 (AC-N10) — see
+> [The ledger, and the move that is over](#the-ledger-and-the-move-that-is-over).
+> The sections [API](#api), [Read-only HTTP view](#read-only-http-view),
+> [User requests](#user-requests), [Offered choices](#offered-choices) and
+> [Task history](#task-history) describe that ledger and are kept as the record
+> of what it was, because code, tests and the PRD point at them. **None of them
+> is the current contract.** The current contract starts at
+> [Work records (tasks and turns)](#work-records-tasks-and-turns): the tool
+> surface is under its [API](#api-1), what the app writes is the
+> [review answer](#the-one-write-and-the-receipt-it-records), and what is read
+> from outside is [Reading the work from outside the session](#reading-the-work-from-outside-the-session).
+
+The `db` MCP on the codex-manager loopback sidecar offers the **work records** —
+`task_*` and `turn_*`, and the parent's bookkeeping beside a task
+(`task_book_get`/`task_book_put`, on a slot whose bookkeeping has not been
+retired yet). There is no row about the monitor's own loop: `monitor_*` was
+removed at schema version 13, and whether a loop is registered is the
+scheduler's `schedule_list`. Once a slot is converted
+the pair is left out of `tools/list`; a client that calls it from an older list
+is still told where each fact went.
+Which of them a lane may call is the lane's (AC-N11, AC-N17): a paired
+manager's parent lane reads, registers new work (`task_put` with
+`expected_version` 0 and status `planned`) and writes the one task a person
+selected for it; every other write is the monitor's. `raw_query` and
+`raw_exec` are debug tools, left out of `tools/list` and refused in
+`tools/call` unless the deployment opted that sidecar in with
+`MANAGER_WORK_DB_RAW_SQL=debug` (ConfigMap key `manager-work-db-raw-sql`). Even
+then the pair is the parent lane's alone (or a single-lane manager's): a paired
+manager's monitor lane is neither shown nor allowed it.
 This is the chat slot's bookkeeping, not a global task service or authoritative
 platform session inventory. No tool calls session create/delete, sends push,
 starts turns, or schedules work. codex-task and Claude workers do not receive
 this DB. The parent collects their final result and records it on return;
 never pass a parent's token or DB access to a worker.
-
-The same `db` MCP also offers the **work records** — `task_*` and `turn_*` —
-which are the shape the repository owner agreed on and the one new work is
-written in. The ledger stays: it is where a migrated slot's parent bookkeeping
-and task history keep living, and it is what an older image still reads. See
-[Work records](#work-records-tasks-and-turns).
 
 ## Storage
 
@@ -26,12 +43,12 @@ The codex-manager slot PVC mounts `auth/` into the workload and `db/` into the
 sidecar at `/var/run/session-platform/manager-work-db`. Only slot-init mounts the
 whole PVC. The database belongs to the **slot**, not to a session: a chat
 session that is deleted and recreated, and lands on the same slot, opens the
-same `manager-work.db` and continues the same ledger (AC-N6). The workload gets a
+same `manager-work.db` and continues the same work records (AC-N6). The workload gets a
 loopback endpoint, not a file mount; the existing pod/network boundary is the
-authorization boundary. Ledger `owner` is a bookkeeping field, not an
+authorization boundary. A task's `owner` is a bookkeeping field, not an
 authorization claim, and records written by an earlier session on the slot
 keep that session's ID as owner. Raw SQL, where a debug sidecar offers it, can
-modify ledger tables: these APIs are not a security boundary against the same
+modify any table: these APIs are not a security boundary against the same
 slot.
 
 SQLite uses DELETE journaling (NFS/EFS cannot use WAL shared memory), a 5s busy
@@ -72,6 +89,9 @@ older image with an empty `session.db`. Routes removed before the rename
 (`/session-db/ledger/...`) keep their old spelling in this document.
 
 ## API
+
+> **Retired (schema version 3, AC-N10).** The four `ledger_*` tools below no longer exist; calling one is answered with the name of the call that does the job. The current contract is in
+> [Work records (tasks and turns)](#work-records-tasks-and-turns); this section is the record of the ledger.
 
 IDs/request IDs use 1–128 ASCII letters, digits, `_` or `-`. Caller-generated
 stable IDs let an ambiguous first response be retried. Deleted task IDs are
@@ -130,6 +150,9 @@ ledger to a person (the app's task panel) leaves them out. A row with no
 
 ## Read-only HTTP view
 
+> **Retired (schema version 3, AC-N10).** `/session-db/ledger/tasks` and its relays were removed; the work is read through `/api/v1/sessions/{id}/work/...`. The current contract is in
+> [Work records (tasks and turns)](#work-records-tasks-and-turns); this section is the record of the ledger.
+
 Outside the session the ledger's **tasks** are readable, never writable. The one
 thing a reader may add is a user request, which is a row of its own and never a
 task field — see [User requests](#user-requests). Three hops, each
@@ -167,6 +190,9 @@ Any future version needs an explicit transactional migration; never DROP user
 tables or silently downgrade. Do not mutate the reserved tables using raw SQL.
 
 ## User requests
+
+> **Retired (schema version 3, AC-N10).** `sp_ledger_user_requests`, `ledger_requests_*` and the `/requests` routes are gone. What the app writes now is a **review answer**, accepted only on a task in `review` — see [The one write, and the receipt it records](#the-one-write-and-the-receipt-it-records) and PRD AC-N7. The current contract is in
+> [Work records (tasks and turns)](#work-records-tasks-and-turns); this section is the record of the ledger.
 
 A person outside the session can leave a request about one task: the words they
 typed, stored on the slot until the parent picks it up. It is the chat app's
@@ -278,6 +304,9 @@ The order a parent applies, each step its own tool call:
 
 ## Offered choices
 
+> **Retired (schema version 3, AC-N10).** `ledger_choices_*` and `basis_version` are gone. Choices are a turn's `choices`, written only by `task_review_open` (PRD AC-N8, AC-N13). The current contract is in
+> [Work records (tasks and turns)](#work-records-tasks-and-turns); this section is the record of the ledger.
+
 What the app offers a person to say about one task is written **by the session**,
 never by the app. `ledger_choices_put` replaces a task's set — up to 6 entries of
 {`choice_id`, `label`, `request_text`} — and `expected_version` must be the
@@ -308,6 +337,9 @@ can tell which of its own sentences came back.
 
 ## Task history
 
+> **Retired (schema version 3, AC-N10).** `sp_ledger_task_events` and `ledger_events_list` are gone. A task's history is its turns (`turn_list`). The current contract is in
+> [Work records (tasks and turns)](#work-records-tasks-and-turns); this section is the record of the ledger.
+
 `sp_ledger_task_events` is the task's own story, append-only, written **in the
 same transaction** as the change it describes: a history row cannot exist for a
 change that did not commit, and a replayed mutation adds none. Kinds:
@@ -333,10 +365,11 @@ empty history or a missing task.
 
 The work records are the shape the repository owner agreed on: **a task row and
 a turn row, nothing else**. New work is written in them. They live in the same
-manager work DB and are reached through the same `db` MCP, beside the ledger rather
-than instead of it.
+manager work DB and are reached through the same `db` MCP. They began beside the
+ledger and replaced it at schema version 3 (AC-N10); the next paragraph is why
+they began that way.
 
-Why both: the ledger document carries the parent's own bookkeeping — approval
+Why both, while the ledger stood: the ledger document carries the parent's own bookkeeping — approval
 scope, session cursors and seqs, preservation state, monitor rows — and that
 does not fit in a task and a turn. Reshaping `sp_ledger_tasks` to the agreed
 shape would drop records the parent still acts on, so the ledger tables stay
@@ -601,6 +634,10 @@ is a word in the domain (`planned`, `running`, `review`, `completed`,
 move to make, and what has to have happened first, is the monitor's convention.
 What still holds, because it is not about events:
 
+- **Entering `review` is `task_review_open`.** `task_put` neither creates a task
+  at `review` nor moves one there (`conflict`): it has no field for the question,
+  so the person would be shown a review with nothing to answer. Correcting a task
+  already shown as `review` is allowed (AC-N13 14번).
 - **Leaving `review` is the person's request.** A task shown as `review` becomes
   `planned` in the transaction that stores their request (AC-N7 6번); no
   `task_put` and no review call takes it off `review` (AC-N7 7번·AC-N13).
@@ -659,6 +696,27 @@ nothing; a different receipt, seq, final or end than the one recorded is a
 caller decided — and moves `turn_version` when it changes the turn. A refusal
 names why (no receipt yet, the lane restarted, the assignment changed, no reply
 bound at the task's version) rather than leaving a later write to fail.
+
+**The platform sends the instruction too (AC-N18 11–14, 2026-12-17).** After
+`turn_dispatch(intended)`, `turn_send({task_id, turn_id, claim_token})` writes
+the turn's instruction, exactly as stored, to the task's session and records
+the receipt in the same call. It names the turn in the worker by a key made
+from the assignment, kept on the dispatch record (`turn_key`) before the write
+leaves. A lost reply is answered by the same call again: a turn the worker
+already has runs once and answers with its first receipt (`replayed`). An
+archived session is refused and nothing is sent. `tool_approvals: true` asks
+for what `session_write`'s `toolApprovals` asks for.
+
+- The sidecar asks every open sent turn by its key and, once the worker's turn
+  has ended, writes the final as `response` and the end as `worker_ended_at`.
+  The turn stays open for `turn_collect({close: true})`. Neither the manager's
+  nor the worker's restart loses it.
+- `collected: failed` is a worker turn that ended in error, was canceled or
+  said nothing; `worker_status` names which. `collected: lost` is a turn the
+  worker no longer has, because its session came back from an older state.
+  `close: true` ends either with `response` empty.
+- A worker whose image keeps no keys does not echo one. Its turn is recorded
+  without `turn_key` and collected like one sent with `session_write`.
 
 So `turn_patch` refuses to set `response` on any turn, and `session_seq` and
 `ended_at` on a dispatched turn; it refuses to set `ended_at` on a request
@@ -729,31 +787,34 @@ offered the first two:
 | `task_direct_release` | Hands it back, under a compare-and-swap on the direct hold's own version. |
 | `task_direct_get` | Says who holds what. The monitor reads this to know which task is not its this round. |
 
-While a direct hold is in place, exactly six writes move — `task_put`,
-`turn_append`, `turn_patch`, `turn_dispatch`, `turn_collect`, `task_book_put` —
-and only for that task. They are refused for the monitor on that task and
-allowed for the parent; **every other task is exactly as it was.** Collecting
-reads the *calling* lane's receipts, so a parent that wrote to a worker inside
-its own turn is the lane that can prove what came back. (Until 2026-12-12 this
-was five calls and collection rode on `turn_patch`; AC-N18 gave it its own
-call.)
+For a new selection, pass `expected_version=0` and the full planned
+`task` payload to `task_direct_claim`. Creation and selection commit together.
+For an existing task pass its current version and omit the payload.
+The claim returns the task, counters, inflight dispatches and selected
+writer's `unlocks`, including review open/resume/complete. The person
+submits their judgement through the existing review-answer route.
 
-What a direct hold never moves: `task_delete` retires an id for good, the
-monitoring rows and `task_cancel_backfill` are not about one task at all, and
-the three review calls are where a person's judgement is recorded, which the
-section above entitles to the monitor. A parent that needs one of those
-releases the direct hold and hands the task back. Outside this database a
-direct hold grants nothing — no approval, no tool, no merge, no session
-command. It decides which lane writes one task's records with those six calls.
+On a paired manager, a successful `turn_collect` records the worker ticket
+and accepted seq. For a held task that durable acceptance registers the
+wait. The sidecar reads the exact ticket through its scoped session gateway.
+It reconciles on registration, startup and while waiting. Running without
+a pending approval produces no model prompt. An approval ID, terminal
+outcome or submitted review answer adds a generation-scoped event. The
+parent queue serializes its delivery with user inputs. Read
+`task_direct_get(task_id)`, the original task and turns before acting.
+The event is a notice to reconcile and confers no approval. The worker must
+support ticketed reads; server-reported receipt loss is a distinct outcome.
+On release, the receiving lane uses the stored ticket and seq to collect
+from the worker. An unavailable gateway delays observation.
 
 Four properties, each enforced rather than described:
 
 - **One writer.** The right moves; it is never held twice. The calls a direct
-  hold cannot move are refused on the lane, in front of the arguments. The six
-  it can are refused inside the write's own transaction — the answer depends on
+  hold cannot move are refused on the lane, in front of the arguments. The writes
+  it can move are refused inside the write's own transaction — the answer depends on
   which task was named and on a row that could change between reading it
-  outside and writing it inside. The tool list offers the six to both lanes,
-  because a list that reads no state cannot know which task is selected, and
+  outside and writing it inside. The tool list offers those writes to both lanes,
+  because the list does not read the selection and cannot know which task it is;
   hiding them would hide them from the lane that is supposed to use them the
   moment a person selects one. The boundary is the guard, not the menu.
 - **One direct hold.** A partial unique index on `state='held'` makes "at most
@@ -786,6 +847,15 @@ Four properties, each enforced rather than described:
   lane does. A release ends nothing else: an open turn stays open, a dispatch
   that went out stays recorded, and no request is cancelled by it.
 
+**Registering new work needs no selection.** A new task handed over with
+`lane_ask` exists only in the monitor lane's queue until the monitor writes it,
+and a restart in between loses it. So the parent lane creates the task itself:
+`task_put` with `expected_version` 0 and status `planned` is accepted without a
+direct hold, and the monitor finds it on its next walk of the planned tasks.
+That is a right to create and nothing more. Any other status is
+`invalid_argument`, an id that exists or was deleted is a `conflict`, and
+changing the task afterwards takes a selection or the monitor like any other.
+
 **Selecting and handing over are mutually exclusive.** Doing both is the one way
 to get the work done twice — the monitor would take the turn the parent is
 holding, and neither side would know the other had started. So a `lane_ask` that
@@ -805,11 +875,11 @@ on.
 ### API
 
 `task_get`, `task_list`, `task_put`, `task_delete`, `turn_append`, `turn_patch`,
-`turn_list`, `turn_dispatch`, `turn_collect`, the one-off `task_cancel_backfill`
+`turn_list`, `turn_dispatch`, `turn_send`, `turn_collect`, the one-off `task_cancel_backfill`
 (§「Cancelling a task」), the three selection calls `task_direct_claim`,
 `task_direct_release` and `task_direct_get` (§「The one task a parent lane may
 write itself」 — they write no record of a person's work, they decide which lane
-writes one task's records with six calls), and the two migration tools below. Reads change
+writes one task's records under the selected task guard), and the two migration tools below. Reads change
 nothing; `task_get` carries `turns_total` and the latest turn, so a parent sees
 at a glance whether a request is waiting, and `turn_list({open: true})` selects
 the turns that still need it — a request arrived and the turn has no `ended_at`.
@@ -966,41 +1036,34 @@ answers that, on the same shape of path: sidecar
 parameters: the answer is about that session's one monitor lane, so there is
 nothing to page through and nothing a caller could point elsewhere.
 
-Four distinctions are the whole reason for the shape, and in each the wrong
+Three distinctions are the whole reason for the shape, and in each the wrong
 reading is the reassuring one:
 
-- **Not paired, versus nothing waiting.** A manager running one conversation
-  answers `paired: false` with no queue at all, rather than an empty queue that
-  reads as a monitor which is caught up.
+- **Not paired, versus a resting monitor.** A manager running one conversation
+  answers `paired: false` and nothing else, rather than a lane that reads as a
+  monitor with nothing to do.
 - **Idle, versus not observed.** Whether the lane is working is the lane's own
   answer, read from its `/queue`; when it does not give one, `observed: false`
   carries why. A zero value here would paint an unreachable lane as a resting
   one, which is the exact failure this read exists to catch.
-- **Waiting, versus lost with a restart.** A handover the lane took is recorded
-  with the receipt it issued, and a receipt names the run that issued it
-  (the slot keeps the records; the receipt is the lane's). When the lane's run has changed, that queued prompt
-  went with the conversation: it is reported `lost_with_lane_restart` rather
-  than in flight. The row is still owed and the next request's sweep carries it
-  again — what is lost is the prompt, not the request.
-- **What survives a restart, versus what does not.** The queue is rows on the
-  slot's database and comes back. The recent activity is the lane's own
-  in-memory receipts and does not — the lane starts with an empty table and a
-  new run id by design. The two travel in separate fields, and the activity
-  carries `scope: "this_lane_run"`, because a reader that mixed them would
-  report a restart as work that vanished.
+- **This run, versus the monitor's history.** The recent activity is the lane's
+  own in-memory receipts — the lane starts with an empty table and a new run id
+  by design — so it carries `scope: "this_lane_run"`, because a reader that took
+  it for the history would report a restart as work that vanished.
 
-A row the read could not ask the lane about is `unobserved` — not a state of the
-handover but the absence of an observation, and conflating the two is how a view
-starts lying. Both bounds are said out loud rather than hiding a tail: the queue
-page carries `truncated`, and the per-read hops onto receipts are bounded, with
-the rows past that bound reported `unobserved` rather than guessed.
+There is no queue of owed notices (2026-12-13). A review answer notice is one
+hop to the monitor lane that is not recorded; an answer whose notice was refused
+or lost with a restart is an open turn the monitor's standing round finds, and
+the round takes an unstarted review answer turn ahead of other open turns. The
+earlier shape carried the notice rows (`queue.notices`, with `waiting`,
+`lost_with_lane_restart` and `unobserved`); they went with the rows.
 
 What the answer does not carry is any turn's words or final answer. The record
 is the one copy: a turn's words are in the lane's own conversation, already
 readable under its lane parameter, and what the monitor decided is in the work
 records it wrote. A third copy here could disagree with either. And the read
 starts nothing, cancels nothing and re-sends nothing — every hop it makes is a
-GET, and the one durable table it touches it only reads. Steering a request that
+GET. Steering a request that
 is already running, and assigning work, are other routes; a view that could do
 either would be a second way to do a thing that must happen once.
 
@@ -1084,7 +1147,7 @@ write's names follow: the routes are `.../review-answers` (the old
 `.../requests` and the agent's `/work/requests` were removed the same day once
 no app build or pod still called them), the turn's origin is `review_answer`,
 and the records
-beside the write are `sp_work_review_answer_decision` and
+beside the write were `sp_work_review_answer_decision` and
 `sp_work_review_answer_wake`. Schema version 7 is that rename: on open it
 drops the two review triggers, renames the two records and rebuilds the
 triggers. Turn origins already stored as `app_request` are left as written —
@@ -1169,8 +1232,8 @@ move: `work_migrate`, `work_migration_report` and `work_rollback_export` went
 with the ledger itself (AC-N10), and `work_retire`, the snapshot pair
 `work_backups`/`work_backups_prune` and the state report `work_state` are
 removed now that no slot can be mid-move. **Nothing replaces them, under this
-name or any other.** The surface is the agreed records, the parent's own
-bookkeeping beside a task, and its monitoring loops — and that is all it is.
+name or any other.** The surface is the agreed records and the parent's own
+bookkeeping beside a task — and that is all it is.
 
 A call to one of the removed names is still answered rather than met with
 "unknown tool", so a parent holding an older `tools/list` learns the change on
@@ -1195,6 +1258,16 @@ records, so it never drops the last copy of anything. "Where a task came from"
 is **not** one of those records: it is owned (`sp_work_task_origin`,
 `sp_work_turn_origin`) and it stays, which is what keeps `migrated` honest in
 the pages a reader outside the session gets.
+
+**Leftovers are cleared on open, and nothing reads them (2026-12-13).** A
+database already at version 3 or later that still holds one of those tables —
+an older image could write a later version without having dropped them — is
+cleared of them when it is opened, without moving its version. So no reader
+looks for them: `task_book_get` answers from the parent's own record alone
+(its `kind` and `legacy_status`, which only the verbatim copy could fill, are
+gone), and a turn's origin and a retried outside id are looked up in
+`sp_work_turn_origin` alone. A task's bookkeeping still outlives `task_delete`;
+it is read as it was and `task_book_put` refuses it with `conflict`.
 
 **A slot whose ledger was never adopted is refused, not served.** This image
 has no door to move it, so answering its reads would mean reporting "no work"
@@ -1259,6 +1332,32 @@ beside either new one is refused with nothing changed. A slot at 8 or older
 lands on 10 directly. An image that knows only version 9 would recreate an
 empty `sp_work_receipts` and replay nothing, so it is stopped at the schema
 gate.
+
+**Version 11 names the review answer notice (2026-12-13).** A slot at 2 to 10
+renames `sp_work_review_answer_wake` to `sp_work_review_answer_notice`, rows and
+all, on open in the caller's transaction; a slot holding both is refused with
+nothing changed, and a slot at 6 or older moves `sp_work_request_wake` straight
+onto the new name. The same day the answer to storing a review answer reports
+the notice as `notice` (was `relay`), the monitor view lists its rows under
+`queue.notices` (was `queue.handovers`), and the prompt names the delivery
+`notice-<turn id>` (was `wake-<turn id>`). The control plane reads the old
+fields from a pod that has not restarted onto this image, and the monitor skill
+recognises both delivery names. An image that knows only version 10 would
+recreate an empty `sp_work_review_answer_wake` and tell the monitor nothing, so
+it is stopped at the schema gate.
+
+**The notice is no longer recorded (2026-12-13).** Later the same day the notice
+row went altogether: the sidecar sends the monitor lane one notice after the
+store commits and keeps nothing — no row, lease, receipt, re-delivery or attempt
+count — and a replay sends nothing. A slot at 2 to 11 loses
+`sp_work_request_wake`, `sp_work_review_answer_wake` and
+`sp_work_review_answer_notice` on open, rows and all, and stays at 11; the
+rename step above is gone with it. The answer to storing a review answer
+carries no `notice`, the monitor view carries no `queue`, and the control plane
+no longer reads the old `relay` and `handovers` fields — a pod that has not
+restarted may still send them, and they are ignored. The prompt drops
+`attempt=`. An image that knows 11 recreates an empty notice table and serves
+on, so no bump is needed.
 
 ## External operation reconciliation
 
