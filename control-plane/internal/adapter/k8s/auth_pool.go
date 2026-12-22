@@ -514,13 +514,17 @@ const (
 	ManagerMonitorLaneEnvVar = "MANAGER_MONITOR_LANE"
 	// CodexManagerMonitorLaneConfigKey is that ConfigMap key.
 	CodexManagerMonitorLaneConfigKey = "manager-monitor-lane"
-	// ManagerMonitorRunnerEnvVar and the three after it choose the CLI the
-	// monitor lane runs: unset or `codex`, or `claude` with its own model and
-	// effort and the claude-code type's subscription token. The parent lane is
+	// ManagerMonitorRunnerEnvVar and the keys below it choose the CLI the
+	// monitor lane runs. Codex inherits unset options from the parent. Claude
+	// uses its own options and the subscription token. The parent lane is
 	// Codex either way. Keep in sync with data-plane/cmd/agent
 	// (managerMonitorRunnerEnv and its neighbours).
 	ManagerMonitorRunnerEnvVar               = "MANAGER_MONITOR_RUNNER"
 	CodexManagerMonitorRunnerConfigKey       = "manager-monitor-runner"
+	ManagerMonitorCodexModelEnvVar           = "MANAGER_MONITOR_CODEX_MODEL"
+	CodexManagerMonitorCodexModelConfigKey   = "manager-monitor-codex-model"
+	ManagerMonitorCodexEffortEnvVar          = "MANAGER_MONITOR_CODEX_EFFORT"
+	CodexManagerMonitorCodexEffortConfigKey  = "manager-monitor-codex-effort"
 	ManagerMonitorClaudeModelEnvVar          = "MANAGER_MONITOR_CLAUDE_MODEL"
 	CodexManagerMonitorClaudeModelConfigKey  = "manager-monitor-claude-model"
 	ManagerMonitorClaudeEffortEnvVar         = "MANAGER_MONITOR_CLAUDE_EFFORT"
@@ -653,6 +657,8 @@ func attachManagerWorkDB(container *corev1.Container, sidecars []corev1.Containe
 func managerMonitorRunnerEnv(configMap, claudeCredentialsSecret string) []corev1.EnvVar {
 	return []corev1.EnvVar{
 		optionalConfigMapEnv(ManagerMonitorRunnerEnvVar, configMap, CodexManagerMonitorRunnerConfigKey),
+		optionalConfigMapEnv(ManagerMonitorCodexModelEnvVar, configMap, CodexManagerMonitorCodexModelConfigKey),
+		optionalConfigMapEnv(ManagerMonitorCodexEffortEnvVar, configMap, CodexManagerMonitorCodexEffortConfigKey),
 		optionalConfigMapEnv(ManagerMonitorClaudeModelEnvVar, configMap, CodexManagerMonitorClaudeModelConfigKey),
 		optionalConfigMapEnv(ManagerMonitorClaudeEffortEnvVar, configMap, CodexManagerMonitorClaudeEffortConfigKey),
 		optionalSecretEnv(ManagerMonitorClaudeOAuthTokenEnvVar, claudeCredentialsSecret, ClaudeCodeOAuthTokenSecretKey),
