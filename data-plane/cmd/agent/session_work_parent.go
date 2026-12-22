@@ -236,12 +236,10 @@ func putWorkLegacy(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 	return readWorkLegacy(ctx, tx, a.TaskID)
 }
 
-// taskBook is one task's bookkeeping as the storage holds it.
 type taskBook struct {
 	stage, owner, sessions, details string
 }
 
-// readTaskBook answers one task's bookkeeping.
 func readTaskBook(ctx context.Context, tx *sql.Tx, taskID string) (taskBook, bool, error) {
 	var book taskBook
 	err := tx.QueryRowContext(ctx,

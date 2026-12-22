@@ -65,7 +65,6 @@ func (k LeftoverKind) Swept() bool {
 	return k == KindSuperseded || k == KindReclaimable
 }
 
-// workloadPodLister is the slice of the orchestrator a sweep needs.
 type workloadPodLister interface {
 	ListWorkloadPods(context.Context) ([]k8s.ObservedWorkloadPod, error)
 }
