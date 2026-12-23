@@ -192,9 +192,17 @@ func (s *LeftoverPodScanner) classify(pod k8s.ObservedWorkloadPod, record *sessi
 		item.Kind = KindUnrecorded
 	case slices.Contains(record.Pods(), pod.Name):
 		item.Kind = KindCurrent
-	case record.SnapshotTransaction != nil:
-		// A snapshot is mid-flight: the record is between states and will name
-		// a different pod set once it commits or rolls back.
+	case record.SnapshotTransaction != nil && record.SnapshotTransaction.SourcePod == pod.Name:
+		// A snapshot is mid-flight for *this* pod: the record is between states
+		// and will name a different pod set once it commits or rolls back.
+		//
+		// Scoped to the transaction's source pod on purpose. A session whose agent
+		// cannot be checkpointed is retried by the idle reaper every few minutes,
+		// and every round writes a fresh preparing transaction — so "a transaction
+		// exists" is a condition that never clears, and reading it as settling
+		// would hide every *other* pod of that session from the sweep for as long
+		// as the agent stays broken. A transaction states something about the pod
+		// being archived and nothing at all about the pods beside it.
 		item.Kind = KindSettling
 	case now.Sub(pod.CreatedAt) < s.grace:
 		// A pod provisioned moments ago whose record has not been written yet
