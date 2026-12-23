@@ -579,3 +579,44 @@ func TestClientOrchestrator_StopDeletesPodIdempotently(t *testing.T) {
 		t.Fatalf("stop (idempotent) returned error: %v", err)
 	}
 }
+
+func TestClientOrchestrator_TranscriptReceiver(t *testing.T) {
+	for _, kind := range []session.WorkloadType{session.WorkloadTypeShell, session.WorkloadTypeClaudeCode, session.WorkloadTypeMiniMaxCode, session.WorkloadTypeCodexManager, session.WorkloadTypeCodexTask} {
+		t.Run(string(kind), func(t *testing.T) {
+			orch, cs := newMiniMaxOrchestrator(t, k8s.WithWorkloadImage(session.WorkloadTypeCodexManager, codexImage), k8s.WithWorkloadImage(session.WorkloadTypeCodexTask, codexImage))
+			spec := k8s.WorkloadSpec{Type: kind}
+			if kind.IsCodex() {
+				slot := 0
+				spec.AuthSlot = &slot
+			}
+			if _, err := orch.Start(context.Background(), "transcript1", spec); err != nil {
+				t.Fatal(err)
+			}
+			count := 0
+			for _, pod := range listPods(t, cs) {
+				for _, c := range pod.Spec.Containers {
+					for _, e := range c.Env {
+						if e.Name != "SESSION_TRANSCRIPT_LOKI_URL" {
+							continue
+						}
+						count++
+						if c.Name != k8s.ContainerName || e.ValueFrom == nil || e.ValueFrom.ConfigMapKeyRef == nil {
+							t.Fatalf("unexpected receiver on %s", c.Name)
+						}
+						ref := e.ValueFrom.ConfigMapKeyRef
+						if ref.Name != "session-transcripts" || ref.Key != "loki-push-url" || ref.Optional == nil || !*ref.Optional {
+							t.Fatalf("bad receiver reference: %+v", ref)
+						}
+					}
+				}
+			}
+			want := 1
+			if kind == session.WorkloadTypeShell {
+				want = 0
+			}
+			if count != want {
+				t.Errorf("receiver count %d, want %d", count, want)
+			}
+		})
+	}
+}

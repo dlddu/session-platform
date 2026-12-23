@@ -390,6 +390,7 @@ func main() {
 		logger.Error("unknown data plane workload", "workload", workload)
 		os.Exit(1)
 	}
+	stopTranscripts := a.startTranscripts(workload, logger)
 	if handler == nil {
 		handler = routes(logger, a)
 		run := &autoArchiveRunner{
@@ -437,6 +438,7 @@ func main() {
 			a.resumePaused()
 			sh.hangup(logger)
 		}
+		stopTranscripts()
 		os.Exit(0)
 	case <-a.exited:
 		// Exit so the kubelet restarts the container with a fresh shell (AC-D1).

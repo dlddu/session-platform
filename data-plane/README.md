@@ -544,3 +544,25 @@ session files to the checkpoint store: `SHELL_ARCHIVE_ENABLED`,
 `CLAUDE_CODE_ARCHIVE_ENABLED`, `MINIMAX_CODE_ARCHIVE_ENABLED` and
 `CODEX_ARCHIVE_ENABLED`. Session pods need no privilege for any of them.
 
+## Optional AI transcript forwarding
+
+Set the `loki-push-url` key of a `session-transcripts` ConfigMap in the session
+namespace to a trusted, write-only Loki receiver URL ending in
+`/loki/api/v1/push`. Only prompt workloads get this optional setting as
+`SESSION_TRANSCRIPT_LOKI_URL` at container startup. Leave it unset to disable
+forwarding. Use a receiver with restricted access and retention appropriate
+for private conversations. Shell PTYs and helper containers are excluded.
+
+The agent sends the same UTF-8 bytes as the session read API, including
+prompts, responses and turn markers after existing redactions. Each Loki
+entry holds up to 64 KiB. Concatenate entries in order without adding
+separators. Query `{job="session_transcript",lane="monitor"}` for monitors,
+`lane="parent"` for manager chats and `lane="main"` for other AI sessions.
+Filter by `pod` and `run` to isolate one agent process. The agent never logs
+the forwarded text or the receiver response to stdout.
+
+Each lane starts at byte zero, including restored history. Restarts can
+therefore replay earlier messages. Failed pushes retry independently from
+the same in-memory cursor with backoff. Delivery is best effort. An outage
+through shutdown can leave a gap. The agent allows two seconds to drain on
+termination and keeps no additional on-disk copy.
