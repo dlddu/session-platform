@@ -33,7 +33,7 @@ const (
 	// KindUnrecorded: no record mentions this pod's session id. The platform
 	// does not know the session at all, so no archive of it can exist and
 	// nothing will ever bring it back — but equally, nothing says what it was
-	// doing. This kind is reported, never swept.
+	// doing. It is swept only when its agent says it never held session state.
 	KindUnrecorded LeftoverKind = "unrecorded"
 	// KindProtected: a pod the sweep must not judge — the manager lane, or a
 	// pod whose workload type the cluster does not state.
@@ -192,6 +192,9 @@ func (s *LeftoverPodScanner) classify(pod k8s.ObservedWorkloadPod, record *sessi
 		// remove the supervisor. An unstated workload type is protected for the
 		// plainer reason that the sweep cannot tell what it is holding.
 		item.Kind = KindProtected
+	case record == nil && now.Sub(pod.CreatedAt) < s.grace:
+		// A create writes its record only once the pod answers.
+		item.Kind = KindSettling
 	case record == nil:
 		item.Kind = KindUnrecorded
 	case slices.Contains(record.Pods(), pod.Name):

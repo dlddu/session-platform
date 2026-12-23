@@ -437,8 +437,9 @@ the scan only logs what it would delete.
 
 A leftover whose agent still reports `awaiting restore` never held session state and is deleted as it
 is. Any other leftover is first archived to `sessions/<id>/leftover/<pod>.tar`; it is kept if that
-object cannot be verified or its automatic-archive URL cannot be withdrawn. Pods of the manager lane,
-and pods whose session has no record, are never swept.
+object cannot be verified or its automatic-archive URL cannot be withdrawn. A pod whose session has no
+record is deleted only in the first case; one that holds state is kept for a person to judge. Pods of
+the manager lane are never swept.
 
 ### Monitor-scoped recovery of a leftover workload pod
 

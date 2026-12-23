@@ -41,10 +41,7 @@ const leftoverAgentCallTimeout = 10 * time.Second
 
 // PlanLeftoverReclaim answers what ReclaimLeftoverPod would do, changing nothing.
 func (s *Service) PlanLeftoverReclaim(ctx context.Context, pod k8s.ObservedWorkloadPod) (LeftoverReclaim, error) {
-	if err := s.leftoverStillUnnamed(ctx, pod); err != nil {
-		return LeftoverReclaim{}, err
-	}
-	backup, err := s.leftoverBackup(ctx, pod.Name)
+	backup, err := s.judgeLeftover(ctx, pod)
 	return LeftoverReclaim{Backup: backup}, err
 }
 
@@ -72,10 +69,7 @@ func (s *Service) ReclaimLeftoverPod(ctx context.Context, namespace string, pod 
 		}
 	}()
 
-	if err := s.leftoverStillUnnamed(ctx, pod); err != nil {
-		return result, err
-	}
-	if result.Backup, err = s.leftoverBackup(ctx, pod.Name); err != nil {
+	if result.Backup, err = s.judgeLeftover(ctx, pod); err != nil {
 		return result, err
 	}
 	if result.Backup == BackupQuarantine {
@@ -103,15 +97,37 @@ func (s *Service) ReclaimLeftoverPod(ctx context.Context, namespace string, pod 
 	return result, err
 }
 
+// judgeLeftover re-reads the record and asks the agent what the pod holds. A pod
+// whose session has no record passes only when it holds nothing: with state in
+// it, nothing says whose that is, and that is for a person to decide.
+func (s *Service) judgeLeftover(ctx context.Context, pod k8s.ObservedWorkloadPod) (LeftoverBackup, error) {
+	err := s.leftoverStillUnnamed(ctx, pod)
+	unrecorded := errors.Is(err, session.ErrNotFound)
+	if err != nil && !unrecorded {
+		return "", err
+	}
+	backup, stateErr := s.leftoverBackup(ctx, pod.Name)
+	if stateErr != nil {
+		return "", stateErr
+	}
+	if unrecorded && backup != BackupNotNeeded {
+		return backup, fmt.Errorf("pod %s holds state of a session with no record: %w", pod.Name, err)
+	}
+	return backup, nil
+}
+
 func (s *Service) leftoverStillUnnamed(ctx context.Context, pod k8s.ObservedWorkloadPod) error {
 	if pod.SessionID == "" || pod.Name == "" {
 		return session.ErrInvalidInput
+	}
+	if pod.WorkloadType == session.WorkloadTypeCodexManager {
+		return fmt.Errorf("%w: the manager lane is not swept", session.ErrConflict)
 	}
 	sess, err := s.Get(ctx, pod.SessionID)
 	if err != nil {
 		return err
 	}
-	if sess.WorkloadType == session.WorkloadTypeCodexManager || pod.WorkloadType == session.WorkloadTypeCodexManager {
+	if sess.WorkloadType == session.WorkloadTypeCodexManager {
 		return fmt.Errorf("%w: the manager lane is not swept", session.ErrConflict)
 	}
 	if slices.Contains(sess.Pods(), pod.Name) ||
@@ -173,7 +189,7 @@ func (s *LeftoverPodScanner) sweep(ctx context.Context, found []Leftover) {
 		return
 	}
 	for _, item := range found {
-		if !item.Kind.Swept() || ctx.Err() != nil {
+		if (!item.Kind.Swept() && item.Kind != KindUnrecorded) || ctx.Err() != nil {
 			continue
 		}
 		log := s.log.With("kind", string(item.Kind), "session", item.Pod.SessionID, "pod", item.Pod.Name, "node", item.Pod.Node)
