@@ -42,6 +42,7 @@ type AgentCheckpointer struct {
 
 var _ Checkpointer = (*AgentCheckpointer)(nil)
 
+// NewAgentCheckpointer builds the agent-driven filesystem-archive checkpointer.
 func NewAgentCheckpointer(client AgentCheckpointClient, store CheckpointStore) *AgentCheckpointer {
 	return &AgentCheckpointer{
 		client: client,
@@ -49,6 +50,8 @@ func NewAgentCheckpointer(client AgentCheckpointClient, store CheckpointStore) *
 		now:    func() time.Time { return time.Now().UTC() },
 	}
 }
+
+// Enabled reports that a real durable archive strategy is active.
 func (c *AgentCheckpointer) Enabled() bool { return true }
 
 // CheckpointWithGeneration is used by the service's durable snapshot

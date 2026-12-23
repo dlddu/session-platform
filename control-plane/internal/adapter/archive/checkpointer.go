@@ -22,6 +22,7 @@ import (
 //     transaction rolls back instead of committing.
 //   - Restore → AC-B2 (restore into a new pod on access), AC-B3 (integrity).
 type Checkpointer interface {
+	// Enabled reports whether the real durable snapshot strategy is active.
 	Enabled() bool
 	// CheckpointWithGeneration closes the workload's admission barrier under a
 	// control-plane generation that is already durably recorded, and returns
@@ -56,6 +57,7 @@ type StubCheckpointer struct {
 
 var _ Checkpointer = (*StubCheckpointer)(nil)
 
+// NewStubCheckpointer returns the no-op checkpointer.
 func NewStubCheckpointer(enabled bool) *StubCheckpointer {
 	return &StubCheckpointer{enabled: enabled}
 }

@@ -360,6 +360,7 @@ func TestUnlockScopedToHolder(t *testing.T) {
 	if err := store.Lock(ctx, "s2", "other"); err != session.ErrConflict {
 		t.Fatalf("lock still held err=%v want ErrConflict", err)
 	}
+	// The real holder can release it.
 	if err := store.Unlock(ctx, "s2", "owner"); err != nil {
 		t.Fatalf("owner unlock: %v", err)
 	}
