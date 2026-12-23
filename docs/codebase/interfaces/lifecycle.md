@@ -15,7 +15,7 @@
   - 모든 전이는 `store.StateStore`의 compare-and-swap과 Lease로 원자적이다(AC-C1). 여러 control plane 레플리카가 같은 세션을 동시에 건드려도 하나만 이긴다.
   - 생성과 복원은 호출자 연결보다 오래 산다(AC-A4).
   - SSE 스트림(`Stream`)을 여는 것만으로는 상태를 올리거나 `lastAccess`를 건드리지 않는다(README §Architecture).
-- **사용 용어**: [세션](../glossary.md#세션-session), [세션 상태](../glossary.md#세션-상태-state), [유휴 회수](../glossary.md#유휴-회수-idle-reaper), [레인](../glossary.md#레인-lane)
+- **사용 용어**: [세션](../glossary.md#세션-session), [세션 상태](../glossary.md#세션-상태-state), [유휴 회수](../glossary.md#유휴-회수-idle-reaper), [레인](../manager-work-system/glossary.md#레인-lane)
 
 ## 워크로드 파드 구성
 

@@ -95,28 +95,16 @@ type WorkTurn struct {
 	Origin string `json:"origin,omitempty"`
 }
 
-type WorkMonitorObservation struct {
-	State         string  `json:"state"`
-	TurnID        int64   `json:"turn_id,omitempty"`
-	ReceiptTurnID int64   `json:"receipt_turn_id,omitempty"`
-	ObservedAt    string  `json:"observed_at"`
-	RequestedAt   *string `json:"requested_at,omitempty"`
-	Owner         string  `json:"owner"`
-	Evidence      string  `json:"evidence"`
-	Next          string  `json:"next"`
-}
-
 // WorkTaskRecord is one task with the two facts a reader would otherwise need
 // a call per task for. Migrated says the task came from the ledger, which is
 // how a reader knows the ledger also holds history and parent bookkeeping about
 // it; a task created after the cutover has neither and is not shown as if it
 // did.
 type WorkTaskRecord struct {
-	Observation *WorkMonitorObservation `json:"monitor_observation,omitempty"`
-	Task        WorkTask                `json:"task"`
-	TurnsTotal  int64                   `json:"turns_total"`
-	LatestTurn  *WorkTurn               `json:"latest_turn,omitempty"`
-	Migrated    bool                    `json:"migrated,omitempty"`
+	Task       WorkTask  `json:"task"`
+	TurnsTotal int64     `json:"turns_total"`
+	LatestTurn *WorkTurn `json:"latest_turn,omitempty"`
+	Migrated   bool      `json:"migrated,omitempty"`
 }
 
 // WorkTaskPage is one keyset page of work tasks. NextCursor is the id to
@@ -214,42 +202,7 @@ type ReviewAnswerInput struct {
 type ReviewAnswerStored struct {
 	Turn     WorkTurn `json:"turn"`
 	Replayed bool     `json:"replayed"`
-	// Relay is the handover to the manager's monitor lane, present only when
-	// there was one to make: an answer is handed to that lane at once, because
-	// it is the lane that stopped looking at the task to wait for it. Absent is
-	// "no handover was due" — a replay the monitor has already picked up, or a
-	// session running a single lane — and a reader must not show it as a failed
-	// one.
-	Relay *ReviewAnswerRelay `json:"relay,omitempty"`
 }
-
-// ReviewAnswerRelay is what became of that handover. It carries no receipt: a
-// receipt names a run of a lane inside the session's pod, and the reader of this
-// answer is outside the session.
-//
-// The three facts a caller can tell apart are deliberately separate: the
-// review answer is stored (this answer exists at all), the monitor has been
-// given it (Accepted), and the work is done (which only the turn ending says). A
-// caller that collapses them tells a person their answer has been dealt with
-// when it has only been filed.
-type ReviewAnswerRelay struct {
-	// State is "accepted" when the lane took it — immediately if that lane was
-	// idle, queued behind its current turn if it was busy — or "pending" when
-	// the intent is recorded and the lane could not be reached. Pending is not
-	// lost: the record is durable and the monitor's own standing round reads
-	// the same turn.
-	State string `json:"state"`
-	// Attempts is how many hops this handover has taken, so a caller can tell a
-	// first delivery from a re-delivery after a lost acknowledgement.
-	Attempts int64 `json:"attempts"`
-}
-
-// The two states a handover is reported in. Keep in sync with
-// data-plane/cmd/agent (workRelayAccepted, workRelayPending).
-const (
-	WorkRelayAccepted = "accepted"
-	WorkRelayPending  = "pending"
-)
 
 // WorkStatuses is the task status domain: the ledger's own, with the two
 // statuses that meant one thing folded into one and one genuinely new status

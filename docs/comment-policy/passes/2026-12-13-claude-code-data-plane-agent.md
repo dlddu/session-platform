@@ -4,9 +4,11 @@
 
 2026-12-13 · rct_20261203-0002 · 모델 `tbm_session-platform-comment-necessity` · 판정 슬라이스(400줄 예산).
 
-L 표면 11행 389줄 + E 표면 2행 11줄 = **400줄 판정 — 제거 5 · 유지 395**.
+L 표면 4행 255줄 = **255줄 판정 — 제거 5 · 유지 250**.
 
-가져온 범위: `data-plane/cmd/agent/` 의 claude-code 계열(승인 데스크·질문 데스크·리퍼·텔레메트리·구독 인증)·스크롤백 미러·프롬프트 해너스 가드. 여긴 다른 열린 PR이 같은 파일을 고치지 않아(겹치는 파일 0) 덩어리 규칙대로 가져왔다.
+가져온 범위: `data-plane/cmd/agent/` 의 claude-code 계열 4파일 — 승인 데스크(`claude_approvals.go`)·질문 데스크(`claude_questions.go`)·클래드 리퍼(`claude_reaper_linux.go`)·레인 격리 회귀 시험(`claude_lane_isolation_linux_test.go`). 이 4행은 2026-12-13 attempt 의 범위였고, 그 사이 같은 모델의 열린 형제 task 들(`rct_20261130-0001`#396·`rct_20261202-0001`#404·`rct_20261211-0001`#451·`rct_20261115-0002`#522)이 나머지 9행을 자기 계획 대조표의 「닫음」으로 실제 맡았다 — 그 9행은 이 패스에서 빼고 「이번 패스에서 다른 주체에게 넘긴 범위」 절에 인계 근거를 적는다.
+
+예산(400줄)을 255줄로 다 못 채운 사유: 남은 후보 행은 전부 위 형제들이 「닫음」으로 맡은 행이라 이 슬라이스가 가져갈 수 있는 덩어리가 255줄뿐이다(정의 「판정 슬라이스」의 크기 규칙).
 
 ## 제거 목록
 
@@ -40,42 +42,25 @@ L 표면 11행 389줄 + E 표면 2행 11줄 = **400줄 판정 — 제거 5 · �
 
 - **필요 사유**: 호출 단위 소유권을 만들기 위해 왜 헬퍼 프로세스가 필요한지(한 실행기가 두 레인을 함께 돌릴 때 정리 경로가 섞이면 안 되는 이유), 시그널이 정리로 이어지는 방식, 프로세스 그룹 종료 순서가 코드만으로는 드러나지 않는다.
 
-### `data-plane/cmd/agent/claude_otel.go` (19줄 전량 유지)
-
-- **필요 사유**: 텔레메트리 목적지와 자격 증명 모드가 무엇인지, 내용까지 텔레메트리에 실리는 것이 사람 결정이며 출력 마스킹이 이를 덮지 않는다는 사실, 그리고 헤더 인코딩이 CLI 구현과 달라 percent-decode 가 되지 않는 지점이 코드만으로는 드러나지 않는다.
-
-### `data-plane/cmd/agent/claude_subscription.go` (18줄 전량 유지)
-
-- **필요 사유**: 두 인증 모드의 차이와 OAuth 토큰의 배치 규칙(제공자 주소가 환경에 있으면 플랫폼이 고르지 않은 계정으로 대체된다)이 코드만으로는 드러나지 않는다.
-
-### `data-plane/cmd/agent/claude_otel_test.go` (1줄 전량 유지)
-
-- **필요 사유**: 자격 증명이 절반만 도착하면 텔레메트리는 꺼지는 것이 실패하지 않는다는 계약을 말한다 — 기대값이 코드에서 드러나지 않는다.
-
 ### `data-plane/cmd/agent/claude_lane_isolation_linux_test.go` (50줄 전량 유지)
 
 - **필요 사유**: 두 레인을 동시에 굴리는 픽스처의 구조와, 형제 레인의 정리가 이 레인에 닿지 않아야 한다는 회귀의 기준(종료 코드·답변·데 detache 도구 상태)이 무엇인지가 코드만으로는 드러나지 않는다.
 
-### `data-plane/cmd/agent/claude_run_deadline_test.go` (27줄 전량 유지)
 
-- **필요 사유**: AC-E2 의 마감 시각 정책(미설정 턴은 무한정 돌아도 정상 종료한다)과, 그 정책을 결정론적으로 재는 방법(기다림 대신 컨텍스트의 마감 시각을 읽는다)이 코드만으로는 드러나지 않는다.
+## 이번 패스에서 다른 주체에게 넘긴 범위
 
-### `data-plane/cmd/agent/scrollback_mirror.go` (34줄 전량 유지)
+2026-12-13 attempt 의 13행 중 9행은 그 사이 열린 형제 task 가 자기 계획 대조표의 「닫음」으로 실제 맡았다 — 그래서 이 패스에서 빼고(같은 원장 행을 두 사람이 고치지 않는다), 각 형제에게 인계한다.
 
-- **필요 사유**: 컨테이너가 재시작되면 미러가 없으면 턴 번호가 다시 1부터 시작해 커서가 끝을 지나 버리는 사고의 이유와, 미러 파일을 상태 디렉터리 옆에 두는 이유(파드 수명만큼 산다), 쓰기가 실패하면 미러를 멈추고 파일을 지우는 이유가 코드만으로는 드러나지 않는다.
+| 행 | 범위 | 인계 주체 | 근거 |
+|---|---|---|---|
+| L | `data-plane/cmd/agent/claude_otel.go` 21줄 | `rct_20261130-0001` (planned · PR #396) | 형제 계획 대조표의 「닫음」 행 — 그 PR head 원장이 이 행을 `완료` 로 갖고 있다 |
+| L | `data-plane/cmd/agent/claude_subscription.go` 18줄 | `rct_20261130-0001` (planned · PR #396) | 같은 근거 |
+| L | `data-plane/cmd/agent/prompt_harness_guard_test.go` 13줄 | `rct_20261130-0001` (planned · PR #396) | 같은 근거 |
+| L | `data-plane/cmd/agent/scrollback_mirror.go` 34줄 | `rct_20261130-0001` (planned · PR #396) | 같은 근거 |
+| L | `data-plane/cmd/agent/scrollback_mirror_test.go` 22줄 | `rct_20261130-0001` (planned · PR #396) | 같은 근거 |
+| L | `data-plane/cmd/agent/claude_run_deadline_test.go` 27줄 | `rct_20261202-0001` (planned · PR #404) | 형제 계획의 「범위」에 이 행이 든다 — 그 PR head 원장이 이 행을 `완료` 로 갖고 있다 |
+| L | `data-plane/cmd/agent/claude_otel_test.go` 1줄 | `rct_20261202-0001` (planned · PR #404) | 같은 근거 |
+| E | `data-plane/cmd/agent/prompt_harness_guard_test.go` 9줄 | `rct_20261211-0001` (planned · PR #451) | 형제 계획의 「범위 — 원장 E 표면 4행 / 14줄」에 이 행이 든다 |
+| E | `data-plane/cmd/agent/scrollback_mirror_test.go` 2줄 | `rct_20261211-0001` (planned · PR #451) | 같은 근거 |
 
-### `data-plane/cmd/agent/scrollback_mirror_test.go` (22줄 전량 유지)
-
-- **필요 사유**: 2026-12-04 OOM 재시작 사건의 순서(복원 후 재시작)와, 각 회귀가 기대하는 상태(빈 미러로 시작, 사후 번호 유지, 취소 처리)가 무엇인지가 코드만으로는 드러나지 않는다.
-
-### `data-plane/cmd/agent/prompt_harness_guard_test.go` — L 표면 13줄 전량 유지
-
-- **필요 사유**: AC-A5 가 플랫폼이 모델 입력에 아무것도 쓰지 않는다는 것이고 이 트립와이어가 다른 테스트가 못 막는 문(새 지시 키·시스템 프롬프트 추가·이미지가 쓰는 CLAUDE.md·AGENTS.md)을 막는다는 점, 그리고 하나가 발견되면 AC 를 먼저 고쳐야 한다는 절차가 코드만으로는 드러나지 않는다.
-
-### `data-plane/cmd/agent/prompt_harness_guard_test.go` — E 표면 9줄 전량 유지
-
-- **필요 사유**: 금지 문자열이 어느 계면의 것인지(플랫폼이 모델 입력에 쓰는 경로)를 알려 준다 — 문자열만 봐서는 출처를 알 수 없다.
-
-### `data-plane/cmd/agent/scrollback_mirror_test.go` — E 표면 2줄 전량 유지
-
-- **필요 사유**: 파일을 닫아 다음 쓰기가 실패하게 만드는 이유와, 미러를 없앤 뒤 아무 것도 다시 보고되지 않는다는 기대가 코드만으로는 드러나지 않는다.
+`claude_otel.go` 는 main 진행(#544)이 붙인 2줄 때문에 main 이 이미 그 행을 21줄 `c9ee725fbb9d` · `—` 로 되돌린 상태였고, 열린 PR #396 이 그 파일을 실제로 고치므로 덩어리 규칙대로 이 패스에서 뺀다.
