@@ -42,8 +42,6 @@ func (o codexOTel) claudeRunEnv(sessionID string) []string {
 	return o.claudeRunEnvAs(sessionID, workloadClaudeCode, "")
 }
 
-// claudeRunEnvAs is claudeRunEnv under another workload's and lane's identity,
-// for the manager's monitor lane.
 func (o codexOTel) claudeRunEnvAs(sessionID, workload, lane string) []string {
 	if o.endpoint == "" {
 		return nil

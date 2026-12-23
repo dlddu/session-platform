@@ -2,11 +2,7 @@
 // route wrote: their latest stored request, the choice it carried, and what
 // the open review was about.
 //
-// This file used to also hold the transition-event table (AC-N15): a named
-// event per status move, the evidence each one needed, an intent row the
-// database demanded before any status changed, and two triggers that aborted
-// a move without one. That whole layer is gone. A status is again what a
-// writer writes under version CAS, checked only for being a word in the
+// A status is what a writer writes under version CAS, checked only for being a word in the
 // domain; which moves to make is the monitor's convention. The guards that
 // predate it stay where they live — a task leaves `review` only through the
 // person's stored request (AC-N7·N13), and a finished task takes no requests
