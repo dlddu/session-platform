@@ -75,9 +75,13 @@ func TestCodex2_OnePodTokenOnlyInSidecar(t *testing.T) {
 					t.Errorf("sidecar reads Secret %s into %s", e.ValueFrom.SecretKeyRef.Name, e.Name)
 				}
 			default:
-				// AC-J6's one exception: the telemetry token, from the same Secret.
-				if secret && (e.Name != "CODEX_OTEL_TOKEN" || e.ValueFrom.SecretKeyRef.Name != "codex-credentials" ||
-					e.ValueFrom.SecretKeyRef.Key != "otel-token") {
+				// AC-J6's two exceptions: the telemetry token, from the same
+				// Secret, and the Claude monitor lane's token (AC-N11).
+				allowed := map[string][2]string{
+					"CODEX_OTEL_TOKEN":                   {"codex-credentials", "otel-token"},
+					"MANAGER_MONITOR_CLAUDE_OAUTH_TOKEN": {"claude-code-credentials", "oauth-token"},
+				}
+				if secret && allowed[e.Name] != [2]string{e.ValueFrom.SecretKeyRef.Name, e.ValueFrom.SecretKeyRef.Key} {
 					t.Errorf("container %s reads Secret %s into %s", c.Name, e.ValueFrom.SecretKeyRef.Name, e.Name)
 				}
 				if e.Name == "K3S_MCP_PROXY_URL" && e.Value != "http://127.0.0.1:8093" {
@@ -93,6 +97,8 @@ func TestCodex2_OnePodTokenOnlyInSidecar(t *testing.T) {
 // 1Gi / limit 2Gi) and the API reports that tier, while a session that names
 // tier 1 explicitly lands on the base 512Mi / 1Gi. Tier 2 also carries the
 // high-memory placement the deployment configured; tier 1 is left alone.
+// Placement is compared without the tolerations the cluster gives every pod,
+// so what is compared is the placement the product chose.
 func TestCodex2_MemoryTierReachesThePodAndTheWire(t *testing.T) {
 	cs, _, ok := kubeClient(t)
 	if !ok {
@@ -114,9 +120,9 @@ func TestCodex2_MemoryTierReachesThePodAndTheWire(t *testing.T) {
 	})
 	pod1 := sessionWorkloadPod(t, cs, grade1.ID)
 	assertWorkloadMemory(t, pod1, "512Mi", "1Gi")
-	if len(pod1.Spec.NodeSelector) != 0 || len(pod1.Spec.Tolerations) != 0 {
+	if len(pod1.Spec.NodeSelector) != 0 || len(placementTolerations(pod1.Spec.Tolerations)) != 0 {
 		t.Errorf("tier 1 pod placement = selector %v tolerations %+v, want none",
-			pod1.Spec.NodeSelector, pod1.Spec.Tolerations)
+			pod1.Spec.NodeSelector, placementTolerations(pod1.Spec.Tolerations))
 	}
 
 	// Tier 2 carries the placement the deployment configured. The scenario
@@ -126,9 +132,26 @@ func TestCodex2_MemoryTierReachesThePodAndTheWire(t *testing.T) {
 	if !maps.Equal(pod2.Spec.NodeSelector, wantSelector) {
 		t.Errorf("tier 2 pod nodeSelector = %v, want %v", pod2.Spec.NodeSelector, wantSelector)
 	}
-	if !slices.Equal(pod2.Spec.Tolerations, wantTolerations) {
-		t.Errorf("tier 2 pod tolerations = %+v, want %+v", pod2.Spec.Tolerations, wantTolerations)
+	if !slices.Equal(placementTolerations(pod2.Spec.Tolerations), wantTolerations) {
+		t.Errorf("tier 2 pod tolerations = %+v, want %+v",
+			placementTolerations(pod2.Spec.Tolerations), wantTolerations)
 	}
+}
+
+// placementTolerations drops the tolerations every pod in the cluster carries
+// — node.kubernetes.io/not-ready and node.kubernetes.io/unreachable, both
+// NoExecute — so what is left is the placement the product chose: the
+// high-memory tolerations, or nothing at all.
+func placementTolerations(tolerations []corev1.Toleration) []corev1.Toleration {
+	out := make([]corev1.Toleration, 0, len(tolerations))
+	for _, tol := range tolerations {
+		switch tol.Key {
+		case "node.kubernetes.io/not-ready", "node.kubernetes.io/unreachable":
+			continue
+		}
+		out = append(out, tol)
+	}
+	return out
 }
 
 // assertWorkloadMemory checks the workload container's memory request and limit.
