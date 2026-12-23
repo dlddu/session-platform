@@ -428,6 +428,18 @@ ServiceAccount, kept outside this base for the reason `deploy/base/rbac.yaml` gi
 The [`deploy/overlays/e2e/`](deploy/overlays/e2e/) directory remains the local `kind` setup for the
 integration harness; `deploy/base/` is the deployed-cluster source of truth.
 
+### Leftover pod sweep
+
+Every `LEFTOVER_SCAN_INTERVAL` (default 5m) the control plane compares its workload pods with the
+session records. A pod older than `LEFTOVER_GRACE` (default 30m) whose session's record does not name
+it is a leftover. With `LEFTOVER_SWEEP_ENABLED=true` each scan deletes at most one of them; by default
+the scan only logs what it would delete.
+
+A leftover whose agent still reports `awaiting restore` never held session state and is deleted as it
+is. Any other leftover is first archived to `sessions/<id>/leftover/<pod>.tar`; it is kept if that
+object cannot be verified or its automatic-archive URL cannot be withdrawn. Pods of the manager lane,
+and pods whose session has no record, are never swept.
+
 ### Monitor-scoped recovery of a leftover workload pod
 
 A paired manager serves `reclaim_snapshot_workload_pod` on its monitor's manager work DB MCP.
@@ -438,15 +450,39 @@ service account token in the sidecar authenticates the internal control-plane re
 The old public session route is retired. Existing manager pods need the new pod spec
 and agent image before their monitor can use the operation.
 
-For a legacy worker without an immutable parent reference, the control plane reads an
-operator-owned immutable ConfigMap named `monitor-reclaim-<pod UID>` in the platform
-namespace. Its string data fields are `owner` (manager SID), `slot` (codex-manager
-slot number), `workerTenant`, `session` (worker SID), `pod`, `uid` and `node`.
-After verifying the immutable data, an operator pins the Kubernetes-assigned ConfigMap UID
-in the reviewed production overlay as `MONITOR_RECLAIM_GRANT_UID`. The control plane
-refuses all grants without this pin, including same-name replacements with a new UID.
-Creating a ConfigMap alone therefore grants no authority. Its slot PVC, current lease holder, current manager
-pod and the individual target must all match. Keep live grant data out of the repository.
+For a legacy worker, an operator creates an immutable ConfigMap named
+`monitor-reclaim-<pod UID>` in the platform namespace. Its string data fields are
+`slot` (manager slot number), `workerTenant`, `session` (worker SID), `pod`, `uid`
+and `node`. An old `owner` field is informational. The current manager must mount
+the slot PVC and hold its Lease. Keep live grant data out of the repository.
+
+Production sets `MONITOR_RECLAIM_GRANT_SOURCE=deployment`. After verifying the
+immutable target and slot, a deployment operator approves the Kubernetes-assigned
+**ConfigMap UID** on the control-plane Deployment's top-level metadata. Each
+approval has its own key. The following commands show separate operations for a
+verified UID in `GRANT_UID` and the platform namespace in `NS`.
+
+```sh
+# Approve one verified immutable grant
+kubectl -n "$NS" annotate deployment/control-plane "monitor-reclaim.session-platform.io/${GRANT_UID:?}=approved"
+
+# Revoke that grant
+kubectl -n "$NS" annotate deployment/control-plane "monitor-reclaim.session-platform.io/${GRANT_UID:?}-"
+```
+
+The handler reads the Deployment on each request. Metadata-only edits leave
+the Pod template unchanged. Revocation covers subsequent checks and cannot
+cancel an already accepted deletion. The original grant is managed by Flux in
+the production overlay. Remove that entry at its Git source for permanent
+revocation, or delete the immutable grant itself. A same-name replacement
+requires fresh approval. Restrict Deployment writes to trusted operators.
+The production control plane gets read access to this single Deployment.
+
+An unavailable Deployment, missing approval or unknown source denies reclaim.
+Only an unset or empty source uses the legacy single `MONITOR_RECLAIM_GRANT_UID`.
+The monitor reports the control plane's refusal reason when known, including
+`grant-missing`, `grant-not-pinned` and `grant-pins-unavailable`. A reason on
+its own never authorizes retry.
 
 The monitor checks the slot's associated work and observed finals before submission.
 Unverifiable legacy assignments stay pending review. The tool stays available on a sidecar

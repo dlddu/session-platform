@@ -50,6 +50,9 @@ func TestWorkTurnWritesExcludeASecondParentAtTheSameVersion(t *testing.T) {
 // loser would drop whatever the winner had just recorded.
 func TestWorkBookkeepingWritesExcludeASecondParentAtTheSameVersion(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	read := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": "task-a"})
 	book := int64(read["book_version"].(float64))
@@ -235,6 +238,9 @@ func TestWorkTurnDispatchIsOwnedBoundedAndIdempotent(t *testing.T) {
 // review (AC-N13), so the screen is a review card.
 func TestWorkBookkeepingAndTurnWritesKeepChoicesValid(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": "running"})
 	review := repoApproval()
 	review["question"] = "어떻게 할까요?"

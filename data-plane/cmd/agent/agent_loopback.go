@@ -121,15 +121,34 @@ func (a *agentLoopbackClient) queueState(ctx context.Context, lane string) (agen
 }
 
 func (a *agentLoopbackClient) write(ctx context.Context, lane, prompt string) (string, error) {
+	return a.writePrompt(ctx, lane, "", prompt)
+}
+
+var errDirectParentBusy = errors.New("parent is processing input")
+
+func (a *agentLoopbackClient) writeDirect(ctx context.Context, key, prompt string) (string, error) {
+	receipt, err := a.writePrompt(ctx, laneParent, key, prompt)
+	if err == nil && receipt == "" {
+		return "", errors.New("direct event missing queue receipt")
+	}
+	return receipt, err
+}
+func (a *agentLoopbackClient) writePrompt(ctx context.Context, lane, key, prompt string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.laneBase(lane)+"/write", strings.NewReader(prompt))
 	if err != nil {
 		return "", err
+	}
+	if key != "" {
+		req.Header.Set("X-Direct-Event", key)
 	}
 	resp, err := a.client.Do(req)
 	if err != nil {
 		return "", err
 	}
 	defer resp.Body.Close()
+	if key != "" && resp.StatusCode == http.StatusConflict {
+		return "", errDirectParentBusy
+	}
 	if resp.StatusCode/100 != 2 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 		return "", fmt.Errorf("agent write: %d %s", resp.StatusCode, strings.TrimSpace(string(body)))
@@ -147,7 +166,7 @@ func (a *agentLoopbackClient) write(ctx context.Context, lane, prompt string) (s
 }
 
 func (a *agentLoopbackClient) turnState(ctx context.Context, lane, ticket string) (string, error) {
-	address := a.laneBase(lane) + agentTurnPath + "?ticket=" + url.QueryEscape(ticket)
+	address := a.laneBase(lane) + agentTurnPath + "?state_only=1&ticket=" + url.QueryEscape(ticket)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return "", err
