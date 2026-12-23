@@ -84,6 +84,11 @@
 - **달성 가치**: V9, V3(장기 세션), V1
 - **구체화 대상**: AC-N9(작업 기록의 상태)
 
+### AC-N24: 모니터의 회차는 살아 있는 기록만 읽는다
+- **설명**: 통합 모니터의 회차는 스스로 명단을 만들지 않는다. 살아 있는 작업과 턴을 직접 읽어 다음에 볼 것을 정하고, 예약 원장만 읽을 때 옛 이미지가 남긴 키를 확인한다. 회차는 순회만 한다 — 아무것도 쓰지 않는다.
+- **달성 가치**: V9, V1
+- **구체화 대상**: AC-N11(일을 돌보는 모니터)·AC-N9(작업 기록의 읽기)
+
 ## 관련 문서
 - 사용자 여정(앱): Pocket Aide [`JRN-chat-task-request`](https://github.com/dlddu/pocket-aide/blob/main/docs/user-journeys/JRN-chat-task-request.md) — 작업 패널에서 검토에 답하는 흐름
 - [설계 문서](../design/manager-work-system.md) — 레인·작업 기록·상태 전이의 시퀀스와 ERD

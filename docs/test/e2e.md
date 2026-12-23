@@ -568,6 +568,7 @@ e2e 자동 검증이 곤란해 전용 파일을 두지 않는 시나리오. 등�
 | `manager-work-system.md#시나리오 12` | **기능이 막 착지했고 SUT 에 이 왕복을 도는 spec 이 없다.** 이 시나리오는 살아 있는 `codex-chat` 파드와, 상태가 없던 시절의 기장을 든 작업 다섯 개를 전제한다 — `details.cancelled`·`details.cancellation`·제목 접두까지 **슬롯 기장을 직접 세워야** 하고, e2e 하네스에는 그것을 세울 길이 없다(`manager-work-system.md#시나리오 8` 과 같은 사유). | 없음 | 이 모델 | SUT 가 기장이 있는 `codex-chat` 작업을 세울 수 있게 되면 `web/e2e/` 최상위 전용 spec 이 착지하고 이 행을 같은 PR 에서 제거한다. | 단위: `data-plane/cmd/agent/session_work_cancel_test.go`(영역 가산과 `completed`/`cancelled` 분리·영역 밖 거절문, 구조화된 두 근거만 쓰는 백필과 명시 `false`·산문·제목 접두 배제, 어긋남·잘못된 모양의 `refused`, `[취소]` 접두 정리와 `original_title` 원문 보존·접두만인 제목의 `title_kept`, `counted_as_delivered`, 열린 턴과 dispatch 기장 불변, `dry_run` 무변경·페이지 커서·재실행 무증가·같은 `request_id` 다른 인자 conflict), `manager_work_db_mcp_test.go`(일회성 도구가 표면 마지막에 등재되는 것). |
 | `manager-work-system.md#시나리오 13` | Playwright 전용 spec 유예: 레인 MCP는 파드 loopback이고 구 버전 슬롯(스키마 5)을 브라우저 하네스에서 세울 SUT가 없다. | 없음 | 이 모델 | 레인 호출·구버전 슬롯을 브라우저 하네스에서 구성할 수 있을 때 전용 spec을 둔다. | 2026-12-12 AC-N15 퇴역으로 시나리오를 다시 썼고, 사건·증거 거절을 시험하던 `control-plane/test/e2e_auth_pool_13_transitions_test.go` 는 지웠다(레인 짝 왕복의 결과 수거 도우미는 `e2e_lane_result_helpers_test.go` 로 옮겼다). 지금의 검증은 데이터 플레인 단위 테스트 `TestOpeningAFencedSlotDropsTheTransitionFence`·`TestANewSlotIsBornPastTheMove`·`TestWorkStatusWriteWillNotOrphanAnOpenReview` 이다. |
 | `manager-work-system.md#시나리오 14` | **전용 spec 미저작 — 레인 관측 의존.** 기능은 착지했고 예외 사유도 없다. 다만 기대 결과의 절반이 **모니터 레인을 그 상태로 세우는 것**이다 — 레인이 자기 상태를 답하지 못하게 두기, 앞 런의 접수 번호를 남기기, 그 레인이 프롬프트를 실제로 돌고 있는 순간을 잡기. 세 상태 모두 파드 loopback 안의 레인 짝으로만 만들어지고 브라우저로도 control-plane HTTP API 로도 세울 수 없다(시나리오 9·13 과 같은 선행). 관측 자체는 `GET /api/v1/sessions/{id}/work/monitor` 하나이므로, 선행이 풀리는 날 옮겨 적는 일만 남는다. | 없음 | 이 모델 | 레인 짝을 하네스에서 그 세 상태로 세울 수 있을 때 `web/e2e/` 최상위 전용 spec 으로 이관한다 — 시나리오 9·13 의 해제와 같은 선행이라 그 행들과 함께 열린다. | 현재 검증은 매칭 공간 밖의 단위 테스트다 — 네 구별(쌍 아님·관측 없음·레인 재시작으로 유실·재시작을 넘는 것과 넘지 못하는 것)과 두 상한, 그리고 이 읽기가 프롬프트를 하나도 큐에 넣지 않는 것은 `data-plane/cmd/agent/session_work_monitor_view_test.go`, 그 넷이 공개 API 를 거쳐 독자에게 그대로 도달하는 것과 레인 목록과 `paired` 가 같은 것은 `control-plane/internal/api/work_monitor_test.go` 다. **실모델 턴은 주장하지 않는다** — 그 한 조각이 이 행을 유예로 두는 이유다. |
+| `manager-work-system.md#시나리오 14-1` | **전용 spec 미저작.** 회차는 살아 있는 작업·턴을 직접 읽는 동작이라 e2e 하네스가 독립 SUT 를 세우지 않는다 — 유예다. | 없음 | 이 모델 | `web/e2e/` 최상위 전용 spec 이 착지하면 이 행을 같은 PR 에서 제거한다. | 현재 검증은 단위: `data-plane/cmd/agent/session_work_round_test.go` · `session_work_round_maintenance_test.go` · `session_work_round_retire_test.go` · `scheduler_round_test.go`. |
 | `codex-task-workload.md#시나리오 2` | **Playwright 이관 미완료 — kube 관측 의존.** 기대 결과가 Lease·PVC·pod spec 처럼 브라우저로도 control-plane HTTP API 로도 관측되지 않는다. 규칙 4의 **예외 전환 후보**다. | `control-plane/test/e2e_codex_task_2_pod_shape_test.go` | 이 모델 | `web/e2e/` 최상위 전용 spec 착지 **또는** 규칙 4 예외로 전환(대체 검증 수단 = `control-plane/test/e2e_codex_task_2_pod_shape_test.go`). 어느 쪽이든 이 행을 같은 PR 에서 제거한다. | 그 Go 파일이 지금 이 시나리오를 온전히 검증한다. |
 | `codex-task-workload.md#시나리오 4` | **Playwright 이관 미완료 — kube 관측 의존(일부).** `/config`·생성·조회는 HTTP API 로 보이지만 「파드까지 간다」는 주 컨테이너 env 로만 관측된다. | `control-plane/test/e2e_codex_task_4_effort_test.go` | 이 모델 | `web/e2e/` 최상위 전용 spec 착지(파드 env 단언은 규칙 4 예외로 분리) **또는** 규칙 4 예외로 전환(대체 검증 수단 = `control-plane/test/e2e_codex_task_4_effort_test.go`). 어느 쪽이든 이 행을 같은 PR 에서 제거한다. | 그 Go 파일이 지금 이 시나리오를 온전히 검증한다. |
 | `claude-code-workload.md#시나리오 11` | **Playwright 이관 미완료 — kube 관측 의존(일부).** `/config`·생성·조회는 HTTP API 로 보이지만 「파드까지 간다」는 주 컨테이너 env 로만 관측된다. | `control-plane/test/e2e_claude_code_11_effort_test.go` | 이 모델 | `web/e2e/` 최상위 전용 spec 착지(파드 env 단언은 규칙 4 예외로 분리) **또는** 규칙 4 예외로 전환(대체 검증 수단 = `control-plane/test/e2e_claude_code_11_effort_test.go`). 어느 쪽이든 이 행을 같은 PR 에서 제거한다. | 그 Go 파일이 지금 이 시나리오를 온전히 검증한다. |
@@ -618,9 +619,9 @@ e2e 자동 검증이 곤란해 전용 파일을 두지 않는 시나리오. 등�
 ## 집계
 
 <!-- scenario-summary:begin -->
-- 시나리오 총계: 94
+- 시나리오 총계: 95
 - 예외: 13
-- 유예: 75
+- 유예: 76
 - 시나리오 매칭 파일: 6
 - 공백: 0
 <!-- scenario-summary:end -->
