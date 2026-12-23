@@ -122,8 +122,8 @@ web e2e 인터셉트는 7건이고 **전부 `NET` 승인 등재에 귀속**돼 �
 상태만 낸다. 승인 3 → 7 은 그 좁힘의 산술적 결과이지 새로운 관용이 아니다.
 
 **설계 논점이었던 「파일 분할」의 답은 계획 단계의 실측 하나로 나왔다: 배포 SUT 는 이미 실 모델
-카탈로그를 낸다.** `deploy/overlays/e2e/claude-code.yaml` 이 `model: claude-e2e-model` 과
-2개짜리 `models` 를 심고 `deploy/base/deployment.yaml` 이 그것을 제어면 env 로 투영한다. 그래서 "테스트마다
+카탈로그를 낸다.** `deploy/overlays/e2e/claude-code.yaml` 이 `model: claude-opus-5-6` 과
+2개짜리 `models` 를 심고 `deploy/base/deployment.yaml` 이 그것을 제어면 env 로 투영한다. CLI가 모르는 모델 ID는 응답 앞에 경고를 붙여 바이트 단위 검증을 깨뜨리므로 기본 ID는 CLI가 인식하는 값을 쓴다. 요청은 클러스터 안의 테스트 서버로만 보낸다. 그래서 "테스트마다
 다른 카탈로그"라던 세 상태 중 **하나는 SUT 가 진짜로 내고 있었다** — 그 형태에 걸리는 여정은 주입
 없이 실 SUT 로 옮겨졌고, 남은 것(빈 카탈로그 · 구체 기본값 없음 · 503 · 보류)만 `config` 한
 엔드포인트에 남아 비로소 `NET` 자격이 깨끗해졌다. 분할의 축은 결국 AC 도 화면도 아니고
