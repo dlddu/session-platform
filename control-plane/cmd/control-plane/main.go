@@ -222,13 +222,12 @@ func main() {
 	reaper := service.NewIdleReaper(mgr, session.MaxIdle, cfg.idleScanInterval, nil, logger).
 		WithStuckSnapshotMetrics(metrics, 0)
 
-	// The leftover sweep only reads. It compares the workload pods the cluster
-	// holds against the session records and says what the difference is, so the
-	// classification can be reviewed against real leftovers before anything acts
-	// on it. Nothing deletes here — the reclaim path is the monitor lane's and
-	// goes through the approval gate (internal/api/monitor_reclaim.go).
+	// The leftover scan compares the workload pods the cluster holds against the
+	// session records. It deletes the ones a record disowns only when
+	// LEFTOVER_SWEEP_ENABLED says so; otherwise it logs what it would delete.
 	leftovers := service.NewLeftoverPodScanner(mgr, orch, cfg.leftoverGrace, nil, logger).
-		WithCensusMetrics(metrics)
+		WithCensusMetrics(metrics).
+		WithSweep(mgr, namespace, cfg.leftoverSweepEnabled)
 
 	mux := http.NewServeMux()
 	claudeDefaultModel, claudeModels := cfg.claudeAuth.claudeCodeModelConfig(cfg.claudeCodeDefaultModel, cfg.claudeCodeModels)
@@ -284,7 +283,7 @@ func main() {
 	} else {
 		logger.Warn("idle reaper disabled: no real snapshot strategy is enabled")
 	}
-	// Unconditional, unlike the reaper: a read-only census is worth having even
+	// Unconditional, unlike the reaper: the census is worth having even
 	// where no archive strategy is on, because a deployment that cannot snapshot
 	// is exactly one where leftover pods accumulate unseen.
 	go leftovers.Run(ctx, cfg.leftoverScanInterval)
@@ -371,11 +370,12 @@ type config struct {
 	// idle limit (AC-B1). The 60m limit itself is session.MaxIdle; this only
 	// bounds how promptly a newly-idle session is noticed.
 	idleScanInterval time.Duration
-	// leftoverScanInterval is how often the read-only leftover census runs, and
+	// leftoverScanInterval is how often the leftover scan runs, and
 	// leftoverGrace is how long the cluster and the records may disagree before
 	// the difference counts as leftover rather than a provisioning race.
 	leftoverScanInterval time.Duration
 	leftoverGrace        time.Duration
+	leftoverSweepEnabled bool
 	// Checkpoint/archive store used by any explicitly enabled strategy: an S3
 	// bucket reached through checkpointstore.NewS3. checkpointS3Endpoint targets
 	// an S3-compatible backend instead of AWS.
@@ -533,6 +533,7 @@ func loadConfig() (config, error) {
 		idleScanInterval:         envDuration("IDLE_SCAN_INTERVAL", time.Minute),
 		leftoverScanInterval:     envDuration("LEFTOVER_SCAN_INTERVAL", 5*time.Minute),
 		leftoverGrace:            envDuration("LEFTOVER_GRACE", 30*time.Minute),
+		leftoverSweepEnabled:     envBool("LEFTOVER_SWEEP_ENABLED", false),
 		checkpointS3Endpoint:     env("CHECKPOINT_S3_ENDPOINT", ""),
 		checkpointS3Bucket:       env("CHECKPOINT_S3_BUCKET", ""),
 		checkpointS3RoleARN:      env("CHECKPOINT_S3_ROLE_ARN", ""),
