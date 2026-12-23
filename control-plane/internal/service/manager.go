@@ -38,6 +38,7 @@ type Service struct {
 	// autoArchives enables AC-B5; autoTargets is the URL each live pod holds.
 	autoArchives AutoArchives
 	autoTargets  autoArchiveTargets
+	rounds       provisioningRounds
 	// log and metrics record what a provisioning round did. Session and pod
 	// identifiers go to log only — see internal/observability on why they are
 	// not label values.
@@ -512,8 +513,11 @@ func (s *Service) Create(ctx context.Context, req session.CreateRequest) (*sessi
 	// nothing. Detached, the session lands in the store once Ready and the
 	// caller finds it with List. The orchestrator's own ready bound still ends
 	// a round that cannot succeed; createRoundTimeout is only a backstop.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), createRoundTimeout)
-	defer cancel()
+	ctx, finish := s.rounds.detach(ctx, createRoundTimeout)
+	defer finish()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
@@ -568,7 +572,7 @@ func (s *Service) Create(ctx context.Context, req session.CreateRequest) (*sessi
 	if err := s.orch.Reach(ctx, pods.Workload); err != nil {
 		// A pod whose workload agent is unreachable must not become active;
 		// reclaim the whole set instead of leaking it (AC-A3 hygiene).
-		_ = s.orch.Stop(ctx, pods.All()...)
+		s.stopPodsBestEffort(pods.All())
 		return nil, err
 	}
 
@@ -590,7 +594,7 @@ func (s *Service) Create(ctx context.Context, req session.CreateRequest) (*sessi
 	sess.SetMemoryTier(memory)
 	if err := s.store.Put(ctx, sess); err != nil {
 		// best-effort rollback of every pod we just started
-		_ = s.orch.Stop(ctx, pods.All()...)
+		s.stopPodsBestEffort(pods.All())
 		return nil, err
 	}
 	created = true
@@ -1673,8 +1677,8 @@ func (s *Service) restore(ctx context.Context, id string, opts session.RestoreOp
 	// caller finds it with Get or List; a caller that gives up early is told
 	// nothing it can act on, which is why the K3s MCP offers a restore tool
 	// that answers "pending" instead.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreRoundTimeout)
-	defer cancel()
+	ctx, finish := s.rounds.detach(ctx, restoreRoundTimeout)
+	defer finish()
 	token, err := newID()
 	if err != nil {
 		return nil, err

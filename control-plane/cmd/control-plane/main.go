@@ -298,6 +298,13 @@ func main() {
 
 	<-ctx.Done()
 	logger.Info("shutting down")
+	// Before the server, whose drain waits for the very requests these rounds
+	// are serving. Both bounds fit the pod's 30-second termination grace period.
+	roundsCtx, cancelRounds := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelRounds()
+	if err := mgr.Shutdown(roundsCtx); err != nil {
+		logger.Warn("provisioning rounds did not finish reclaiming their pods", "err", err)
+	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)
