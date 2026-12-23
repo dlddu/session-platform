@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dlddu/session-platform/control-plane/internal/adapter/k8s"
+	"github.com/dlddu/session-platform/control-plane/internal/observability"
 	"github.com/dlddu/session-platform/control-plane/internal/session"
 )
 
@@ -77,11 +78,19 @@ type workloadPodLister interface {
 // the two apart is what makes the classification reviewable against real
 // leftovers before anything is deleted.
 type LeftoverPodScanner struct {
-	mgr   session.Manager
-	pods  workloadPodLister
-	grace time.Duration
-	now   func() time.Time
-	log   *slog.Logger
+	mgr     session.Manager
+	pods    workloadPodLister
+	grace   time.Duration
+	now     func() time.Time
+	log     *slog.Logger
+	metrics *observability.Metrics
+}
+
+// WithCensusMetrics attaches the registry each scan reports its census to. It
+// returns the scanner so a caller can wire it inline.
+func (s *LeftoverPodScanner) WithCensusMetrics(m *observability.Metrics) *LeftoverPodScanner {
+	s.metrics = m
+	return s
 }
 
 // NewLeftoverPodScanner builds a scanner. grace is how long the cluster and the
@@ -156,6 +165,11 @@ func (s *LeftoverPodScanner) ScanOnce(ctx context.Context) ([]Leftover, error) {
 		"reclaimable", counts[KindReclaimable], "unrecorded", counts[KindUnrecorded],
 		"protected", counts[KindProtected], "terminating", counts[KindTerminating],
 		"settling", counts[KindSettling])
+	census := make(map[string]int, len(counts))
+	for kind, n := range counts {
+		census[string(kind)] = n
+	}
+	s.metrics.LeftoverPodCensus(census)
 	return found, nil
 }
 
