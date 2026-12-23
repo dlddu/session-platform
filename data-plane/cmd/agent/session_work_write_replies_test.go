@@ -2,12 +2,6 @@ package main
 
 import "testing"
 
-// A slot version 9 served kept the write replies and the monitor's reclaim
-// claims in one table, sp_work_receipts. Opening it splits that table: the
-// reclaim claims move to sp_work_reclaim_claims under their bare UID, the
-// replies stay under sp_work_write_replies and still replay, and the slot moves
-// to the current version. A slot holding the old table beside a new one is refused with
-// nothing changed.
 func TestAVersionNineSlotSplitsItsReceipts(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	const id = "version-nine"
@@ -35,7 +29,6 @@ func TestAVersionNineSlotSplitsItsReceipts(t *testing.T) {
 		}
 	}
 
-	// The reply written before the step still answers a retry.
 	replayed := mustWork(t, s, "task_put", map[string]any{
 		"id": id, "request_id": "nine-put", "expected_version": 0, "task": map[string]any{
 			"session_id": "worker-1", "title": "작업 '하나'", "description": "목적과 요구",
@@ -54,9 +47,6 @@ func TestAVersionNineSlotSplitsItsReceipts(t *testing.T) {
 	}
 }
 
-// A request_id is one per database, not one per tool: the tool's name is part
-// of what the reply's fingerprint covers, so the same id on another write tool
-// is a conflict rather than a second action.
 func TestAWriteReplyIdIsOnePerDatabase(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "shared-id", "one-id", nil)
