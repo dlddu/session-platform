@@ -515,6 +515,9 @@ func (s *Service) Create(ctx context.Context, req session.CreateRequest) (*sessi
 	// a round that cannot succeed; createRoundTimeout is only a backstop.
 	ctx, finish := s.rounds.detach(ctx, createRoundTimeout)
 	defer finish()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
