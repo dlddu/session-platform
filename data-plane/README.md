@@ -544,25 +544,28 @@ session files to the checkpoint store: `SHELL_ARCHIVE_ENABLED`,
 `CLAUDE_CODE_ARCHIVE_ENABLED`, `MINIMAX_CODE_ARCHIVE_ENABLED` and
 `CODEX_ARCHIVE_ENABLED`. Session pods need no privilege for any of them.
 
-## Optional AI transcript forwarding
 
-Set the `loki-push-url` key of a `session-transcripts` ConfigMap in the session
-namespace to a trusted, write-only Loki receiver URL ending in
-`/loki/api/v1/push`. Only prompt workloads get this optional setting as
-`SESSION_TRANSCRIPT_LOKI_URL` at container startup. Leave it unset to disable
-forwarding. Use a receiver with restricted access and retention appropriate
-for private conversations. Shell PTYs and helper containers are excluded.
+## AI transcript logs
 
-The agent sends the same UTF-8 bytes as the session read API, including
-prompts, responses and turn markers after existing redactions. Each Loki
-entry holds up to 64 KiB. Concatenate entries in order without adding
-separators. Query `{job="session_transcript",lane="monitor"}` for monitors,
-`lane="parent"` for manager chats and `lane="main"` for other AI sessions.
-Filter by `pod` and `run` to isolate one agent process. The agent never logs
-the forwarded text or the receiver response to stdout.
+The agent writes the same UTF-8 text as the session read API to stdout
+as JSON records with `msg="session_transcript"`. This includes prompts,
+responses and turn markers after existing redactions. Treat pod logs and
+all destinations that collect them as private conversation data. Shell
+PTY traffic and helper containers are excluded.
 
-Each lane starts at byte zero, including restored history. Restarts can
-therefore replay earlier messages. Failed pushes retry independently from
-the same in-memory cursor with backoff. Delivery is best effort. An outage
-through shutdown can leave a gap. The agent allows two seconds to drain on
-termination and keeps no additional on-disk copy.
+For example, to read the monitor lane in Loki, use
+
+```logql
+{namespace="session-platform"} | json | msg="session_transcript" | lane="monitor" | line_format "{{.payload}}"
+```
+
+Use `parent` for manager chats or `main` for other AI workloads. Group by
+pod, `run` and `lane`. Concatenate decoded `payload` strings by byte `offset`
+without adding separators. A gap between `next_offset` and the next
+`offset` indicates missing text.
+
+Each lane emits at most one chunk per second during normal operation.
+Chunks respect UTF-8 boundaries and leave room for JSON escaping. The
+agent allows two seconds to flush on termination. Collection is best
+effort. Rate limits or abrupt shutdown may drop records. A new process
+starts at byte zero, so restored history can appear again under a new run.

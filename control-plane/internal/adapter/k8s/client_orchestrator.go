@@ -629,9 +629,6 @@ func (o *ClientOrchestrator) buildPod(sessionID, checkpointRef, suffix string, w
 	var sidecars []corev1.Container
 	var volumes []corev1.Volume
 	profile := podProfile(workloadType)
-	if workloadType.QueuesPrompts() {
-		container.Env = append(container.Env, optionalConfigMapEnv("SESSION_TRANSCRIPT_LOKI_URL", "session-transcripts", "loki-push-url"))
-	}
 	if profile.assemble != nil {
 		sidecars, volumes = profile.assemble(o, &container, podInputs{
 			sessionID:    sessionID,
