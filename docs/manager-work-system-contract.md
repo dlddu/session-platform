@@ -715,6 +715,13 @@ for what `session_write`'s `toolApprovals` asks for.
   said nothing; `worker_status` names which. `collected: lost` is a turn the
   worker no longer has, because its session came back from an older state.
   `close: true` ends either with `response` empty.
+- `collected: undelivered` is a turn the worker never took (AC-N18 15,
+  2026-12-23): it has no receipt, and the worker, asked by its key, has no
+  record of it or dropped it before running it. `close: true` ends it with
+  `response` empty, so an instruction that should no longer go out does not
+  have to be sent to be closed. A turn carrying a request needs its
+  `explanation` first. If the worker cannot be asked, or has the turn, the
+  close is a `conflict`: a write whose reply was lost looks the same from here.
 - A worker whose image keeps no keys does not echo one. Its turn is recorded
   without `turn_key` and collected like one sent with `session_write`.
 

@@ -54,7 +54,8 @@ func turnCollectDefinition() map[string]any {
 			"it writes the parent's reply verbatim as explanation and closes the request with that reply's end. " +
 			"On a dispatched turn close=true also ends the turn, with the worker's own end; without it the turn stays open, " +
 			"so more can still be recorded on it, such as a review question about this result. " +
-			"Calling it again is safe: what is already there is reported and not rewritten. collected is accepted (receipt only), answered (the result is on the turn) or closed. " +
+			"A turn " + turnSendTool + " could not deliver — the worker has no record of it — is ended by close=true as undelivered, with response empty; write its explanation first. " +
+			"Calling it again is safe: what is already there is reported and not rewritten. collected is accepted (receipt only), answered (the result is on the turn), closed, failed (the worker ended without an answer), lost (the worker no longer has the turn) or undelivered (it never took it). " +
 			"session_seq, response and ended_at on a dispatched turn, and ended_at on a request turn, are written only here — turn_patch refuses them.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 			"task_id": map[string]any{"type": "string"}, "turn_id": map[string]any{"type": "integer", "minimum": 1},
@@ -73,9 +74,10 @@ type collectEvidence struct {
 	parent *turnTicketAnswer
 	// stored is a dispatched turn whose answer and the worker's end are both
 	// already recorded: there is nothing left to read, only to close.
-	stored bool
-	lost   *sentTurn
-	reason string
+	stored      bool
+	lost        *sentTurn
+	undelivered *sentTurn
+	reason      string
 }
 
 type collectEvidenceKey struct{}
@@ -300,6 +302,9 @@ func collectWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time)
 	}
 	if evidence.lost != nil {
 		return closeLostTurn(ctx, tx, *evidence.lost, a.closes(), now)
+	}
+	if evidence.undelivered != nil {
+		return closeUndeliveredTurn(ctx, tx, *evidence.undelivered, a.closes(), now)
 	}
 	if evidence.worker != nil {
 		var final *turnTicketAnswer
