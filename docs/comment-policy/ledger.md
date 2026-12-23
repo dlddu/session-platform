@@ -118,7 +118,7 @@
 | 2026-11-24 | `control-plane/internal/service/lane_test.go` | 22 | `161c0660ac51` | — | 등록 — 2026-11-24 신규 파일(AC-N11 매니저 파드의 두 레인 — 부모/모니터 동시 실행·릴레이·레인 진입점). 필요성 기준 판정 대기. |
 | 2026-12-19 | `control-plane/internal/service/leftover_archive.go` | 31 | `ccf1113c79ff` | — | 등록 — 2026-12-19 신규 파일(격리 백업 후 객체 존재·writer 검증 — 삭제는 호출자의 별도 단계). 필요성 기준 판정 대기. *2026-12-23 재측정(잔여 pod 쓸기 — 백업 확인 후 삭제, 기본은 dry-run): 31줄로. 판정하지 않았다 — 판정 칸 `—`.* |
 | 2026-12-19 | `control-plane/internal/service/leftover_archive_test.go` | 15 | `6ff7c509d68d` | — | 등록 — 2026-12-19 신규 파일(격리 백업 검증 테스트). 필요성 기준 판정 대기. |
-| 2026-12-23 | `control-plane/internal/service/leftover_sweep.go` | 25 | `a28056cd1e9e` | — | 등록 — 2026-12-23 신규 파일(잔여 pod 쓸기). 필요성 기준 판정 대기. |
+| 2026-12-23 | `control-plane/internal/service/leftover_sweep.go` | 28 | `32a5673c6048` | — | 등록 — 2026-12-23 신규 파일(잔여 pod 쓸기). 필요성 기준 판정 대기. *2026-12-23 재측정(기록 없는 pod 은 세션 상태가 없을 때만 쓸기): 28줄로. 판정하지 않았다 — 판정 칸 `—`.* |
 | 2026-12-23 | `control-plane/internal/service/leftover_sweep_test.go` | 1 | `a4515463ff9c` | — | 등록 — 2026-12-23 신규 파일(잔여 pod 쓸기). 필요성 기준 판정 대기. |
 | 2026-12-17 | `control-plane/internal/service/lost_pod_recover_test.go` | 48 | `f4d54b2f5d57` | — | 등록 — 2026-12-17 신규 파일(사라진 pod 에 발목 잡힌 세션을 같은 id 로 복구 — 제자리 reinstate·preparing 중단 해제, AC-C5·AC-B4). 필요성 기준 판정 대기. |
 | 2026-12-17 | `control-plane/internal/service/lost_pod_stale_test.go` | 8 | `d32a36a8dd0d` | — | 등록 — 2026-12-17 신규 파일(동결·복원된 세션을 pod 유실로 지우지 않음, AC-C5). 필요성 기준 판정 대기. |
@@ -134,7 +134,7 @@
 | 2026-11-09 | `control-plane/internal/service/schedule_idle_test.go` | 6 | `31f29da95363` | — | 등록 — 2026-11-09 신규 파일(세션 스케줄러, AC-P1~P3). 필요성 기준 판정 대기. |
 | 2026-12-23 | `control-plane/internal/service/shutdown.go` | 9 | `cd97a0c333a7` | — | 등록 — 2026-12-23 신규 파일(종료 시 진행 중 회차 정리). 필요성 기준 판정 대기. |
 | 2026-12-23 | `control-plane/internal/service/shutdown_test.go` | 1 | `a70b6debfdc4` | — | 등록 — 2026-12-23 신규 파일(종료 시 진행 중 회차 정리). 필요성 기준 판정 대기. |
-| 2026-12-19 | `control-plane/internal/service/stale_pod.go` | 70 | `6495ad21d96f` | — | 등록 — 2026-12-19 신규 파일(잔여 pod 판정 — 기록이 현재 pod 이 아니라고 명시한 것만 쓸기 대상). 필요성 기준 판정 대기. *2026-12-23 재측정(잔여 pod 판정기 배선 — 읽기 전용 census 를 5분 주기로 돌리고 종류별 게이지로 내보냄): 63줄로. 판정하지 않았다 — 판정 칸 `—`. *2026-12-23 재측정(진행 중 스냅샷 트랜잭션의 적용 범위를 그 트랜잭션의 원본 pod 으로 한정): 71줄로. 판정하지 않았다 — 판정 칸 `—`.* *2026-12-23 재측정(잔여 pod 쓸기 — 백업 확인 후 삭제, 기본은 dry-run): 70줄로. 판정하지 않았다 — 판정 칸 `—`.* |
+| 2026-12-19 | `control-plane/internal/service/stale_pod.go` | 71 | `e219d45ede59` | — | 등록 — 2026-12-19 신규 파일(잔여 pod 판정 — 기록이 현재 pod 이 아니라고 명시한 것만 쓸기 대상). 필요성 기준 판정 대기. *2026-12-23 재측정(잔여 pod 판정기 배선 — 읽기 전용 census 를 5분 주기로 돌리고 종류별 게이지로 내보냄): 63줄로. 판정하지 않았다 — 판정 칸 `—`. *2026-12-23 재측정(진행 중 스냅샷 트랜잭션의 적용 범위를 그 트랜잭션의 원본 pod 으로 한정): 71줄로. 판정하지 않았다 — 판정 칸 `—`.* *2026-12-23 재측정(잔여 pod 쓸기 — 백업 확인 후 삭제, 기본은 dry-run): 70줄로. 판정하지 않았다 — 판정 칸 `—`.* *2026-12-23 재측정(기록 없는 pod 은 세션 상태가 없을 때만 쓸기): 71줄로. 판정하지 않았다 — 판정 칸 `—`.* |
 | 2026-12-23 | `control-plane/internal/service/stale_pod_census_test.go` | 7 | `9981ada5af6b` | — | 등록 — 2026-12-23 신규 파일(census 가 종류마다 0을 포함해 보고하는지, 레지스트리 없이도 판정이 같은지). 필요성 기준 판정 대기. |
 | 2026-12-19 | `control-plane/internal/service/stale_pod_test.go` | 31 | `8ed59ccf86ae` | — | 등록 — 2026-12-19 신규 파일(잔여 pod 판정 테스트). 필요성 기준 판정 대기 *2026-12-23 재측정(진행 중 스냅샷 트랜잭션의 적용 범위를 그 트랜잭션의 원본 pod 으로 한정): 31줄로. 판정하지 않았다 — 판정 칸 `—`.* |
 | 2026-11-16 | `control-plane/internal/service/tool_approvals_test.go` | 13 | `b90a1f583b30` | — | 등록 — 2026-11-16 AC-E2 「턴 중 도구 승인」 슬라이스가 새로 둔 파일. 필요성 기준(한 문장 필요 사유) 판정 대기. |

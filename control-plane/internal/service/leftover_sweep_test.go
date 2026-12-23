@@ -228,14 +228,24 @@ func TestLeftoverSweep(t *testing.T) {
 		}
 	})
 
-	t.Run("a pod without a record is never swept", func(t *testing.T) {
-		f := newSweepFixture()
-		f.agent.awaiting = true
-		pod := f.leftover(t, "unrecorded")
-		pod.SessionID = "ghost"
-		scan(t, f, true, pod)
-		if len(f.orch.deleted) != 0 {
-			t.Fatalf("deleted %v", f.orch.deleted)
-		}
-	})
+	for name, tc := range map[string]struct {
+		awaiting bool
+		age      time.Duration
+		deleted  int
+	}{
+		"is swept when it never held state":    {true, 24 * time.Hour, 1},
+		"is kept when it holds state":          {false, 24 * time.Hour, 0},
+		"is kept while its create may be late": {true, time.Minute, 0},
+	} {
+		t.Run("a pod without a record "+name, func(t *testing.T) {
+			f := newSweepFixture()
+			f.agent.awaiting = tc.awaiting
+			pod := f.leftover(t, "unrecorded")
+			pod.SessionID, pod.CreatedAt = "ghost", time.Now().Add(-tc.age)
+			scan(t, f, true, pod)
+			if len(f.orch.deleted) != tc.deleted || len(f.ckpt.quarantined) != 0 {
+				t.Fatalf("deleted %v, quarantined %v; want %d deleted", f.orch.deleted, f.ckpt.quarantined, tc.deleted)
+			}
+		})
+	}
 }
