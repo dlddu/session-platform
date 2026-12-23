@@ -23,7 +23,7 @@
 - **구체화 대상**: AC-C3(Write API 상태별 분기)의 write — `claude-code` 타입 버전
 
 ### AC-E3: read/stream = 실행 중 출력, offset 커서 기반 델타
-- **설명**: `claude-code` 세션의 출력은 쉘 타입(AC-D3)과 같은 append-only offset 커서 규약을 따른다. 실행이 끝나기 전에도 확정된 출력이 stream 으로 오고, write 마다 입력과 출력이 turn 마커로 갈린다. 발급한 커서는 출력 한도·복원·컨테이너 재시작을 건너 유효하다.
+- **설명**: `claude-code` 세션의 출력은 쉘 타입(AC-D3)과 같은 append-only offset 커서 규약을 따른다. 실행이 끝나기 전에도 확정된 출력이 stream 으로 오고, write 마다 입력과 출력이 turn 마커로 갈린다. 발급한 커서는 출력 한도·복원·컨테이너 재시작을 건너 유효하다. 같은 파드 안에서 컨테이너가 재시작되어도 그 커서는 그대로 유효하고 turn 번호는 이어지며, 죽은 컨테이너가 열어 둔 turn 은 `canceled` 로 닫는다(`shell` 타입은 컨테이너 재시작이 곧 셸 프로세스 종료라 이 범위가 아니다).
 - **달성 가치**: V3, V4
 - **구체화 대상**: AC-C2의 JSON read와 같은 보존 커서를 쓰는 `claude-code` 실행 출력
 
