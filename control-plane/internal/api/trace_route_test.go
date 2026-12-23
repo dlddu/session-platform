@@ -27,6 +27,35 @@ func (m *tracedWorkManager) WorkTurns(
 	return session.WorkTurnPage{TaskID: "task-7", TaskVersion: 1}, nil
 }
 
+func (m *tracedWorkManager) StreamLane(context.Context, string, session.Lane, int64) (io.ReadCloser, error) {
+	return io.NopCloser(strings.NewReader("data: hello\n\n")), nil
+}
+
+// discardSpans is an exporter for a test that only needs tracing switched on.
+type discardSpans struct{}
+
+func (discardSpans) Export([]*observability.Span) {}
+
+// TestTracedSessionStreamStillFlushes holds the one route the tracing wrapper
+// can break outright: streamSession answers 500 to a writer that is not a
+// Flusher, and the gateway puts a traceparent on every request.
+func TestTracedSessionStreamStillFlushes(t *testing.T) {
+	mux := http.NewServeMux()
+	New(&tracedWorkManager{}).Routes(mux)
+	handler := observability.NewTracer("control-plane", discardSpans{}).Handler(mux)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/sessions/sess-3f1/stream", nil)
+	req.Header.Set("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "data: hello\n\n" {
+		t.Fatalf("traced stream = %d %q, want 200 and the event", rec.Code, rec.Body.String())
+	}
+	if !rec.Flushed {
+		t.Error("the traced stream was never flushed")
+	}
+}
+
 // TestTurnsReadSpansAreNamedByRouteNotByPath is the API half of the tracing
 // change, measured where it is actually observable — on the OTLP payload a
 // collector receives.

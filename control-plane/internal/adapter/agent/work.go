@@ -252,7 +252,13 @@ func (c *HTTPClient) readWork(
 	observability.Inject(ctx, req.Header)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		span.Fail(err)
+		// Do's error quotes the whole URL, cursor included; the span keeps only
+		// the cause under it.
+		cause := err
+		if urlErr, ok := err.(*url.Error); ok {
+			cause = urlErr.Err
+		}
+		span.Fail(cause)
 		return fmt.Errorf("read %s in session pod %s: %w", what, pod, err)
 	}
 	defer resp.Body.Close()

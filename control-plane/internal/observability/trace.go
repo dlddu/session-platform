@@ -296,9 +296,8 @@ func (t *Tracer) Handler(next http.Handler) http.Handler {
 }
 
 // statusRecorder remembers the status the handler wrote so the server span can
-// report it. Only WriteHeader and Write are intercepted; a handler that needs
-// Flush or Hijack is not on a traced route, and wrapping those blindly would
-// break streaming on the ones that are.
+// report it. It wraps every route, the session event stream included, so it has
+// to pass Flush through: that handler refuses a writer that is not a Flusher.
 type statusRecorder struct {
 	http.ResponseWriter
 	status  int
@@ -316,6 +315,14 @@ func (r *statusRecorder) WriteHeader(status int) {
 func (r *statusRecorder) Write(b []byte) (int, error) {
 	r.written = true
 	return r.ResponseWriter.Write(b)
+}
+
+// Flush forwards to the wrapped writer. A flush before any write sends a 200.
+func (r *statusRecorder) Flush() {
+	if f, ok := r.ResponseWriter.(http.Flusher); ok {
+		r.written = true
+		f.Flush()
+	}
 }
 
 // Inject writes the current trace position into outgoing request headers, so
