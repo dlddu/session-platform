@@ -386,8 +386,6 @@ func TestTheSteerRouteAnswersTheTargetsState(t *testing.T) {
 	runner.releaseTurn()
 }
 
-// ---- helpers ----
-
 // newSteerTestLane is a codex lane — the workload type whose turns take
 // mid-turn messages — with a runner that answers steering.
 func newSteerTestLane(t *testing.T, runner *steerEchoRunner) (*claudeWorkload, *httptest.Server) {
@@ -504,7 +502,6 @@ func (r *steerEchoRunner) Run(ctx context.Context, _ []string, opts runnerOption
 	return nil
 }
 
-// awaitTurn waits for the next turn's invocation to be up and reading.
 func (r *steerEchoRunner) awaitTurn(t *testing.T) int {
 	t.Helper()
 	select {
@@ -531,7 +528,6 @@ func (r *steerEchoRunner) stop() {
 	}
 }
 
-// delivered is what the turn at this index has been given so far, in order.
 func (r *steerEchoRunner) delivered(index int) []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
