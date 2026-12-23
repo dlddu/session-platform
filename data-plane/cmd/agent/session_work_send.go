@@ -27,8 +27,9 @@ const (
 	turnResultPollSlow = 5 * time.Minute
 
 	// What turn_collect settles on a sent turn that has no answer to write.
-	collectedFailed = "failed"
-	collectedLost   = "lost"
+	collectedFailed      = "failed"
+	collectedLost        = "lost"
+	collectedUndelivered = "undelivered"
 )
 
 var (
@@ -44,6 +45,7 @@ func turnSendDefinition() map[string]any {
 			"the platform sends the instruction exactly as the turn holds it, and writes the worker's ticket, accepted session_seq and dispatched on the turn. " +
 			"After a timeout or any error, call it again with the same arguments — the worker runs a turn it already has only once, and answers with the first receipt (replayed). " +
 			"An archived worker session is refused without anything being sent: session_restore it, then call this again. " +
+			"If the turn should not go out any more, do not send it: " + turnCollectTool + " with close=true ends a turn the worker has no record of. " +
 			"When the worker's turn ends the platform writes its result on the turn by itself; " + turnCollectTool + " with close=true then ends the turn. " +
 			"Do not also session_write the instruction.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
@@ -329,10 +331,10 @@ func (s *managerWorkDB) sentEvidence(ctx context.Context, sent sentTurn) context
 	if s.workerEndpoint == "" {
 		return collectRefusal(ctx, "this sidecar has no route to worker sessions, so nothing can be collected here")
 	}
-	if sent.Ticket == "" {
-		return collectRefusal(ctx, "the worker has not confirmed this turn yet — call "+turnSendTool+" again with the same arguments")
-	}
 	answer, err := s.readSentTurn(ctx, sent)
+	if sent.Ticket == "" {
+		return unconfirmedEvidence(ctx, sent, answer, err)
+	}
 	switch {
 	case err != nil:
 		return collectRefusal(ctx, "the worker could not be asked about this turn: "+err.Error())
@@ -345,6 +347,52 @@ func (s *managerWorkDB) sentEvidence(ctx context.Context, sent sentTurn) context
 	}
 	proof := collectedRemote{sent.workAssignment, remoteReceipt{Target: sent.SessionID, Ticket: sent.Ticket, AcceptedSeq: sent.Seq, Turn: &answer}}
 	return context.WithValue(ctx, collectEvidenceKey{}, collectEvidence{worker: &proof})
+}
+
+// unconfirmedEvidence settles a sent turn that has no receipt. Only the worker
+// saying it has no such turn, or never ran it, makes it undelivered: a write
+// whose reply was lost looks the same from the dispatch record.
+func unconfirmedEvidence(ctx context.Context, sent sentTurn, answer turnTicketAnswer, err error) context.Context {
+	switch {
+	case err != nil:
+		return collectRefusal(ctx, "the worker has not confirmed this turn, and it could not be asked whether it has it: "+err.Error())
+	case answer.State == turnTicketAbsent || answer.State == turnKeyNotStarted:
+		return context.WithValue(ctx, collectEvidenceKey{}, collectEvidence{undelivered: &sent})
+	}
+	return collectRefusal(ctx, "the worker has this turn but its receipt is not recorded — call "+turnSendTool+
+		" again with the same arguments: it runs only once and answers with the first receipt")
+}
+
+// closeUndeliveredTurn ends a turn the worker never took. Without it the only
+// way to close one was to send it, and an instruction whose work another turn
+// has since done would then be done twice.
+func closeUndeliveredTurn(ctx context.Context, tx *sql.Tx, sent sentTurn, close bool, now time.Time) (any, error) {
+	if !close {
+		return nil, workFail("conflict", "the worker has no record of running this turn — call "+turnSendTool+" again with the same arguments to send it, "+
+			"or, if it should not go out any more, end it with close=true; its response stays empty")
+	}
+	turn, err := loadWorkTurn(ctx, tx, sent.TaskID, sent.TurnID)
+	if err != nil {
+		return nil, err
+	}
+	if turn.Request != nil && (turn.Explanation == nil || strings.TrimSpace(*turn.Explanation) == "") {
+		return nil, workFail("conflict", "this turn carries a request, and closing it undelivered leaves it unanswered — "+
+			"write in explanation with turn_patch why it was not sent and which turn did the work, then close it")
+	}
+	done, err := tx.ExecContext(ctx, `UPDATE sp_work_turns SET ended_at=? WHERE id=? AND ended_at IS NULL
+	 AND EXISTS(SELECT 1 FROM sp_work_turn_admin WHERE turn_id=sp_work_turns.id AND turn_key=? AND coalesce(ticket,'')='')`,
+		workNow(now), sent.TurnID, sent.Key)
+	if err != nil {
+		return nil, err
+	}
+	changed, err := done.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if changed == 0 && turn.EndedAt == nil {
+		return nil, workFail("conflict", "the turn was sent or dispatched again while the worker was being asked; read the turn again")
+	}
+	return finishCollection(ctx, tx, sent.TaskID, sent.TurnID, changed > 0, collectedUndelivered, "", now)
 }
 
 // closeLostTurn answers a collection on a turn the worker no longer has: its

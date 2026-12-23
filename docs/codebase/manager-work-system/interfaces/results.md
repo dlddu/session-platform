@@ -17,7 +17,7 @@
     - `turn_send`로 나간 턴: 발송 기록의 `turn_key`로 작업자 세션에 묻는다(`sentEvidence` — K3s MCP `session_read`).
     - `session_write`로 나간 턴: 배정(작업·턴·claim·발송 키·대상·지시)으로 색인된 [작업자 영수증](../glossary.md#작업자-영수증-worker-receipt)을 `GET /turn?assignment=<키>`로 읽는다(`readWorkerReceipt`). 주소는 호출 레인의 것이다(`parentAgent.laneBase(caller.lane)`). 대상이 작업의 세션이어야 한다.
     - 배정 없는 요청 턴: 부모 레인의 답을 `GET /turn?task_id&turn_id&task_version`(작업의 지금 version)으로 읽는다(`readParentReply`).
-- **출력**: `{turn, turn_version, collected, ticket}`. `collected`는 `accepted`(접수 번호·seq만), `answered`(결과가 턴에 있음), `closed`(끝 시각까지), `failed`(작업자의 턴이 답 없이 끝남), `lost`(작업자에게 그 턴의 기록이 없음)
+- **출력**: `{turn, turn_version, collected, ticket}`. `collected`는 `accepted`(접수 번호·seq만), `answered`(결과가 턴에 있음), `closed`(끝 시각까지), `failed`(작업자의 턴이 답 없이 끝남), `lost`(접수됐던 턴의 기록이 작업자에게 없음), `undelivered`(접수가 없고 작업자도 받은 적이 없음 — `closeUndeliveredTurn`, 요청이 적힌 턴이면 `explanation`이 먼저 있어야 한다)
 - **실패**: 읽기가 실패하면 그 이유를 실은 `collectEvidence.reason`이 트랜잭션에서 `conflict` 문장이 된다 — 작업자 영수증이 아직 없음(작업자가 받지 않았거나 배정한 레인이 재시작함), 레인에 닿지 않음, 대상이 작업의 세션이 아님, 이 version에 묶인 부모 답이 없음. 트랜잭션 안에서는 배정이 바뀌었으면, 이미 다른 접수 번호·seq·final·끝 시각이 적혀 있으면, 작업자가 끝나지 않았는데 `close`면 `conflict`다.
 - **지켜야 할 조건**:
     - 버전을 받지 않는다. 턴을 바꿨을 때만 `turn_version`을 올리고 작업 `updated_at`을 갱신한다.

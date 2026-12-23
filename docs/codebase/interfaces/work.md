@@ -163,12 +163,13 @@
 - **코드 위치**: `session_work_collect.go` `turnCollectDefinition`, `managerWorkDB.readCollectEvidence`, `collectWorkTurn`, `recordWorkerResult`, `recordParentReply`, `closeStoredResult` · 모니터 레인 배정은 `session_work_lane.go` `lane_answer`가 같은 `recordWorkerResult`로 수거한다
 - **소비**: 모니터 레인과 레인 하나인 매니저, 직접 진행 중이면 부모 레인도 쓴다
 - **입력**: `{task_id, turn_id, close?}` — 결과 값은 받지 않는다. 버전도 받지 않는다
-- **출력**: `{turn, turn_version, collected: accepted|answered|closed|failed|lost, ticket}`. `failed`(작업자의 턴이 답 없이 끝남)는 `worker_status`·`worker_ended_at`을 함께 준다. `lost`는 작업자에게 그 턴의 기록이 없다
+- **출력**: `{turn, turn_version, collected: accepted|answered|closed|failed|lost|undelivered, ticket}`. `failed`(작업자의 턴이 답 없이 끝남)는 `worker_status`·`worker_ended_at`을 함께 준다. `lost`는 접수됐던 턴의 기록이 작업자에게 없다. `undelivered`는 접수가 없고 작업자도 받은 적이 없다
 - **실패**: `conflict` — 읽을 작업자 영수증이 없음(작업자가 받지 않았거나 배정한 레인이 재시작함), 배정이 읽은 뒤 바뀜, 이미 다른 접수 번호·seq·final·끝 시각이 적힘, 작업자가 끝나지 않았는데 `close`, 이 version에 묶인 부모 답 없음, 배정도 요청도 아닌 턴
 - **지켜야 할 조건**:
   - 작업자 배정 턴: 접수 번호를 발송 기록에, 수락 seq를 `session_seq`에, 작업자가 끝났으면 final 원문을 `response`에 쓰고 작업자 끝 시각을 발송 기록(`worker_ended_at`)에 남긴다. `close`면 그 끝 시각으로 턴을 닫는다. 닫지 않으면 결과 턴에 검토 질문을 물을 수 있다.
   - `turn_send`로 나간 턴은 작업자 영수증 대신 턴의 키로 작업자에게 묻는다(`sentEvidence`). 어느 레인이 부르든, 매니저나 작업자가 재시작했든 같다.
   - `failed`·`lost`인 턴은 `close`가 `response`를 비운 채 닫는다.
+  - `undelivered`인 턴도 `close`가 그렇게 닫는다(`unconfirmedEvidence`, `closeUndeliveredTurn`). 요청이 적힌 턴이면 `explanation`이 있어야 한다. 작업자에게 물을 수 없거나 작업자가 그 턴을 갖고 있으면 `conflict`다.
   - 부모가 답한 요청: final 원문을 `explanation`에 쓰고 그 끝 시각으로 닫는다.
   - 같은 값이면 아무것도 바꾸지 않는다. 턴을 바꾸면 `turn_version`을 올린다.
   - 접수 번호를 적으면 발송 상태를 `dispatched`로 정하고, 그 뒤로 `observed=not_accepted` 재발송은 거절된다.
