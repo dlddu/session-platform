@@ -62,6 +62,19 @@ func (c *AgentCheckpointer) CheckpointWithGeneration(ctx context.Context, sessio
 	if c.store == nil {
 		return nil, fmt.Errorf("agent-driven checkpoint of pod %s requires a durable store (CHECKPOINT_S3_*)", ref.Name)
 	}
+	return c.putAgentArchive(ctx, ref, generation, session.ArchiveKey(sessionID), session.SnapshotWriter(generation))
+}
+
+// putAgentArchive closes pod ref's admission barrier under generation, streams
+// the archive it produces to key, and records writer on the object.
+//
+// Where it puts the archive and who it names as the writer are the caller's,
+// because those two are the whole difference between freezing a session into
+// its own archive and quarantining a pod no record names (leftover.go). What
+// must not differ is everything else — the generation echo check, closing the
+// stream before judging the upload, the byte count — so both go through here
+// rather than through two copies that could drift apart.
+func (c *AgentCheckpointer) putAgentArchive(ctx context.Context, ref k8s.PodRef, generation, key, writer string) (*session.Checkpoint, error) {
 	rc, checkpointID, err := c.client.CheckpointWithGeneration(ctx, ref.Name, generation)
 	if err != nil {
 		return nil, fmt.Errorf("checkpoint pod %s: %w", ref.Name, err)
@@ -72,8 +85,7 @@ func (c *AgentCheckpointer) CheckpointWithGeneration(ctx context.Context, sessio
 	}
 
 	counting := &countingReader{r: rc}
-	writer := session.SnapshotWriter(generation)
-	uri, err := c.store.Put(ctx, session.ArchiveKey(sessionID), writer, counting)
+	uri, err := c.store.Put(ctx, key, writer, counting)
 	closeErr := rc.Close()
 	if err != nil {
 		return nil, fmt.Errorf("store checkpoint archive for pod %s: %w", ref.Name, err)
