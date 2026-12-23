@@ -32,7 +32,6 @@ import (
 // that the configured name reaches the claim, not any particular name.
 const testStorageClass = "rwx-test"
 
-// withSharedVolume turns the opt-in on for the cases that assert the claim.
 func withSharedVolume() k8s.Option {
 	return k8s.WithSharedVolume(testStorageClass, resource.Quantity{})
 }

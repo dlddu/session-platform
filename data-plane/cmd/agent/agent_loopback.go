@@ -30,7 +30,6 @@ const (
 	agentLoopbackCall = 10 * time.Second
 )
 
-// agentQueueState is a lane's GET /queue.
 type agentQueueState struct {
 	Idle     bool   `json:"idle"`
 	Finished uint64 `json:"finished"`
