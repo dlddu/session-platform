@@ -36,7 +36,7 @@
 - **코드 위치**: `session_work_lane.go` `monitorLaneClient`, `newMonitorLaneClient`, `monitorWriteURLFromEnv`(`MANAGER_MONITOR_WRITE_URL`), 메서드 `ask`, `askQueued`, `answer`, `standing`, `recentTurns`, `readLane`, `replay`, `remember`, `rememberAssignment`, `assignmentFor`, 상수 `laneCallTimeout`(10초)
 - **소비 하위 영역**:
     - 저장소: `managerWorkDB.monitorLane` 필드
-    - 세션 밖 경로: 깨우기 전달은 `ask`, 재전달 판정은 `answer`, 모니터 보기는 `standing`·`recentTurns`
+    - 세션 밖 경로: 답변 통지 전달은 `ask`, 재전달 판정은 `answer`, 모니터 보기는 `standing`·`recentTurns`
     - 회수: 레인이 있는지만 본다
 - **출력**: 접수 번호(런 + 순번), `/turn` 답, 레인의 큐 상태(`agentQueueState`, [워크로드 실행](../../interfaces/workload.md#agentloopbackclient))
 - **지켜야 할 조건**:

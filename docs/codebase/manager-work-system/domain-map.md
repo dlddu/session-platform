@@ -14,8 +14,8 @@ data plane 코드는 Go 패키지 하나(`data-plane/cmd/agent`, `package main`)
 | [결과 수거](interfaces/results.md) | 작업자 영수증·final과 부모의 답을 에이전트에서 읽어 플랫폼이 턴에 쓰기(`turn_collect`), 수거한 칸의 거절, 결과 턴 찾기, 버전 7 관측 행 옮기기 | `session_work_collect.go`, `session_work_terminal.go`, `session_work_remote_receipt.go`, `session_work_parent_reply.go` | [수거](glossary.md#수거-collection), [턴](glossary.md#작업-기록의-턴-work-turn) |
 | [부모 기장·직접 진행](interfaces/parent.md) | 작업 옆 부모 부기, 턴·작업의 출처, 직접 진행 지목·반납과 쓰기 경계 | `session_work_parent.go`, `session_work_direct.go` | [부모 기장](glossary.md#부모-기장-task-book), [직접 진행](glossary.md#직접-진행-direct-hold) |
 | [레인·인계](interfaces/lanes.md) | 레인 역할과 주소, 부모 → 모니터 인계(`lane_ask`·`lane_answer`), 사이드카가 보는 모니터 레인 | `manager_lane.go`, `session_work_lane.go` | [레인](glossary.md#레인-lane), [인계](glossary.md#인계-handover) |
-| [세션 밖 경로·깨우기](interfaces/outside.md) | 앱이 읽고 쓰는 HTTP 보기(작업·턴·요청·모니터), 에이전트 중계, 요청 저장, 모니터 깨우기, 표시 상태 판정의 읽기 쪽 | `session_work_http.go`, `session_work_views.go`, `session_work_relay_wake.go`, `session_work_monitor_view.go`, `session_work_agent.go` · control plane `internal/session/work.go`, `work_monitor.go`, `lane.go` | [검토 답변](glossary.md#검토-답변-review-answer), [깨우기](glossary.md#깨우기-request-wake) |
-| [모니터 루프·회차·회수](interfaces/monitor.md) | 모니터 루프 행, 회차 준비·다음·의도·정산·조회, 회차 실행 허가로 발송 막기, 잔류 작업자 파드 회수 | `session_work_monitor.go`, `session_work_round.go`, `monitor_reclaim.go` | [모니터 루프](glossary.md#모니터-루프-monitor-row), [모니터 회차](glossary.md#모니터-회차-monitor-round), [회차 실행 허가](glossary.md#회차-실행-허가-round-permit) |
+| [세션 밖 경로·답변 통지](interfaces/outside.md) | 앱이 읽고 쓰는 HTTP 보기(작업·턴·요청·모니터), 에이전트 중계, 요청 저장, 답변 통지, 표시 상태 판정의 읽기 쪽 | `session_work_http.go`, `session_work_views.go`, `session_work_relay_wake.go`, `session_work_monitor_view.go`, `session_work_agent.go` · control plane `internal/session/work.go`, `work_monitor.go`, `lane.go` | [검토 답변](glossary.md#검토-답변-review-answer), [검토 답변 통지](glossary.md#검토-답변-통지-review-answer-notice) |
+| [모니터 회차·회수](interfaces/monitor.md) | 옛 회차 예약 조회, 남은 예약으로 발송 막기, 잔류 작업자 파드 회수 | `session_work_round.go`, `monitor_reclaim.go` | [모니터 회차](glossary.md#모니터-회차-monitor-round), [회차 실행 허가](glossary.md#회차-실행-허가-round-permit) |
 | [스케줄러](interfaces/scheduler.md) | 레인별 예약(메모리), 레인이 한가할 때 프롬프트 넣기, 예약 수를 유휴 회수기에 알리기 | `scheduler.go`, `scheduler_agent.go` | [스케줄](glossary.md#스케줄-schedule) |
 
 - 이 도메인 밖에 두지만 이 도메인이 기대는 파일: 워크로드 실행의 `turn_ticket.go`(레인 큐의 접수 번호와 `/turn` 답), `codex_stream.go`(작업자 도구 이벤트로 접수 색인을 채운다), `claude.go`(에이전트 HTTP 서버가 [mountManagerWorkRoutes](../interfaces/work.md#mountmanagerworkroutes)로 이 도메인의 경로를 단다), `agent_loopback.go`(같은 파드의 레인에 닿는 클라이언트와 큐 상태), `main.go`(사이드카·레인·스케줄러를 시작한다), `session_mcp.go`(JSON-RPC 공용 타입). 그 관계는 [아래](#도메인-밖과의-경계)에 적는다.
@@ -48,8 +48,8 @@ graph LR
   results[결과 수거]
   parent[부모 기장·직접 진행]
   lanes[레인·인계]
-  outside[세션 밖 경로·깨우기]
-  monitor[모니터 루프·회차·회수]
+  outside[세션 밖 경로·답변 통지]
+  monitor[모니터 회차·회수]
   sched[스케줄러]
 
   store -->|도구 분배| records
@@ -90,7 +90,7 @@ graph LR
 | 저장소 → 작업·턴 기록 | 함수 호출 (도구 분배) | [작업 읽기·쓰기](interfaces/records.md#작업-읽기쓰기), [턴 읽기·쓰기](interfaces/records.md#턴-읽기쓰기), [선택지 모양](interfaces/records.md#선택지-모양) |
 | 저장소 → 상태 전이·검토·종단 | 함수 호출 (도구 분배, DDL) | [runReviewTool](interfaces/transitions.md#runreviewtool), [backfillCancelledTasks](interfaces/transitions.md#backfillcancelledtasks), [상태 상수와 필터](interfaces/transitions.md#상태-상수와-필터), [이 영역의 DDL](interfaces/transitions.md#이-영역의-ddl) |
 | 저장소 → 부모 기장·직접 진행 | 함수 호출 (도구 분배, DDL) | [부모 기장 읽기·쓰기](interfaces/parent.md#부모-기장-읽기쓰기), [checkDirectWrite](interfaces/parent.md#checkdirectwrite), [runDirectTool](interfaces/parent.md#rundirecttool) |
-| 저장소 → 모니터 루프·회차·회수 | 함수 호출 (도구 분배, DDL) | [runMonitorTool](interfaces/monitor.md#runmonitortool), [runRound](interfaces/monitor.md#runround), [callMonitorReclaim](interfaces/monitor.md#callmonitorreclaim) |
+| 저장소 → 모니터 회차·회수 | 함수 호출 (도구 분배, DDL) | [runRound](interfaces/monitor.md#runround), [callMonitorReclaim](interfaces/monitor.md#callmonitorreclaim) |
 | 저장소 → 레인·인계 | 함수 호출 | [workCaller와 레인 주소](interfaces/lanes.md#workcaller와-레인-주소), [callLaneHandover](interfaces/lanes.md#calllanehandover) |
 | 저장소 → 결과 수거 | 함수 호출 (결과 읽기, 도구 분배, 스키마 단계) | [turn_collect](interfaces/results.md#turn_collect) |
 | 저장소 → 세션 밖 경로 | 함수 호출 (HTTP 경로 장착) | [사이드카 작업 보기](interfaces/outside.md#사이드카-작업-보기) |
