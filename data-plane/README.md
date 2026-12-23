@@ -252,14 +252,16 @@ interactive shell and Claude Code workloads.
   with `POST /write` — the registered prompt as it is, with nothing added.
   `GET /scheduler` relays the sidecar's schedule count; the control plane's
   idle reaper holds a codex session while it is above zero (AC-P3).
-  On a paired manager (`MANAGER_MONITOR_LANE=1`) the monitor lane can run
-  Claude Code instead (AC-N11): `MANAGER_MONITOR_RUNNER=claude`, with
+  On a paired manager (`MANAGER_MONITOR_LANE=1`), the Codex monitor reads
+  `MANAGER_MONITOR_CODEX_MODEL` and `MANAGER_MONITOR_CODEX_EFFORT` (AC-N11).
+  Each unset or empty value inherits the corresponding chat setting.
+  To run Claude Code on the monitor, set `MANAGER_MONITOR_RUNNER=claude` with
   `MANAGER_MONITOR_CLAUDE_MODEL`, `MANAGER_MONITOR_CLAUDE_EFFORT` and
   `MANAGER_MONITOR_CLAUDE_OAUTH_TOKEN`. Each turn is
   `claude-monitor-runner --mode monitor ... -- PROMPT` (`CLAUDE_MONITOR_RUNNER_BIN`),
-  always a new conversation. That is `claude-runner`'s code on the newer Agent
-  SDK and CLI pinned in `claude-monitor-runner/`: Claude Opus 5.5 refuses a CLI
-  older than 2.1.280, and `claude-code` sessions keep the image's own. It
+  always a new conversation. It runs `claude-runner`'s code with the Agent
+  SDK and bundled CLI pinned independently in `claude-monitor-runner/`. Both
+  runners support Claude Opus 5.6. The monitor
   gets the same MCP servers at the same lane addresses and the same plugin
   skills, installed as `$HOME/.claude/skills/<plugin>--<name>/`; its only
   built-in tools are `Skill`, `ToolSearch` and a `Read` confined to those skills

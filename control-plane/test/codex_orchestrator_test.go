@@ -94,6 +94,8 @@ func TestCodex_OnePodWithLoopbackK3SProxy(t *testing.T) {
 	// model and effort are not the monitor's.
 	for name, key := range map[string]string{
 		k8s.ManagerMonitorRunnerEnvVar:       k8s.CodexManagerMonitorRunnerConfigKey,
+		k8s.ManagerMonitorCodexModelEnvVar:   k8s.CodexManagerMonitorCodexModelConfigKey,
+		k8s.ManagerMonitorCodexEffortEnvVar:  k8s.CodexManagerMonitorCodexEffortConfigKey,
 		k8s.ManagerMonitorClaudeModelEnvVar:  k8s.CodexManagerMonitorClaudeModelConfigKey,
 		k8s.ManagerMonitorClaudeEffortEnvVar: k8s.CodexManagerMonitorClaudeEffortConfigKey,
 	} {

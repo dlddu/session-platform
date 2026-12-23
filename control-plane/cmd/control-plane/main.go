@@ -238,7 +238,7 @@ func main() {
 	}
 	defer repoAccess.close()
 	repoAccess.routes(mux, client, namespace, mgr, logger)
-	api.RegisterMonitorReclaim(mux, client, namespace, mgr, os.Getenv("MONITOR_RECLAIM_GRANT_UID"))
+	api.RegisterMonitorReclaim(mux, client, namespace, mgr, os.Getenv("MONITOR_RECLAIM_GRANT_UID"), os.Getenv("MONITOR_RECLAIM_GRANT_SOURCE"))
 	if cfg.metricsEnabled {
 		mux.Handle("GET /internal/metrics", observability.Handler(metrics))
 		logger.Info("provisioning metrics exposition mounted", "path", "/internal/metrics")
