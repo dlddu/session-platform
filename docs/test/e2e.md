@@ -489,6 +489,7 @@ e2e 자동 검증이 곤란해 전용 파일을 두지 않는 시나리오. 등�
 | `codex-task-workload.md#시나리오 5` | 기대 결과 (c) 가 **로그인된 슬롯 위의 실 모델 응답**이다. 아카이브 왕복 자체는 다른 에이전트 타입과 같은 경로라 `claude-code-workload.md#시나리오 6` 이 SUT 에서 돈다. | `data-plane/cmd/agent` 의 `go test` — 아카이브에 `home/.codex/auth.json` 이 없음, 그리고 control plane 단위 테스트(`internal/service/auth_pool_test.go`)의 동결 커밋 뒤 반납·복원 전 재임대. |
 | `claude-code-workload.md#시나리오 10` | e2e 의 `claude-code` 는 공급자 대역(`deploy/overlays/e2e/e2e-anthropic-fake.yaml`)에 붙는 `gateway` 모드다(AC-E7) — 구독 모드는 실 Claude 구독 계정의 OAuth 토큰(`claude setup-token`)과 실 공급자가 필요하다. 가짜 토큰으로 구독 모드 파드를 띄우면 CLI 가 공급자에 붙지 못해 첫 턴이 실패한다. | control plane `go test -tags=integration`(`test/auth_pool_orchestrator_test.go` — 구독 모드 pod spec 에 credential-proxy·`ANTHROPIC_*`·슬롯 PVC 가 없고 `CLAUDE_CODE_AUTH_MODE` 와 `oauth-token` secretKeyRef 가 있음, 게이트웨이 모드는 그대로이고 토큰 없음)와 data plane `go test`(`claude_subscription_test.go` — 토큰 없음·공백·`ANTHROPIC_*` 거부, 거부 메시지에 토큰 없음, 토큰 redaction). |
 | `architecture.md#시나리오 4` | 기대 결과가 **모델이 받은 입력**이다 — 그것은 공급자 쪽(실 모델 호출의 요청 본문, Codex rollout)에만 있고 control-plane HTTP API 에도 브라우저에도 나오지 않는다. e2e 의 공급자 대역으로 요청 본문을 잡아도 그것이 재는 것은 러너·에이전트가 SDK·app server 에 넘긴 입력, 곧 아래 단위 테스트가 이미 재는 것이고, 에이전트 CLI·SDK 자체가 붙이는 입력과 구별하려면 실 공급자 턴이 필요하다. | `data-plane/cmd/agent/prompt_harness_guard_test.go`(플랫폼 소스에 지시 키·시스템 프롬프트 덧붙이기·`CLAUDE.md`·`AGENTS.md`·MCP `instructions` 없음, claude-code 시스템 프롬프트는 `claude_code` 프리셋 그대로) + `data-plane/claude-runner` `node --test`(턴 입력이 프롬프트 뒤에 아무것도 내지 않음, 거부 메시지에 지시 없음) + `data-plane/codex-runner` `node --test`(플랫폼이 턴을 열지 않음) + `codex_test.go`·`codex_task_test.go`(관리형 설정에 `developer_instructions` 없음) + `scheduler_test.go`(예약 회차가 등록한 프롬프트 그대로) + `codex_plugin_refresh_test.go`(새로고침 뒤 다음 턴 프롬프트가 사용자의 것 그대로). 실 모델 대화 기록 확인은 PR 프리뷰 수동 검증(2026-11-14, #238 — Codex rollout에 플랫폼 문장 없음). |
+| `manager-work-system.md#시나리오 15` | **전용 e2e 파일을 둘 수 없다 — 관측 표면이 파드 안과 내부 API 에만 있다.** 회수 도구는 모니터 레인의 사이드카 안에서만 서고, 레인 짝이 켜져 있고 그 레인의 증명 다이제스트가 맞을 때만 목록에 오른다. 허가는 대상 파드의 UID 로 이름 붙은 불변 ConfigMap 이고 그 UID 를 배포가 승인해야 하며, 신원은 이름이 아니라 슬롯의 Lease 홀더로 정한다 — 브라우저도 control-plane 의 공개 API 도 이 표면에 닿지 않는다. | 데이터 플레인 단위 `data-plane/cmd/agent/monitor_reclaim_test.go`(`TestReclaimMonitorProof`·`TestMonitorVerifierAcrossContainerUIDs`·`TestMonitorReclaimPreservesReceipts`) · 컨트롤 플레인 단위 `control-plane/internal/api/monitor_reclaim_test.go`(`TestMonitorReclaimOwnerAndSlot`·`TestMonitorReclaimRefreshesPins`·`TestMonitorReclaimRefusalCompatibility`) · `control-plane/internal/service/workload_pod_test.go`(`TestReclaimWorkloadPodPreservesSnapshotAndFencesDelete`). |
 <!-- scenario-exceptions:end -->
 
 ## 유예
@@ -618,8 +619,8 @@ e2e 자동 검증이 곤란해 전용 파일을 두지 않는 시나리오. 등�
 ## 집계
 
 <!-- scenario-summary:begin -->
-- 시나리오 총계: 94
-- 예외: 13
+- 시나리오 총계: 95
+- 예외: 14
 - 유예: 75
 - 시나리오 매칭 파일: 6
 - 공백: 0
