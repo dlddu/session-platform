@@ -428,6 +428,18 @@ ServiceAccount, kept outside this base for the reason `deploy/base/rbac.yaml` gi
 The [`deploy/overlays/e2e/`](deploy/overlays/e2e/) directory remains the local `kind` setup for the
 integration harness; `deploy/base/` is the deployed-cluster source of truth.
 
+### Leftover pod sweep
+
+Every `LEFTOVER_SCAN_INTERVAL` (default 5m) the control plane compares its workload pods with the
+session records. A pod older than `LEFTOVER_GRACE` (default 30m) whose session's record does not name
+it is a leftover. With `LEFTOVER_SWEEP_ENABLED=true` each scan deletes at most one of them; by default
+the scan only logs what it would delete.
+
+A leftover whose agent still reports `awaiting restore` never held session state and is deleted as it
+is. Any other leftover is first archived to `sessions/<id>/leftover/<pod>.tar`; it is kept if that
+object cannot be verified or its automatic-archive URL cannot be withdrawn. Pods of the manager lane,
+and pods whose session has no record, are never swept.
+
 ### Monitor-scoped recovery of a leftover workload pod
 
 A paired manager serves `reclaim_snapshot_workload_pod` on its monitor's manager work DB MCP.

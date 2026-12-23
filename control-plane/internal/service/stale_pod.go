@@ -74,9 +74,8 @@ type workloadPodLister interface {
 // LeftoverPodScanner compares the workload pods the cluster holds against the
 // session records and classifies the difference.
 //
-// It only ever reads. Acting on what it finds is a separate step, and keeping
-// the two apart is what makes the classification reviewable against real
-// leftovers before anything is deleted.
+// Classifying only ever reads. Acting on what it finds is a separate step, off
+// unless WithSweep turns it on (leftover_sweep.go).
 type LeftoverPodScanner struct {
 	mgr     session.Manager
 	pods    workloadPodLister
@@ -84,6 +83,10 @@ type LeftoverPodScanner struct {
 	now     func() time.Time
 	log     *slog.Logger
 	metrics *observability.Metrics
+
+	reclaimer    leftoverReclaimer
+	namespace    string
+	sweepEnabled bool
 }
 
 // WithCensusMetrics attaches the registry each scan reports its census to. It
@@ -170,6 +173,7 @@ func (s *LeftoverPodScanner) ScanOnce(ctx context.Context) ([]Leftover, error) {
 		census[string(kind)] = n
 	}
 	s.metrics.LeftoverPodCensus(census)
+	s.sweep(ctx, found)
 	return found, nil
 }
 
