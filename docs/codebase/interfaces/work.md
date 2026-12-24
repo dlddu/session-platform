@@ -13,15 +13,14 @@
 
 작업 하나가 처음부터 끝까지 어느 인터페이스를 지나는지 순서대로 적는다. 각 단계의 계약은 링크한 절에 있다.
 
-1. **인계** — 부모 레인이 사람의 요청을 [lane_ask](#lane_asklane_answer)로 모니터 레인 큐에 넣고 [접수 번호](../glossary.md#접수-번호-turn-ticket)를 받는다. 나중에 `lane_answer`로 그 턴의 답을 묻는다.
-2. **등록** — 모니터가 [task_put](#task_puttask_delete)(`expected_version: 0`)으로 `planned` 작업을 만들고, [turn_append](#turn_appendturn_patchturn_list)로 첫 턴(`request`)을 쓴다.
+1. **등록** — 부모 레인이 [task_put](#task_puttask_delete)(`expected_version: 0`)으로 사람이 맡긴 일을 `planned` 작업으로 만든다. 모니터는 다음 회차의 `planned` 순회에서 찾는다. 모니터도 같은 호출로 작업을 만들 수 있다.
+2. **인계** — 새 작업이 아닌 요청은 부모 레인이 [lane_ask](#lane_asklane_answer)로 모니터 레인 큐에 넣고 [접수 번호](../glossary.md#접수-번호-turn-ticket)를 받는다. 나중에 `lane_answer`로 그 턴의 답을 묻는다.
 3. **배정** — 모니터가 다음을 차례로 한다.
     1. `turn_patch`로 `instruction`과 `started_at`을 쓴다. 이때 `claim_token`이 발급된다.
     2. [turn_dispatch](#turn_dispatch)로 `intended`를 기록한다.
-    3. 작업자 세션에 `session_write`로 지시를 보내고, `dispatched`를 기록한다.
-    4. [turn_collect](#turn_collect)를 부른다. 사이드카가 에이전트의 `/turn`에서 [작업자 영수증](../manager-work-system/glossary.md#작업자-영수증-worker-receipt)을 읽어 접수 번호와 수락 seq를 쓴다.
-    5. `task_put {status: "running"}`을 부른다. 서버는 version만 본다.
-4. **수거** — 작업자가 끝나면 [turn_collect](#turn_collect)를 다시 부른다. 사이드카가 final 원문을 `response`에 쓰고, `close: true`면 작업자의 끝 시각으로 턴을 닫는다. 모델은 이 값을 넘기지 않는다(AC-N18).
+    3. [turn_send](#turn_send)를 부른다. 사이드카가 턴의 지시를 작업자 세션에 보내고 접수 번호·수락 seq·`dispatched`를 쓴다.
+    4. `task_put {status: "running"}`을 부른다. 서버는 version만 본다.
+4. **수거** — 작업자가 끝나면 사이드카가 final 원문을 `response`에 쓴다. [turn_collect](#turn_collect)에 `close: true`를 주면 작업자의 끝 시각으로 턴을 닫는다. 모델은 이 값을 넘기지 않는다(AC-N18).
 5. **완료 또는 검토**:
     - 사람의 판단이 필요 없으면 [task_book_put](#task_book_gettask_book_put)에 완료 판정을 쓰고 `task_put {status: "completed"}`(`complete`)를 부른다. 판정이 없으면 완료 쓰기는 `conflict`다.
     - 사람이 판단해야 하면 [task_review_open](#task_review_opentask_review_resumetask_review_complete)으로 `review`에 넣고, 질문과 선택지를 내놓는다(`ask`).
@@ -32,7 +31,7 @@
 
     커밋한 뒤 사이드카가 모니터 레인에 답변 통지를 한 번 보낸다(기록하지 않는다 — 놓치면 정기 회차가 찾는다).
 7. **재개와 완료** — 모니터가 제출된 턴을 처리하고 [task_review_resume](#task_review_opentask_review_resumetask_review_complete)으로 `running`에 되돌린다. 수락이 제출되면 `task_review_complete`(`accept_and_complete`)로 끝낸다.
-8. **백스톱** — 예약된 반복 프롬프트([scheduler MCP](#scheduler-mcp))가 모니터를 깨우면 [모니터 회차 도구](#모니터-회차-도구)로 모든 작업과 미결 요청을 훑는다.
+8. **백스톱** — 예약된 반복 프롬프트([scheduler MCP](#scheduler-mcp))가 모니터를 깨우면 `task_list`(status=planned, 이어서 status=running)와 각 작업의 `turn_list`(open=true)로 진행 중·예정 작업과 그 미결 요청을 훑는다. 회차 전용 명단 도구는 없다.
 
 갈래는 둘이다. 끝난 작업(`completed`·`cancelled`)은 다시 열리지 않는다 — 정정은 새 작업이다(2026-12-11).
 
@@ -52,15 +51,15 @@
 
 | 주소 | 호출자 | 받는 도구 |
 |---|---|---|
-| `/manager-work-db/mcp` | 레인 하나인 매니저 (`lane=""`) | 작업 기록 도구 전부 — 읽기·쓰기·기장·모니터 행·검토 3종·취소 백필. 회차·직접 진행·인계 도구는 없다. 부모 에이전트 주소가 있으면 `task_direct_reply_context`, 디버그 사이드카면 `raw_query`·`raw_exec` |
-| `/manager-work-db/mcp/lane/parent/<run>` | 부모 레인 | 읽기, 직접 진행 3종, 직접 진행이 여는 쓰기 5종(목록에는 보이지만 직접 진행 중인 작업에만 통과), `lane_ask`·`lane_answer`, 기장·모니터 행 읽기. 부모 에이전트 주소가 있으면 `task_direct_reply_context`. 디버그 사이드카면 `raw_query`·`raw_exec` |
+| `/manager-work-db/mcp` | 레인 하나인 매니저 (`lane=""`) | 작업 기록 도구 전부 — 읽기·쓰기·기장·검토 3종·취소 백필. 회차·직접 진행·인계 도구는 없다. 부모 에이전트 주소가 있으면 `task_direct_reply_context`, 디버그 사이드카면 `raw_query`·`raw_exec` |
+| `/manager-work-db/mcp/lane/parent/<run>` | 부모 레인 | 읽기, 직접 진행 3종, 직접 진행이 여는 쓰기(목록에는 보이지만 직접 진행 중인 작업에만 통과. `task_put`은 새 `planned` 작업을 만들 때도 통과), `lane_ask`·`lane_answer`, 기장 읽기. 부모 에이전트 주소가 있으면 `task_direct_reply_context`. 디버그 사이드카면 `raw_query`·`raw_exec` |
 | `/manager-work-db/mcp/lane/monitor/<run>` | 모니터 레인 | 작업 기록 도구 전부, 회차 5종, `task_direct_get`. 인증된 모니터에만 `reclaim_snapshot_workload_pod` |
 
 - **지켜야 할 조건**:
   - 이 DB는 채팅 **슬롯**의 장부이지 플랫폼 세션 목록이 아니다.
   - 어떤 도구도 세션 생성·삭제, 푸시, 턴 시작을 하지 않는다. 턴을 여는 것은 `lane_ask`와 답변 통지 경로뿐이고, 둘 다 같은 파드 안 레인의 큐에 프롬프트를 넣는다.
   - codex-task·Claude 작업자는 이 DB를 받지 않는다.
-  - 쓰기의 기본 주인은 모니터 레인이다. 부모 레인은 직접 진행으로 한 작업만 넘겨받는다(AC-N11·N17).
+  - 쓰기의 기본 주인은 모니터 레인이다. 부모 레인은 새 `planned` 작업을 만들고, 있는 작업은 직접 진행으로 하나만 넘겨받는다(AC-N11·N17).
 - **사용 용어**: [작업 기록](../manager-work-system/glossary.md#작업-기록-work-records), [레인](../manager-work-system/glossary.md#레인-lane), [직접 진행](../manager-work-system/glossary.md#직접-진행-direct-hold), [모니터 회차](../manager-work-system/glossary.md#모니터-회차-monitor-round)
 
 ## db MCP 공통 계약
@@ -102,17 +101,18 @@
 ## task_put·task_delete
 
 - **방식**: MCP 도구 (쓰기)
-- **코드 위치**: `session_work_tasks.go` `putWorkTask`, `deleteWorkTask`, 검토 이탈 가드 `refuseToLeaveReviewWithoutTheAnswer`
-- **소비**: 모니터 레인과 레인 하나인 매니저. `task_put`은 직접 진행 중인 작업에 한해 부모 레인도 쓴다. `task_delete`는 부모 레인이 부를 수 없다
+- **코드 위치**: `session_work_tasks.go` `putWorkTask`, `deleteWorkTask`, 검토 진입 가드 `refuseToEnterReviewWithoutTheQuestion`, 검토 이탈 가드 `refuseToLeaveReviewWithoutTheAnswer`
+- **소비**: 모니터 레인과 레인 하나인 매니저. 부모 레인은 새 작업을 `planned`로 만들 때(`registersWorkTask`)와 직접 진행 중인 작업에 `task_put`을 쓴다. `task_delete`는 부모 레인이 부를 수 없다
 - **입력**: `task_put {id, request_id, expected_version, task{session_id, title, description, completion_criteria, status}}` — 전체 교체라서 다섯 필드가 모두 필수이고, `expected_version: 0`이 생성이다. `task_delete {id, request_id, expected_version}`
 - **출력**: `task_put` → `{task}` · `task_delete` → `{id, version, deleted: true}`
 - **실패**:
   - 버전이 맞지 않으면 `conflict`다.
   - 지운 id로 다시 만들면 `conflict`다(`sp_work_retired`).
+  - `review`로 만들거나 옮기는 쓰기는 `conflict`다. 검토는 `task_review_open`으로 연다(`refuseToEnterReviewWithoutTheQuestion`).
   - 표시상 `review`인 작업을 떠나는 쓰기는 모두 거절된다. `planned`·`unknown`으로 가는 쓰기도 마찬가지다(`refuseToLeaveReviewWithoutTheAnswer`).
   - `task_put`에 기장(`record`)을 함께 실으면 거절된다.
 - **지켜야 할 조건**:
-  - 상태는 version CAS 아래 쓴 값 그대로다. 서버는 영역 안의 낱말(`workStatuses`)인지만 본다. 새 작업도 어느 상태로든 만들 수 있다.
+  - 상태는 version CAS 아래 쓴 값 그대로다. 서버는 영역 안의 낱말(`workStatuses`)인지와 `review`의 출입, 있는 작업을 `completed`로 옮길 때의 완료 판정만 본다. 새 작업도 `review` 말고는 어느 상태로든 만들 수 있다. 다만 부모 레인이 지목 없이 만드는 작업은 `planned`여야 한다(`invalid_argument`).
   - 열린 검토 기록이 있는 작업은 `running`·`completed`로 옮길 수 없다. 검토 호출이 닫는다.
   - 표시된 상태를 그대로 다시 쓰면 디스크의 옛 바이트(이 이미지가 모르는 값)를 지키고, 답은 표시 상태로 한다.
   - `task_delete`는 턴과 완료 판정을 지우고 id를 은퇴시킨다. 기장·턴 옆 부기·쓰기 응답은 지우지 않는다([데이터](../data.md#작업과-턴)).
@@ -124,7 +124,7 @@
 
 | 이동 | 경로 | 남은 제약 |
 |---|---|---|
-| 아무 상태 → 아무 상태 | `task_put` | version CAS. 표시상 `review`이면 거절, 열린 검토 기록이 있으면 `running`·`completed` 거절 |
+| 아무 상태 → 아무 상태 | `task_put` | version CAS. `review`로 가는 이동은 거절, 표시상 `review`이면 거절, 열린 검토 기록이 있으면 `running`·`completed` 거절 |
 | → `review` | `task_review_open` | 지금 열린 턴, 끝난 작업(`completed`·`cancelled`)은 거절 |
 | `review` → `planned` | 검토 답변 경로(`POST /work/review-answers`)만 | 사람이 검토 답변을 보낸 트랜잭션에서 접수된다(`receiveReviewAnswerOnReviewTask`) |
 | → `running` | `task_review_resume` | 열린 검토 뒤에 저장된 요청 |
@@ -163,14 +163,31 @@
 - **코드 위치**: `session_work_collect.go` `turnCollectDefinition`, `managerWorkDB.readCollectEvidence`, `collectWorkTurn`, `recordWorkerResult`, `recordParentReply`, `closeStoredResult` · 모니터 레인 배정은 `session_work_lane.go` `lane_answer`가 같은 `recordWorkerResult`로 수거한다
 - **소비**: 모니터 레인과 레인 하나인 매니저, 직접 진행 중이면 부모 레인도 쓴다
 - **입력**: `{task_id, turn_id, close?}` — 결과 값은 받지 않는다. 버전도 받지 않는다
-- **출력**: `{turn, turn_version, collected: accepted|answered|closed, ticket}`
+- **출력**: `{turn, turn_version, collected: accepted|answered|closed|failed|lost|undelivered, ticket}`. `failed`(작업자의 턴이 답 없이 끝남)는 `worker_status`·`worker_ended_at`을 함께 준다. `lost`는 접수됐던 턴의 기록이 작업자에게 없다. `undelivered`는 접수가 없고 작업자도 받은 적이 없다
 - **실패**: `conflict` — 읽을 작업자 영수증이 없음(작업자가 받지 않았거나 배정한 레인이 재시작함), 배정이 읽은 뒤 바뀜, 이미 다른 접수 번호·seq·final·끝 시각이 적힘, 작업자가 끝나지 않았는데 `close`, 이 version에 묶인 부모 답 없음, 배정도 요청도 아닌 턴
 - **지켜야 할 조건**:
   - 작업자 배정 턴: 접수 번호를 발송 기록에, 수락 seq를 `session_seq`에, 작업자가 끝났으면 final 원문을 `response`에 쓰고 작업자 끝 시각을 발송 기록(`worker_ended_at`)에 남긴다. `close`면 그 끝 시각으로 턴을 닫는다. 닫지 않으면 결과 턴에 검토 질문을 물을 수 있다.
+  - `turn_send`로 나간 턴은 작업자 영수증 대신 턴의 키로 작업자에게 묻는다(`sentEvidence`). 어느 레인이 부르든, 매니저나 작업자가 재시작했든 같다.
+  - `failed`·`lost`인 턴은 `close`가 `response`를 비운 채 닫는다.
+  - `undelivered`인 턴도 `close`가 그렇게 닫는다(`unconfirmedEvidence`, `closeUndeliveredTurn`). 요청이 적힌 턴이면 `explanation`이 있어야 한다. 작업자에게 물을 수 없거나 작업자가 그 턴을 갖고 있으면 `conflict`다.
   - 부모가 답한 요청: final 원문을 `explanation`에 쓰고 그 끝 시각으로 닫는다.
   - 같은 값이면 아무것도 바꾸지 않는다. 턴을 바꾸면 `turn_version`을 올린다.
   - 접수 번호를 적으면 발송 상태를 `dispatched`로 정하고, 그 뒤로 `observed=not_accepted` 재발송은 거절된다.
 - **사용 용어**: [수거](../manager-work-system/glossary.md#수거-collection), [발송 기록](../manager-work-system/glossary.md#발송-기록-dispatch)
+
+## turn_send
+
+- **방식**: MCP 도구
+- **코드 위치**: `session_work_send.go` `turnSendDefinition`, `managerWorkDB.sendTurn`(트랜잭션 전의 쓰기), `recordSentTurn` · 결과 기록 `runTurnResults`, `recordTurnResults`
+- **소비**: `turn_collect`와 같다
+- **입력**: `{task_id, turn_id, claim_token, tool_approvals?}`. `tool_approvals`는 `session_write`의 `toolApprovals`다. 버전과 `request_id`는 받지 않는다 — 다시 불러도 같은 턴이다
+- **출력**: `turn_collect`의 `accepted`와 같은 모양에 `turn_key`·`replayed`
+- **실패**: `conflict` — `turn_dispatch(intended)`가 없음, 토큰이 다름, 지시가 없음, 대상이 작업의 세션이 아님, 이미 `session_write`로 나감, 보낸 뒤 지시가 바뀜, 작업자가 받지 않음(보관된 세션 포함). 다시 불러도 되는지는 문장이 말한다
+- **지켜야 할 조건**:
+  - 키는 배정(작업·턴·발송 키·대상·지시)으로 만들고, 쓰기 전에 발송 기록에 적는다.
+  - 응답을 잃으면 작업자에게 그 키를 물어본 뒤 답한다.
+  - 키를 모르는 옛 작업자 이미지가 받은 턴은 `turn_key`를 비워 둔다. 그 턴은 `session_write`로 나간 턴처럼 수거한다.
+- **사용 용어**: [발송 기록](../manager-work-system/glossary.md#발송-기록-dispatch), [수거](../manager-work-system/glossary.md#수거-collection)
 
 ## turn_dispatch
 
@@ -182,14 +199,14 @@
   - 바깥 행동을 **하기 전에** 기록한다. 턴을 잡은 쪽의 `claim_token`이 있어야 하고, 끝난 턴에는 기록할 수 없다.
   - `dispatched`를 `intended`로 되돌릴 수 없고, 같은 `operation_key`의 `operation_target`을 바꿀 수 없다.
   - 다른 키로 다시 보내려면 `observed: "not_accepted"`로 앞의 발송이 닿지 않았음을 밝혀야 한다. 회차가 예약한 키라면 `proof_id`와 기장의 `details.round_nonacceptance` 증거도 필요하다.
-  - 이 기록이 바깥 시스템에서 "정확히 한 번"을 보장하지는 않는다. 키로 중복을 거르는 것은 받는 쪽의 몫이다. 플랫폼의 `POST /write`는 키를 받지 않으므로, 다시 보내면 턴이 하나 더 생긴다.
+  - 이 기록이 바깥 시스템에서 "정확히 한 번"을 보장하지는 않는다. 키로 중복을 거르는 것은 받는 쪽의 몫이다. 작업자 세션은 [turn_send](#turn_send)가 붙인 키로 거른다(AC-C3 4~7번). `session_write`로 직접 다시 보내면 턴이 하나 더 생긴다.
 - **사용 용어**: [발송 기록](../manager-work-system/glossary.md#발송-기록-dispatch)
 
 ## task_book_get·task_book_put
 
 - **방식**: MCP 도구
 - **코드 위치**: `session_work_parent.go` `readWorkLegacy`, `putWorkLegacy`, 완료 판정 `session_work_completion.go` `recordCompletionVerdict`·`bookVerdict`
-- **소비**: 읽기는 모든 레인. 쓰기는 모니터 레인과 레인 하나인 매니저, 직접 진행 중이면 부모 레인도 쓴다
+- **소비**: 읽기는 모든 레인. 쓰기는 모니터 레인과 레인 하나인 매니저, 직접 진행 중이면 부모 레인도 쓴다. 기장이 퇴역한 슬롯(`sp_work_task_book` 표가 없다)에서는 두 도구가 `tools/list`에 없고, 부르면 퇴역 거절이 답한다
 - **입력**: `task_book_get {task_id}` · `task_book_put {task_id, request_id, expected_book_version, record{stage, owner, sessions[], details{}, completion_verdict?}}` — 옛 필드 이름 `completion_check`도 받는다
 - **출력**: `{task_id, stage, owner, sessions, details, task_version, book_version, completion_verdict?, action_intents?}` — 이관이 남긴 사본에서 오던 `kind`·`legacy_status`는 2026-12-13 에 뺐다
 - **지켜야 할 조건**:
@@ -269,35 +286,18 @@
   - 부모가 작업자 없이 직접 답할 때 쓴다. 부모 발화가 끝난 뒤 [turn_collect](#turn_collect)가 그 final을 에이전트의 `/turn`에서 읽어 `turn.explanation`에 원문 그대로 쓰고 그 끝 시각으로 요청을 닫는다.
   - 한 발화에 서로 다른 맥락이 둘이면 모호하므로 연결하지 않는다.
 
-## monitor_get·monitor_list·monitor_put·monitor_delete
-
-- **방식**: MCP 도구
-- **코드 위치**: `session_work_monitor.go` `runMonitorTool`
-- **소비**: 읽기는 모든 레인. 쓰기는 모니터 레인과 레인 하나인 매니저
-- **입력**: `monitor_put {id, request_id, expected_version, monitor{title, state, note}}` — `state`는 `running`·`stopped`, `note`는 4,096자 이하 · `monitor_delete {id, request_id, expected_version}`
-- **지켜야 할 조건**:
-  - 모니터 루프 행은 사람의 작업이 아니어서 작업 보기에 나오지 않는다.
-  - 끝난 루프는 `completed`로 남기지 않고 지운다.
-  - 회차는 `note`의 JSON(`dispatch_mode: "platform"`, `generation`, `run.id`)과 행의 `version`으로 자기 실행인지 확인한다.
-- **사용 용어**: [모니터 루프](../manager-work-system/glossary.md#모니터-루프-monitor-row)
-
 ## 모니터 회차 도구
 
-`monitor_round_prepare`·`monitor_round_next`·`monitor_round_intent`·`monitor_round_inspect`.
+`monitor_round_inspect` 하나다. 2026-12-17에 `monitor_round_intent`가 모니터 행(`monitor_get`·`list`·`put`·`delete`)과 함께 퇴역했다 — 예약의 조건이 그 행이었고, 같은 배정이 두 번 나가지 않게 하는 일은 턴 claim과 `turn_dispatch`·`turn_send`가 이미 한다. 2026-12-14에 `monitor_round_prepare`·`monitor_round_next`가 퇴역했다 — 회차는 명단을 만들지 않고 `task_list`·`turn_list`로 살아 있는 기록을 순회한다.
 
 - **방식**: MCP 도구
-- **코드 위치**: `session_work_round.go` `runRound`, `nextRoundBatch`, `reserveRoundEffect`, `inspectRound`, `guardRoundDispatch`
+- **코드 위치**: `session_work_round.go` `runRound`, `inspectRound`, `guardRoundDispatch` · 표 퇴역의 백업·게이트 드롭은 `session_work_round_retire.go`(호출처 없음, 2단계 전용)
 - **소비**: 모니터 레인만. 다른 호출자는 `conflict "requires the monitor lane"`을 받고, 레인 하나인 매니저의 목록에도 없다
-- **입력**: 모두 `{id(모니터 행 id), generation, run_id}`를 받는다. `inspect`를 뺀 셋은 `expected_version`(모니터 행 버전)도 받는다.
-  - `prepare`: `dry_run`
-  - `next`: `limit` 1~6, `after_id`, `after_turn_id`
-  - `intent`: `task_id`, `turn_id`(등록 근거는 0), `action`(`assign`|`cancel`), `operation_target`, `task_version`, `expected_turn_version`, `expected_book_version`, `claim_token?`, `proof_id?`
-  - `inspect`: `limit`, `after_id`, `after_turn_id` — 응답은 `tasks`·`items`와 `inventory` 배열(항목마다 `task_id`·`turn_id`·`action_intents`)
+- **입력**: `limit`, `after_id`, `after_turn_id`. 응답은 `reserved`·`uncollected`와 `reservations` 배열(항목마다 `task_id`·`turn_id`·`action_intents`)이다. 옛 이미지가 남긴 예약 원장을 읽으며 세대로 거르지 않는다
 - **지켜야 할 조건**:
-  - `prepare`는 한 트랜잭션에서 모든 작업과 미결 요청 턴을 색인한다. 턴이 없는 작업은 등록 항목(턴 0)이 된다. 같은 실행으로 다시 부르면 기존 집합을 돌려준다.
-  - 모니터 행이 `running`이고 버전과 `note`가 이 실행을 가리켜야 한다. 아니면 `conflict`다.
-  - `next`는 목록을 소비하지 않는 페이지 읽기다. 순번(`position`)이 선행 키라 모든 작업의 첫 요청이 어느 작업의 둘째 요청보다 먼저 나오고, 순번이 같으면 시작하지 않은 검토 답변 턴(출처 `review_answer`)이 먼저다. 다음 페이지는 직전 페이지 마지막 항목의 두 id를 `after_id`·`after_turn_id`로 주고, `next_cursor`가 없으면 마지막 페이지다. 커서는 저장하지 않으므로 끊긴 순회는 첫 페이지부터 다시 읽는다. 돌려받은 항목에는 발송 권한이 없다.
-  - `intent`는 슬롯 난수·작업·턴·행동·대상으로 실행 키를 만들고, 처음 기록된 키에만 `may_attempt`를 준다. 실제 발송은 여전히 턴 claim과 `turn_dispatch`를 거친다.
+  - 회차는 색인하지 않는다. 모니터가 `task_list status=planned`·`task_list status=running`을 각자의 `next_cursor`로 끝까지 읽고, 그 작업마다 `turn_list open=true`를 그 턴 커서로 끝까지 읽는다. 열린 턴이 없는 작업이 등록 경우(턴 0)다. `review`·`completed`·`cancelled`·`unknown` 작업은 `task_list`의 상태 필터에서 이미 빠진다. 대상이 없으면 빈 페이지가 오고, 그것이 빈 회차다. 끊기면 첫 페이지부터 다시 읽는다 — 저장된 커서가 없다.
+  - 순회가 돌려주는 것에는 발송 권한이 없다. 「시작하지 않은 검토 답변 턴 먼저」는 명단의 우선순위 칸이었고 함께 퇴역했다(`turn_list`는 턴 출처를 싣지 않는다) — 검토 답변의 빠른 길은 답변 통지이고 회차는 백스톱이므로, 백스톱 안의 순서는 작업 id·턴 id 순이다.
+  - 옛 예약이 남은 작업은 `turn_dispatch`가 그냥 지나가지 않는다. 받는 쪽이 거절했다는 증거(`observed=not_accepted`·`proof_id`)가 있어야 예약된 키가 한 번 다시 나간다.
   - 회차는 항목마다 처리 여부·판단을 적지 않는다. 그 칸도, 중단 지점을 남기는 체크포인트도 없다 — 2026-12-14에 `monitor_round_settle`과 함께 걷었다. 어디까지 왔는지는 Task·Turn의 공식 기록과 작업자 영수증이 답한다.
   - 회차 도구는 상태 전이를 하지 않는다. 전이는 위의 전이 도구와 검토 답변 경로의 몫이다.
 - **사용 용어**: [모니터 회차](../manager-work-system/glossary.md#모니터-회차-monitor-round)
@@ -458,6 +458,7 @@
 - **지켜야 할 조건**:
   - 레인 경로가 받는 것은 그 대화에 속한 것뿐이다. 체크포인트·복원·인증 슬롯·작업 보기처럼 파드나 슬롯 단위인 것은 레인 주소가 없다.
   - 짝은 codex-manager에만 있다(`MANAGER_MONITOR_LANE=1`, codex ConfigMap 키 `manager-monitor-lane`). 다른 타입에서 켜면 시작 오류다. `0`·`1`·빈 값이 아닌 값은 오타로 보고 거절한다.
+  - 모니터 레인의 CLI는 `MANAGER_MONITOR_RUNNER`(ConfigMap 키 `manager-monitor-runner`)가 고른다 — 없거나 `codex`면 Codex, `claude`면 Claude Code(`manager_monitor_claude.go`). 부모 레인은 항상 Codex다. 두 러너의 스트림 투사기는 `turnRecorder`를 구현해 접수 기록과 공개 이벤트를 같은 모양으로 남긴다 — 새 러너가 이것을 빠뜨리면 모니터가 일을 맡기고도 결과를 수거하지 못한다.
   - 레인이 없는 타입에는 `session.ErrLanesUnsupported`(501)를 돌려준다.
 - **사용 용어**: [레인](../manager-work-system/glossary.md#레인-lane)
 
