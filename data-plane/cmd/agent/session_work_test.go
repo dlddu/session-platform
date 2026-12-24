@@ -257,13 +257,13 @@ func dispatchFixtureTurnWithRetry(t *testing.T, slot *managerWorkDB, call func(s
 			t.Fatalf("closing %s/%d: %s %v", id, turnID, code, closed)
 		}
 	}
-	return fixtureWorkerAnswer{acceptedAt, answer, func() {
-		book := call(taskBookGetTool, map[string]any{"task_id": id})
-		sessions := book["sessions"].([]any)
-		sessions = append(sessions, map[string]any{"id": target, "seq": answer.Seq, "end_seq": answer.Seq})
-		call(taskBookPutTool, map[string]any{"task_id": id, "expected_book_version": book["book_version"], "request_id": tag + "-end-cursor",
-			"record": map[string]any{"stage": book["stage"], "owner": book["owner"], "details": book["details"], "sessions": sessions}})
-	}, closeTurn}
+	// recordEnd used to append this worker's seq/end_seq to the retired
+	// record's session array. That cursor is one of the facts the retirement
+	// drops: which worker a task is tied to is the task's own session_id and
+	// its turns' dispatch targets, and the worker's receipt and end are on the
+	// dispatch record — which is what verifyWorkerResults reads. A fixture that
+	// still wrote the cursor would be rehearsing a contract no reader has.
+	return fixtureWorkerAnswer{acceptedAt, answer, func() {}, closeTurn}
 }
 
 func takeTaskTurn(t *testing.T, s *managerWorkDB, id, tag string, turnID int64, instruction string) fixtureWorkerAnswer {
