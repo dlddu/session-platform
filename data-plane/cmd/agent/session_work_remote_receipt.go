@@ -109,6 +109,8 @@ type workerToolPage struct {
 	} `json:"session"`
 	Ticket      string             `json:"ticket"`
 	AcceptedSeq int                `json:"accepted_seq"`
+	TurnKey     string             `json:"turn_key"`
+	Replayed    bool               `json:"replayed"`
 	Turn        *turnTicketAnswer  `json:"turn"`
 	Turns       []turnTicketAnswer `json:"turns"`
 }
@@ -149,7 +151,7 @@ type writeInFlight struct {
 	key    string
 }
 
-func (p *codexStreamProjector) workerToolEvent(event string, item codexStreamItem) {
+func (p *turnEventRecorder) workerToolEvent(event string, item codexStreamItem) {
 	if p.workerReceipts == nil {
 		return
 	}

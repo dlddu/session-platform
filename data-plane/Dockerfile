@@ -25,7 +25,7 @@ FROM node:22-trixie-slim AS claude-build
 # CLI over a private protocol, so the two move together: the SDK release
 # 0.3.N is built for Claude Code 2.1.N, and the runtime stage refuses a pair
 # that drifted apart (claude-runner --check-cli).
-ARG CLAUDE_CODE_VERSION=2.1.220
+ARG CLAUDE_CODE_VERSION=2.1.354
 # The MiniMax Code CLI (`mcode`) for the minimax-code workload, pinned the same
 # way. It needs Node 22.19+, which this stage provides, and installs from the
 # public npm package rather than the vendor's curl|bash installer so the image
@@ -45,6 +45,18 @@ COPY data-plane/claude-runner/package.json data-plane/claude-runner/package-lock
 # the pinned CLI installed above, so one binary serves both the turns and the
 # agent's plugin install.
 RUN npm ci --omit=dev --omit=optional --ignore-scripts && npm cache clean --force
+COPY data-plane/claude-runner/*.mjs ./
+RUN node --test
+
+# Keep the monitor's SDK and CLI independently pinned (AC-N11) so a monitor
+# upgrade cannot change tools or model aliases for ordinary sessions. The SDK
+# bundles its matching CLI. Only the glibc binary is needed at runtime.
+FROM node:22-trixie-slim AS claude-monitor-runner-build
+WORKDIR /opt/claude-monitor-runner
+COPY data-plane/claude-monitor-runner/package.json data-plane/claude-monitor-runner/package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force \
+ && rm -rf node_modules/@anthropic-ai/claude-agent-sdk-linux-*-musl \
+ && ln -s node_modules/@anthropic-ai/claude-agent-sdk-linux-*/claude claude
 COPY data-plane/claude-runner/*.mjs ./
 RUN node --test
 
@@ -138,6 +150,10 @@ COPY --from=claude-runner-build /opt/claude-runner /opt/claude-runner
 RUN printf '#!/bin/sh\nexec node /opt/claude-runner/runner.mjs "$@"\n' > /usr/local/bin/claude-runner \
  && chmod 0755 /usr/local/bin/claude-runner \
  && claude-runner --check-cli
+COPY --from=claude-monitor-runner-build /opt/claude-monitor-runner /opt/claude-monitor-runner
+RUN printf '#!/bin/sh\nCLAUDE_CODE_BIN=/opt/claude-monitor-runner/claude exec node /opt/claude-monitor-runner/runner.mjs "$@"\n' > /usr/local/bin/claude-monitor-runner \
+ && chmod 0755 /usr/local/bin/claude-monitor-runner \
+ && claude-monitor-runner --check-cli
 COPY --from=codex-build /opt/codex-runner /opt/codex-runner
 RUN printf '#!/bin/sh\nexec node /opt/codex-runner/runner.mjs "$@"\n' > /usr/local/bin/codex-runner \
  && chmod 0755 /usr/local/bin/codex-runner \

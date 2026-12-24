@@ -5,7 +5,7 @@
 - [매니저 작업 체계](../complexity.md#매니저-작업-체계) — 테이블 30개 가까이, CAS 세 갈래, 같은 레코드를 쓰는 쪽 넷, 이관 흔적
 - [검토 트리거와 옛 상태 해석](../complexity.md#검토-트리거와-옛-상태-해석) — Go와 트리거 두 겹, 트리거 본문은 DB에 저장된 텍스트
 - [표시 상태와 저장 상태](../complexity.md#표시-상태와-저장-상태) — 모르는 값의 `unknown` 투영, 필터는 해석 뒤에 자른다
-- [검토 답변 저장과 모니터 깨우기](../complexity.md#검토-답변-저장과-모니터-깨우기)
+- [검토 답변 저장과 답변 통지](../complexity.md#검토-답변-저장과-답변-통지)
 
 아래는 하위 영역 사이에서 생기는 것들이다. 영향이 큰 순서로 적었다.
 
@@ -86,15 +86,14 @@
 
 - **위치**: `session_work_turns.go` `dispatchWorkTurn` → `session_work_round.go` `guardRoundDispatch`·`roundDirectOwner` · `session_work_parent.go` `readWorkLegacy`(`action_intents`)
 - **왜 복잡한가**:
-    - 작업·턴 기록의 발송 기록이 `intended`를 쓰기 직전에 모니터 회차 영역에 묻는다. 묻는 쪽은 회차를 모르고, 회차가 예약한 `assign` 행동이 없으면 그냥 통과한다.
-    - 예약이 있으면 모니터 행의 상태·version·`note`(`dispatch_mode`·generation·run)와 작업·기장 version이 허가 때와 모두 같아야 한다.
+    - 작업·턴 기록의 발송 기록이 `intended`를 쓰기 직전에 모니터 회차 영역에 묻는다. 묻는 쪽은 회차를 모르고, 옛 이미지의 회차가 예약한 `assign` 행동이 없으면 그냥 통과한다.
+    - 예약이 있으면 받는 쪽의 거절 증거로만 다시 나간다. 허가가 가리키던 모니터 행은 2026-12-17에 없어졌으므로, 그 허가가 지금도 유효한지는 물을 수 없다.
     - 직접 진행 소유자는 두 곳 중 있는 곳에서 읽는다(`roundDirectOwner`).
         - 옛 기장 `details.direct_execution`
         - `sp_work_direct`
-    - 운영에서 `dispatch_mode=platform`으로 전환됐는지는 DB의 모니터 행이 정한다. 코드만 보고는 어느 경로가 실제로 도는지 알 수 없다. **확인 필요**
-- **종류**: 본질적 — 회차가 예약한 바깥 효과를, 실제 발송 순간의 권한과 다시 맞춰야 한다 / 우연적 — 옛 경로와 회차 경로가 함께 산다
+- **종류**: 우연적 — 새 예약은 생기지 않고, 옛 슬롯에 남은 예약 때문에만 있다
 - **이해하려면**: [guardRoundDispatch](interfaces/monitor.md#guardrounddispatch), [roundEffects](interfaces/monitor.md#roundeffects), [`docs/monitor-task-round.md`](../../monitor-task-round.md)
-- **신호**: `session_work_round.go` 806줄, 테이블 6개(`sp_work_round*`)
+- **신호**: 테이블 6개(`sp_work_round*`)
 
 ## 에이전트에 닿는 루프백 클라이언트가 둘이다
 
@@ -118,9 +117,8 @@
 
 ## 표에는 있지만 쓰이지 않는 것
 
-- **위치**: `session_work_guard.go` `workGuardConflict` · `session_work_monitor.go` `adoptMonitorRow` · `session_work.go` `recordWorkMigrationStep`
+- **위치**: `session_work.go` `recordWorkMigrationStep`
 - **왜 복잡한가**:
-    - `book_version` 충돌 문장(`workGuardConflict`)이 다시 읽으라고 안내하는 도구는 `work_legacy_get`이다. 이 이름은 `task_book_get`으로 바뀌었고, 옛 이름은 "후속 도구 안내"로만 답한다.
-    - 그 밖의 이관 흔적은 레포 수준 [매니저 작업 체계](../complexity.md#매니저-작업-체계)의 "바꿀 때 주의"에 있다.
+    - 이관 흔적은 레포 수준 [매니저 작업 체계](../complexity.md#매니저-작업-체계)의 "바꿀 때 주의"에 있다.
 - **종류**: 우연적
 - **이해하려면**: [CAS 카운터](interfaces/store.md#cas-카운터)
