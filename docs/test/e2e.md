@@ -122,8 +122,8 @@ web e2e 인터셉트는 7건이고 **전부 `NET` 승인 등재에 귀속**돼 �
 상태만 낸다. 승인 3 → 7 은 그 좁힘의 산술적 결과이지 새로운 관용이 아니다.
 
 **설계 논점이었던 「파일 분할」의 답은 계획 단계의 실측 하나로 나왔다: 배포 SUT 는 이미 실 모델
-카탈로그를 낸다.** `deploy/overlays/e2e/claude-code.yaml` 이 `model: claude-e2e-model` 과
-2개짜리 `models` 를 심고 `deploy/base/deployment.yaml` 이 그것을 제어면 env 로 투영한다. 그래서 "테스트마다
+카탈로그를 낸다.** `deploy/overlays/e2e/claude-code.yaml` 이 `model: claude-opus-5-6` 과
+2개짜리 `models` 를 심고 `deploy/base/deployment.yaml` 이 그것을 제어면 env 로 투영한다. CLI가 모르는 모델 ID는 응답 앞에 경고를 붙여 바이트 단위 검증을 깨뜨리므로 기본 ID는 CLI가 인식하는 값을 쓴다. 요청은 클러스터 안의 테스트 서버로만 보낸다. 그래서 "테스트마다
 다른 카탈로그"라던 세 상태 중 **하나는 SUT 가 진짜로 내고 있었다** — 그 형태에 걸리는 여정은 주입
 없이 실 SUT 로 옮겨졌고, 남은 것(빈 카탈로그 · 구체 기본값 없음 · 503 · 보류)만 `config` 한
 엔드포인트에 남아 비로소 `NET` 자격이 깨끗해졌다. 분할의 축은 결국 AC 도 화면도 아니고
@@ -548,6 +548,7 @@ e2e 자동 검증이 곤란해 전용 파일을 두지 않는 시나리오. 등�
 | `lifecycle.md#시나리오 4` | **전용 spec 미저작.** 기능은 착지했고 예외 사유도 없는데 전용 파일이 아직 없다(개정 전 「저작 대기」). 개정 전 예정 스위트는 `playwright` 였으나 매칭 공간이 Playwright 단독이 되어 **최상위 spec 으로 저작한다**. | 없음 | `tbm_session-platform-e2e-mock-policy` | 시나리오 9와 **같은 모킹 허용목록 선행**(같은 가로채기를 쓴다). 동결 자체는 `POST /snapshot`으로 만들 수 있어 60분 대기는 필요 없다. | SPA의 단절 처리 경로는 실재한다(`web/src`의 EventSource 핸들링, `j6-stream-recovery.spec.ts`가 여정으로 이미 훑는다). 이 파일이 배타적으로 살 것: 단절 뒤 **자동 stream/read 재시도가 없다**는 음성 단언과 「사용자가 명시적으로 복원하기 전에는 새 pod가 생기지 않는다」(파드 수가 그라운드-트루스). 시나리오 9와의 경계: 9는 상태별 재연결 정책 전반, 4는 **자동 복원 금지** 한 조항. 둘을 한 파일에 담으면 규칙 1의 중복이 된다. |
 | `codex-workload.md#시나리오 2` | **Playwright 이관 미완료 — kube 관측 의존.** 기대 결과가 pod spec·컨테이너 안 실행처럼 브라우저로도 control-plane HTTP API 로도 관측되지 않는다. 규칙 4의 **예외 전환 후보**다. | `control-plane/test/e2e_codex_2_pod_shape_test.go` | 이 모델 | `web/e2e/` 최상위 전용 spec 착지 **또는** 규칙 4 예외로 전환(대체 검증 수단 = `control-plane/test/e2e_codex_2_pod_shape_test.go`). 어느 쪽이든 이 행을 같은 PR 에서 제거한다. | 그 Go 파일이 지금 이 시나리오를 온전히 검증한다. |
 | `codex-workload.md#시나리오 4` | **Playwright 이관 미완료 — kube 관측 의존.** 기대 결과가 pod spec·컨테이너 안 실행처럼 브라우저로도 control-plane HTTP API 로도 관측되지 않는다. 규칙 4의 **예외 전환 후보**다. | `control-plane/test/e2e_codex_4_tool_surface_test.go` | 이 모델 | `web/e2e/` 최상위 전용 spec 착지 **또는** 규칙 4 예외로 전환(대체 검증 수단 = `control-plane/test/e2e_codex_4_tool_surface_test.go`). 어느 쪽이든 이 행을 같은 PR 에서 제거한다. | 그 Go 파일이 세션 파드 안에서 관리형 설정으로 모델 도구 목록을 실측한다. 같은 검사가 이미지 빌드에서도 돈다. |
+| `codex-workload.md#시나리오 9` | **전용 spec 미착지 — kube 관측 의존.** 기대 결과의 핵심이 **각 레인의 관리 설정에 실제로 쓰인 K3s MCP 주소**와 그 주소가 가르는 도구 표면이라, 브라우저로도 control-plane HTTP API 로도 관측되지 않는다(레인의 `config.toml` 은 세션 파드 안에 있다). 규칙 4의 **예외 전환 후보**다. | 없음 | 이 모델 | `control-plane/test/` 의 짝 파드 spec 에 레인별 K3s MCP 주소 단언을 더하거나(`e2e_auth_pool_9_lane_pair_test.go` 가 이미 레인별 관리 설정을 읽는다) 규칙 4 예외로 전환(대체 검증 수단 = 아래 근거의 data plane 단위 테스트). 어느 쪽이든 이 행을 같은 PR 에서 제거한다. | 그 Go 파일이 가짜 K3s MCP 로 프록시 계약 전부를 단언한다 — 목록 필터·호출 가드·공용 조회(`kind=Pod`·`subresource=log`·롤아웃 watch) 보존·부모와 평범한 주소의 표면 불변·네 가지 도구 정책에서의 생존·레인 세그먼트 스트립·짝 아닌 파드와 형식 오류의 404·SSE 목록·이해하지 못한 응답의 통과·배치 403. **실 파드에서 관리 설정에 쓰인 주소만 그 단위 테스트가 볼 수 없다.** |
 | `multitenancy.md#시나리오 1` | **Playwright 이관 미완료 — 토큰 발급 의존.** 테넌트 호출자는 kind 안 ServiceAccount 의 projected 토큰을 내야 하고, 그 토큰은 TokenRequest(kube API)로만 발급된다. 호출 자체는 control-plane HTTP API 뿐이다. | `control-plane/test/e2e_multitenancy_1_tenant_scope_test.go` | 이 모델 | `web/e2e/` 최상위 전용 spec 착지 + **같은 PR 에서 `control-plane/test/e2e_multitenancy_1_tenant_scope_test.go` 제거**. 두 스위트가 같은 시나리오를 동시에 들고 있는 창을 남기지 않는다. 토큰은 `kubectl create token` 을 셸로 부르거나 global setup 이 발급해 넘길 수 있다. | 그 Go 파일이 지금 이 시나리오를 온전히 검증한다(실물 TokenRequest·TokenReview, 대역 없음). |
 | `multitenancy.md#시나리오 2` | **Playwright 이관 미완료 — 토큰 발급 의존.** 테넌트 호출자는 kind 안 ServiceAccount 의 projected 토큰을 내야 하고, 그 토큰은 TokenRequest(kube API)로만 발급된다. 호출 자체는 control-plane HTTP API 뿐이다. | `control-plane/test/e2e_multitenancy_2_hidden_sessions_test.go` | 이 모델 | `web/e2e/` 최상위 전용 spec 착지 + **같은 PR 에서 `control-plane/test/e2e_multitenancy_2_hidden_sessions_test.go` 제거**. 두 스위트가 같은 시나리오를 동시에 들고 있는 창을 남기지 않는다. 토큰은 `kubectl create token` 을 셸로 부르거나 global setup 이 발급해 넘길 수 있다. | 그 Go 파일이 지금 이 시나리오를 온전히 검증한다(실물 TokenRequest·TokenReview, 대역 없음). |
 | `multitenancy.md#시나리오 3` | **Playwright 이관 미완료 — 토큰 발급 의존.** 테넌트 호출자는 kind 안 ServiceAccount 의 projected 토큰을 내야 하고, 그 토큰은 TokenRequest(kube API)로만 발급된다. 호출 자체는 control-plane HTTP API 뿐이다. | `control-plane/test/e2e_multitenancy_3_workload_grant_test.go` | 이 모델 | `web/e2e/` 최상위 전용 spec 착지 + **같은 PR 에서 `control-plane/test/e2e_multitenancy_3_workload_grant_test.go` 제거**. 두 스위트가 같은 시나리오를 동시에 들고 있는 창을 남기지 않는다. 토큰은 `kubectl create token` 을 셸로 부르거나 global setup 이 발급해 넘길 수 있다. | 그 Go 파일이 지금 이 시나리오를 온전히 검증한다(실물 TokenRequest·TokenReview, 대역 없음). |
@@ -617,9 +618,9 @@ e2e 자동 검증이 곤란해 전용 파일을 두지 않는 시나리오. 등�
 ## 집계
 
 <!-- scenario-summary:begin -->
-- 시나리오 총계: 93
+- 시나리오 총계: 94
 - 예외: 13
-- 유예: 74
+- 유예: 75
 - 시나리오 매칭 파일: 6
 - 공백: 0
 <!-- scenario-summary:end -->

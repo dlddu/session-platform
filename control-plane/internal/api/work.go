@@ -33,7 +33,7 @@ func (a *API) listWorkTasks(w http.ResponseWriter, r *http.Request, _ tenancy.Ca
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, page)
+	writePage(r.Context(), w, page)
 }
 
 // listWorkTurns reads one keyset page of one task's turns: what a person said,
@@ -93,7 +93,7 @@ func (a *API) listWorkTurns(w http.ResponseWriter, r *http.Request, _ tenancy.Ca
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, page)
+	writePage(r.Context(), w, page)
 }
 
 // readWorkMonitor reads where the session's monitor lane stands (AC-N16):
@@ -110,7 +110,7 @@ func (a *API) readWorkMonitor(w http.ResponseWriter, r *http.Request, _ tenancy.
 		writeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, view)
+	writePage(r.Context(), w, view)
 }
 
 // createReviewAnswerReq is one review answer to store. The task is in the path, so the
