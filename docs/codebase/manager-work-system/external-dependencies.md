@@ -36,7 +36,7 @@
 ### control plane 내부 API (모니터 파드 회수)
 
 - **종류**: 같은 레포의 다른 서비스
-- **사용 하위 영역**: 모니터 루프·회차·회수
+- **사용 하위 영역**: 모니터 회차·회수
 - **연결 코드**: `monitor_reclaim.go` `managerWorkDB.submitMonitorReclaim`
 - **설정**: `MONITOR_RECLAIM_URL`, `MONITOR_LANE_PROOF_FILE`
 - **실패 시 동작**:
