@@ -24,6 +24,8 @@ import {
   forbiddenAction,
   minimalEnv,
   parseArgs,
+  userInput,
+  readDocumentTexts,
   parseSteerLine,
   parseThreadFile,
   serverRequestResponse,
@@ -44,6 +46,8 @@ test("parseArgs reads the agent's argv and keeps the prompt whole", () => {
     resume: true,
     prompt: "--help me",
     printCodexBin: false,
+    images: [],
+    documents: [],
   });
   assert.equal(parseArgs(["--", "hi"]).model, PLATFORM_DEFAULT_MODEL);
   assert.equal(parseArgs(["--model", "platform-default", "--", "hi"]).resume, false);
@@ -56,6 +60,100 @@ test("parseArgs reads the agent's argv and keeps the prompt whole", () => {
   ]) {
     assert.throws(() => parseArgs(bad), UsageError, JSON.stringify(bad));
   }
+});
+
+test("parseArgs collects one --image per attachment of the turn", () => {
+  const one = parseArgs(["--", "what is this?", ]);
+  assert.deepEqual(one.images, []);
+  const two = parseArgs(["--image", "/s/attachments/aa.png", "--image", "/s/attachments/bb.jpg", "--", "two photos"]);
+  assert.deepEqual(two.images, ["/s/attachments/aa.png", "/s/attachments/bb.jpg"]);
+  assert.equal(two.prompt, "two photos");
+  // Attachments with no words: the composer allows it, so the runner must too.
+  const only = parseArgs(["--image", "/s/attachments/aa.png", "--", ""]);
+  assert.deepEqual(only.images, ["/s/attachments/aa.png"]);
+  assert.equal(only.prompt, "");
+  // A path that looks like a flag is still a value, and a missing one throws.
+  assert.deepEqual(parseArgs(["--image", "--resume", "--", "x"]).images, ["--resume"]);
+  for (const bad of [["--image", "--", "x"], ["--image"], ["--image", "", "--", "x"]]) {
+    assert.throws(() => parseArgs(bad), UsageError, JSON.stringify(bad));
+  }
+});
+
+test("parseArgs collects one --document per document of the turn", () => {
+  assert.deepEqual(parseArgs(["--", "hi"]).documents, []);
+  const two = parseArgs([
+    "--document", "/s/attachments/aa.extracted.txt",
+    "--document", "/s/attachments/bb.extracted.txt",
+    "--", "두 문서 차이가 뭐야?",
+  ]);
+  assert.deepEqual(two.documents, ["/s/attachments/aa.extracted.txt", "/s/attachments/bb.extracted.txt"]);
+  // Photos and documents in one message, each on its own flag.
+  const both = parseArgs(["--image", "/s/a.png", "--document", "/s/b.extracted.txt", "--", "x"]);
+  assert.deepEqual(both.images, ["/s/a.png"]);
+  assert.deepEqual(both.documents, ["/s/b.extracted.txt"]);
+  for (const bad of [["--document", "--", "x"], ["--document"], ["--document", "", "--", "x"]]) {
+    assert.throws(() => parseArgs(bad), UsageError, JSON.stringify(bad));
+  }
+});
+
+test("readDocumentTexts reads what the agent extracted and reports what it cannot", () => {
+  const files = { "/a.txt": "FIRST DOC BODY", "/b.txt": "SECOND DOC BODY", "/blank.txt": "   " };
+  const notices = [];
+  const got = readDocumentTexts(
+    ["/a.txt", "/blank.txt", "/missing.txt", "/b.txt"],
+    (p) => {
+      if (!(p in files)) throw new Error("ENOENT");
+      return files[p];
+    },
+    (m) => notices.push(m),
+  );
+  // The two readable ones, in order; the blank and the missing one are
+  // dropped with a notice rather than silently.
+  assert.deepEqual(got, ["FIRST DOC BODY", "SECOND DOC BODY"]);
+  assert.equal(notices.length, 2);
+  assert.deepEqual(readDocumentTexts(undefined, () => ""), []);
+});
+
+test("userInput carries a document's text as its own item", () => {
+  const doc = "[첨부 문서: contract.pdf]\n<<<ATTACHMENT-TEXT\nTEST SENTENCE\n>>>ATTACHMENT-TEXT";
+  assert.deepEqual(userInput("이 문서 요약해줘", [], [doc]), [
+    { type: "text", text: "이 문서 요약해줘", text_elements: [] },
+    { type: "text", text: doc, text_elements: [] },
+  ]);
+  // Documents only, with no words of the person's own.
+  assert.deepEqual(userInput("", [], [doc]), [{ type: "text", text: doc, text_elements: [] }]);
+  // A photo and a document together: the document's text first, then the image.
+  assert.deepEqual(userInput("둘 다 봐줘", ["/a.png"], [doc]), [
+    { type: "text", text: "둘 다 봐줘", text_elements: [] },
+    { type: "text", text: doc, text_elements: [] },
+    { type: "localImage", path: "/a.png" },
+  ]);
+  // An empty document text contributes nothing rather than an empty item.
+  assert.deepEqual(userInput("x", [], [""]), [{ type: "text", text: "x", text_elements: [] }]);
+});
+
+test("userInput puts text and localImage items in one turn input", () => {
+  assert.deepEqual(userInput("hello"), [{ type: "text", text: "hello", text_elements: [] }]);
+  assert.deepEqual(userInput("look", ["/a.png", "/b.jpg"]), [
+    { type: "text", text: "look", text_elements: [] },
+    { type: "localImage", path: "/a.png" },
+    { type: "localImage", path: "/b.jpg" },
+  ]);
+  // Attachment-only: no empty text item rides along.
+  assert.deepEqual(userInput("", ["/a.png"]), [{ type: "localImage", path: "/a.png" }]);
+  assert.deepEqual(userInput(""), []);
+  // `detail` is left unset so codex applies its own default (2026-12-17).
+  for (const item of userInput("x", ["/a.png"])) {
+    assert.equal(Object.hasOwn(item, "detail"), false);
+  }
+});
+
+test("steerParams carries text only, so a photo is never silently dropped", () => {
+  // A message with attachments is refused before it reaches a steer (the agent
+  // answers 422 and the caller queues the whole message), so steer's input has
+  // no image item to build and must stay text-shaped.
+  const params = steerParams("t1", "turn1", "more", "m1");
+  assert.deepEqual(params.input, [{ type: "text", text: "more", text_elements: [] }]);
 });
 
 test("minimalEnv passes only what codex needs", () => {

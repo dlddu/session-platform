@@ -57,7 +57,7 @@ var workloadTypeCatalog = []WorkloadTypeInfo{
 		TakesModel:   true,
 		TakesPlugins: true,
 		Input:        InputModePrompt,
-		// Claude Code's --effort levels (2.1.220).
+		// Claude Code's --effort levels offered by the platform.
 		ReasoningEfforts: []string{"low", "medium", "high", "xhigh", "max"},
 	},
 	{

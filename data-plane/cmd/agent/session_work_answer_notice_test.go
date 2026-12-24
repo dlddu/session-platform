@@ -751,8 +751,8 @@ func TestTheNoticeRecordIsDroppedOnOpen(t *testing.T) {
 		if workTableIsThere(t, s, c.table) {
 			t.Errorf("%s survived opening a version %d slot", c.table, c.version)
 		}
-		if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionAnswerNotice {
-			t.Errorf("version = %d, want %d", v, workSchemaVersionAnswerNotice)
+		if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionNoMonitorRow {
+			t.Errorf("version = %d, want %d", v, workSchemaVersionNoMonitorRow)
 		}
 	}
 }

@@ -208,7 +208,9 @@ func TestReviewTurnPatchUsesWorkerOutput(t *testing.T) {
 			if done["collected"] != collectedAnswered {
 				t.Fatalf("lane_answer did not collect the final: %v", done)
 			}
-			mustWork(t, s, taskBookPutTool, map[string]any{"task_id": id, "request_id": "cursor", "record": map[string]any{"owner": "manager", "stage": "collecting", "details": map[string]any{}, "sessions": []any{map[string]any{"id": target, "seq": running["seq"], "end_seq": done["seq"]}}}})
+			// The session cursor this used to write is one of the facts the
+			// retirement drops: the worker's seq and end are on the dispatch
+			// record, which is what every reader asks.
 			args := map[string]any{"task_id": id, "turn_id": turn["id"], "request_id": "close", "turn": map[string]any{"ended_at": done["ended_at"], "response": tc.text}}
 			fillWorkCASArgs(t, s, "turn_patch", args)
 			before := mustWork(t, s, "task_get", map[string]any{"id": id})
