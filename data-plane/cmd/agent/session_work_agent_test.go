@@ -17,8 +17,6 @@ import (
 // database gives, so nothing downstream can tell the two apart. These tests
 // pin both answers to the one input that decides between them.
 
-// codexWorkReporter is the compile-time half: the concrete workload the relay
-// is asked about has to be the interface the relay looks for.
 var _ workReporter = codexCLI{}
 
 // relayTestWorkload builds the agent the control plane talks to, with a codex
@@ -93,8 +91,6 @@ func TestWorkRelayServesASlotThatKeepsRecords(t *testing.T) {
 		t.Fatalf("work request = %d, want the sidecar's 201", made.StatusCode)
 	}
 
-	// The relay forwards the caller's page arguments rather than inventing its
-	// own, and reaches the work paths beside the MCP path it was given.
 	want := []string{
 		managerWorkDBWorkTasksPath + "?after_id=a-1&limit=10",
 		managerWorkDBWorkTurnsPath + "?task_id=t-1",
@@ -162,13 +158,11 @@ func TestWorkRelayForwardsNewestFirstToTheSidecar(t *testing.T) {
 		}
 	}
 
-	// A bound pages back from it, newest first.
 	bounded := read("task_id=task-relay&before_turn_id=" + strconv.FormatInt(ids[2], 10))
 	if bounded.Order != "desc" || len(bounded.Turns) != 2 || bounded.Turns[0].ID != ids[1] {
 		t.Fatalf("a bounded newest-first page = %+v", bounded)
 	}
 
-	// Without the parameter the original oldest-first page is untouched.
 	asc := read("task_id=task-relay")
 	if asc.Order != "" || len(asc.Turns) != 3 || asc.Turns[0].ID != ids[0] {
 		t.Fatalf("the oldest-first default moved: %+v", asc)

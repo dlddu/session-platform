@@ -85,10 +85,6 @@ func legacyBlockedFixture(t *testing.T, s *managerWorkDB) {
 	newWorkTask(t, s, "anchor", "seed-anchor", map[string]any{"status": "running"})
 }
 
-// TestLegacyStoredBlockedIsReadThroughItsEvidenceAndTheBackfillLeavesItAlone
-// is the first half: the byte on disk. It asks what the reader sees, what the
-// backfill decides, and whether anything at all moved — over the dry run, the
-// real run, and a second real run.
 func TestLegacyStoredBlockedIsReadThroughItsEvidenceAndTheBackfillLeavesItAlone(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	legacyBlockedFixture(t, s)
