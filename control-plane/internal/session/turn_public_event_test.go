@@ -12,7 +12,6 @@ import (
 // and this module relays them; there is no shared code, so the only thing
 // holding the two together is the wire shape — and a field this side spelled
 // differently would arrive as a zero value rather than as an error.
-//
 // The bytes below are the agent's own answer for a named receipt
 // (data-plane/cmd/agent/claude.go's read handler, turn_public_events.go's
 // shapes). A test that built them from this module's structs would prove only
