@@ -252,7 +252,23 @@ interactive shell and Claude Code workloads.
   with `POST /write` — the registered prompt as it is, with nothing added.
   `GET /scheduler` relays the sidecar's schedule count; the control plane's
   idle reaper holds a codex session while it is above zero (AC-P3).
-  The pod has no provider credential: `K3S_MCP_PROXY_URL` must be
+  On a paired manager (`MANAGER_MONITOR_LANE=1`), the Codex monitor reads
+  `MANAGER_MONITOR_CODEX_MODEL` and `MANAGER_MONITOR_CODEX_EFFORT` (AC-N11).
+  Each unset or empty value inherits the corresponding chat setting.
+  To run Claude Code on the monitor, set `MANAGER_MONITOR_RUNNER=claude` with
+  `MANAGER_MONITOR_CLAUDE_MODEL`, `MANAGER_MONITOR_CLAUDE_EFFORT` and
+  `MANAGER_MONITOR_CLAUDE_OAUTH_TOKEN`. Each turn is
+  `claude-monitor-runner --mode monitor ... -- PROMPT` (`CLAUDE_MONITOR_RUNNER_BIN`),
+  always a new conversation. It runs `claude-runner`'s code with the Agent
+  SDK and bundled CLI pinned independently in `claude-monitor-runner/`. Both
+  runners support Claude Opus 5.6. The monitor
+  gets the same MCP servers at the same lane addresses and the same plugin
+  skills, installed as `$HOME/.claude/skills/<plugin>--<name>/`; its only
+  built-in tools are `Skill`, `ToolSearch` and a `Read` confined to those skills
+  and to tool results the CLI saved for being too long. The agent removes the
+  token from its own environment at start, so only that lane's runner has it.
+  The parent lane is Codex either way.
+  Apart from that token the pod has no provider credential: `K3S_MCP_PROXY_URL` must be
   `http://<loopback IP>:8093` (the `k3s-mcp-proxy` sidecar, AC-J6), and the
   agent refuses to start if `OPENAI_API_KEY`, `CODEX_API_KEY`,
   `CODEX_ACCESS_TOKEN`, `K3S_MCP_TOKEN`, any `ANTHROPIC_*` key, `GITHUB_TOKEN`
@@ -528,3 +544,28 @@ session files to the checkpoint store: `SHELL_ARCHIVE_ENABLED`,
 `CLAUDE_CODE_ARCHIVE_ENABLED`, `MINIMAX_CODE_ARCHIVE_ENABLED` and
 `CODEX_ARCHIVE_ENABLED`. Session pods need no privilege for any of them.
 
+
+## AI transcript logs
+
+The agent writes the same UTF-8 text as the session read API to stdout
+as JSON records with `msg="session_transcript"`. This includes prompts,
+responses and turn markers after existing redactions. Treat pod logs and
+all destinations that collect them as private conversation data. Shell
+PTY traffic and helper containers are excluded.
+
+For example, to read the monitor lane in Loki, use
+
+```logql
+{namespace="session-platform"} | json | msg="session_transcript" | lane="monitor" | line_format "{{.payload}}"
+```
+
+Use `parent` for manager chats or `main` for other AI workloads. Group by
+pod, `run` and `lane`. Concatenate decoded `payload` strings by byte `offset`
+without adding separators. A gap between `next_offset` and the next
+`offset` indicates missing text.
+
+Each lane emits at most one chunk per second during normal operation.
+Chunks respect UTF-8 boundaries and leave room for JSON escaping. The
+agent allows two seconds to flush on termination. Collection is best
+effort. Rate limits or abrupt shutdown may drop records. A new process
+starts at byte zero, so restored history can appear again under a new run.

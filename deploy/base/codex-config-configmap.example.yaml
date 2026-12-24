@@ -8,7 +8,7 @@
 #   models                  JSON string array, the UI picker catalog (advisory,
 #                           not an allowlist) — projected into the control plane
 #                           as CODEX_MODELS, with `model` as CODEX_DEFAULT_MODEL.
-#   reasoning-effort        Every session's reasoning effort (minimal, low,
+#   reasoning-effort        Default Codex reasoning effort (minimal, low,
 #                           medium, high or xhigh), projected as
 #                           CODEX_REASONING_EFFORT; sessions cannot choose one.
 #                           Omit it for the model's own default (AC-J1).
@@ -45,6 +45,20 @@
 #                           when the parent hands it a message — otherwise the
 #                           handovers would be stored and nothing would run
 #                           them. One key, read the same way on both.
+#   manager-monitor-runner  Which CLI the monitor lane runs (AC-N11), projected
+#                           as MANAGER_MONITOR_RUNNER. Omit it or set `codex` for
+#                           Codex; `claude` runs Claude Code, signed in with the
+#                           claude-code Secret's `oauth-token`. The parent lane is
+#                           Codex either way. Any other value, or `claude` with no
+#                           token, fails the pod's start.
+#   manager-monitor-codex-model    Codex monitor model (MANAGER_MONITOR_CODEX_MODEL).
+#   manager-monitor-codex-effort   Codex monitor effort (MANAGER_MONITOR_CODEX_EFFORT).
+#                           Each omitted key inherits the corresponding chat setting.
+#                           The same effort values as reasoning-effort apply.
+#   manager-monitor-claude-model   The Claude monitor's model; omit it for Claude
+#                           Code's own default. Claude ignores Codex settings.
+#   manager-monitor-claude-effort  The Claude monitor's effort (low, medium, high,
+#                           xhigh or max); omit it for the CLI's own default.
 #
 # Named by CODEX_CONFIG_CONFIGMAP (default `codex-config`). EXAMPLE-ONLY, not in
 # kustomization.yaml.
@@ -55,6 +69,10 @@ metadata:
   labels:
     app: control-plane
 data:
-  model: "gpt-6-sol"
-  models: '["gpt-6-sol", "gpt-6-luna"]'
-  reasoning-effort: "xhigh"
+  model: "gpt-6.3-astra"
+  models: '["gpt-6.3-astra", "gpt-6-sol", "gpt-6-luna"]'
+  reasoning-effort: "high"
+  manager-monitor-codex-model: "gpt-6.3-astra"
+  manager-monitor-codex-effort: "medium"
+  manager-monitor-claude-model: "claude-opus-5-6"
+  manager-monitor-claude-effort: "medium"

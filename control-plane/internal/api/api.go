@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/dlddu/session-platform/control-plane/internal/observability"
 	"github.com/dlddu/session-platform/control-plane/internal/session"
 	"github.com/dlddu/session-platform/control-plane/internal/tenancy"
 )
@@ -100,6 +101,7 @@ func (a *API) Routes(mux *http.ServeMux) {
 	a.sessionRoute(mux, "POST /api/v1/sessions/{id}/snapshot", a.snapshotSession)
 	a.sessionRoute(mux, "POST /api/v1/sessions/{id}/plugins/refresh", a.refreshPlugins)
 	a.sessionRoute(mux, "POST /api/v1/sessions/{id}/github-credentials", a.installGitHubCredentials)
+	a.sessionRoute(mux, "POST /api/v1/sessions/{id}/attachments", a.uploadAttachment)
 	a.sessionRoute(mux, "GET /api/v1/sessions/{id}/questions", a.listQuestions)
 	a.sessionRoute(mux, "POST /api/v1/sessions/{id}/questions/{questionId}/answer", a.answerQuestion)
 	a.sessionRoute(mux, "GET /api/v1/sessions/{id}/tool-approvals", a.listToolApprovals)
@@ -125,6 +127,13 @@ func (a *API) Routes(mux *http.ServeMux) {
 	// answer about tasks, and none of them can say whether anything is looking
 	// at one.
 	a.sessionRoute(mux, "GET /api/v1/sessions/{id}/work/monitor", a.readWorkMonitor)
+	// AC-P5: whether that monitor lane is coming back — its regular round, and
+	// the switch for it. The route above says what the lane is doing now, which
+	// cannot tell a lane resting between rounds from one with no rounds left;
+	// this says which of the two it is, and turns the round on and off without
+	// going through the model.
+	a.sessionRoute(mux, "GET /api/v1/sessions/{id}/work/monitor/round", a.readWorkMonitorRound)
+	a.sessionRoute(mux, "PUT /api/v1/sessions/{id}/work/monitor/round", a.setWorkMonitorRound)
 }
 
 // ---- request/response DTOs ----
@@ -172,11 +181,19 @@ type writeReq struct {
 	// Lane is which conversation of a manager pod this prompt is for (AC-N11).
 	// Omitted is the person's chat, so a caller that knows nothing about lanes
 	// writes where it always did.
-	Lane string `json:"lane"`
+	Lane    string `json:"lane"`
+	TurnKey string `json:"turnKey"`
+	// Attachments are digests from POST /sessions/{id}/attachments that this
+	// turn shows the model (AC-J5). They name files this session's own pod
+	// stored: a digest another session uploaded is unknown there, and a path,
+	// URI or URL is not a digest and is refused, so a write can only show the
+	// model what was uploaded to this session.
+	Attachments []string `json:"attachments"`
 }
 
 type readReq struct {
-	Ticket string `json:"ticket,omitempty"`
+	Ticket  string `json:"ticket,omitempty"`
+	TurnKey string `json:"turnKey,omitempty"`
 	// Offset is the read cursor defined by AC-D3.
 	Offset int64 `json:"offset"`
 	// Lane is which conversation of a manager pod to read (AC-N11). Each lane
@@ -517,9 +534,9 @@ func (a *API) readSession(w http.ResponseWriter, r *http.Request, _ tenancy.Call
 	}
 	var res *session.ReadResult
 	if reader, ok := a.mgr.(interface {
-		ReadLaneTicket(context.Context, string, session.Lane, int64, string) (*session.ReadResult, error)
-	}); ok && req.Ticket != "" {
-		res, err = reader.ReadLaneTicket(r.Context(), r.PathValue("id"), lane, req.Offset, req.Ticket)
+		ReadLaneTurn(context.Context, string, session.Lane, int64, session.TurnRef) (*session.ReadResult, error)
+	}); ok && (req.Ticket != "" || req.TurnKey != "") {
+		res, err = reader.ReadLaneTurn(r.Context(), r.PathValue("id"), lane, req.Offset, session.TurnRef{Ticket: req.Ticket, Key: req.TurnKey})
 	} else {
 		res, err = a.mgr.ReadLane(r.Context(), r.PathValue("id"), lane, req.Offset)
 	}
@@ -542,7 +559,7 @@ func (a *API) writeSession(w http.ResponseWriter, r *http.Request, _ tenancy.Cal
 		return
 	}
 	res, err := a.mgr.WriteTurn(r.Context(), r.PathValue("id"), req.Payload,
-		session.WriteOptions{ToolApprovals: req.ToolApprovals, Lane: lane})
+		session.WriteOptions{ToolApprovals: req.ToolApprovals, Lane: lane, TurnKey: req.TurnKey, Attachments: req.Attachments})
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -651,6 +668,46 @@ type githubCredentialsResp struct {
 // short-lived GitHub token for its git and gh (AC-E10). The token is issued
 // and written inside that session's pod; neither this API nor its caller sees
 // it.
+// attachmentManager is the manager capability behind a chat message's images
+// (AC-J5). It is not part of session.Manager, so a deployment whose manager
+// lacks it refuses rather than pretending to have stored the photo.
+type attachmentManager interface {
+	UploadAttachment(ctx context.Context, id string, body io.Reader) (*session.AttachmentResult, error)
+}
+
+// maxAttachmentUploadBytes mirrors the pod's per-file ceiling
+// (data-plane/cmd/agent maxAttachmentBytes). Kept in step deliberately rather
+// than shared: the pod's copy is the one that decides what is stored, and this
+// one only stops an unbounded body at the edge.
+const maxAttachmentUploadBytes = 10 * 1024 * 1024
+
+// uploadAttachment takes one image's bytes for a session's next message
+// (AC-J5). The body is the raw file, streamed to the session's own pod, which
+// is where the magic-byte and size rules live; the answer is the digest a
+// write uses to name it, and never the content.
+//
+// The upload is a separate call from the write because the turn does not exist
+// yet when the bytes arrive, and it is content-addressed because a retried
+// message sends the same bytes again — the second upload resolves to the same
+// stored file, so one turn cannot be shown the same photo twice.
+func (a *API) uploadAttachment(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
+	uploader, ok := a.mgr.(attachmentManager)
+	if !ok {
+		writeErr(w, session.ErrAttachmentsUnsupported)
+		return
+	}
+	// One byte past the pod's ceiling: enough for the pod to tell "exactly at
+	// the limit" from "over it", and a bound on what this process relays.
+	body := http.MaxBytesReader(w, r.Body, maxAttachmentUploadBytes+1)
+	defer func() { _ = body.Close() }()
+	res, err := uploader.UploadAttachment(r.Context(), r.PathValue("id"), body)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (a *API) installGitHubCredentials(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
 	var in session.GitHubCredentialsRequest
 	if err := decodeRequestBody(r.Body, &in, false); err != nil {
@@ -820,6 +877,11 @@ func (a *API) caller(w http.ResponseWriter, r *http.Request) (tenancy.Caller, bo
 // runs only for a caller that sees the session, and gets that caller.
 func (a *API) sessionRoute(mux *http.ServeMux, pattern string, h func(http.ResponseWriter, *http.Request, tenancy.Caller)) {
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		// The server span opened upstream could only name itself by raw path,
+		// which carries the session and record ids. The pattern is the same
+		// route for every caller, so renaming here is what makes one route's
+		// spans aggregate instead of splitting one per session.
+		observability.SetName(r.Context(), pattern)
 		caller, ok := a.authorizedCaller(w, r)
 		if !ok {
 			return
@@ -840,11 +902,18 @@ func (a *API) authorizedCaller(w http.ResponseWriter, r *http.Request) (tenancy.
 	if caller.Operator {
 		return caller, true
 	}
-	sess, err := a.mgr.Get(r.Context(), r.PathValue("id"))
+	// Spanned apart from the handler's own read of the same session: both end
+	// up as store reads under one request, and a trace that shows them as two
+	// unnamed siblings cannot say that the second is the admission check rather
+	// than a retry.
+	ctx, span := observability.StartSpan(r.Context(), "authorize session caller", observability.SpanKindInternal)
+	defer span.End()
+	sess, err := a.mgr.Get(ctx, r.PathValue("id"))
 	if err == nil && !caller.Sees(sess.Tenant) {
 		err = session.ErrNotFound
 	}
 	if err != nil {
+		span.Fail(err)
 		writeErr(w, err)
 		return tenancy.Caller{}, false
 	}
@@ -961,6 +1030,19 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// writePage answers a read with a record page, under a span of its own.
+//
+// Only the paged reads use it, not writeJSON: the encode is worth a span where
+// the body grows with the record — a turns page is serialised straight onto the
+// socket, so a large page and a slow reader are both paid for here rather than
+// in the store read or the pod hop the handler already spans — and is noise on
+// a fixed-size body like a session record or an error.
+func writePage(ctx context.Context, w http.ResponseWriter, page any) {
+	_, span := observability.StartSpan(ctx, "encode page", observability.SpanKindInternal)
+	defer span.End()
+	writeJSON(w, http.StatusOK, page)
+}
+
 func writeErr(w http.ResponseWriter, err error) {
 	status := http.StatusInternalServerError
 	switch {
@@ -994,6 +1076,11 @@ func writeErr(w http.ResponseWriter, err error) {
 		status = http.StatusBadGateway
 	case errors.Is(err, session.ErrGitHubCredentialsUnavailable):
 		status = http.StatusServiceUnavailable
+	case errors.Is(err, session.ErrAttachmentsUnsupported):
+		// The session exists and answers; its turns just have no conversation
+		// input for a photo (AC-J5). 501 says that, where 404 would say the
+		// session is not there and 200 would be an attachment the model never sees.
+		status = http.StatusNotImplemented
 	case errors.Is(err, session.ErrWorkUnsupported):
 		status = http.StatusNotImplemented
 	case errors.Is(err, session.ErrLanesUnsupported):
