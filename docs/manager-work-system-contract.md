@@ -683,7 +683,24 @@ as a condition.
   the parent utterance to the request; once that utterance has ended,
   `turn_collect` writes its final verbatim as `turn.explanation` and closes the
   request with that utterance's end. The worker sequence and response stay
-  empty.
+  empty. The request may be any open one nobody was handed, not only the
+  task's newest turn.
+- **A request the parent answered without binding it (AC-N18 16–18,
+  2026-12-25).** When a parent utterance ends well, the agent keeps its final
+  with the tasks its work record calls named, in the state tree, so a restart
+  does not lose it. Naming a task is not answering a request, so nothing is
+  closed from that alone: `turn_collect` refuses and lists the kept replies
+  that could be the answer (ticket, end, opening words), and the writer that
+  has read them calls again with `reply_ticket`. The words and the end are
+  still the platform's own reading. A reply that ended before the request was
+  made, that was bound to another request, or that never named the task is
+  refused, and so is one that would replace an explanation already there.
+- **A request a later turn carried.** `carried_by_turn_id` names a later turn
+  of the same task whose instruction named this request by its turn number
+  and whose result is collected and closed. The request ends with that turn's
+  end, keeps its explanation (required), and answers `collected: handed_over`.
+  It carries no result of its own: a completion verdict on it is refused and
+  names the turn that carried it.
 - **Closing.** `close: true` ends a dispatched turn with the worker's own end.
   Without it the turn stays open, so a review question about the result can
   still be asked on it; closing later reads the end kept beside the receipt,
