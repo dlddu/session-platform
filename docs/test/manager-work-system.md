@@ -126,6 +126,13 @@
 - **📌 보완 (2026-12-13) — 큐가 없다(AC-N16 보완)**: 통지 행이 없으므로 사전 조건의 「전달 행이 남아 있다」와 (d)·(f) 의 단계, (b) 의 큐(`durable: true`), 큐 상한에 관한 검증 경계는 더 이상 해당하지 않는다. (a)·(b) 의 답에 `queue` 필드가 **아예 없다**. 남는 기대는 쌍 여부·레인의 관측 여부와 이유·이 런의 활동이다. 데이터 플레인 단위 테스트 `TestTheMonitorViewCarriesNoQueueOfNotices` 가 확인한다.
 - **검증 AC**: AC-N16
 
+### 시나리오 14-1: 통합 모니터의 회차는 살아 있는 기록만 읽고 아무것도 쓰지 않는다
+- **사전 조건**: `codex-manager` 세션(`manager-monitor-lane: "1"`)과 `planned` 작업 하나·`running` 작업 하나·`completed` 작업 하나. 옛 이미지가 남긴 회차 예약 키(`sp_work_round_effect`·`sp_work_round_permit`·`sp_work_round_scope`)가 있는 슬롯.
+- **실행 단계**: (a) 모니터가 `task_list status=planned` → 이어서 `task_list status=running` → 그리고 각 작업의 `turn_list open=true` 를 차례로 읽는다 → (b) 같은 슬롯에서 `monitor_round_inspect` 를 부른다 → (c) 모니터의 도구 목록을 다시 읽는다
+- **기대 결과**: (a) `review`·`completed`·`cancelled`·`unknown` 작업은 쿼리 단계에서 빠진다 — 열린 요청이 남아 있어도 빠진다. 순회는 Task·Turn·검토 선택지를 만들지 않고 아무것도 쓰지 않는다. (b) `monitor_round_inspect` 는 실행 키·발급 당시 권한(permit)·받는 턴의 영수증 유무를 `reserved`·`uncollected` 집계와 `reservations`(항목마다 `task_id`·`turn_id`·`action_intents`)로 답한다. 세대로 거르지 않는다. (c) 모니터 전용 도구 중 `monitor_round_prepare`·`monitor_round_next`·`monitor_round_settle`·`monitor_round_intent` 는 **목록에 없다** — `monitor_round_inspect` 만 남았다. 옛 명단 표(`sp_work_round`·`sp_work_round_item`)는 이 이미지가 만들지도 읽지도 않는다
+- **검증 경계**: 회차의 격리 검증은 단위 시험이 맡는다 — `data-plane/cmd/agent/session_work_round_test.go` 의 `TestRound*` · `session_work_round_maintenance_test.go` · `session_work_round_retire_test.go` 의 `TestRetired*` · `scheduler_round_test.go`. 배포 뒤 실제 회차의 인수 관측은 같은 공식 SHA 로 한다
+- **검증 AC**: AC-N24
+
 ## AC 별 완료 조건
 
 > [PRD](../prd/manager-work-system.md)의 각 AC 가 무엇을 만족해야 하는지 — 코드·테스트가 「AC-N7 3번」처럼 가리키는 번호 항목 — 는
@@ -416,3 +423,13 @@
 - **6.** **내려놓을 때 반납하고 말한다.** 매니저는 남은 예약을 지우고 지목을 반납하며(AC-N17 7번) 된 것·남은 것·사람이 할 일을 말한다. 아직 열린 턴은 기록된 접수 번호와 함께 모니터가 잇는다.
 
 - **검증 방법**: 범위 밖의 변경이 필요한 작업과 세 번 고쳐도 실패하는 작업을 각각 직접 맡겨 매니저가 멈추고 검토를 여는 것, 답한 뒤 같은 지목으로 이어지는 것, 내려놓는 세 경우마다 `task_direct_get` 이 쥔 지목 없음으로 답하고 반납 사유·다음 행동이 남는 것, 반납 뒤 모니터가 열린 턴을 같은 접수에서 잇는 것을 확인한다.
+
+### AC-N24 완료 조건
+
+> AC-N24: 모니터의 회차는 살아 있는 기록만 읽는다
+
+- **1.** **회차는 명단을 만들지 않는다.** 모니터는 `task_list status=planned` · 이어서 `task_list status=running` · 그리고 각 작업의 `turn_list open=true` 로 살아 있는 기록을 직접 읽는다. `review`·`completed`·`cancelled`·`unknown` 작업은 쿼리 단계에서 빠진다 — 그 작업의 열린 요청이 남아 있어도 빠진다. 새 명단·해시·저장 커서를 만들지 않고 아무것도 쓰지 않는다
+- **2.** **남은 모니터 전용 도구는 하나다.** `monitor_round_inspect` 만 살아 있다 — `monitor_round_prepare`·`monitor_round_next`·`monitor_round_settle` 는 2026-12-14, `monitor_round_intent` 는 2026-12-17 에 퇴역했다. 살아 있는 회차 표는 `sp_work_round_scope`·`sp_work_round_effect`·`sp_work_round_permit`·`sp_work_round_retry` 넷이고, 옛 명단 표 `sp_work_round`·`sp_work_round_item` 는 이 이미지가 만들지도 읽지도 않는다
+- **3.** **예약 원장 읽기는 옛 이미지가 남긴 키만 담는다.** `monitor_round_inspect` 는 실행 키·발급 당시 권한(permit)·받는 턴의 영수증 유무를 `reserved`·`uncollected` 집계와 `reservations`(항목마다 `task_id`·`turn_id`·`action_intents`)로 답한다. 세대로 거르지 않는다 — 재시작이 대조해야 할 것은 옛 세대가 예약하고 수거하지 못한 키이기 때문이다
+- **4.** **중복을 막는 것은 순회가 아니라 claim 이다.** 끊긴 순회는 첫 페이지부터 다시 읽는다. 같은 회차를 두 번 돌아도 바깥 효과가 두 번 나가지 않는다 — 막는 것은 턴 claim 과 발송 기록(`turn_dispatch`·`turn_send`)이다
+- **검증 방법**: 단위 — `data-plane/cmd/agent/session_work_round_test.go` 의 `TestRound*` · `session_work_round_maintenance_test.go` · `session_work_round_retire_test.go` 의 `TestRetired*` · `scheduler_round_test.go` (모니터 전용 도구 목록에 퇴역한 네 도구가 없고 옛 명단 표가 만들어지지 않으며, 예약 원장 집계와 `reservations` 가 실행 키·권한·영수증을 담는 것)
