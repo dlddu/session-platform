@@ -6,11 +6,9 @@ import (
 	"errors"
 )
 
-// The monitor's latest completion verdict on a task, one row per task: which
-// collected result it judged, the task's completion criteria it quoted, and
-// what it judged on. The criteria are compared with the task's own when the
-// verdict is written and again when the task is completed; nothing keeps an
-// older copy of them.
+// The monitor's latest completion verdict on a task, one row per task. The
+// criteria are compared with the task's own when the verdict is written and
+// again when the task is completed; nothing keeps an older copy of them.
 const workCompletionVerdictDDL = `
 CREATE TABLE IF NOT EXISTS sp_work_completion_verdict (
  task_id TEXT PRIMARY KEY, result_turn_id INTEGER NOT NULL, criteria TEXT NOT NULL, evidence TEXT NOT NULL
@@ -62,10 +60,6 @@ func recordCompletionVerdict(ctx context.Context, tx *sql.Tx, a workArgs) error 
 	if err := requireJudgeableResult(ctx, tx, a.TaskID, *verdict); err != nil {
 		return err
 	}
-	// Which collected result meets the criteria is the monitor's judgement,
-	// made from everything it read — a review answer included. The platform
-	// does not narrow it by what the person picked (2026-12-12); it only
-	// refuses a verdict while somebody's request is still unanswered.
 	latest, err := currentResultTurn(ctx, tx, a.TaskID, 0)
 	if err != nil {
 		return err

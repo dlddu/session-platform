@@ -3,10 +3,9 @@
 //
 // This runs once per slot, inside the caller's own migration transaction. It
 // reads the two keys the parent's generic record used — the open decision and
-// the settlements before it — and writes the facts each one states into the
-// columns that mean those facts. Nothing else comes across: a key that is not a
-// decision is not a decision, and the point of the move is that a column means
-// one thing.
+// the settlements before it — and writes each one's facts into the columns that
+// mean them: a key that is not a decision is not a decision, and the point of the
+// move is that a column means one thing.
 //
 // A row whose details cannot be read at all is skipped rather than guessed at.
 // The slot preflight names those rows (session_work_task_book_retire.go), and a

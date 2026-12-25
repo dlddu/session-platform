@@ -7,9 +7,7 @@
 // work finished was indistinguishable — in arguments, in permissions and in the
 // receipt — from advancing a cursor or noting a stage.
 //
-// It is its own call now, so what it needs is what it asks for: which result it
-// judged, the task's own criteria quoted back, and what it judged on. The
-// checks behind it are unchanged and deliberately so — the same collected-result
+// The checks behind it are unchanged and deliberately so — the same collected-result
 // requirement, the same "finish the latest submitted request first" rule, the
 // same verbatim criteria comparison — because the point of the move is the
 // surface, not a new idea of what completion means.

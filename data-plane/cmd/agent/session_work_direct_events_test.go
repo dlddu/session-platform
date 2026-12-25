@@ -17,8 +17,6 @@ import (
 	"time"
 )
 
-// Real manager MCP, Codex stream projection, worker /write and /read,
-// SQLite reopen, parent admission queue and commandRunner.Run boundary.
 // The external gateway and model commands are isolated test doubles.
 func TestDirectWorkerResumption(t *testing.T) {
 	for _, mode := range []string{"running", "finished-before-registration", "handoff", "abnormal", "approval", "steering", "review", "sidecar-restore", "registration-race", "automatic-registration", "handoff-before-collect", "stop"} {

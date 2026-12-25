@@ -1,11 +1,7 @@
-// The primitives the work records are written with: the id shape, the error
-// classes a caller distinguishes, the live session relations the parent keeps
-// beside a task, and the bounds a read outside the session is served under.
-//
-// They used to live in the ledger's own file, because the ledger was the only
-// thing that had records. The ledger is gone (AC-N10) and these are not: an id
-// shape and an error class are facts about this database, not about the records
-// that happened to be in it first.
+// The primitives the work records are written with used to live in the ledger's
+// own file, because the ledger was the only thing that had records. The ledger is
+// gone (AC-N10) and these are not: an id shape and an error class are facts about
+// this database, not about the records that happened to be in it first.
 package main
 
 import (
@@ -24,9 +20,8 @@ import (
 // ambiguous first answer can be retried with the same id.
 var workID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
-// workError is a refusal a caller acts on, by code: invalid_argument,
-// not_found, conflict, schema_version, stale_choice, task_closed, not_in_review or
-// storage_error. A storage error never carries SQL or a payload.
+// workError is a refusal a caller acts on, by code. A storage error never carries
+// SQL or a payload.
 type workError struct {
 	Code      string `json:"code"`
 	ErrorText string `json:"error"`
@@ -36,11 +31,9 @@ func (e workError) Error() string         { return e.ErrorText }
 func workFail(code, message string) error { return workError{code, message} }
 
 // workBookSession is one session relation in the parent's bookkeeping beside a
-// task: which session, what it was for, how far the parent has read it
-// (nextOffset, seq) and whether it is still live. It is the parent's own record
-// — the agreed task carries a single session_id and nothing else — and it is
-// what lets the parent pick up where it left off after collecting a worker's
-// result.
+// task. It is the parent's own record — the agreed task carries a single
+// session_id and nothing else — and it is what lets the parent pick up where it
+// left off after collecting a worker's result.
 type workBookSession struct {
 	ID         string `json:"id"`
 	Ownership  string `json:"ownership"`
