@@ -76,7 +76,7 @@
 - **6.** `shell` 은 동결이 진행되는 동안 쉘 프로세스 트리를 일시정지(SIGSTOP)하고 write 를 거부하며, 동결이 중단되면 재개(SIGCONT)한다.
 - **7.** 명시적 동결 `POST /sessions/{id}/snapshot` 은 생성·복원처럼 호출자의 요청과 분리되어 자체 상한(15분) 안에서 끝까지 진행한다. 에이전트는 실행 중인 턴을 최대 5분 기다린 뒤 상태 전체를 내보낸다. 먼저 포기한 호출자는 Get·List 로 `snapshot` 이 된 것을 확인하고, 실패한 회차는 control plane 이 로그로 남긴다.
 
-- **검증 방법**: 세션을 60분간 미사용으로 두면 스냅샷이 생성되고 상태가 `snapshot` 으로 바뀌며 pod 가 회수됨을 확인한다. 경계값(예: 59분)에서는 동결되지 않으며 output 없는 SSE keepalive 만으로 동결이 영구 차단되지 않음을 확인한다. snapshot 으로 stream 이 끊긴 뒤 SPA 가 자동 read/stream 으로 즉시 복원하지 않고 Restore 화면으로 이동하는지도 확인한다.
+- **검증 방법**: 세션을 60분간 미사용으로 두면 스냅샷이 생성되고 상태가 `snapshot` 으로 바뀌며 pod 가 회수됨을 확인한다. 경계값(예: 59분)에서는 동결되지 않으며 output 없는 SSE keepalive 만으로 동결이 영구 차단되지 않음을 확인한다. snapshot 으로 stream 이 끊긴 뒤 SPA 가 자동 read/stream 으로 즉시 복원하지 않고 Restore 화면으로 이동하는지도 확인한다. **명시적 동결은 호출자의 연결보다 오래 간다**(7번)도 확인한다 — `POST /sessions/{id}/snapshot` 은 호출자의 요청과 분리되어 **자체 상한(15분) 안에서** 끝까지 진행하고, 포기한 호출자는 Get·List로 `snapshot` 이 된 것을 확인하며, 실패한 회차는 control plane 로그로 남긴다. 이 규칙은 `control-plane/internal/service/create_detached_test.go` 의 `TestSnapshotOutlivesTheCallersContext`(취소된 컨텍스트로 호출해도 snapshot 커밋)와 `control-plane/internal/service/manager_test.go` 의 `TestCanceledSnapshotUsesFreshUnlockContext`(취소 뒤에도 새 컨텍스트로 잠금 해제)가 단위 검증한다.
 
 ### AC-B2 완료 조건
 
