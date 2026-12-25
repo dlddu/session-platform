@@ -37,6 +37,8 @@ func (w WorkloadType) IsCodex() bool {
 // different request's turn.
 type SteerRequest struct {
 	Text string
+	// FromPerson is WriteOptions.FromPerson for a mid-turn message.
+	FromPerson bool
 	// Ticket is the receipt the session's write returned for that request.
 	Ticket string
 	// Seq is that receipt's turn number, when the caller kept it. Zero asks the

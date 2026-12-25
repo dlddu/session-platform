@@ -1971,9 +1971,9 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 			}
 			return
 		}
-		if !receipt.Replayed && fromOutsidePod(r) {
+		if !receipt.Replayed {
 			n, _, _ := parseTurnTicket(receipt.Ticket)
-			c.personMessages.add(personMessage{At: c.timestamp(), Text: strings.ToValidUTF8(string(prompt), "\uFFFD"), Attachments: len(attachments), ticket: n})
+			c.personMessages.add(personMessage{FromPerson: saidByPerson(r), At: c.timestamp(), Text: strings.ToValidUTF8(string(prompt), "\uFFFD"), Attachments: len(attachments), ticket: n})
 		}
 		// The receipt travels back with the acceptance, which is what lets the
 		// caller stop waiting and still be able to ask later (turn_ticket.go).
@@ -2031,8 +2031,8 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 			http.Error(w, c.redactString(err.Error()), http.StatusServiceUnavailable)
 			return
 		}
-		if outcome.applied() && !outcome.Replayed && fromOutsidePod(r) {
-			c.personMessages.add(personMessage{At: c.timestamp(), Text: strings.TrimSpace(body.Text)})
+		if outcome.applied() && !outcome.Replayed {
+			c.personMessages.add(personMessage{FromPerson: saidByPerson(r), At: c.timestamp(), Text: strings.TrimSpace(body.Text)})
 		}
 		answer := steerAnswer{steerOutcome: outcome}
 		if ticket != "" {

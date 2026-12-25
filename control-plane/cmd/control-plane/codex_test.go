@@ -73,6 +73,18 @@ func TestLoadTenancyConfig(t *testing.T) {
 	if err != nil || len(cfg.tenants.Tenants()) != 1 || cfg.audience != "session-platform" {
 		t.Fatalf("cfg = %+v, %v", cfg, err)
 	}
+	if len(cfg.personChatAccounts) != 0 {
+		t.Fatalf("person chat accounts without configuration = %v, want none", cfg.personChatAccounts)
+	}
+	t.Setenv("PERSON_CHAT_SERVICE_ACCOUNTS", " n/chat , ")
+	if cfg, err = loadTenancyConfig(); err != nil || len(cfg.personChatAccounts) != 1 || cfg.personChatAccounts[0] != "n/chat" {
+		t.Fatalf("person chat accounts = %v, %v", cfg.personChatAccounts, err)
+	}
+	t.Setenv("PERSON_CHAT_SERVICE_ACCOUNTS", "chat")
+	if _, err := loadTenancyConfig(); err == nil {
+		t.Fatal("an account without a namespace accepted")
+	}
+	t.Setenv("PERSON_CHAT_SERVICE_ACCOUNTS", "")
 	t.Setenv("SESSION_PLATFORM_TENANTS", `{"tenants":[{"name":"A"}]}`)
 	if _, err := loadTenancyConfig(); err == nil {
 		t.Fatal("invalid tenant config accepted")

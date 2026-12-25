@@ -295,9 +295,10 @@
 - **입력·출력**: `{task_id, review_turn_id, question, message, choice?, context?}` → `{turn, status, replayed, handoff, answer}`
 - **지켜야 할 조건**:
   - 저장은 앱의 [POST /work/review-answers](#post-workreview-answers)와 같은 함수다. 직접 진행 경계는 거치지 않는다 — 부모가 쥐지 않은 작업에도 쓴다.
-  - 본문은 에이전트가 파드 밖에서 받은 메시지의 원문이다. 에이전트 `GET /person-messages`(루프백 전용)가 최근 64개를 메모리에서 답한다.
+  - 본문은 에이전트가 받은 메시지의 원문이다. 에이전트 `GET /person-messages`(루프백 전용)가 메모리에서 답한다.
+  - control plane이 `X-Session-Person-Message`를 붙여 보낸 메시지만 사람의 말로 센다. 붙이는 조건은 `api.speaksForPerson`(`PERSON_CHAT_SERVICE_ACCOUNTS`)이고, 파드 안에서 온 요청의 헤더는 무시한다(`saidByPerson`).
   - 멱등 키는 작업·검토 턴·메시지에서 만든다. 부르는 쪽이 넘기지 않는다.
-- **실패**: `message_not_found`(최근 메시지를 함께 답한다), `messages_unavailable`, `stale_review`, `no_open_question`, 그 밖에는 검토 답변 저장의 거절 그대로
+- **실패**: `message_not_found`(최근 메시지를 함께 답한다), `sender_not_proven`(다른 세션·예약·출처 불명 — 앱에서 답하게 한다), `messages_unavailable`, `stale_review`, `no_open_question`, 그 밖에는 검토 답변 저장의 거절 그대로
 
 ## 모니터 회차 도구
 

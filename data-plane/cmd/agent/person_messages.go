@@ -1,12 +1,13 @@
-// The messages a lane received from outside its pod, kept as they
-// arrived so that a tool can store what was actually said rather than what the
-// model reports was said (task_review_answer, session_work_chat_answer.go).
+// The messages a lane received, kept as they arrived with whether the person
+// was proven to have sent them, so that a tool can store what was actually said
+// rather than what the model reports was said (task_review_answer,
+// session_work_chat_answer.go).
 package main
 
 import (
 	"encoding/json"
-	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,6 +15,11 @@ import (
 
 const (
 	agentPersonMessagesPath = "/person-messages"
+
+	// personMessageHeader is set by the control plane on a message whose writer's
+	// token proved the app's own chat account. Other sessions reach a chat
+	// through another account, and a caller without a token proves nothing.
+	personMessageHeader = "X-Session-Person-Message"
 
 	personMessagesKept = 64
 )
@@ -23,6 +29,7 @@ type personMessage struct {
 	At          string `json:"at"`
 	Text        string `json:"text"`
 	Attachments int    `json:"attachments,omitempty"`
+	FromPerson  bool   `json:"from_person"`
 	// ticket is the prompt's own receipt number, 0 for a mid-turn message.
 	ticket uint64
 }
@@ -30,9 +37,12 @@ type personMessage struct {
 // personMessageLog lives as long as the agent process. After a restart an
 // earlier message is no longer provable and is refused, not reconstructed.
 type personMessageLog struct {
-	mu    sync.Mutex
-	next  uint64
-	items []personMessage
+	mu   sync.Mutex
+	next uint64
+	// items and others are apart so that a busy schedule cannot push out what
+	// the person said.
+	items  []personMessage
+	others []personMessage
 }
 
 func (l *personMessageLog) add(m personMessage) {
@@ -43,9 +53,13 @@ func (l *personMessageLog) add(m personMessage) {
 	defer l.mu.Unlock()
 	l.next++
 	m.ID = agentEpoch + "-m" + strconv.FormatUint(l.next, 10)
-	l.items = append(l.items, m)
-	if len(l.items) > personMessagesKept {
-		l.items = append([]personMessage(nil), l.items[1:]...)
+	kept := &l.others
+	if m.FromPerson {
+		kept = &l.items
+	}
+	*kept = append(*kept, m)
+	if len(*kept) > personMessagesKept {
+		*kept = append([]personMessage(nil), (*kept)[1:]...)
 	}
 }
 
@@ -54,8 +68,9 @@ func (l *personMessageLog) add(m personMessage) {
 func (c *claudeWorkload) readPersonMessages() []personMessage {
 	c.personMessages.mu.Lock()
 	defer c.personMessages.mu.Unlock()
-	seen := make([]personMessage, 0, len(c.personMessages.items))
-	for _, m := range c.personMessages.items {
+	kept := slices.Concat(c.personMessages.others, c.personMessages.items)
+	seen := make([]personMessage, 0, len(kept))
+	for _, m := range kept {
 		if m.ticket != 0 {
 			if _, state := c.tickets.lookup(m.ticket); state == turnTicketQueued {
 				continue
@@ -66,25 +81,10 @@ func (c *claudeWorkload) readPersonMessages() []personMessage {
 	return seen
 }
 
-// fromOutsidePod reports a request another pod sent. Schedules and platform
-// events are written over loopback, and a command in this container that calls
-// the pod's own IP arrives from the address it called; neither is a message
-// somebody sent to the chat.
-func fromOutsidePod(r *http.Request) bool {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return false
-	}
-	remote := net.ParseIP(host)
-	if remote == nil || remote.IsLoopback() {
-		return false
-	}
-	if local, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
-		if own, _, err := net.SplitHostPort(local.String()); err == nil && remote.Equal(net.ParseIP(own)) {
-			return false
-		}
-	}
-	return true
+// saidByPerson needs both halves: a command in this container can set the
+// header, but it cannot arrive from another pod.
+func saidByPerson(r *http.Request) bool {
+	return r.Header.Get(personMessageHeader) == "true" && !fromThisPod(r)
 }
 
 func servePersonMessages(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {

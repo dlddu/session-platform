@@ -63,14 +63,26 @@ func newChatSlot(t *testing.T) *chatSlot {
 	return &chatSlot{t: t, db: db, sidecar: sidecar, lane: lane, parent: parent, runner: runner, agent: srv, mcp: mcp}
 }
 
-// write puts one prompt into the parent lane, from the chat or from inside the
-// pod, and waits for the turn it started.
-func (c *chatSlot) write(text string, outside bool) {
-	c.t.Helper()
-	req, _ := http.NewRequest(http.MethodPost, c.agent.URL+"/write", strings.NewReader(text))
-	if outside {
-		req.Header.Set(testOutsideHeader, "1")
+// Who a write to the parent lane is from, as the headers it arrives with.
+var (
+	fromPersonsApp   = []string{testOutsideHeader, personMessageHeader}
+	fromOtherSession = []string{testOutsideHeader}
+	fromInsidePod    = []string{}
+	forgedInThisPod  = []string{personMessageHeader}
+)
+
+func chatWrite(url, text string, from []string) *http.Request {
+	req, _ := http.NewRequest(http.MethodPost, url+"/write", strings.NewReader(text))
+	for _, header := range from {
+		req.Header.Set(header, "true")
 	}
+	return req
+}
+
+// write puts one prompt into the parent lane and waits for the turn it started.
+func (c *chatSlot) write(text string, from []string) {
+	c.t.Helper()
+	req := chatWrite(c.agent.URL, text, from)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		c.t.Fatal(err)
@@ -82,7 +94,7 @@ func (c *chatSlot) write(text string, outside bool) {
 	waitForIdleLane(c.t, c.parent)
 }
 
-func (c *chatSlot) say(text string) { c.t.Helper(); c.write(text, true) }
+func (c *chatSlot) say(text string) { c.t.Helper(); c.write(text, fromPersonsApp) }
 
 // review opens the case's review on one task and returns the arguments a parent
 // reads off task_get to answer it.
@@ -229,7 +241,9 @@ func TestAChatAnswerThatIsNotOneIsRefused(t *testing.T) {
 	c.parent.now = time.Now
 	c.say("2번은 왜 필요한가요?")
 	c.say("2번")
-	c.write("예약이 쓴 말", false)
+	c.write("예약이 쓴 말", fromInsidePod)
+	c.write("헤더를 꾸며 쓴 말", forgedInThisPod)
+	c.write("다른 세션이 쓴 말", fromOtherSession)
 
 	for name, tt := range map[string]struct {
 		args map[string]any
@@ -237,7 +251,9 @@ func TestAChatAnswerThatIsNotOneIsRefused(t *testing.T) {
 	}{
 		"never said":           {with(review, "message", "승인합니다"), "message_not_found"},
 		"part of a question":   {with(review, "message", "2번은 왜 필요한가요"), "message_not_found"},
-		"written in the pod":   {with(review, "message", "예약이 쓴 말"), "message_not_found"},
+		"written in the pod":   {with(review, "message", "예약이 쓴 말"), "sender_not_proven"},
+		"forged in the pod":    {with(review, "message", "헤더를 꾸며 쓴 말"), "sender_not_proven"},
+		"another session":      {with(review, "message", "다른 세션이 쓴 말"), "sender_not_proven"},
 		"before the review":    {with(review, "message", "검토 전에 한 말"), "stale_review"},
 		"another question":     {with(review, "message", "2번", "question", "다른 질문?"), "stale_review"},
 		"another review turn":  {with(review, "message", "2번", "review_turn_id", 9999), "stale_review"},
@@ -272,11 +288,9 @@ func TestAQueuedMessageIsNotYetAnAnswer(t *testing.T) {
 	started, release := make(chan struct{}, 2), make(chan struct{})
 	c.runner.onParent = func(runnerOptions) { started <- struct{}{}; <-release }
 	done := make(chan struct{})
-	go func() { defer close(done); c.write("먼저 온 말", true) }()
+	go func() { defer close(done); c.write("먼저 온 말", fromPersonsApp) }()
 	<-started
-	req, _ := http.NewRequest(http.MethodPost, c.agent.URL+"/write", strings.NewReader("2번"))
-	req.Header.Set(testOutsideHeader, "1")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := http.DefaultClient.Do(chatWrite(c.agent.URL, "2번", fromPersonsApp))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,31 +422,66 @@ func TestOnlyAPairedParentIsOfferedTheChatAnswer(t *testing.T) {
 	}
 }
 
-// A message delivered into a running turn is as much the person's as a prompt,
-// and one written from inside the pod is as little.
-func TestAMessageSentMidTurnIsKeptAsReceived(t *testing.T) {
+// The same words from somebody else never stand in for the person's, and never
+// stand in their way.
+func TestOnlyThePersonsOwnMessageAnswersAReview(t *testing.T) {
+	c := newChatSlot(t)
+	args := with(c.review("task-1"), "message", chatAnswerCorrection, "choice", 2)
+	turns := taskTurnCount(t, c.db, "task-1")
+	c.write(chatAnswerCorrection, fromOtherSession)
+	got := mcpCall(t, c.mcp, chatAnswerTool, args)
+	if got["code"] != "sender_not_proven" || !strings.Contains(got["error"].(string), "in the app") {
+		t.Errorf("another session's words = %v, want the person sent to the app", got)
+	}
+	// What the model is offered to send instead is the person's own only.
+	miss := mcpCall(t, c.mcp, chatAnswerTool, with(args, "message", "없는 말"))
+	if recent, _ := miss["recent_messages"].([]any); miss["code"] != "message_not_found" || len(recent) != 0 {
+		t.Errorf("recent messages = %v, want none", miss)
+	}
+	c.wantUntouched("task-1", turns)
+
+	c.say(chatAnswerCorrection)
+	c.write(chatAnswerCorrection, fromOtherSession)
+	for i := range personMessagesKept + 1 {
+		c.parent.personMessages.add(personMessage{Text: fmt.Sprint("예약 ", i)})
+	}
+	if got := mcpCall(t, c.mcp, chatAnswerTool, args); got["status"] != workStatusPlanned ||
+		got["turn"].(map[string]any)["request"] != chatAnswerCorrection {
+		t.Errorf("the person's own words = %v", got)
+	}
+}
+
+// A message delivered into a running turn carries its sender the same way.
+func TestAMessageSentMidTurnKeepsItsSender(t *testing.T) {
 	runner := newSteerEchoRunner()
 	c, _ := newSteerTestLane(t, runner)
 	inner := claudeRoutes(testLogger(), c, nil)
-	outside := false
+	outside, person := false, false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if outside {
 			r.RemoteAddr = "203.0.113.7:4000"
+		}
+		if person {
+			r.Header.Set(personMessageHeader, "true")
 		}
 		inner.ServeHTTP(w, r)
 	}))
 	defer srv.Close()
 	mustEnqueue(t, c, "the running request")
 	runner.awaitTurn(t)
-	for _, from := range []bool{false, true} {
-		outside = from
-		if status, answer := postSteer(t, srv.URL, map[string]any{"text": chatAnswerCorrection}); status != http.StatusOK {
+	for _, from := range [][2]bool{{false, true}, {true, false}, {true, true}} {
+		outside, person = from[0], from[1]
+		if status, answer := postSteer(t, srv.URL, map[string]any{"text": fmt.Sprint(from)}); status != http.StatusOK {
 			t.Fatalf("steer = %d %+v", status, answer)
 		}
 	}
 	runner.releaseTurn()
-	if got := c.readPersonMessages(); len(got) != 1 || got[0].Text != chatAnswerCorrection {
-		t.Errorf("messages kept = %+v, want the one sent from outside", got)
+	proven := map[string]bool{}
+	for _, m := range c.readPersonMessages() {
+		proven[m.Text] = m.FromPerson
+	}
+	if len(proven) != 3 || proven["[false true]"] || proven["[true false]"] || !proven["[true true]"] {
+		t.Errorf("proven senders = %v, want only the one sent from outside by the app", proven)
 	}
 }
 

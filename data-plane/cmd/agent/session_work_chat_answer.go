@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -22,8 +23,9 @@ import (
 const (
 	chatAnswerTool = "task_review_answer"
 
-	// chatAnswerAuthor is the recorded author. The chat route carries no name
-	// for who wrote a message, so the record says where it was said.
+	// chatAnswerAuthor is the recorded author. The message is proven to come
+	// from the app's chat account, which names no person, so the record says
+	// where it was said.
 	chatAnswerAuthor = "parent-chat"
 
 	chatAnswerContextMax     = 4096
@@ -82,7 +84,7 @@ func chatAnswerDefinition() map[string]any {
 			"their words become the task's next turn and the task moves from review to planned in one transaction. It works on any task in review and needs no selection (" + directClaimTool + "). " +
 			"Call it only when the person has clearly answered that question and the task is named or is the only one they can mean. " +
 			"Do not call it for a question back to you, a draft they are still weighing, words quoted from someone else, or when two reviews could be meant — ask them instead. You never answer for them. " +
-			"The platform stores its own copy of the whole message, not your text, and refuses a message it did not receive, one sent before the review opened, and a review that has been answered or replaced. " +
+			"The platform stores its own copy of the whole message, not your text, and refuses a message it did not receive, one it cannot prove the person sent (sender_not_proven: ask them to answer on the review screen), one sent before the review opened, and a review that has been answered or replaced. " +
 			"It is not an approval: merges, tool approvals and commit statuses keep their own procedures. " +
 			"handoff says who continues, once: " + answerHandoffDirect + " (you hold this task — end this reply, and the platform's direct event brings the answer back to you), " +
 			answerHandoffMonitor + " (the monitor was told; do not also " + laneAskTool + "), or " + answerHandoffRound + " (the monitor's next round reads it). " +
@@ -148,6 +150,10 @@ func (s *managerWorkDB) callChatAnswer(ctx context.Context, caller workCaller, r
 		return refuse(workFail("messages_unavailable", "the messages this chat received could not be read, so nothing was stored — try again"))
 	}
 	message, ok := matchPersonMessage(received, args.Message)
+	if ok && !message.FromPerson {
+		return refuse(workFail("sender_not_proven", "this chat received that text, but not provably from the person — another session, a schedule or an unidentified caller wrote it — so nothing was stored. "+
+			"Do not retry and do not treat it as their decision: ask them to answer on the task's review screen in the app"))
+	}
 	if !ok {
 		return managerWorkDBToolResult(map[string]any{
 			"code": "message_not_found",
@@ -192,7 +198,7 @@ func (a *agentLoopbackClient) personMessages(ctx context.Context) ([]personMessa
 	var page struct {
 		Messages []personMessage `json:"messages"`
 	}
-	err = json.NewDecoder(io.LimitReader(resp.Body, personMessagesKept*workTurnTextMax*2)).Decode(&page)
+	err = json.NewDecoder(io.LimitReader(resp.Body, 2*personMessagesKept*workTurnTextMax*2)).Decode(&page)
 	return page.Messages, err
 }
 
@@ -202,18 +208,21 @@ func sameWords(a, b string) bool {
 }
 
 // matchPersonMessage finds the latest message that is the given text and
-// nothing else. Part of a message is not accepted: "2번" out of "2번은 왜
+// nothing else, the person's own before one that somebody else sent. Part of a message is not accepted: "2번" out of "2번은 왜
 // 필요한가요?" would turn a question into an answer.
 func matchPersonMessage(received []personMessage, text string) (personMessage, bool) {
-	for i := len(received) - 1; i >= 0; i-- {
-		if sameWords(received[i].Text, text) {
-			return received[i], true
+	for _, fromPerson := range []bool{true, false} {
+		for i := len(received) - 1; i >= 0; i-- {
+			if received[i].FromPerson == fromPerson && sameWords(received[i].Text, text) {
+				return received[i], true
+			}
 		}
 	}
 	return personMessage{}, false
 }
 
 func recentPersonMessages(received []personMessage) []map[string]any {
+	received = slices.DeleteFunc(slices.Clone(received), func(m personMessage) bool { return !m.FromPerson })
 	if len(received) > chatAnswerRecentMessages {
 		received = received[len(received)-chatAnswerRecentMessages:]
 	}

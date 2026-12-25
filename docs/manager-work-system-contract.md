@@ -1149,9 +1149,13 @@ an open review in the parent chat, the parent lane's `task_review_answer` calls
 the same store: one transaction, the same refusals, one hand-off. It works on any
 task in review, held by the parent or not. Two things differ, because here a
 model says which message answers which question. The stored words are the
-platform's own copy of a message the lane received from outside the pod
-(`GET /person-messages`, loopback only); a message it cannot find whole is
-refused with `message_not_found`. And the call names the review it read
+platform's own copy of a message the lane received (`GET /person-messages`,
+loopback only); a message it cannot find whole is refused with
+`message_not_found`. And the message has to be provably the person's: the
+control plane marks a write only when the caller's token proved an account in
+`PERSON_CHAT_SERVICE_ACCOUNTS` (the app's chat account). Another session, a
+schedule or a caller without a token is refused with `sender_not_proven`, and
+the person answers on the review screen instead. And the call names the review it read
 (`review_turn_id`, `question`), so a replaced question, or a message older than
 the review, is refused with `stale_review`. A message that is one offered choice
 and nothing more records that choice's decision. A choice the person changed
