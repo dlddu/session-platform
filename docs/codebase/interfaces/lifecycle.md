@@ -31,3 +31,20 @@
   - 자격 증명(`*_TOKEN`, `auth-token`)은 사이드카 컨테이너에만 들어가고, 도구를 실행하는 컨테이너에는 자리표시자만 간다(AC-E6, README).
   - 라벨 `session-id`, `app.kubernetes.io/managed-by=control-plane`과 파드 역할 라벨은 회수·인증 판단에 쓰인다(`k8s.LabelSessionID`, `LabelPodRole`, `LabelWorkloadType`).
 - **사용 용어**: [워크로드 파드](../glossary.md#워크로드-파드-workload-pod), [헬퍼 파드](../glossary.md#헬퍼-파드-helper-pod), [사이드카](../glossary.md#사이드카-sidecar)
+
+## 잔여 파드 쓸기
+
+- **방식**: control plane 안의 주기 스캔(백그라운드 goroutine). HTTP 표면은 없다.
+- **코드 위치**: `control-plane/internal/service/leftover_sweep.go`(`LeftoverPodScanner`·`WithSweep`·`sweep`·`PlanLeftoverReclaim`·`ReclaimLeftoverPod`), 판정 종류는 같은 폴더 `stale_pod.go` `LeftoverKind`, 배선은 `control-plane/cmd/control-plane/main.go`(`loadConfig`의 `leftoverScanInterval`·`leftoverGrace`·`leftoverSweepEnabled` · `NewLeftoverPodScanner(...)`·`WithCensusMetrics(metrics)`·`WithSweep(mgr, namespace, cfg.leftoverSweepEnabled)` · `go leftovers.Run(ctx, cfg.leftoverScanInterval)`)
+- **소비 도메인**: 세션 수명주기 — `session.Manager` 경유로 세션 Lease(`store.Lock`·`store.Renew`)을 잡고, 파드 목록은 `adapter/k8s`의 `workloadPodLister`로 읽고, 지우는 것은 `orch.ReclaimWorkloadPod`다. 매니저 작업 체계의 매니저 레인은 쓰지 않는다(`KindProtected`).
+- **입력·출력**:
+  - 입력: `LEFTOVER_SCAN_INTERVAL`(기본 5분) · `LEFTOVER_GRACE`(기본 30분 — 클러스터와 기록이 그만큼 어긋나야 '잔여'로 센다) · `LEFTOVER_SWEEP_ENABLED`(기본 false)
+  - 출력: 회차당 파드 삭제 1건과 그 기록. 격리 백업을 거친 파드는 격리 객체 참조(`sessions/<id>/leftover/<pod>.tar`)가 기록에 남는다.
+- **실패**: 지우지 못한 파드는 남긴다. 자동 아카이브 URL 회수에 실패하면 파드를 지우지 않는다. 에이전트가 복원 대기 중이라 상태가 없는 파드는 지울 대상이 아니다(`BackupNotNeeded`).
+- **지켜야 할 조건**:
+  - `LEFTOVER_SWEEP_ENABLED`가 false면 지우지 않는다 — 무엇을 지울지만 기록으로 남긴다(dry run). 운영 오버레이(`deploy/overlays/prod/kustomization.yaml`)는 이 값을 true로 둔다.
+  - 한 번의 스캔이 지우는 파드는 최대 1개다. 잘못된 판정은 파드 하나 값을 잃는다. 지우지 못한 파드는 그 회차의 몫을 쓰지 않는다 — 지울 수 없는 파드가 나머지를 가리지 않는다.
+  - 기록이 없는 파드(`KindUnrecorded`)도 대상이다 — 단 에이전트가 그 파드에 세션 상태가 없었다고 말한 경우에만 지운다. 매니저 레인은 쓰지 않는다.
+  - 세션 Lease을 잡은 동안에만 지운다. 복원이 같은 Lease을 잡고 있으므로, 기록이 이름 정하지 않은 파드는 복원이 아직 입주할 파드가 아니다.
+  - 회차마다 남는 기록은 세 종류다 — `leftover pod deleted`(지웠음) · `leftover pod kept`(지우지 못함) · `leftover pod sweep dry run: would delete`(지울 것만 남김). 파드 종류별 개수는 census 지표로도 남는다.
+- **사용 용어**: [워크로드 파드](../glossary.md#워크로드-파드-workload-pod), [세션 상태](../glossary.md#세션-상태-state)

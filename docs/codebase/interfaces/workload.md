@@ -80,3 +80,22 @@ control plane은 `control-plane/internal/adapter/agent/client.go` `HTTPClient`�
 - **실패**: 200이 아니면 control plane이 앞 512바이트를 붙여 오류로 만든다. `/checkpoint/abort`는 멱등이다(`client.go` 주석).
 - **지켜야 할 조건**: `/checkpoint`는 쓰기 수락을 닫고(셸은 프로세스 트리를 SIGSTOP, 에이전트는 워커를 비움) control plane이 커밋하거나 abort할 때까지 그대로 둔다. 자동 아카이브는 파드 종료 유예 110초 안에 끝나야 한다(`autoArchiveBudget`).
 - **사용 용어**: [아카이브](../glossary.md#아카이브-archive), [스냅샷 트랜잭션](../glossary.md#스냅샷-트랜잭션-snapshottransaction), [자동 아카이브](../glossary.md#자동-아카이브-auto-archive)
+
+## 에이전트 stdout 기록
+
+- **방식**: stdout 로그 — JSON 레코드 한 줄이 한 건이다. 파드 로그가 곧 수집 대상이다.
+- **코드 위치**: 대화 원문 `data-plane/cmd/agent/transcript.go`(`startTranscripts`·`logTranscript`), 도구 호출 `data-plane/cmd/agent/tool_log.go`(`toolLogTap`·`write`), 조각 자르기 `transcript.go` `logChunk`
+- **소비 도메인**: 세션 수명주기 — control plane은 이 레코드를 읽지 않는다. 읽는 쪽은 파드 로그를 모으는 관측 인프라다.
+- **입력·출력**:
+  - `msg="session_transcript"` — 대화 원문(마스킹을 지난 텍스트). 필드: `workload` · `lane`(`parent`·`monitor`·`main`) · `run`(실행 id) · `offset`·`next_offset` · `payload`
+  - `msg="session_tool"` — 도구 호출과 그 결과. 필드: `phase`(`call`·`result`) · `tool`(`server.tool`) · `call_id` · `turn` · `lane` · `run` · `agent`(서브에이전트) · `status`(`completed`·`failed` — 결과에만) · `payload` · `offset`·`next_offset` · `total_bytes`·`truncated`
+- **실패**: 기록은 턴을 끝내지 않는다. 도구 호출 결과는 16 KiB(`toolLogResultBytes`)에서 잘리고 그 사실을 `total_bytes`·`truncated`가 밝힌다. 한 레코드가 컨테이너 런타임의 한 줄 상한을 넘으면 `logChunk`가 UTF-8 경계를 지켜 자른다.
+- **지켜야 할 조건**:
+  - 대화 원문은 세션 read API가 내주는 것과 같은 마스킹 뒤 텍스트다. 셸 PTY와 헬퍼 컨테이너는 대상이 아니다.
+  - `payload` 조각은 바이트 `offset` 순서로 이어 붙여야 원문이다. 구분자를 넣지 않는다. `next_offset`과 다음 `offset` 사이가 빈 구간이면 그만큼 기록이 없다.
+  - 대화 원문 레인은 초당 한 조각 이하로 낸다. 도구 호출 레코드는 페이싱하지 않는다 — 한 번에 많이 나가면 수집기에서 빠질 수 있다.
+  - `call`·`result` 한 쌍이 `call_id`로 짝을 이룬다. `result`가 없는 `call`은 돌아오지 않은 호출이다.
+  - 자격 증명은 알려진 형식(GitHub·Grafana·Anthropic·OpenAI·JWT)만 가린다. 다른 형식의 값은 도구가 돌려준 그대로 로그에 오른다.
+  - 종료 시 2초 안에 비운다. 수집은 최선 노력이라 속도 제한이나 급한 종료로 레코드가 빠질 수 있다. 새 프로세스는 바이트 0에서 다시 시작하므로 복원된 이력이 새 `run` 아래에 다시 나올 수 있다.
+  - 로그를 모으는 곳은 대화 개인정보를 다루는 자리다.
+- **사용 용어**: [출력 버퍼](../glossary.md#출력-버퍼-scrollback), [레인](../manager-work-system/glossary.md#레인-lane)
