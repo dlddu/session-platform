@@ -15,9 +15,17 @@
 > from outside is [Reading the work from outside the session](#reading-the-work-from-outside-the-session).
 
 The `db` MCP on the codex-manager loopback sidecar offers the **work records** —
-`task_*` and `turn_*`, the parent's bookkeeping beside a task
-(`task_book_get`/`task_book_put`) and its monitoring loops (`monitor_*`).
-Which of them a lane may call is the lane's (AC-N11, AC-N17). `raw_query` and
+`task_*` and `turn_*`, and the parent's bookkeeping beside a task
+(`task_book_get`/`task_book_put`, on a slot whose bookkeeping has not been
+retired yet). There is no row about the monitor's own loop: `monitor_*` was
+removed at schema version 13, and whether a loop is registered is the
+scheduler's `schedule_list`. Once a slot is converted
+the pair is left out of `tools/list`; a client that calls it from an older list
+is still told where each fact went.
+Which of them a lane may call is the lane's (AC-N11, AC-N17): a paired
+manager's parent lane reads, registers new work (`task_put` with
+`expected_version` 0 and status `planned`) and writes the one task a person
+selected for it; every other write is the monitor's. `raw_query` and
 `raw_exec` are debug tools, left out of `tools/list` and refused in
 `tools/call` unless the deployment opted that sidecar in with
 `MANAGER_WORK_DB_RAW_SQL=debug` (ConfigMap key `manager-work-db-raw-sql`). Even
@@ -569,7 +577,7 @@ cannot orphan an open review. The review calls use the following evidence.
 
 | Call | Transition | Evidence |
 | --- | --- | --- |
-| `task_review_open` | `→ review` | On the current open turn record the target, scope, route, basis, full decision question and at least one sendable choice. A wait on a machine stays running. While a review is still open the same subject answers `already_open` and a different one conflicts. A `completed` or `cancelled` task is refused with `conflict` — a correction is new work. |
+| `task_review_open` | `→ review` | On the task's latest turn, which must still be open (an earlier or an ended turn is refused with `conflict`), record the target, scope, route, basis, full decision question and at least one sendable choice. A wait on a machine stays running. While a review is still open the same subject answers `already_open` and a different one conflicts. A `completed` or `cancelled` task is refused with `conflict` — a correction is new work. |
 | `task_review_resume` | `planned → running` | A request stored after the review was opened. Record the applicable decision in `outcome.evidence` and the work left in `outcome.remaining`. |
 | `task_review_complete` | `→ completed` | A task that still carries the open review (after the person's request), or running work whose review was already resumed. A completion verdict must be on record quoting the task's current criteria (AC-N19). Supply what the person's answer told you as `outcome.evidence`, the original completion criteria verbatim and empty remaining work; no request turn may still be open. `outcome.accepted`, `outcome.accepted_turn_id` and `outcome.accepted_request` are optional and recorded on the closed review for a reader; `accepted=false` is refused. Which choice the person picked is not read. |
 
@@ -626,6 +634,10 @@ is a word in the domain (`planned`, `running`, `review`, `completed`,
 move to make, and what has to have happened first, is the monitor's convention.
 What still holds, because it is not about events:
 
+- **Entering `review` is `task_review_open`.** `task_put` neither creates a task
+  at `review` nor moves one there (`conflict`): it has no field for the question,
+  so the person would be shown a review with nothing to answer. Correcting a task
+  already shown as `review` is allowed (AC-N13 14번).
 - **Leaving `review` is the person's request.** A task shown as `review` becomes
   `planned` in the transaction that stores their request (AC-N7 6번); no
   `task_put` and no review call takes it off `review` (AC-N7 7번·AC-N13).
@@ -684,6 +696,34 @@ nothing; a different receipt, seq, final or end than the one recorded is a
 caller decided — and moves `turn_version` when it changes the turn. A refusal
 names why (no receipt yet, the lane restarted, the assignment changed, no reply
 bound at the task's version) rather than leaving a later write to fail.
+
+**The platform sends the instruction too (AC-N18 11–14, 2026-12-17).** After
+`turn_dispatch(intended)`, `turn_send({task_id, turn_id, claim_token})` writes
+the turn's instruction, exactly as stored, to the task's session and records
+the receipt in the same call. It names the turn in the worker by a key made
+from the assignment, kept on the dispatch record (`turn_key`) before the write
+leaves. A lost reply is answered by the same call again: a turn the worker
+already has runs once and answers with its first receipt (`replayed`). An
+archived session is refused and nothing is sent. `tool_approvals: true` asks
+for what `session_write`'s `toolApprovals` asks for.
+
+- The sidecar asks every open sent turn by its key and, once the worker's turn
+  has ended, writes the final as `response` and the end as `worker_ended_at`.
+  The turn stays open for `turn_collect({close: true})`. Neither the manager's
+  nor the worker's restart loses it.
+- `collected: failed` is a worker turn that ended in error, was canceled or
+  said nothing; `worker_status` names which. `collected: lost` is a turn the
+  worker no longer has, because its session came back from an older state.
+  `close: true` ends either with `response` empty.
+- `collected: undelivered` is a turn the worker never took (AC-N18 15,
+  2026-12-23): it has no receipt, and the worker, asked by its key, has no
+  record of it or dropped it before running it. `close: true` ends it with
+  `response` empty, so an instruction that should no longer go out does not
+  have to be sent to be closed. A turn carrying a request needs its
+  `explanation` first. If the worker cannot be asked, or has the turn, the
+  close is a `conflict`: a write whose reply was lost looks the same from here.
+- A worker whose image keeps no keys does not echo one. Its turn is recorded
+  without `turn_key` and collected like one sent with `session_write`.
 
 So `turn_patch` refuses to set `response` on any turn, and `session_seq` and
 `ended_at` on a dispatched turn; it refuses to set `ended_at` on a request
@@ -754,31 +794,34 @@ offered the first two:
 | `task_direct_release` | Hands it back, under a compare-and-swap on the direct hold's own version. |
 | `task_direct_get` | Says who holds what. The monitor reads this to know which task is not its this round. |
 
-While a direct hold is in place, exactly six writes move — `task_put`,
-`turn_append`, `turn_patch`, `turn_dispatch`, `turn_collect`, `task_book_put` —
-and only for that task. They are refused for the monitor on that task and
-allowed for the parent; **every other task is exactly as it was.** Collecting
-reads the *calling* lane's receipts, so a parent that wrote to a worker inside
-its own turn is the lane that can prove what came back. (Until 2026-12-12 this
-was five calls and collection rode on `turn_patch`; AC-N18 gave it its own
-call.)
+For a new selection, pass `expected_version=0` and the full planned
+`task` payload to `task_direct_claim`. Creation and selection commit together.
+For an existing task pass its current version and omit the payload.
+The claim returns the task, counters, inflight dispatches and selected
+writer's `unlocks`, including review open/resume/complete. The person
+submits their judgement through the existing review-answer route.
 
-What a direct hold never moves: `task_delete` retires an id for good, the
-monitoring rows and `task_cancel_backfill` are not about one task at all, and
-the three review calls are where a person's judgement is recorded, which the
-section above entitles to the monitor. A parent that needs one of those
-releases the direct hold and hands the task back. Outside this database a
-direct hold grants nothing — no approval, no tool, no merge, no session
-command. It decides which lane writes one task's records with those six calls.
+On a paired manager, a successful `turn_collect` records the worker ticket
+and accepted seq. For a held task that durable acceptance registers the
+wait. The sidecar reads the exact ticket through its scoped session gateway.
+It reconciles on registration, startup and while waiting. Running without
+a pending approval produces no model prompt. An approval ID, terminal
+outcome or submitted review answer adds a generation-scoped event. The
+parent queue serializes its delivery with user inputs. Read
+`task_direct_get(task_id)`, the original task and turns before acting.
+The event is a notice to reconcile and confers no approval. The worker must
+support ticketed reads; server-reported receipt loss is a distinct outcome.
+On release, the receiving lane uses the stored ticket and seq to collect
+from the worker. An unavailable gateway delays observation.
 
 Four properties, each enforced rather than described:
 
 - **One writer.** The right moves; it is never held twice. The calls a direct
-  hold cannot move are refused on the lane, in front of the arguments. The six
-  it can are refused inside the write's own transaction — the answer depends on
+  hold cannot move are refused on the lane, in front of the arguments. The writes
+  it can move are refused inside the write's own transaction — the answer depends on
   which task was named and on a row that could change between reading it
-  outside and writing it inside. The tool list offers the six to both lanes,
-  because a list that reads no state cannot know which task is selected, and
+  outside and writing it inside. The tool list offers those writes to both lanes,
+  because the list does not read the selection and cannot know which task it is;
   hiding them would hide them from the lane that is supposed to use them the
   moment a person selects one. The boundary is the guard, not the menu.
 - **One direct hold.** A partial unique index on `state='held'` makes "at most
@@ -811,6 +854,15 @@ Four properties, each enforced rather than described:
   lane does. A release ends nothing else: an open turn stays open, a dispatch
   that went out stays recorded, and no request is cancelled by it.
 
+**Registering new work needs no selection.** A new task handed over with
+`lane_ask` exists only in the monitor lane's queue until the monitor writes it,
+and a restart in between loses it. So the parent lane creates the task itself:
+`task_put` with `expected_version` 0 and status `planned` is accepted without a
+direct hold, and the monitor finds it on its next walk of the planned tasks.
+That is a right to create and nothing more. Any other status is
+`invalid_argument`, an id that exists or was deleted is a `conflict`, and
+changing the task afterwards takes a selection or the monitor like any other.
+
 **Selecting and handing over are mutually exclusive.** Doing both is the one way
 to get the work done twice — the monitor would take the turn the parent is
 holding, and neither side would know the other had started. So a `lane_ask` that
@@ -830,11 +882,11 @@ on.
 ### API
 
 `task_get`, `task_list`, `task_put`, `task_delete`, `turn_append`, `turn_patch`,
-`turn_list`, `turn_dispatch`, `turn_collect`, the one-off `task_cancel_backfill`
+`turn_list`, `turn_dispatch`, `turn_send`, `turn_collect`, the one-off `task_cancel_backfill`
 (§「Cancelling a task」), the three selection calls `task_direct_claim`,
 `task_direct_release` and `task_direct_get` (§「The one task a parent lane may
 write itself」 — they write no record of a person's work, they decide which lane
-writes one task's records with six calls), and the two migration tools below. Reads change
+writes one task's records under the selected task guard), and the two migration tools below. Reads change
 nothing; `task_get` carries `turns_total` and the latest turn, so a parent sees
 at a glance whether a request is waiting, and `turn_list({open: true})` selects
 the turns that still need it — a request arrived and the turn has no `ended_at`.
@@ -1113,7 +1165,9 @@ on the schema gate.
 
 **A person is asked only in review, and a finished task stays finished
 (2026-12-11).** A question and its choices are written by `task_review_open`
-alone, in the transaction that moves the task to `review`; `turn_append` and
+alone, in the transaction that moves the task to `review`, on the task's latest
+turn; a reader follows the turn the open review names, so a review an earlier
+image opened on an older turn is still shown and answerable. `turn_append` and
 `turn_patch` may only clear them, and refuse to set them with
 `invalid_argument`. Reads offer choices only on a task shown as `review` — the
 latest turn of any other task is projected without its question, which stays
@@ -1187,8 +1241,8 @@ move: `work_migrate`, `work_migration_report` and `work_rollback_export` went
 with the ledger itself (AC-N10), and `work_retire`, the snapshot pair
 `work_backups`/`work_backups_prune` and the state report `work_state` are
 removed now that no slot can be mid-move. **Nothing replaces them, under this
-name or any other.** The surface is the agreed records, the parent's own
-bookkeeping beside a task, and its monitoring loops — and that is all it is.
+name or any other.** The surface is the agreed records and the parent's own
+bookkeeping beside a task — and that is all it is.
 
 A call to one of the removed names is still answered rather than met with
 "unknown tool", so a parent holding an older `tools/list` learns the change on
