@@ -67,6 +67,10 @@ func mountManagerWorkRoutes(mux *http.ServeMux, c, monitor *claudeWorkload) {
 		serveAgentMonitorRound(w, r, c)
 	})
 
+	mux.HandleFunc("GET "+agentPersonMessagesPath, func(w http.ResponseWriter, r *http.Request) {
+		servePersonMessages(w, r, c)
+	})
+
 	// The one write: a person's review answer becomes the next turn of a task.
 	// It starts no turn of the session's own — the monitor picks it up from the
 	// notice or its next round.

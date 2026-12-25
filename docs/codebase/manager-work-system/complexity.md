@@ -24,7 +24,7 @@
         4. 쓰기라면 `isWorkLedgerWrite`·`isWorkMutation`
         5. 직접 진행으로 옮길 쓰기라면 `directUnlockedWrites`
     - 하나를 빠뜨리면 "unknown work tool"이나 레인 가드 거절로 드러나는 경우도 있지만, 쓰기 멱등성이나 직접 진행 경계가 조용히 빠지는 경우도 있다(**추정**).
-    - 트랜잭션 밖에서 갈라지는 도구가 셋이다(`lane_*`, `reclaim_snapshot_workload_pod`, `task_direct_reply_context`). 이 셋은 쓰기 멱등성도 직접 진행 경계도 거치지 않는다.
+    - 트랜잭션 밖에서 갈라지는 도구가 셋이다(`lane_*`, `reclaim_snapshot_workload_pod`, `task_direct_reply_context`). 이 셋은 쓰기 멱등성도 직접 진행 경계도 거치지 않는다. `task_review_answer`도 `callWork`를 거치지 않고 검토 답변 저장의 트랜잭션과 멱등 키를 쓴다.
 - **종류**: 본질적 — 한 DB, 한 트랜잭션이라는 설계 / 우연적 — `package main` 하나라 경계가 파일 이름뿐이다
 - **이해하려면**: [한 호출이 지나는 길](domain-map.md#한-호출이-지나는-길), [도구 분배](interfaces/store.md#도구-분배), [스키마 게이트와 DDL 조립](interfaces/store.md#스키마-게이트와-ddl-조립)
 - **바꿀 때 주의**: 새 테이블은 영역 파일에 DDL 상수로 두고 `workSchemaLive`에 이어 붙인다. 지금 버전의 DB에서도 `workSchemaLive`는 호출마다 다시 실행되므로, 버전을 올리지 않는 덧붙임은 `CREATE ... IF NOT EXISTS`여야 하고 기존 테이블의 모양을 바꿀 수 없다.

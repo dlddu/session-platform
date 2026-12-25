@@ -279,6 +279,10 @@ spec:
             # 오버레이의 env 인덱스 패치를 밀지 않도록 목록 맨 끝에 둔다.
             - name: AUTO_ARCHIVE_ENABLED
               value: "true"
+            # 사람이 앱 채팅에 친 말만 이 계정으로 들어온다(AC-N7 8번). 다른 세션이 쓰는 K3s MCP 의
+            # 계정이나 앱의 세션 탭 계정을 넣으면 남의 글이 사람의 검토 답변으로 제출될 수 있다.
+            - name: PERSON_CHAT_SERVICE_ACCOUNTS
+              value: pocket-aide/pocket-aide-chat
           readinessProbe:
             httpGet:
               path: /api/v1/healthz

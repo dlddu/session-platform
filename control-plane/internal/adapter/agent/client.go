@@ -202,10 +202,14 @@ func (c *HTTPClient) Write(ctx context.Context, pod, payload string) error {
 	return c.write(ctx, pod, "", payload, nil)
 }
 
+// personMessageHeader tells the agent the message is the person's own (the
+// agent's name for it is in data-plane/cmd/agent/person_messages.go).
+const personMessageHeader = "X-Session-Person-Message"
+
 // write is one /write call. The body is the raw payload either way; query
 // carries what the caller chose for the turn it queues.
 func (c *HTTPClient) write(ctx context.Context, pod, prefix, payload string, query url.Values) error {
-	_, err := c.writeQueued(ctx, pod, prefix, payload, query)
+	_, err := c.writeQueued(ctx, pod, prefix, payload, query, false)
 	return err
 }
 
@@ -226,10 +230,10 @@ func (c *HTTPClient) WriteQueued(ctx context.Context, pod, payload string, opts 
 	for _, digest := range opts.Attachments {
 		query.Add(attachmentParam, digest)
 	}
-	return c.writeQueued(ctx, pod, prefix, payload, query)
+	return c.writeQueued(ctx, pod, prefix, payload, query, opts.FromPerson)
 }
 
-func (c *HTTPClient) writeQueued(ctx context.Context, pod, prefix, payload string, query url.Values) (session.TurnAcceptance, error) {
+func (c *HTTPClient) writeQueued(ctx context.Context, pod, prefix, payload string, query url.Values, fromPerson bool) (session.TurnAcceptance, error) {
 	ip, err := c.resolve(ctx, pod)
 	if err != nil {
 		return session.TurnAcceptance{}, err
@@ -243,6 +247,9 @@ func (c *HTTPClient) writeQueued(ctx context.Context, pod, prefix, payload strin
 		return session.TurnAcceptance{}, err
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
+	if fromPerson {
+		req.Header.Set(personMessageHeader, "true")
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return session.TurnAcceptance{}, fmt.Errorf("write to session pod %s: %w", pod, err)
@@ -544,6 +551,9 @@ func (c *HTTPClient) Steer(ctx context.Context, pod string, steer session.SteerR
 		return session.Steered{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if steer.FromPerson {
+		req.Header.Set(personMessageHeader, "true")
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return session.Steered{}, fmt.Errorf("steer session pod %s: %w", pod, err)

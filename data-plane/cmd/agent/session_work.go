@@ -117,7 +117,7 @@ CREATE TABLE IF NOT EXISTS sp_work_turn_origin (
 	author TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS sp_work_turn_origin_source ON sp_work_turn_origin (origin, source_id);
-` + workCompletionVerdictDDL + workReviewDecisionDDL + workReviewSubjectDDL + workTaskRestrictionDDL + workPreservedRecordDDL + workPreservedObservationDDL + workPreservedObligationDDL + workSessionHoldDDL + workDirectDDL + directEventDDL
+` + workCompletionVerdictDDL + workReviewDecisionDDL + workReviewSubjectDDL + workTaskRestrictionDDL + workPreservedRecordDDL + workPreservedObservationDDL + workPreservedObligationDDL + workSessionHoldDDL + workDirectDDL + directEventDDL + workChatAnswerDDL
 
 // The records that existed only to manage the move onto the work records, and
 // that this image removes once a slot is past it: the step logs of the

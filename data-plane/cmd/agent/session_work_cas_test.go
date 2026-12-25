@@ -300,7 +300,7 @@ func storeReviewAnswer(
 	var replayed bool
 	var inner error
 	err = s.workTx(ctx, db, func(tx *sql.Tx) error {
-		view, replayed, inner = storeReviewAnswerAsTurn(ctx, tx, id, taskID, text, "user-1", choiceTurn, workClock())
+		view, replayed, inner = storeReviewAnswerAsTurn(ctx, tx, id, taskID, text, "user-1", choiceTurn, nil, workClock())
 		if inner != nil {
 			// Roll the transaction back but report the refusal itself, not a
 			// commit error standing in for it.

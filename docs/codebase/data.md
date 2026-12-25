@@ -201,6 +201,15 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
   - `completed`로 들어가는 쓰기(`task_put`·`task_review_complete`)는 판정 행이 있고 그 기준이 쓰기 뒤 작업의 기준과 같아야 한다(AC-N19).
 - **보존·삭제**: 완료 판정은 `task_delete`가 함께 지우고, 기장이 남은 일을 말하거나 판정한 결과 턴이 다시 열리거나 반납되면 지운다. 버전 7까지의 관측 묶음(`sp_work_observed_turn`·`sp_work_result_check`·`sp_work_check_source`·`sp_work_result_offer`·`sp_work_decided_result`·`sp_work_decided_basis`·`sp_work_completed_result`, 트리거 `sp_work_capture_result_criteria`)은 버전 8로 오를 때 옮기고 지운다
 
+### 채팅에서 받은 검토 답변
+
+- **테이블**: `sp_work_chat_answer (turn_id, task_id, review_turn_id, question, choice_index, choice_label, choice_text, decided, context, message_at, attachments)`, 기본 키 `turn_id`
+- **스키마 위치**: `session_work_chat_answer.go` `workChatAnswerDDL`
+- **소유 도메인**: 매니저 작업 체계. `task_review_answer`가 답변 턴과 같은 트랜잭션에서만 쓴다
+- **담는 것**: 부모 채팅에서 온 답이 어느 질문의 답이고 어느 선택지를 가리켰는지, 부모가 덧붙인 맥락. 사람의 말은 여기 없고 턴의 `request`에 있다
+- **지켜야 할 조건**: `decided`가 거짓이면 선택지는 참고일 뿐 결정이 아니다. 스키마 버전을 올리지 않고 덧붙인 테이블이다.
+- **보존·삭제**: 지우는 코드가 없다
+
 ### 직접 진행
 
 - **테이블**: `sp_work_direct (task_id, generation, selection_id, holder_lane, holder_incarnation, basis, version, state, opened_at, released_at, release_reason, release_next_action)`, 기본 키 `(task_id, generation)`, 부분 유니크 색인 `sp_work_direct_one_held (state) WHERE state='held'`
@@ -252,6 +261,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 | `sp_work_task_origin` | [부모 기장](#부모-기장) | task_id | `task_id TEXT`, `origin TEXT!` | — |
 | `sp_work_task_title_original` | [부모 기장](#부모-기장) | task_id | `task_id TEXT`, `title TEXT!`, `recorded_at TEXT!` | — |
 | `sp_work_completion_verdict` | [수거와 완료 판정](#수거와-완료-판정) | task_id | `task_id TEXT`, `result_turn_id INTEGER!`, `criteria TEXT!`, `evidence TEXT!` | — |
+| `sp_work_chat_answer` | [채팅에서 받은 검토 답변](#채팅에서-받은-검토-답변) | turn_id | `turn_id INTEGER`, `task_id TEXT!`, `review_turn_id INTEGER!`, `question TEXT!`, `choice_index INTEGER`, `choice_label TEXT`, `choice_text TEXT`, `decided INTEGER!`, `context TEXT!`, `message_at TEXT!`, `attachments INTEGER!` | — |
 | `sp_work_direct` | [직접 진행](#직접-진행) | task_id, generation | `task_id TEXT!`, `generation INTEGER!`, `selection_id TEXT!`, `holder_lane TEXT!`, `holder_incarnation TEXT!`, `basis TEXT!`, `version INTEGER!`, `state TEXT!`, `opened_at TEXT!`, `released_at TEXT`, `release_reason TEXT`, `release_next_action TEXT` | — |
 | `sp_work_round_effect` | [모니터 회차](#모니터-회차) | task, turn, action | `task TEXT!`, `turn INTEGER!`, `action TEXT!`, `target TEXT!`, `operation_key TEXT!` | — |
 | `sp_work_round_permit` | [모니터 회차](#모니터-회차) | operation_key | `operation_key TEXT`, `monitor TEXT!`, `generation INTEGER!`, `run TEXT!`, `monitor_version INTEGER!`, `task_version INTEGER!`, `book_version INTEGER!`, `linked_turn INTEGER` | — |

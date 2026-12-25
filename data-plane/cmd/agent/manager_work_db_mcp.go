@@ -395,7 +395,7 @@ func (s *managerWorkDB) toolDefinitions(ctx context.Context, caller workCaller) 
 		defs = append(defs, monitorReclaimDefinition())
 	}
 	if s.parentAgent != nil && caller.lane != laneMonitor {
-		defs = append(defs, parentReplyDefinition())
+		defs = append(defs, parentReplyDefinition(), chatAnswerDefinition())
 	}
 	return defs
 }
@@ -462,6 +462,9 @@ func (s *managerWorkDB) callTool(ctx context.Context, caller workCaller, params 
 	}
 	if call.Name == parentReplyTool && s.parentAgent != nil {
 		return s.directReplyContext(ctx, caller, call.Arguments)
+	}
+	if call.Name == chatAnswerTool && s.parentAgent != nil {
+		return s.callChatAnswer(ctx, caller, call.Arguments)
 	}
 	if isWorkTool(call.Name) {
 		return s.callWork(ctx, caller, call.Name, call.Arguments)

@@ -64,7 +64,7 @@ func (v *TokenReviewResolver) Resolve(r *http.Request) (Caller, error) {
 	if !ok {
 		return Caller{}, fmt.Errorf("%w: %s/%s: %w", session.ErrForbidden, namespace, name, ErrNoTenant)
 	}
-	return Caller{Tenant: tenant}, nil
+	return Caller{Tenant: tenant, ServiceAccount: namespace + "/" + name}, nil
 }
 
 func (v *TokenReviewResolver) review(ctx context.Context, token string) (string, string, error) {

@@ -89,6 +89,9 @@ type WriteOptions struct {
 	// nothing there; the workload refuses rather than delivering a message with
 	// its photos missing.
 	Attachments []string
+	// FromPerson is whether the caller proved to be the app a person types
+	// this chat in (AC-N7). The API decides it; a request cannot ask for it.
+	FromPerson bool
 }
 
 var (
