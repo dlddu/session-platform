@@ -103,27 +103,34 @@ func (b *turnKeyBook) save(record turnKeyRecord) error {
 }
 
 func (b *turnKeyBook) saveLocked(record turnKeyRecord) error {
-	if err := os.MkdirAll(b.dir, 0o700); err != nil {
-		return fmt.Errorf("create turn key directory: %w", err)
+	if err := saveStateRecord(b.dir, b.path(record.Key), record); err != nil {
+		return fmt.Errorf("save turn key record: %w", err)
+	}
+	return nil
+}
+
+func saveStateRecord(dir, path string, record any) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
 	}
 	raw, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(b.dir, ".turn-key-*")
+	f, err := os.CreateTemp(dir, ".record-*")
 	if err != nil {
-		return fmt.Errorf("create turn key record: %w", err)
+		return err
 	}
 	defer os.Remove(f.Name())
 	_, err = f.Write(raw)
 	err = errors.Join(err, f.Sync(), f.Close())
 	if err == nil {
-		err = os.Rename(f.Name(), b.path(record.Key))
+		err = os.Rename(f.Name(), path)
 	}
 	if err != nil {
-		return fmt.Errorf("save turn key record: %w", err)
+		return err
 	}
-	return syncDirectory(b.dir)
+	return syncDirectory(dir)
 }
 
 func syncDirectory(dir string) error {

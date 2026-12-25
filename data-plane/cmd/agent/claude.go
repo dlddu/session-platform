@@ -808,6 +808,7 @@ func (c *claudeWorkload) runWorker() {
 		}
 		c.finishTicket(job.ticket, seq, turnStatus, final)
 		c.finishTurnKey(job.turnKey, job.ticket, turnStatus)
+		c.keepParentReply(job.ticket, final)
 		c.dropTurnQuestions(seq)
 		c.dropTurnToolApprovals(seq)
 		c.mu.Lock()

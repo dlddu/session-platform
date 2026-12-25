@@ -612,8 +612,10 @@ type workArgs struct {
 	NextAction            string `json:"next_action,omitempty"`
 	// Close asks turn_collect to end the turn with the end of the result it
 	// collected (session_work_collect.go).
-	Close         *bool `json:"close,omitempty"`
-	ToolApprovals bool  `json:"tool_approvals,omitempty"`
+	Close           *bool  `json:"close,omitempty"`
+	ReplyTicket     string `json:"reply_ticket,omitempty"`
+	CarriedByTurnID *int64 `json:"carried_by_turn_id,omitempty"`
+	ToolApprovals   bool   `json:"tool_approvals,omitempty"`
 	// The completion verdict's own arguments (session_work_completion_record.go).
 	// They are flat because they are the whole call: which collected result was
 	// judged, the task's criteria quoted back, and what it was judged on. The

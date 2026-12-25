@@ -52,6 +52,9 @@ func turnCollectDefinition() map[string]any {
 			"For a dispatched turn (a worker session, or the monitor lane after " + laneAnswerTool + ") it records the worker's receipt and accepted session_seq, " +
 			"and once the worker's turn has ended, its final answer verbatim as response. For a request turn the parent answered itself (" + parentReplyTool + ") " +
 			"it writes the parent's reply verbatim as explanation and closes the request with that reply's end. " +
+			"A request the parent answered without binding it is closed afterwards on evidence you name: reply_ticket is the parent's own ended reply (a refusal here lists the ones that worked on this task), " +
+			"written verbatim the same way; carried_by_turn_id is a later turn of this task whose instruction named this request and whose result is collected and closed — " +
+			"the request then ends with that turn's end, its explanation kept, and collected is handed_over. Read the evidence first: name only what actually answered this request. " +
 			"On a dispatched turn close=true also ends the turn, with the worker's own end; without it the turn stays open, " +
 			"so more can still be recorded on it, such as a review question about this result. " +
 			"A turn " + turnSendTool + " could not deliver — the worker has no record of it — is ended by close=true as undelivered, with response empty; write its explanation first. " +
@@ -59,7 +62,9 @@ func turnCollectDefinition() map[string]any {
 			"session_seq, response and ended_at on a dispatched turn, and ended_at on a request turn, are written only here — turn_patch refuses them.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 			"task_id": map[string]any{"type": "string"}, "turn_id": map[string]any{"type": "integer", "minimum": 1},
-			"close": map[string]any{"type": "boolean", "description": "Ends a dispatched turn with the worker's own end. A request the parent answered is closed by the collection itself."},
+			"close":              map[string]any{"type": "boolean", "description": "Ends a dispatched turn with the worker's own end. A request the parent answered is closed by the collection itself."},
+			"reply_ticket":       map[string]any{"type": "string", "minLength": 1, "description": "The ticket of the ended parent reply that answered this request."},
+			"carried_by_turn_id": map[string]any{"type": "integer", "minimum": 1, "description": "The later turn of this task that carried this request and whose result is collected and closed."},
 		}, "required": []string{"task_id", "turn_id"}, "additionalProperties": false},
 	}
 }
@@ -72,11 +77,13 @@ func turnCollectDefinition() map[string]any {
 type collectEvidence struct {
 	worker *collectedRemote
 	parent *turnTicketAnswer
+	named  bool
 	// stored is a dispatched turn whose answer and the worker's end are both
 	// already recorded: there is nothing left to read, only to close.
 	stored      bool
 	lost        *sentTurn
 	undelivered *sentTurn
+	carriedBy   int64
 	reason      string
 }
 
@@ -91,8 +98,10 @@ func collectRefusal(ctx context.Context, reason string) context.Context {
 // that is refused learns why rather than meeting a bare conflict later.
 func (s *managerWorkDB) readCollectEvidence(ctx context.Context, caller workCaller, raw json.RawMessage) context.Context {
 	var args struct {
-		TaskID string `json:"task_id"`
-		TurnID int64  `json:"turn_id"`
+		TaskID  string `json:"task_id"`
+		TurnID  int64  `json:"turn_id"`
+		Reply   string `json:"reply_ticket"`
+		Carrier int64  `json:"carried_by_turn_id"`
 	}
 	if json.Unmarshal(raw, &args) != nil || !workID.MatchString(args.TaskID) || args.TurnID < 1 {
 		return ctx
@@ -106,6 +115,7 @@ func (s *managerWorkDB) readCollectEvidence(ctx context.Context, caller workCall
 		a                     workAssignment
 		target, sessionID     sql.NullString
 		request, ticket       sql.NullString
+		requestedAt           string
 		ended, response       sql.NullString
 		seq                   sql.NullInt64
 		taskVersion           int64
@@ -116,12 +126,12 @@ func (s *managerWorkDB) readCollectEvidence(ctx context.Context, caller workCall
 	)
 	err = s.workTx(ctx, db, func(tx *sql.Tx) error {
 		row := tx.QueryRowContext(ctx, `SELECT k.version,k.session_id,t.request,t.instruction,a.operation_target,a.operation_key,
-		 c.claim_token,a.turn_id IS NOT NULL,a.ticket,a.worker_ended_at,t.response,t.session_seq
+		 c.claim_token,a.turn_id IS NOT NULL,a.ticket,a.worker_ended_at,t.response,t.session_seq,t.requested_at
 		 FROM sp_work_turns t JOIN sp_work_tasks k ON k.id=t.task_id
 		 LEFT JOIN sp_work_turn_admin a ON a.turn_id=t.id LEFT JOIN sp_work_turn_claim c ON c.turn_id=t.id
 		 WHERE t.task_id=? AND t.id=?`, args.TaskID, args.TurnID)
 		var instruction, key, token sql.NullString
-		if err := row.Scan(&taskVersion, &sessionID, &request, &instruction, &target, &key, &token, &assigned, &ticket, &ended, &response, &seq); err != nil {
+		if err := row.Scan(&taskVersion, &sessionID, &request, &instruction, &target, &key, &token, &assigned, &ticket, &ended, &response, &seq, &requestedAt); err != nil {
 			return err
 		}
 		a = workAssignment{TaskID: args.TaskID, TurnID: args.TurnID, Version: taskVersion, SessionID: sessionID.String,
@@ -157,7 +167,12 @@ func (s *managerWorkDB) readCollectEvidence(ctx context.Context, caller workCall
 	if err != nil {
 		return collectRefusal(ctx, "the turn could not be read: "+err.Error())
 	}
+	named := args.Reply != "" || args.Carrier != 0
 	switch {
+	case named && (assigned || !request.Valid):
+		return collectRefusal(ctx, "reply_ticket and carried_by_turn_id close a request nobody was handed; this turn is not one")
+	case args.Carrier != 0:
+		return context.WithValue(ctx, collectEvidenceKey{}, collectEvidence{carriedBy: args.Carrier})
 	case assigned && ticket.Valid && ended.Valid && response.Valid:
 		return context.WithValue(ctx, collectEvidenceKey{}, collectEvidence{stored: true})
 	case sent != nil:
@@ -226,9 +241,13 @@ func (s *managerWorkDB) readCollectEvidence(ctx context.Context, caller workCall
 		if s.parentAgent == nil {
 			return collectRefusal(ctx, noAgent)
 		}
+		open := openRequest{TaskID: args.TaskID, TurnID: args.TurnID, RequestedAt: requestedAt}
+		if args.Reply != "" {
+			return context.WithValue(ctx, collectEvidenceKey{}, s.namedReplyEvidence(ctx, open, args.Reply))
+		}
 		answer, reason := s.readParentReply(ctx, args.TaskID, args.TurnID, taskVersion)
 		if reason != "" {
-			return collectRefusal(ctx, reason)
+			return collectRefusal(ctx, reason+s.offerParentReplies(ctx, open))
 		}
 		return context.WithValue(ctx, collectEvidenceKey{}, collectEvidence{parent: &answer})
 	}
@@ -316,6 +335,12 @@ func collectWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time)
 		}
 		return recordWorkerResult(ctx, tx, evidence.worker.assignment, evidence.worker.receipt.Ticket,
 			evidence.worker.receipt.AcceptedSeq, final, a.closes(), now)
+	}
+	if evidence.carriedBy != 0 {
+		return closeCarriedRequest(ctx, tx, a.TaskID, *a.TurnID, evidence.carriedBy, now)
+	}
+	if evidence.named {
+		return recordNamedReply(ctx, tx, a.TaskID, *a.TurnID, *evidence.parent, now)
 	}
 	return recordParentReply(ctx, tx, a.TaskID, *a.TurnID, *evidence.parent, now)
 }
@@ -584,6 +609,15 @@ func requireCollectedResult(ctx context.Context, tx *sql.Tx, taskID string, turn
 			nonEmpty(turn.Response) && (!closed || nonEmpty(turn.EndedAt))
 	} else {
 		collected = turn.Request != nil && turn.SessionSeq == nil && turn.Response == nil && nonEmpty(turn.Explanation) && nonEmpty(turn.EndedAt)
+		if collected {
+			carrier, err := carrierOf(ctx, tx, turn)
+			if err != nil {
+				return err
+			}
+			if carrier != 0 {
+				return workFail("conflict", fmt.Sprintf("turn %d was handed over and carries no result of its own — judge turn %d, which carried it", turnID, carrier))
+			}
+		}
 	}
 	if !collected {
 		return workFail("conflict", fmt.Sprintf("turn %d has no collected result — collect it with %s first", turnID, turnCollectTool))
