@@ -33,6 +33,11 @@
 - **달성 가치**: V3
 - **구체화 대상**: AC-B3 의 아카이브 형식과 AC-B2 의 복원 경로 — 「누가 언제 올리는가」만 다르다. AC-C5(pod 유실 정리)
 
+### AC-B7: 세션 메모리 등급 — 생성 때 골라 배수로 정하고 복원할 때만 바꾼다
+- **설명**: 세션 파드의 메모리는 **등급 배수**로 정한다 — 등급은 `1`·`2`·`4`·`8`·`16`·`32`이고 등급 2 이상이면 그만큼 큰 request/limit 을 받는다. `POST /sessions` 의 선택 필드 `memoryMultiplier` 를 생략하면 **타입의 기본 등급**으로 뜬다(`codex-manager` **2**, 그 밖의 타입 **1**). 목록 밖 값은 **400** 이고 **파드가 생기지 않는다**. 등급은 **세션의 불변 메타데이터**다 — 동결·복원을 건너 유지된다. **등급 2 이상**의 파드는 배포 설정이 정한 **고메모리 노드**로 배치된다(**헬퍼 파드는 옮기지 않는다**) — 어느 노드가 큰 request 를 담을지는 배포의 성질이지 제품 계약이 아니다. 등급은 **복원할 때만** 바뀐다 — `switch`·`recover` 의 `RestoreRequest.memoryMultiplier` 가 그 값이다. **이미 파드를 가진 세션**은 다른 등급을 **422** 로 거절하고, **`snapshot` 세션**은 등급을 바꿔 복원할 수 있다. 세션 응답은 `memoryMultiplier` 로 등급을 노출한다(없으면 1). **옛 `doubleMemory` 레코드는 읽을 때 등급 2 로 이관한다**.
+- **달성 가치**: V8, V3
+- **구체화 대상**: AC-E1(타입 선택)·AC-L1(플러그인 선택)의 선택 축을 세션의 **자원 등급**까지 넓힌 것이다.
+
 ## 관련 문서
 - [테스트 — 세션 라이프사이클](../test/lifecycle.md) — AC 별 완료 조건과 검증 방법
 - [`shell-workload.md`](./shell-workload.md) · [`claude-code-workload.md`](./claude-code-workload.md) · [`approval-gate.md`](./approval-gate.md) · [`multitenancy.md`](./multitenancy.md)
