@@ -24,6 +24,16 @@ type claudeToolCall struct {
 	arguments    json.RawMessage
 }
 
+func newClaudeToolCall(block claudeContentBlock) claudeToolCall {
+	call := claudeToolCall{tool: block.Name, arguments: block.Input}
+	if rest, ok := strings.CutPrefix(block.Name, "mcp__"); ok {
+		if server, tool, ok := strings.Cut(rest, "__"); ok {
+			call.server, call.tool = server, tool
+		}
+	}
+	return call
+}
+
 var _ turnRecorder = (*claudeMonitorProjector)(nil)
 
 func newClaudeMonitorProjector(dst io.Writer) *claudeMonitorProjector {
@@ -94,12 +104,7 @@ func (p *claudeMonitorProjector) observeRecord(recordType string, line []byte) (
 }
 
 func (p *claudeMonitorProjector) toolStarted(block claudeContentBlock) error {
-	call := claudeToolCall{tool: block.Name, arguments: block.Input}
-	if rest, ok := strings.CutPrefix(block.Name, "mcp__"); ok {
-		if server, tool, ok := strings.Cut(rest, "__"); ok {
-			call.server, call.tool = server, tool
-		}
-	}
+	call := newClaudeToolCall(block)
 	if block.ID != "" && len(p.calls) < turnTicketsKept {
 		p.calls[block.ID] = call
 	}
