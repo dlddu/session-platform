@@ -1,4 +1,4 @@
-// mockup: none — 턴 중 질문 카드(AC-E2)는 SPA에만 있고 대응 목업이 아직 없다
+// mockup: docs/mockups/agent-workspace.html
 // AC-E2 — a claude-code turn's AskUserQuestion, answered while the turn waits.
 // One card answers one call: every question at once, one answer each, keyed by
 // the question's text. A multi-select answer is the chosen labels joined by

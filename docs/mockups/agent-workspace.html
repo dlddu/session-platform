@@ -228,6 +228,36 @@
     color:#b79ae0;background:#241b33;border:1px solid #3a2c52;border-radius:6px;padding:3px 7px;display:none}
   .input-row .stream-state.on{display:inline-block}
 
+  /* ---------- 턴 중 질문 카드 (AC-E2) ---------- */
+  /* 구현 web/src/app/shell.css 의 .question-* 규칙과 값·토큰 이름이 1:1 이다 */
+  .question-card{border-top:1px solid var(--line);background:var(--ink-2);padding:12px 16px 14px;
+    display:flex;flex-direction:column;gap:12px}
+  .question-head .eyebrow{color:var(--frozen)}
+  .question{border:0;margin:0;padding:0;min-width:0}
+  .question legend{padding:0;margin-bottom:8px;color:var(--text);font-size:13.5px;font-weight:600}
+  .question-tag{display:inline-block;margin-right:8px;border-radius:6px;background:var(--frozen-soft);
+    color:var(--frozen);padding:1px 7px;font-family:"IBM Plex Mono",monospace;font-size:10.5px;
+    font-weight:500;vertical-align:1px}
+  .question-options{display:flex;flex-direction:column;gap:6px}
+  .question-option{display:grid;grid-template-columns:auto 1fr;column-gap:10px;align-items:baseline;
+    border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface);padding:8px 12px;
+    cursor:pointer;transition:border-color .18s var(--ease)}
+  .question-option:hover{border-color:var(--line-2)}
+  .question-option.chosen{border-color:var(--frozen);background:var(--frozen-soft)}
+  .question-option input{accent-color:var(--frozen);margin:0}
+  .question-label{color:var(--text);font-weight:600;font-size:13px}
+  .question-desc{grid-column:2;color:var(--text-dim);font-size:12px}
+  .question-other{width:100%;margin-top:6px;height:34px;border-radius:var(--r-sm);background:var(--ink);
+    border:1px solid var(--line);color:var(--text);padding:0 12px;font-family:"IBM Plex Mono",monospace;
+    font-size:12.5px}
+  .question-other::placeholder{color:var(--text-faint)}
+  .question-other:focus{outline:none;border-color:var(--frozen)}
+  .question-foot{display:flex;align-items:center;justify-content:flex-end;gap:12px}
+  .question-error{color:var(--danger);font-size:12px;margin-right:auto}
+  .agent-send{flex:0 0 auto;border-radius:8px;background:var(--frozen);color:var(--ink);padding:6px 11px;
+    font-size:11px;font-weight:600}
+  .agent-send:disabled{cursor:not-allowed;opacity:.45}
+
   /* ---------- agent conversation (STP-prompt-submit~STP-conversation-carry) ---------- */
   .ln.prompt{color:#d6c9ea}
   .ln.prompt .op{color:#b79ae0;font-weight:600}
@@ -417,6 +447,34 @@
             <span class="tag" id="ws-console-tag"><span class="led"></span>agent available</span>
           </div>
           <div class="term mono" id="ws-term"></div>
+          <!-- 턴 중 질문 카드 (AC-E2): claude-code 턴이 사람의 답을 기다린다 — 구현
+               web/src/app/QuestionCard.tsx 와 구조·카피가 1:1. `?question=` 로 상태를 골라 본다. -->
+          <form class="question-card" id="ws-question" style="display:none" onsubmit="return false">
+            <div class="question-head">
+              <span class="eyebrow">The agent is waiting for your answer</span>
+            </div>
+            <fieldset class="question">
+              <legend><span class="question-tag">Scope</span>Which files should this turn touch?</legend>
+              <div class="question-options">
+                <label class="question-option chosen"><input type="checkbox" checked><span class="question-label">invoice.go</span><span class="question-desc">Move the rounding out of the loop — the fix from turn 2.</span></label>
+                <label class="question-option"><input type="checkbox"><span class="question-label">invoice_test.go</span><span class="question-desc">Add the regression case for the per-item rounding error.</span></label>
+                <label class="question-option"><input type="checkbox"><span class="question-label">marker.txt</span><span class="question-desc">Leave a note of what changed.</span></label>
+              </div>
+              <input class="question-other" placeholder="Other — added to the chosen options" aria-label="Other answer to: Which files should this turn touch?">
+            </fieldset>
+            <fieldset class="question">
+              <legend><span class="question-tag">Rollout</span>Should this turn stop after the fix?</legend>
+              <div class="question-options">
+                <label class="question-option chosen"><input type="radio" checked><span class="question-label">Yes — stop and report</span></label>
+                <label class="question-option"><input type="radio"><span class="question-label">No — keep going</span></label>
+              </div>
+              <input class="question-other" placeholder="Other — your own answer instead" aria-label="Other answer to: Should this turn stop after the fix?">
+            </fieldset>
+            <div class="question-foot">
+              <span class="question-error" id="ws-question-error" style="display:none"></span>
+              <button class="agent-send" id="ws-question-send" type="submit">Answer</button>
+            </div>
+          </form>
           <div class="input-row">
             <span class="p" style="color:#b79ae0">&#9656;</span>
             <span class="ph" id="ws-input-ph">send a prompt — streams one <span class="mono">claude -p</span> response</span>
@@ -644,9 +702,33 @@ function metaLine(s){
       <span class="it">${ic('clock',13)} up <b>${s.up}</b></span>
       <span class="it">${ic('pin',13)} <b>${s.region}</b></span>`;
 }
+// AC-E2 — 턴 중 질문 카드(구현 web/src/app/QuestionCard.tsx). claude-code 턴만 물을 수 있고
+// (구현 asksQuestions), 답이 오기 전까지 턴이 멈춘 채 기다린다.
+// 상태는 `?question=` 로 골라 본다 — waiting(기본) · sending · gone · none.
+const QUESTION_BUSY_LABEL = 'Sending…';
+const QUESTION_GONE_TOAST = 'The turn stopped waiting for this answer';
+function questionState(){
+  const q = new URLSearchParams(location.search).get('question');
+  return ['waiting','sending','gone','none'].includes(q) ? q : 'waiting';
+}
+function paintQuestion(s){
+  const card = document.getElementById('ws-question');
+  const btn = document.getElementById('ws-question-send');
+  const err = document.getElementById('ws-question-error');
+  const st = questionState();
+  // 구현 asksQuestions — claude-code 타입의 살아 있는 세션만 질문할 수 있다(동결 세션은 안 된다)
+  const canAsk = s.type==='claude-code' && s.state!=='snapshot';
+  card.style.display = (canAsk && st!=='none' && st!=='gone') ? '' : 'none';
+  btn.textContent = (st==='sending') ? QUESTION_BUSY_LABEL : 'Answer';
+  btn.disabled = (st==='sending');
+  err.textContent = ''; err.style.display = 'none';
+  if(canAsk && st==='gone') toast(QUESTION_GONE_TOAST, 'warm');
+}
+
 function populate(s){
   cur = s;
   clearRestore();
+  paintQuestion(s);
   document.getElementById('ws-crumb-id').textContent = 'session/'+s.id;
   document.getElementById('ws-name').textContent = s.name;
   document.getElementById('ws-console-pod').textContent = s.state==='snapshot' ? 'pod reclaimed' : 'pod/'+s.pod;
