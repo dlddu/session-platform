@@ -146,7 +146,7 @@ func reviewToolDefinitions() []map[string]any {
 	return []map[string]any{
 		{
 			"name": taskReviewOpenTool,
-			"description": "Moves a task to review because something has come up that only the person can settle, and records it on the turn you are in: the exact target, how far the decision reaches, the official approval route, the question they can answer and what you saw that made it necessary. " +
+			"description": "Moves a task to review because something has come up that only the person can settle, and records it on the turn you are in, which has to be the task's latest and still open: the exact target, how far the decision reaches, the official approval route, the question they can answer and what you saw that made it necessary. " +
 				"One call, one transaction — the question and the status cannot land apart. " +
 				"A finished task (" + workStatusCompleted + " or " + workStatusCancelled + ") is not asked about again: a correction or a follow-up is new work, written as a new task. " +
 				"Asking the same thing again is not a second review: a call naming the same target, scope and route while that review is still open answers already_open and writes nothing, so a retry or a fresh request from the person never stacks approvals. A different decision while one is open is a conflict. " +
@@ -431,6 +431,17 @@ func openTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 	if turn.EndedAt != nil {
 		return nil, workFail("conflict", "that turn has ended — a question cannot be asked on an exchange that is over; "+
 			"append the turn you are in and record it there")
+	}
+	// An open turn may be one the work moved past without closing. A question
+	// left there reads as history rather than as what is being asked now.
+	_, latest, err := workTurnTail(ctx, tx, a.TaskID)
+	if err != nil {
+		return nil, err
+	}
+	if latest.ID != turn.ID {
+		return nil, workFail("conflict", fmt.Sprintf("turn %d is not this task's latest turn (%d) — a question is asked on the latest one. "+
+			"Collect a result without close to keep its turn open for the question, or, when the latest turn has ended, "+
+			"append a turn and ask there", turn.ID, latest.ID))
 	}
 	if turn.Question != nil {
 		return nil, workFail("conflict", "that turn already asks a question — a person was shown it, "+
