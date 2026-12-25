@@ -127,6 +127,7 @@ func workSurfaceTail(lane string) []map[string]any {
 	// that is the person's own submitted request, which arrives on the request
 	// route rather than through a tool.
 	tail = append(tail, reviewToolDefinitions()...)
+	tail = append(tail, sessionCleanupDefinitions()...)
 	// The cancellation one-off comes after them: it is a migration over work
 	// that already exists rather than a move anybody makes on a live task
 	// (session_work_cancel.go).
@@ -175,6 +176,9 @@ func validateWork(name string, a workArgs) error {
 	}
 	if isReviewTool(name) {
 		return validateReviewTool(name, a)
+	}
+	if isSessionCleanupTool(name) {
+		return validateSessionCleanup(name, a)
 	}
 	if name == "task_list" {
 		if a.Limit < 0 || a.Limit > workListLimitMax {

@@ -117,7 +117,7 @@ CREATE TABLE IF NOT EXISTS sp_work_turn_origin (
 	author TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS sp_work_turn_origin_source ON sp_work_turn_origin (origin, source_id);
-` + workCompletionVerdictDDL + workReviewDecisionDDL + workReviewSubjectDDL + workTaskRestrictionDDL + workPreservedRecordDDL + workPreservedObservationDDL + workPreservedObligationDDL + workSessionHoldDDL + workDirectDDL + directEventDDL
+` + workCompletionVerdictDDL + workReviewDecisionDDL + workReviewSubjectDDL + workTaskRestrictionDDL + workPreservedRecordDDL + workPreservedObservationDDL + workPreservedObligationDDL + workSessionHoldDDL + workSessionCleanupDDL + workDirectDDL + directEventDDL
 
 // The records that existed only to manage the move onto the work records, and
 // that this image removes once a slot is past it: the step logs of the
@@ -622,6 +622,12 @@ type workArgs struct {
 	ResultTurnID       *int64 `json:"result_turn_id,omitempty"`
 	CompletionCriteria string `json:"completion_criteria,omitempty"`
 	Evidence           string `json:"evidence,omitempty"`
+
+	AfterSessionID  string `json:"after_session_id,omitempty"`
+	IncludeRetained bool   `json:"include_retained,omitempty"`
+	IncludeUnlinked bool   `json:"include_unlinked,omitempty"`
+	RecheckWhen     string `json:"recheck_when,omitempty"`
+	RecheckAt       string `json:"recheck_at,omitempty"`
 }
 
 func (a workArgs) closes() bool { return a.Close != nil && *a.Close }
@@ -646,6 +652,7 @@ var workTools = []string{
 	// is the easy half — what makes a review real is the question, the route and
 	// the evidence landing with it (session_work_review.go).
 	taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool,
+	sessionCleanupListTool, sessionCleanupDeleteTool, sessionCleanupRetainTool,
 	// The one-off that writes the cancelled status onto tasks whose cancellation
 	// the parent had already recorded in its own bookkeeping, back when there was
 	// no status to write it to (session_work_cancel.go).
@@ -682,7 +689,7 @@ func isWorkLedgerWrite(name string) bool {
 	// The review moves write a task's status and the question on its turn,
 	// which is exactly what a person reads, so they belong to the lane that
 	// owns those rows (session_work_review.go).
-	return isReviewTool(name)
+	return isReviewTool(name) || isSessionCleanupWrite(name)
 }
 
 // isLaneOnlyLedgerWrite is the part of that set no direct hold can move, and
@@ -1259,6 +1266,8 @@ func (s *managerWorkDB) work(ctx context.Context, caller workCaller, name string
 		result, err = runReviewTool(ctx, tx, name, a, now)
 	case taskCancelBackfillTool:
 		result, err = backfillCancelledTasks(ctx, tx, a, now)
+	case sessionCleanupRetainTool:
+		result, err = retainFinishedSession(ctx, tx, a, now)
 	case directClaimTool, directReleaseTool, directGetTool:
 		result, err = runDirectTool(ctx, tx, caller, name, a, now)
 	default:
@@ -1322,7 +1331,11 @@ func (s *managerWorkDB) callWork(ctx context.Context, caller workCaller, name st
 			ctx, err = s.sendTurn(ctx, caller, a)
 		}
 	}
-	if err == nil {
+	if name == sessionCleanupListTool || name == sessionCleanupDeleteTool {
+		if err = validateWork(name, a); err == nil {
+			result, err = s.runSessionCleanup(ctx, caller, name, a)
+		}
+	} else if err == nil {
 		result, err = s.work(ctx, caller, name, a)
 	}
 	if err != nil {

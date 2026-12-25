@@ -95,6 +95,7 @@ const workToolNames = "task_get,task_list,task_put,task_delete," +
 	"turn_append,turn_patch,turn_list,turn_dispatch,turn_send,turn_collect," +
 	"task_completion_verdict_put," +
 	"task_review_open,task_review_resume,task_review_complete," +
+	"session_cleanup_list,session_cleanup_delete,session_cleanup_retain," +
 	"task_cancel_backfill"
 
 // managerWorkDBToolNames is what the model is offered by one sidecar.

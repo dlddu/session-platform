@@ -201,6 +201,16 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
   - `completed`로 들어가는 쓰기(`task_put`·`task_review_complete`)는 판정 행이 있고 그 기준이 쓰기 뒤 작업의 기준과 같아야 한다(AC-N19).
 - **보존·삭제**: 완료 판정은 `task_delete`가 함께 지우고, 기장이 남은 일을 말하거나 판정한 결과 턴이 다시 열리거나 반납되면 지운다. 버전 7까지의 관측 묶음(`sp_work_observed_turn`·`sp_work_result_check`·`sp_work_check_source`·`sp_work_result_offer`·`sp_work_decided_result`·`sp_work_decided_basis`·`sp_work_completed_result`, 트리거 `sp_work_capture_result_criteria`)은 버전 8로 오를 때 옮기고 지운다
 
+### 세션 정리
+
+- **테이블**: `sp_work_session_cleanup (task_id, session_id, state, …)` — 끝난 작업과 그 세션의 쌍마다 정리 결정 하나
+- **스키마 위치**: `session_work_session_cleanup.go` `workSessionCleanupDDL`
+- **소유 도메인**: 매니저 작업 체계. 쓰는 것은 모니터 레인의 `session_cleanup_delete`·`session_cleanup_retain` 과, 요청한 삭제를 목록에서 확인하는 `session_cleanup_list`
+- **담는 것**: 유지하는 이유와 다시 볼 때, 삭제의 보존 근거·실패 횟수·확인한 때
+- **지켜야 할 조건**:
+  - 행이 없는 것은 「대기」다. 대기는 끝난 작업과 세션 목록에서 읽어 낸다(`workSessionRelationsSQL`).
+  - `done` 은 삭제를 요청했고 세션 목록에 없을 때만 쓴다. 목록은 부르는 테넌트의 세션만 보여 준다.
+
 ### 직접 진행
 
 - **테이블**: `sp_work_direct (task_id, generation, selection_id, holder_lane, holder_incarnation, basis, version, state, opened_at, released_at, release_reason, release_next_action)`, 기본 키 `(task_id, generation)`, 부분 유니크 색인 `sp_work_direct_one_held (state) WHERE state='held'`
@@ -252,6 +262,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 | `sp_work_task_origin` | [부모 기장](#부모-기장) | task_id | `task_id TEXT`, `origin TEXT!` | — |
 | `sp_work_task_title_original` | [부모 기장](#부모-기장) | task_id | `task_id TEXT`, `title TEXT!`, `recorded_at TEXT!` | — |
 | `sp_work_completion_verdict` | [수거와 완료 판정](#수거와-완료-판정) | task_id | `task_id TEXT`, `result_turn_id INTEGER!`, `criteria TEXT!`, `evidence TEXT!` | — |
+| `sp_work_session_cleanup` | [세션 정리](#세션-정리) | task_id, session_id | `task_id TEXT!`, `session_id TEXT!`, `state TEXT!`, `reason TEXT!`, `recheck_when TEXT!`, `recheck_at TEXT`, `evidence TEXT!`, `failed_attempts INTEGER!`, `last_error TEXT!`, `delete_issued_at TEXT`, `deleted_at TEXT`, `updated_at TEXT!` | — |
 | `sp_work_direct` | [직접 진행](#직접-진행) | task_id, generation | `task_id TEXT!`, `generation INTEGER!`, `selection_id TEXT!`, `holder_lane TEXT!`, `holder_incarnation TEXT!`, `basis TEXT!`, `version INTEGER!`, `state TEXT!`, `opened_at TEXT!`, `released_at TEXT`, `release_reason TEXT`, `release_next_action TEXT` | — |
 | `sp_work_round_effect` | [모니터 회차](#모니터-회차) | task, turn, action | `task TEXT!`, `turn INTEGER!`, `action TEXT!`, `target TEXT!`, `operation_key TEXT!` | — |
 | `sp_work_round_permit` | [모니터 회차](#모니터-회차) | operation_key | `operation_key TEXT`, `monitor TEXT!`, `generation INTEGER!`, `run TEXT!`, `monitor_version INTEGER!`, `task_version INTEGER!`, `book_version INTEGER!`, `linked_turn INTEGER` | — |
