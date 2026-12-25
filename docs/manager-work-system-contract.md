@@ -577,7 +577,7 @@ cannot orphan an open review. The review calls use the following evidence.
 
 | Call | Transition | Evidence |
 | --- | --- | --- |
-| `task_review_open` | `→ review` | On the current open turn record the target, scope, route, basis, full decision question and at least one sendable choice. A wait on a machine stays running. While a review is still open the same subject answers `already_open` and a different one conflicts. A `completed` or `cancelled` task is refused with `conflict` — a correction is new work. |
+| `task_review_open` | `→ review` | On the task's latest turn, which must still be open (an earlier or an ended turn is refused with `conflict`), record the target, scope, route, basis, full decision question and at least one sendable choice. A wait on a machine stays running. While a review is still open the same subject answers `already_open` and a different one conflicts. A `completed` or `cancelled` task is refused with `conflict` — a correction is new work. |
 | `task_review_resume` | `planned → running` | A request stored after the review was opened. Record the applicable decision in `outcome.evidence` and the work left in `outcome.remaining`. |
 | `task_review_complete` | `→ completed` | A task that still carries the open review (after the person's request), or running work whose review was already resumed. A completion verdict must be on record quoting the task's current criteria (AC-N19). Supply what the person's answer told you as `outcome.evidence`, the original completion criteria verbatim and empty remaining work; no request turn may still be open. `outcome.accepted`, `outcome.accepted_turn_id` and `outcome.accepted_request` are optional and recorded on the closed review for a reader; `accepted=false` is refused. Which choice the person picked is not read. |
 
@@ -1165,7 +1165,9 @@ on the schema gate.
 
 **A person is asked only in review, and a finished task stays finished
 (2026-12-11).** A question and its choices are written by `task_review_open`
-alone, in the transaction that moves the task to `review`; `turn_append` and
+alone, in the transaction that moves the task to `review`, on the task's latest
+turn; a reader follows the turn the open review names, so a review an earlier
+image opened on an older turn is still shown and answerable. `turn_append` and
 `turn_patch` may only clear them, and refuse to set them with
 `invalid_argument`. Reads offer choices only on a task shown as `review` — the
 latest turn of any other task is projected without its question, which stays
