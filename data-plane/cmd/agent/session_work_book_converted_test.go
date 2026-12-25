@@ -51,8 +51,6 @@ func TestTheBookTripwireFiresOnAnyMentionOfTheName(t *testing.T) {
 func TestBothLanesWorkOnAConvertedSlotWithTheOldNameArmed(t *testing.T) {
 	db, parent, monitor := newLaneTestDB(t)
 	unmigratedSlot(t, db)
-	// Until the owner converts it, the slot's bookkeeping is live and both
-	// lanes are offered it.
 	for lane, caller := range map[string]workCaller{"parent": parent, "monitor": monitor} {
 		offered := laneNames(t, db, caller)
 		if !containsString(offered, taskBookGetTool) || !containsString(offered, taskBookPutTool) {

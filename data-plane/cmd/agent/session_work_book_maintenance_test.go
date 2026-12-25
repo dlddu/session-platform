@@ -80,7 +80,6 @@ func TestTheOwnerConvertsOneSlotEndToEnd(t *testing.T) {
 	stated := approvalShapes(t, s)
 	o := newBookOperator(t, s)
 
-	// (1) Preflight writes nothing and names the slot and the target.
 	code, before := o.preflight()
 	if code != http.StatusOK {
 		t.Fatalf("preflight = %d %v", code, before)
@@ -98,7 +97,6 @@ func TestTheOwnerConvertsOneSlotEndToEnd(t *testing.T) {
 		t.Fatalf("preflight carried %d restrictions; it must write nothing", n)
 	}
 
-	// (2) A new consistent copy, in its own run directory.
 	code, run := o.backup()
 	if code != http.StatusOK || run["phase"] != workRoundPhaseVerified {
 		t.Fatalf("backup = %d %v", code, run)
@@ -118,8 +116,6 @@ func TestTheOwnerConvertsOneSlotEndToEnd(t *testing.T) {
 		t.Fatalf("the copy was not compared on the target: %v", rows)
 	}
 
-	// (3) Apply. One transaction carries, replaces the triggers, re-checks and
-	// drops.
 	code, applied := o.apply(runID)
 	if code != http.StatusOK || applied["phase"] != workRoundPhaseApplied {
 		t.Fatalf("apply = %d %v", code, applied)
@@ -133,8 +129,6 @@ func TestTheOwnerConvertsOneSlotEndToEnd(t *testing.T) {
 		}
 	}
 
-	// (4) The facts are readable through the ordinary product read, on the
-	// lane that already makes it before it acts.
 	held := mustWork(t, s, "task_get", map[string]any{"id": active[0]})
 	holds, ok := held["session_holds"].([]any)
 	if !ok || len(holds) == 0 {
@@ -153,7 +147,6 @@ func TestTheOwnerConvertsOneSlotEndToEnd(t *testing.T) {
 		t.Fatalf("the preserved limit lost its action: %v", kept[0])
 	}
 
-	// (5) The slot still works, and the retired calls are over.
 	if page := mustWork(t, s, "task_list", map[string]any{}); len(page["tasks"].([]any)) == 0 {
 		t.Fatal("the list stopped answering after the conversion")
 	}
@@ -170,7 +163,6 @@ func TestTheOwnerConvertsOneSlotEndToEnd(t *testing.T) {
 		t.Fatalf("a turn write failed after the conversion: %v", turn)
 	}
 
-	// (6) Reopened, the slot stays converted and the run reads back.
 	s.Close()
 	again, err := newManagerWorkDB(filepath.Dir(s.path), false, testLogger())
 	if err != nil {
