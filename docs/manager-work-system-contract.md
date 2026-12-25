@@ -903,7 +903,9 @@ on.
 (§「Cancelling a task」), the three selection calls `task_direct_claim`,
 `task_direct_release` and `task_direct_get` (§「The one task a parent lane may
 write itself」 — they write no record of a person's work, they decide which lane
-writes one task's records under the selected task guard), and the two migration tools below. Reads change
+writes one task's records under the selected task guard), the three session cleanup
+calls `session_cleanup_list`, `session_cleanup_delete` and `session_cleanup_retain`
+(§「Sessions of a finished task」), and the two migration tools below. Reads change
 nothing; `task_get` carries `turns_total` and the latest turn, so a parent sees
 at a glance whether a request is waiting, and `turn_list({open: true})` selects
 the turns that still need it — a request arrived and the turn has no `ended_at`.
@@ -921,7 +923,9 @@ same transaction as the write. Before schema version 10 this was called the
 "idempotency receipt" and the table was `sp_work_receipts`. It applies to the
 write tools of the manager work DB only: `lane_ask`'s resend (a ticket kept in
 sidecar memory), a review answer's `id` (its turn origin) and `turn_collect`
-(no `request_id`; the same values change nothing) keep their own rules.
+(no `request_id`; the same values change nothing) keep their own rules. So do the
+session cleanup calls, which take no `request_id`: deleting a session that is
+already gone answers `done` again, and keeping one again replaces the reason.
 
 **Exclusion is a compare-and-swap, in three separate lanes.** Comparing a
 version without moving it is not a lock, and an earlier revision of this
@@ -980,6 +984,31 @@ is why the parent records the key *before* acting. Once a turn has ended, its `r
 `instruction`, `response` and `explanation` are the record a person was shown
 and are not rewritten; reopen a request by clearing `ended_at`, or append the
 next turn. A dispatched turn's end is the worker's and is not cleared.
+
+### Sessions of a finished task
+
+Finishing a task and cleaning up its worker sessions are separate facts (AC-N24).
+No status write waits for a cleanup, and no cleanup moves a status or a version.
+
+A session of a `completed` or `cancelled` task is *pending* as soon as the task
+finishes. That is derived, not registered: `session_cleanup_list` joins the
+relations these records state — the task's `session_id`, its turns' dispatch
+targets, the preserved relations — against the live `session_list`.
+`sp_work_session_cleanup` holds a row only for a pair somebody acted on.
+
+`session_cleanup_delete` refuses with `conflict` while the records say the session
+is needed (an unfinished task uses it, another task keeps it, a turn sent to it
+has not ended, a preservation duty or an old retention mark stands) or while it
+is running a turn. Whether the work inside is preserved is the caller's to
+establish and say in `evidence`. The state becomes `done` only when a deletion was
+issued from here **and** the session is absent from the list; absence alone is not
+evidence, because the list carries only the caller's tenant. A deletion that did
+not remove the session stays `pending` and counts in `failed_attempts`.
+
+`session_cleanup_retain` keeps a session with a reason until `recheck_at`, seven days
+by default, when it returns to the list. Deleting and keeping are the monitor
+lane's; the parent lane reads the list. Sessions no task names are only reported
+(`include_unlinked`).
 
 ### Reading the work from outside the session
 

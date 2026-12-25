@@ -13,6 +13,7 @@
 - AC-N19: 「완료」는 약속한 기준을 채웠다는 뜻이고, 그 근거가 남는다 (PRD: 매니저 작업 체계)
 - AC-N22: 직접 맡은 일도 판단할 것이 있을 때만 움직인다 (PRD: 매니저 작업 체계)
 - AC-N23: 직접 맡은 일은 정한 데까지만 하고, 끝나면 내려놓는다 (PRD: 매니저 작업 체계)
+- AC-N24: 끝난 작업이 쓰던 세션은 정리되거나, 남은 이유가 있다 (PRD: 매니저 작업 체계)
 
 > 📌 **분리 (2026-12-10)**: 이 문서의 시나리오는 `agent-auth-pool.md` 에서 PRD 분리와 함께 옮겨 왔다. 시나리오 식별자가 e2e 등재표와
 > Go 테스트 머리 주석에 이미 쓰이므로 **번호(6~14)를 그대로 둔다** — 그래서 이 문서는 시나리오 6 에서 시작한다. 레인 짝과 매니저 작업 DB 가 있는
@@ -398,6 +399,34 @@
   (`TestWorkReviewCompletionNeedsTheVerdict`), 버전 8 슬롯의 표 이름이 바뀌고 두 표가 함께 있으면 거절되는 것
   (`TestAVersionEightSlotRenamesItsCompletionChecks`). 실파드에서는 시나리오 9 의 결과 도우미가 판정을 남기고 완료한다.
   **운영 적용과 실세션 확인은 머지·배포 뒤 검증이다.**
+
+### AC-N24 완료 조건
+
+> AC-N24: 끝난 작업이 쓰던 세션은 정리되거나, 남은 이유가 있다
+
+- **1.** **작업의 끝과 세션의 정리는 따로다.** 정리 도구는 작업 상태와 `version` 을 움직이지 않고, 상태 쓰기는 정리를 기다리지 않는다.
+- **2.** **끝난 작업의 세션은 저절로 정리 대기다.** `session_cleanup_list` 는 `completed`·`cancelled` 작업에 묶인 세션 가운데 세션 목록에
+   아직 있는 것을 답한다. 묶임은 작업의 `session_id`, 턴의 발송 대상, 옛 보존 기록에서 읽는다. 등록하는 단계가 없으므로 이 도구가 생기기
+   전에 끝난 작업도 들어온다. 결정 단위는 작업과 세션의 쌍이다.
+- **3.** **지우기 전에 기록이 말하는 것을 모두 본다.** `session_cleanup_delete` 는 끝나지 않은 작업이 그 세션을 쓰거나, 다른 작업이
+   유지하거나, 보낸 턴이 끝나지 않았거나, 보존 의무·옛 유지 표시가 있거나, 매니저 자신의 세션이면 `conflict` 로 거절한다. 목록의
+   `blocked_by` 가 같은 검사의 답이다. 결과가 세션 밖에 보존됐는지는 플랫폼이 알 수 없으므로 부르는 쪽이 `evidence` 로 말한다.
+- **4.** **일하는 중인 세션은 지우지 않는다.** `snapshot` 이 아니면 `session_read` 로 도는 턴을 확인하고, 확인할 수 없으면 거절한다. 셸은
+   바쁜지 말하지 않으므로 `snapshot` 이 된 뒤에만 지운다.
+- **5.** **지웠다는 것은 목록이 확인한다.** 삭제를 요청했고 세션 목록에 없을 때만 `done` 이다. 목록은 부르는 테넌트의 세션만 보여 주므로,
+   요청한 적 없이 목록에 없는 것은 `done` 이 아니다. 목록을 읽지 못하면 `pending` 으로 남고 다음 `session_cleanup_list` 가 정한다.
+- **6.** **실패는 남고 세어진다.** 삭제하지 못하면 대기로 남고 `failed_attempts`(연속 횟수)·`last_error` 가 목록에 나온다.
+- **7.** **유지는 이유와 다시 볼 때가 있다.** `session_cleanup_retain` 은 `reason` 을 요구하고, `recheck_at` 이 없으면 7일 뒤다. 그때까지
+   목록에서 빠지고 때가 되면 돌아온다. 끝나지 않은 작업의 세션은 유지 대상이 아니다.
+- **8.** **쓰기는 모니터 레인의 것이다.** 부모 레인은 목록만 읽고, 부모가 직접 맡은 작업의 세션은 모니터도 지우지 못한다.
+- **9.** **작업에 묶이지 않은 세션은 보고만 한다.** `include_unlinked` 로 볼 수 있고, 이 도구로는 지울 수 없다.
+- **10.** **스키마 버전은 그대로다.** `sp_work_session_cleanup` 은 덧붙인 테이블이고, 이것을 모르는 이미지는 건드리지 않고 돈다.
+
+- **검증 방법**: 데이터 플레인 단위 테스트가 실제 매니저 작업 DB 와 가짜 제어면으로 확인한다 — 목록·페이지·묶이지 않은 세션
+  (`TestAFinishedTasksSessionsWaitForCleanup`), 삭제 확인과 재호출·복구된 세션(`TestDeletingAFinishedSessionIsConfirmedByTheList`), 실패
+  횟수와 응답 유실(`TestAFailedDeletionStaysPendingAndIsCounted`), 목록을 읽지 못한 삭제(`TestAnUnconfirmedDeletionIsSettledByTheNextList`),
+  거절 조건(`TestASessionStillNeededIsNotDeleted`·`TestARunningSessionIsNotDeleted`), 유지(`TestAKeptSessionComesBackToTheList`), 레인
+  권한(`TestSessionCleanupBelongsToTheMonitor`). **실제 세션 삭제는 배포 뒤 검증이다.**
 
 ### AC-N22 완료 조건
 

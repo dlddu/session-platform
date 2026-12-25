@@ -360,7 +360,8 @@ func workNamedTask(name string, a workArgs) string {
 		return a.ID
 	case "turn_append", "turn_patch", "turn_dispatch", turnSendTool, turnCollectTool, taskBookPutTool,
 		taskCompletionVerdictTool,
-		taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool:
+		taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool,
+		sessionCleanupDeleteTool, sessionCleanupRetainTool:
 		return a.TaskID
 	}
 	return ""
