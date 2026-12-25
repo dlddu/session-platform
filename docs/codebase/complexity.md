@@ -31,7 +31,7 @@
 - **위치**: `data-plane/cmd/agent/session_work_open_decision.go` `workReviewDecisionDDL`, `legacyDecisionPredicate` · `session_work_tasks.go` `refuseToLeaveReviewWithoutTheAnswer`
 - **왜 복잡한가**:
   - 검토 중인 작업은 트리거 둘이 지킨다. 턴 추가를 막는 트리거와 질문·선택지 변경을 막는 트리거다. 질문·선택지 트리거는 옛 결정 판정을 SQL로 다시 옮겨 적었다(`legacyDecisionPredicate`).
-  - 상태 이동 자체는 제약이 거의 없다(2026-12-12, AC-N15 퇴역). 그래서 검토에 걸린 규칙 — `review`를 떠나는 길은 사람의 요청뿐, 열린 검토 기록은 `task_put`으로 버려지지 않음 — 이 상태를 지키는 거의 유일한 서버 쪽 울타리다.
+  - 상태 이동 자체는 제약이 거의 없다(2026-12-12, AC-N15 퇴역). 그래서 검토에 걸린 규칙 — `review`로 들어가는 길은 `task_review_open`뿐, 떠나는 길은 사람의 요청뿐, 열린 검토 기록은 `task_put`으로 버려지지 않음 — 이 상태를 지키는 거의 유일한 서버 쪽 울타리다.
 - **종류**: 본질적 — 사람의 판단을 기다리는 동안 기록을 지킨다 / 우연적 — 같은 판정이 Go와 SQL에 두 번 있다
 - **이해하려면**: [상태 이동](interfaces/work.md#상태-이동), [검토](manager-work-system/glossary.md#검토-review), [스키마 버전](data.md#스키마-버전)
 - **바꿀 때 주의**:
@@ -72,7 +72,7 @@
   - 회차 쪽(`roundDirectOwner`)은 옛 슬롯의 기장 `details.direct_execution`과 새 `sp_work_direct`를 모두 읽는다.
 - **종류**: 본질적 — 한 작업에 쓰는 쪽은 언제나 하나
 - **이해하려면**: [직접 진행](manager-work-system/glossary.md#직접-진행-direct-hold), [claim 토큰](manager-work-system/glossary.md#claim-토큰-claim-token), [task_direct_claim·task_direct_release·task_direct_get](interfaces/work.md#task_direct_claimtask_direct_releasetask_direct_get), [직접 진행](data.md#직접-진행)
-- **바꿀 때 주의**: `directUnlockedWrites`에 도구를 더하면 그 도구가 부모 목록에 나타나고 모니터 쪽 거절이 생긴다. 삭제·검토·모니터 행처럼 한 작업에 묶이지 않거나 사람의 판단을 기록하는 호출은 일부러 빠져 있다.
+- **바꿀 때 주의**: `directUnlockedWrites`에 도구를 더하면 그 도구가 부모 목록에 나타나고 모니터 쪽 거절이 생긴다. 삭제·검토처럼 한 작업에 묶이지 않거나 사람의 판단을 기록하는 호출은 일부러 빠져 있다.
 
 ## 결과 수거
 

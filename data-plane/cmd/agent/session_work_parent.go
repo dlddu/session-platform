@@ -85,7 +85,7 @@ func taskBookToolDefinitions() []map[string]any {
 		"required": []string{"stage", "owner", "sessions", "details"}, "additionalProperties": false,
 	}
 	getDescription := "The parent's own bookkeeping beside one task: stage, owner, the session relations with their cursors and seqs, and the details JSON holding approval scope, preservation and cancellation state. It is not part of the agreed task, and nothing a person reads shows it. book_version is the compare-and-swap value " + taskBookPutTool + " must hold; task_version is the task state these notes are about, shown for reference. Reading changes nothing."
-	putDescription := "Replaces that bookkeeping for one task the work records own — advance a session cursor after collecting a worker's result, record an approval scope, note preservation or a cancellation. Full replacement: every field is required, so read-modify-write rather than sending the one field that changed. expected_book_version must be the book_version the read returned, and the swap is atomic, so of two parents that both read this record exactly one can replace it and the other is told to read again. It is a counter of its own, so writing bookkeeping moves neither the task's version nor the turn lane's — advancing a cursor never invalidates the choices a turn is offering. request_id replays the original committed answer. A monitoring loop is not a task and is not written here: it has its own record (monitor_put)."
+	putDescription := "Replaces that bookkeeping for one task the work records own — advance a session cursor after collecting a worker's result, record an approval scope, note preservation or a cancellation. Full replacement: every field is required, so read-modify-write rather than sending the one field that changed. expected_book_version must be the book_version the read returned, and the swap is atomic, so of two parents that both read this record exactly one can replace it and the other is told to read again. It is a counter of its own, so writing bookkeeping moves neither the task's version nor the turn lane's — advancing a cursor never invalidates the choices a turn is offering. request_id replays the original committed answer."
 	getSchema := map[string]any{"type": "object", "properties": map[string]any{"task_id": str()},
 		"required": []string{"task_id"}, "additionalProperties": false}
 	putSchema := map[string]any{"type": "object", "properties": map[string]any{
@@ -105,6 +105,13 @@ func taskBookToolDefinitions() []map[string]any {
 // such task" about one that is right there would send a parent looking for a
 // bug.
 func readWorkLegacy(ctx context.Context, tx *sql.Tx, taskID string) (any, error) {
+	retired, err := workBookRetiredOnThisSlot(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if retired {
+		return nil, refuseRetiredBookRead()
+	}
 	version, owned, err := workTaskVersionOf(ctx, tx, taskID)
 	if err != nil {
 		return nil, err
@@ -160,6 +167,13 @@ func readWorkLegacy(ctx context.Context, tx *sql.Tx, taskID string) (any, error)
 // putWorkLegacy replaces one task's preserved bookkeeping under the work task's
 // version.
 func putWorkLegacy(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (any, error) {
+	retired, err := workBookRetiredOnThisSlot(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if retired {
+		return nil, refuseRetiredBookWrite()
+	}
 	_, owned, err := workTaskVersionOf(ctx, tx, a.TaskID)
 	if err != nil {
 		return nil, err
@@ -181,9 +195,14 @@ func putWorkLegacy(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 		return nil, workFail("invalid_argument", "expected_book_version is required")
 	}
 	if _, err = swapWorkGuard(ctx, tx, a.TaskID, workGuardBook, *a.ExpectedBookVersion); err != nil {
-		return nil, err
-	}
-	if err := preserveOpenDecision(ctx, tx, a.TaskID, &a.Legacy.Details); err != nil {
+		// This write replaces the whole record, so the loser has to read the
+		// record again and not only the counter task_get carries.
+		var refused workError
+		if errors.As(err, &refused) && refused.Code == "conflict" {
+			return nil, workFail("conflict",
+				"expected_book_version does not match: another parent has replaced this task's bookkeeping since you read it. "+
+					"Read it again with "+taskBookGetTool+" and write against the book_version it carries")
+		}
 		return nil, err
 	}
 	if err := recordCompletionVerdict(ctx, tx, a); err != nil {
