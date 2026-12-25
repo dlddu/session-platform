@@ -24,7 +24,7 @@
 5. **완료 또는 검토**:
     - 사람의 판단이 필요 없으면 [task_book_put](#task_book_gettask_book_put)에 완료 판정을 쓰고 `task_put {status: "completed"}`(`complete`)를 부른다. 판정이 없으면 완료 쓰기는 `conflict`다.
     - 사람이 판단해야 하면 [task_review_open](#task_review_opentask_review_resumetask_review_complete)으로 `review`에 넣고, 질문과 선택지를 내놓는다(`ask`).
-6. **[검토 답변](../manager-work-system/glossary.md#검토-답변-review-answer)** — 앱이 [POST /work/review-answers](#post-workreview-answers)로 사람의 답을 저장한다. `review`인 작업만 받는다. 한 트랜잭션에서 다음이 일어난다.
+6. **[검토 답변](../manager-work-system/glossary.md#검토-답변-review-answer)** — 앱이 [POST /work/review-answers](#post-workreview-answers)로, 부모가 채팅에서 받은 답이면 [task_review_answer](#task_review_answer)로 사람의 답을 저장한다. `review`인 작업만 받는다. 한 트랜잭션에서 다음이 일어난다.
     - 새 턴이 생긴다.
     - 작업이 `review`에서 `planned`로 접수된다(`receiveReviewAnswerOnReviewTask`).
     - 고른 선택지에 `action`이 있으면 결정이 기록된다.
@@ -51,8 +51,8 @@
 
 | 주소 | 호출자 | 받는 도구 |
 |---|---|---|
-| `/manager-work-db/mcp` | 레인 하나인 매니저 (`lane=""`) | 작업 기록 도구 전부 — 읽기·쓰기·기장·검토 3종·취소 백필. 회차·직접 진행·인계 도구는 없다. 부모 에이전트 주소가 있으면 `task_direct_reply_context`, 디버그 사이드카면 `raw_query`·`raw_exec` |
-| `/manager-work-db/mcp/lane/parent/<run>` | 부모 레인 | 읽기, 직접 진행 3종, 직접 진행이 여는 쓰기(목록에는 보이지만 직접 진행 중인 작업에만 통과. `task_put`은 새 `planned` 작업을 만들 때도 통과), `lane_ask`·`lane_answer`, 기장 읽기. 부모 에이전트 주소가 있으면 `task_direct_reply_context`. 디버그 사이드카면 `raw_query`·`raw_exec` |
+| `/manager-work-db/mcp` | 레인 하나인 매니저 (`lane=""`) | 작업 기록 도구 전부 — 읽기·쓰기·기장·검토 3종·취소 백필. 회차·직접 진행·인계 도구는 없다. 부모 에이전트 주소가 있으면 `task_direct_reply_context`·`task_review_answer`, 디버그 사이드카면 `raw_query`·`raw_exec` |
+| `/manager-work-db/mcp/lane/parent/<run>` | 부모 레인 | 읽기, 직접 진행 3종, 직접 진행이 여는 쓰기(목록에는 보이지만 직접 진행 중인 작업에만 통과. `task_put`은 새 `planned` 작업을 만들 때도 통과), `lane_ask`·`lane_answer`, 기장 읽기. 부모 에이전트 주소가 있으면 `task_direct_reply_context`·`task_review_answer`. 디버그 사이드카면 `raw_query`·`raw_exec` |
 | `/manager-work-db/mcp/lane/monitor/<run>` | 모니터 레인 | 작업 기록 도구 전부, 회차 5종, `task_direct_get`. 인증된 모니터에만 `reclaim_snapshot_workload_pod` |
 
 - **지켜야 할 조건**:
@@ -126,7 +126,7 @@
 |---|---|---|
 | 아무 상태 → 아무 상태 | `task_put` | version CAS. `review`로 가는 이동은 거절, 표시상 `review`이면 거절, 열린 검토 기록이 있으면 `running`·`completed` 거절 |
 | → `review` | `task_review_open` | 지금 열린 턴, 끝난 작업(`completed`·`cancelled`)은 거절 |
-| `review` → `planned` | 검토 답변 경로(`POST /work/review-answers`)만 | 사람이 검토 답변을 보낸 트랜잭션에서 접수된다(`receiveReviewAnswerOnReviewTask`) |
+| `review` → `planned` | 검토 답변 저장(`POST /work/review-answers`·`task_review_answer`)만 | 사람이 검토 답변을 보낸 트랜잭션에서 접수된다(`receiveReviewAnswerOnReviewTask`) |
 | → `running` | `task_review_resume` | 열린 검토 뒤에 저장된 요청 |
 | → `completed` | `task_review_complete` | 열린 검토가 있거나 이미 재개된 `running`, 원래 기준 인용, 열린 요청 없음 |
 | `completed` → `cancelled` | `task_cancel_backfill` | 기장의 구조화된 취소 진술 |
@@ -285,6 +285,18 @@
   - 대상은 작업의 마지막 턴이어야 한다. 그 턴은 요청이 있고, 아직 끝나지 않았고, 작업자 배정(`session_seq`·발송 기록)이 없어야 한다.
   - 부모가 작업자 없이 직접 답할 때 쓴다. 부모 발화가 끝난 뒤 [turn_collect](#turn_collect)가 그 final을 에이전트의 `/turn`에서 읽어 `turn.explanation`에 원문 그대로 쓰고 그 끝 시각으로 요청을 닫는다.
   - 한 발화에 서로 다른 맥락이 둘이면 모호하므로 연결하지 않는다.
+
+## task_review_answer
+
+- **방식**: MCP 도구
+- **코드 위치**: `session_work_chat_answer.go` `managerWorkDB.callChatAnswer`, 저장 `session_work_http.go` `storeReviewAnswerFrom`, 받은 메시지 `person_messages.go`
+- **소비**: 부모 레인 또는 레인 하나인 매니저. 사이드카에 부모 에이전트 주소가 있을 때만 목록에 오른다
+- **입력·출력**: `{task_id, review_turn_id, question, message, choice?, context?}` → `{turn, status, replayed, handoff, answer}`
+- **지켜야 할 조건**:
+  - 저장은 앱의 [POST /work/review-answers](#post-workreview-answers)와 같은 함수다. 직접 진행 경계는 거치지 않는다 — 부모가 쥐지 않은 작업에도 쓴다.
+  - 본문은 에이전트가 파드 밖에서 받은 메시지의 원문이다. 에이전트 `GET /person-messages`(루프백 전용)가 최근 64개를 메모리에서 답한다.
+  - 멱등 키는 작업·검토 턴·메시지에서 만든다. 부르는 쪽이 넘기지 않는다.
+- **실패**: `message_not_found`(최근 메시지를 함께 답한다), `messages_unavailable`, `stale_review`, `no_open_question`, 그 밖에는 검토 답변 저장의 거절 그대로
 
 ## 모니터 회차 도구
 

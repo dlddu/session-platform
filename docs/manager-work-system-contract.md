@@ -1144,6 +1144,22 @@ Free text, including the exact text of a button, and legacy choices without
 an action remain ordinary requests. Only a task shown as `review` is received
 as `planned` by submission.
 
+**The parent chat is a second way in to the same write.** When a person answers
+an open review in the parent chat, the parent lane's `task_review_answer` calls
+the same store: one transaction, the same refusals, one hand-off. It works on any
+task in review, held by the parent or not. Two things differ, because here a
+model says which message answers which question. The stored words are the
+platform's own copy of a message the lane received from outside the pod
+(`GET /person-messages`, loopback only); a message it cannot find whole is
+refused with `message_not_found`. And the call names the review it read
+(`review_turn_id`, `question`), so a replaced question, or a message older than
+the review, is refused with `stale_review`. A message that is one offered choice
+and nothing more records that choice's decision. A choice the person changed
+records no decision: their words are the answer, and the choice they referred to,
+the question and the parent's note stay beside the turn in `sp_work_chat_answer`,
+read as `chat_answers` on `task_get` and `turn_list`. The result's `handoff` says
+who continues. AC-N7 8번 is the full contract.
+
 **Only a task in review takes an answer, and the write is named for it
 (2026-12-12).** A task shown as `planned`, `running` or `unknown` asked nobody
 anything, so an answer to it is refused with `not_in_review` (409) and leaves

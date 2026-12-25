@@ -407,3 +407,31 @@ func TestOnlyAPairedParentIsOfferedTheChatAnswer(t *testing.T) {
 		t.Errorf("received messages: loopback %d, outside %d; want 200 and 403", resp.StatusCode, outside.StatusCode)
 	}
 }
+
+// A message delivered into a running turn is as much the person's as a prompt,
+// and one written from inside the pod is as little.
+func TestAMessageSentMidTurnIsKeptAsReceived(t *testing.T) {
+	runner := newSteerEchoRunner()
+	c, _ := newSteerTestLane(t, runner)
+	inner := claudeRoutes(testLogger(), c, nil)
+	outside := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if outside {
+			r.RemoteAddr = "203.0.113.7:4000"
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	defer srv.Close()
+	mustEnqueue(t, c, "the running request")
+	runner.awaitTurn(t)
+	for _, from := range []bool{false, true} {
+		outside = from
+		if status, answer := postSteer(t, srv.URL, map[string]any{"text": chatAnswerCorrection}); status != http.StatusOK {
+			t.Fatalf("steer = %d %+v", status, answer)
+		}
+	}
+	runner.releaseTurn()
+	if got := c.readPersonMessages(); len(got) != 1 || got[0].Text != chatAnswerCorrection {
+		t.Errorf("messages kept = %+v, want the one sent from outside", got)
+	}
+}
