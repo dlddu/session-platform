@@ -123,36 +123,79 @@ func (s *managerWorkDB) serveReviewAnswers(w http.ResponseWriter, r *http.Reques
 func (s *managerWorkDB) storeReviewAnswer(
 	ctx context.Context, body reviewAnswerBody, now time.Time,
 ) (workTurnView, bool, error) {
+	outcome, err := s.storeReviewAnswerFrom(ctx, body, nil, now)
+	return outcome.turn, outcome.replayed, err
+}
+
+// Who continues after an answer is stored.
+const (
+	answerHandoffDirect   = "parent_direct"
+	answerHandoffMonitor  = "monitor_notified"
+	answerHandoffRound    = "monitor_next_round"
+	answerHandoffThisLane = "this_lane"
+	answerHandoffEarlier  = "already_handed_over"
+)
+
+type reviewAnswerOutcome struct {
+	turn     workTurnView
+	replayed bool
+	// status is the task's, read in the storing transaction.
+	status  string
+	handoff string
+	chat    *chatAnswerRecord
+}
+
+// storeReviewAnswerFrom is the store both ways in share. chat is nil for an
+// answer the app sent.
+func (s *managerWorkDB) storeReviewAnswerFrom(
+	ctx context.Context, body reviewAnswerBody, chat *chatAnswer, now time.Time,
+) (reviewAnswerOutcome, error) {
 	if !workID.MatchString(body.ID) {
-		return workTurnView{}, false, workFail("invalid_argument", "id must be 1..128 letters, digits, _ or -")
+		return reviewAnswerOutcome{}, workFail("invalid_argument", "id must be 1..128 letters, digits, _ or -")
 	}
 	if !workID.MatchString(body.TaskID) {
-		return workTurnView{}, false, workFail("invalid_argument", "task_id must be 1..128 letters, digits, _ or -")
+		return reviewAnswerOutcome{}, workFail("invalid_argument", "task_id must be 1..128 letters, digits, _ or -")
 	}
 	text := strings.TrimSpace(body.Text)
 	if text == "" || len(body.Text) > workTurnTextMax {
-		return workTurnView{}, false, workFail("invalid_argument",
+		return reviewAnswerOutcome{}, workFail("invalid_argument",
 			"text must be a person's words, at most 65536 characters")
 	}
 	if len(body.Author) > workTitleMax {
-		return workTurnView{}, false, workFail("invalid_argument", "author too long")
+		return reviewAnswerOutcome{}, workFail("invalid_argument", "author too long")
 	}
 	if body.ChoiceTurnID != nil && (*body.ChoiceTurnID < 1 || *body.ChoiceTurnID > requestSafeInt) {
-		return workTurnView{}, false, workFail("invalid_argument", "choice_turn_id must be a turn id")
+		return reviewAnswerOutcome{}, workFail("invalid_argument", "choice_turn_id must be a turn id")
 	}
 	db, err := s.handle(ctx)
 	if err != nil {
-		return workTurnView{}, false, err
+		return reviewAnswerOutcome{}, err
 	}
-	var stored workTurnView
-	replayed := false
+	var out reviewAnswerOutcome
 	direct := false
 	err = s.workTx(ctx, db, func(tx *sql.Tx) error {
 		var storeErr error
-		stored, replayed, storeErr = storeReviewAnswerAsTurn(
-			ctx, tx, body.ID, body.TaskID, body.Text, body.Author, body.ChoiceTurnID, now)
-		if storeErr != nil || replayed {
+		out.turn, out.replayed, storeErr = storeReviewAnswerAsTurn(
+			ctx, tx, body.ID, body.TaskID, body.Text, body.Author, body.ChoiceTurnID, chat, now)
+		if storeErr != nil {
 			return storeErr
+		}
+		if chat != nil {
+			task, err := loadWorkTask(ctx, tx, body.TaskID)
+			if err != nil {
+				return err
+			}
+			records, err := readChatAnswers(ctx, tx, body.TaskID, out.turn.ID, out.turn.ID)
+			if err != nil {
+				return err
+			}
+			out.status = task.Status
+			if len(records) == 1 {
+				out.chat = &records[0]
+			}
+		}
+		if out.replayed {
+			return nil
 		}
 		hold, err := directOf(ctx, tx, body.TaskID)
 		if err != nil {
@@ -160,23 +203,30 @@ func (s *managerWorkDB) storeReviewAnswer(
 		}
 		direct = hold != nil && hold.State == directStateHeld
 		if direct {
-			return insertDirectEvent(ctx, tx, body.TaskID, hold.Generation, stored.ID, "review_answer", body.ID)
+			return insertDirectEvent(ctx, tx, body.TaskID, hold.Generation, out.turn.ID, "review_answer", body.ID)
 		}
 		return nil
 	})
 	if err != nil {
-		return workTurnView{}, false, err
+		return reviewAnswerOutcome{}, err
 	}
-	if direct {
+	switch {
+	case out.replayed:
+		out.handoff = answerHandoffEarlier
+	case direct:
+		out.handoff = answerHandoffDirect
 		select {
 		case s.directChanged <- struct{}{}:
 		default:
 		}
+	case !s.hasMonitorLane():
+		out.handoff = answerHandoffThisLane
+	case s.sendAnswerNotice(ctx, body.TaskID, out.turn.ID):
+		out.handoff = answerHandoffMonitor
+	default:
+		out.handoff = answerHandoffRound
 	}
-	if !direct && !replayed && s.hasMonitorLane() {
-		s.sendAnswerNotice(ctx, body.TaskID, stored.ID)
-	}
-	return stored, replayed, nil
+	return out, nil
 }
 
 // serveWorkTasks answers one keyset page of work tasks, reusing the same

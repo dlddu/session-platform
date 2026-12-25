@@ -126,6 +126,13 @@ func readWorkTask(ctx context.Context, tx *sql.Tx, id string) (any, error) {
 	}
 	if latest != nil {
 		result["latest_turn"] = *latest
+		answers, err := readChatAnswers(ctx, tx, id, latest.ID, latest.ID)
+		if err != nil {
+			return nil, err
+		}
+		if len(answers) > 0 {
+			result["chat_answers"] = answers
+		}
 	}
 	// The title this task had before a one-off took a management prefix off it,
 	// when there was one. Absent for every task whose title was never
