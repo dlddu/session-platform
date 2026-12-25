@@ -254,10 +254,12 @@ type claudeWorkload struct {
 	binary   string
 	runner   commandRunner
 	logger   *slog.Logger
-	redact   []string
-	tools    toolSurface
-	cli      agentCLI
-	out      scrollback
+	// toolLog is where this lane's tool calls are logged; nil logs none.
+	toolLog *slog.Logger
+	redact  []string
+	tools   toolSurface
+	cli     agentCLI
+	out     scrollback
 	// scrollbackFile is claudeConfig.ScrollbackFile.
 	scrollbackFile string
 	// tickets is the receipt book for prompts queued on this lane
@@ -707,6 +709,7 @@ func (c *claudeWorkload) runWorker() {
 		c.turnRefreshNotice = ""
 		c.turns++
 		seq := c.turns
+		toolLog := c.toolLog
 		c.mu.Unlock()
 
 		prompt := c.openTurn(seq, job.prompt)
@@ -767,14 +770,21 @@ func (c *claudeWorkload) runWorker() {
 		} else {
 			runCtx, cancelRun = context.WithCancel(c.ctx)
 		}
+		var runnerOut io.Writer = stdout
+		closeToolLog := func() {}
+		if toolLog != nil {
+			tap := newToolLogTap(toolLog.With("turn", seq), c.redactString)
+			runnerOut, closeToolLog = io.MultiWriter(stdout, tap), tap.Close
+		}
 		stopSlotWatch := c.watchAuthSlot()
 		err := c.runner.Run(runCtx, c.argv(prompt, resume, job.toolApprovals, job.attachments...), runnerOptions{
 			Dir:    c.workDir,
 			Env:    append(environmentWithHome(c.homeDir), c.runEnv...),
 			Stdin:  steerIn,
-			Stdout: stdout,
+			Stdout: runnerOut,
 			Stderr: stderr,
 		})
+		closeToolLog()
 		timedOut := errors.Is(runCtx.Err(), context.DeadlineExceeded)
 		// The runner has exited: nothing can be steered into this turn any
 		// more, and whoever still waits is told so.

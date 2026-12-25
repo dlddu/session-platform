@@ -569,3 +569,37 @@ Chunks respect UTF-8 boundaries and leave room for JSON escaping. The
 agent allows two seconds to flush on termination. Collection is best
 effort. Rate limits or abrupt shutdown may drop records. A new process
 starts at byte zero, so restored history can appear again under a new run.
+
+## AI tool call logs
+
+The transcript shows a tool call as its name alone. The call itself goes to
+stdout as separate JSON records with `msg="session_tool"`, for every AI
+workload, sub-agents included. The conversation and the read API do not
+change.
+
+| Field | Meaning |
+|---|---|
+| `phase` | `call` when the call starts, `result` when it returns |
+| `tool`, `call_id` | the tool as `server.tool`, and the id that pairs the two phases |
+| `turn`, `lane`, `run` | the turn's `seq` marker, and the transcript's `lane` and `run` |
+| `agent` | the sub-agent that made the call; absent for the main thread |
+| `status` | `completed` or `failed`, on results |
+| `payload` | arguments in full, or the first 16 KiB of the result |
+| `offset`, `next_offset` | this record's place in the payload, as in the transcript |
+| `total_bytes`, `truncated` | the size before the cut, and whether there was one |
+
+A call with no `result` never returned. For example, to read the SQL a
+manager ran, use
+
+```logql
+{namespace="session-platform"} | json | msg="session_tool" | phase="call" | tool="db.raw_query" | line_format "{{.payload}}"
+```
+
+Credentials the agent was started with, and tokens in the common GitHub,
+Grafana, Anthropic, OpenAI and JWT formats, are masked. Nothing else is: a
+secret in another format, or personal data, reaches the log as the tool
+returned it. Non-text result parts are logged by kind only. The code of a
+Codex code-mode cell is not logged; the tool calls it makes are.
+
+These records are not paced, so a burst of calls can pass the collector's
+rate limit and lose records. A missing `offset` range shows the loss.
