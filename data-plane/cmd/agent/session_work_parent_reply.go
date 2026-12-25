@@ -19,7 +19,7 @@ type parentReplyContext struct {
 }
 
 func parentReplyDefinition() map[string]any {
-	return map[string]any{"name": parentReplyTool, "description": "Read the open request this parent utterance will answer. Its final reply can be collected after the parent turn ends.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"task_id": map[string]any{"type": "string"}, "turn_id": map[string]any{"type": "integer", "minimum": 1}}, "required": []string{"task_id", "turn_id"}, "additionalProperties": false}}
+	return map[string]any{"name": parentReplyTool, "description": "Read the open request this parent utterance will answer. Its final reply can be collected after the parent turn ends. The request does not have to be the task's newest turn: one left open earlier is answered the same way.", "inputSchema": map[string]any{"type": "object", "properties": map[string]any{"task_id": map[string]any{"type": "string"}, "turn_id": map[string]any{"type": "integer", "minimum": 1}}, "required": []string{"task_id", "turn_id"}, "additionalProperties": false}}
 }
 
 func (s *managerWorkDB) directReplyContext(ctx context.Context, caller workCaller, raw json.RawMessage) (any, *jsonRPCError) {
@@ -36,11 +36,11 @@ func (s *managerWorkDB) directReplyContext(ctx context.Context, caller workCalle
 	db, err := s.handle(ctx)
 	if err == nil {
 		err = s.workTx(ctx, db, func(tx *sql.Tx) error {
-			return tx.QueryRowContext(ctx, `SELECT k.version FROM sp_work_tasks k JOIN sp_work_turns t ON t.task_id=k.id WHERE k.id=? AND t.id=? AND t.id=(SELECT max(id) FROM sp_work_turns WHERE task_id=k.id) AND t.request IS NOT NULL AND t.ended_at IS NULL AND t.session_seq IS NULL AND NOT EXISTS(SELECT 1 FROM sp_work_turn_admin WHERE turn_id=t.id)`, args.TaskID, args.TurnID).Scan(&binding.Version)
+			return tx.QueryRowContext(ctx, `SELECT k.version FROM sp_work_tasks k JOIN sp_work_turns t ON t.task_id=k.id WHERE k.id=? AND t.id=? AND t.request IS NOT NULL AND t.ended_at IS NULL AND t.session_seq IS NULL AND NOT EXISTS(SELECT 1 FROM sp_work_turn_admin WHERE turn_id=t.id)`, args.TaskID, args.TurnID).Scan(&binding.Version)
 		})
 	}
 	if err != nil {
-		return managerWorkDBToolResult(workError{"conflict", "no current direct reply request"}, true), nil
+		return managerWorkDBToolResult(workError{"conflict", "this turn is not an open request that nobody was handed, so a reply cannot be bound to it"}, true), nil
 	}
 	return managerWorkDBToolResult(binding, false), nil
 }

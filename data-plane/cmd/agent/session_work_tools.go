@@ -164,6 +164,9 @@ func validateWork(name string, a workArgs) error {
 	if (name == turnCollectTool || name == turnSendTool) && (a.TurnID == nil || *a.TurnID < 1) {
 		return bad("turn_id is required")
 	}
+	if a.ReplyTicket != "" && a.CarriedByTurnID != nil {
+		return bad("name one of reply_ticket and carried_by_turn_id: a request is closed with one piece of evidence")
+	}
 	if name == turnSendTool && !workID.MatchString(a.ClaimToken) {
 		return bad("claim_token must be the token turn_patch returned when this turn was taken")
 	}
