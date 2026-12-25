@@ -75,6 +75,48 @@ func readWorkTask(ctx context.Context, tx *sql.Tx, id string) (any, error) {
 		"task": answer, "turns_total": total,
 		"turn_version": turnVersion, "book_version": bookVersion,
 	}
+	// What a past approval still restricts, and what a session relation this
+	// slot could not attribute still holds. Both are read here because this is
+	// the call an authorized lane already makes before it assigns, redispatches,
+	// collects or deletes — and neither is a permission: a restriction states a
+	// limit and its provenance, and a held relation states that nothing
+	// official accounts for it. A reader that cannot see them would act as
+	// though the limit were never set.
+	restrictions, err := readTaskRestrictions(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(restrictions) > 0 {
+		result["restrictions"] = restrictions
+	}
+	preserved, err := readPreservedRecords(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(preserved) > 0 {
+		result["preserved_records"] = preserved
+	}
+	duties, err := readPreservedObligations(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(duties) > 0 {
+		result["preserved_obligations"] = duties
+	}
+	observed, err := readPreservedObservations(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(observed) > 0 {
+		result["preserved_observations"] = observed
+	}
+	holds, err := readSessionHolds(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(holds) > 0 {
+		result["session_holds"] = holds
+	}
 	effects, err := roundEffects(ctx, tx, id)
 	if err != nil {
 		return nil, err
@@ -277,6 +319,9 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 		if retired != 0 {
 			return nil, workFail("conflict", "deleted task ID cannot be reused")
 		}
+		if err := refuseToEnterReviewWithoutTheQuestion("", status); err != nil {
+			return nil, err
+		}
 		task := workTask{
 			ID: a.ID, SessionID: a.Task.SessionID, Title: *a.Task.Title,
 			Description: a.Task.Description, CompletionCriteria: a.Task.CompletionCriteria,
@@ -296,8 +341,9 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 	}
 	// The status is what this write says it is. Which moves to make is the
 	// monitor's convention; the moves fenced here are leaving `review`, which
-	// only the person's stored request does (AC-N7 7번), and entering
-	// `completed`, which needs a completion verdict (AC-N19).
+	// only the person's stored request does (AC-N7 7번), entering `review`,
+	// which needs the question (AC-N13 14번), and entering `completed`, which
+	// needs a completion verdict (AC-N19).
 	if err := refuseToLeaveReviewWithoutTheAnswer(ctx, tx, current, status); err != nil {
 		return nil, err
 	}
@@ -309,12 +355,15 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseToEnterReviewWithoutTheQuestion(shown, status); err != nil {
+		return nil, err
+	}
 	keepsStoredByte := status == shown && current.Status != shown
 	if status == shown {
 		status = current.Status
 	}
-	// The one move fenced on the way in: completed needs the monitor's
-	// completion verdict, quoting the criteria this write leaves on the task.
+	// Completed needs the monitor's completion verdict, quoting the criteria
+	// this write leaves on the task.
 	if status == workStatusCompleted && shown != workStatusCompleted {
 		if err := requireCompletionVerdict(ctx, tx, a.ID, a.Task.CompletionCriteria); err != nil {
 			return nil, err
@@ -362,18 +411,31 @@ func workTaskPutAnswer(task workTask) map[string]any {
 }
 
 // The status a task_put writes is the status it writes, under version CAS,
-// with no table of allowed moves (AC-N15 retired). Two moves are fenced, each
+// with no table of allowed moves (AC-N15 retired). Three moves are fenced, each
 // for what it would otherwise let a writer claim: leaving `review`, which would
-// answer a person's question for them (refuseToLeaveReviewWithoutTheAnswer),
-// and entering `completed`, which would say the criteria were met when nobody
-// judged that they were (requireCompletionVerdict, AC-N19).
-//
-// What carries the *evidence* of a person's decision is a call of its own
-// (session_work_review.go): task_review_open records the exact target, the
-// scope, the official route, the question and the basis in the same
-// transaction as the status. A `review` written bare is a task whose decision
-// nobody recorded, and that is exactly what a reader is then shown: nothing
-// asked.
+// answer a person's question for them (refuseToLeaveReviewWithoutTheAnswer);
+// entering `review`, which would say a person was asked when no question was
+// recorded (refuseToEnterReviewWithoutTheQuestion); and entering `completed`,
+// which would say the criteria were met when nobody judged that they were
+// (requireCompletionVerdict, AC-N19).
+
+// refuseToEnterReviewWithoutTheQuestion keeps task_review_open the one way into
+// `review`: it stores the question, its choices and the review record in the
+// transaction that moves the status, and this writer has no field for any of
+// them. A task put there bare shows the person nothing to answer, and no tool
+// call takes it out again (AC-N13 14번). shown is the status a reader sees now,
+// empty for a task being created; a write that keeps a task at review corrects
+// the task and is allowed.
+func refuseToEnterReviewWithoutTheQuestion(shown, status string) error {
+	if status != workStatusReview || shown == workStatusReview {
+		return nil
+	}
+	return workFail("conflict", "task_put does not move a task to "+workStatusReview+
+		" — it has no field for the question, so the person would be shown a review with nothing to answer. "+
+		"Use "+taskReviewOpenTool+", which stores the question and its choices with the status. "+
+		"If it refuses because an earlier review is still open, that review has to be settled first; "+
+		"until then leave the status as it is")
+}
 
 // refuseToLeaveReviewWithoutTheAnswer is the review guard the ordinary task
 // writer passes. It checks two things and writes nothing.
@@ -453,26 +515,17 @@ func refuseToLeaveReviewWithoutTheAnswer(
 	if workStatusKeepsAQuestionOpen(status) {
 		return nil
 	}
-	details, err := readReviewDetails(ctx, tx, current.ID)
-	if errors.Is(err, errUnparseableBook) {
-		// Bookkeeping this image cannot read says nothing either way, and it is
-		// left exactly as it is elsewhere for the same reason. Refusing an
-		// ordinary status write on the strength of bytes nobody can parse would
-		// strand the task.
-		return nil
-	}
+	open, hasOpen, err := readOpenReviewSubject(ctx, tx, current.ID)
 	if err != nil {
 		return err
 	}
-	open, hasOpen := openReviewOf(details)
 	if !hasOpen {
 		return nil
 	}
 	return workFail("conflict", "this task carries an open review ("+reviewSubjectLine(open)+
 		") and task_put would leave it behind at "+status+" — a task that reads as moved on while "+
 		"somebody is still waiting hides the question from every reader. Settle it with "+
-		taskReviewResumeTool+" (naming what confirmed the decision) or "+taskReviewCompleteTool+
-		", or — if there is nothing to settle — replace the bookkeeping with "+taskBookPutTool)
+		taskReviewResumeTool+" (naming what confirmed the decision) or "+taskReviewCompleteTool)
 }
 
 // workStatusKeepsAQuestionOpen reports whether a task written at this status can
@@ -494,7 +547,7 @@ func workStatusKeepsAQuestionOpen(status string) bool {
 }
 
 // deleteWorkTask removes a task with its turns and retires the id. The parent's
-// own bookkeeping (sp_work_task_book) is left: it outlives the task row.
+// own decision records are left: they outlive the task row.
 func deleteWorkTask(ctx context.Context, tx *sql.Tx, a workArgs) (any, error) {
 	current, err := loadWorkTask(ctx, tx, a.ID)
 	if err != nil {
