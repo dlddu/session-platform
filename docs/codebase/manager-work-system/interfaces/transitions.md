@@ -97,7 +97,7 @@
 - **소비 하위 영역**: 저장소(도구 분배, 도구 목록), 부모 기장·직접 진행(도구 이름 상수로 직접 진행에서 옮기지 않는 호출을 가린다)
 - **입력**: `task_review_open`은 `workReviewInput`(target·scope·route·question·basis·choices 전부 필수), `resume`·`complete`는 `workReviewOutcome`
 - **출력**: 작업과 검토 기록. 같은 target·scope·route가 이미 열려 있으면 오류가 아니라 `already_open: true`를 싣고 아무것도 쓰지 않는다.
-- **실패**: 다른 사안이 열려 있음 `conflict`, 끝난 작업(`completed`·`cancelled`)에 열기 `conflict`, 표시상 `review`인데 닫기 `conflict`(검토 답변이 먼저)
+- **실패**: 다른 사안이 열려 있음 `conflict`, 끝난 작업(`completed`·`cancelled`)에 열기 `conflict`, 끝난 턴이나 마지막이 아닌 턴에 열기 `conflict`, 표시상 `review`인데 닫기 `conflict`(검토 답변이 먼저)
 - **지켜야 할 조건**:
     - 질문과 상태는 한 트랜잭션에 함께 쓰인다.
     - 끝난 작업은 다시 열지 않는다 — 정정은 새 작업이다(2026-12-11). 열린 검토가 있으면 같은 사안은 `already_open`, 다른 사안은 `conflict`다.

@@ -435,3 +435,18 @@ func TestAMessageSentMidTurnIsKeptAsReceived(t *testing.T) {
 		t.Errorf("messages kept = %+v, want the one sent from outside", got)
 	}
 }
+
+// The question is where task_get shows it, which for a review an earlier image
+// opened is not the last turn.
+func TestAChatAnswerReachesAReviewOnAnOlderTurn(t *testing.T) {
+	c := newChatSlot(t)
+	asked, latest := reviewOnOlderTurn(t, c.db, "task-1")
+	c.say("2번")
+	args := map[string]any{"task_id": "task-1", "question": repoApproval()["question"], "message": "2번", "choice": 2}
+	if got := mcpCall(t, c.mcp, chatAnswerTool, with(args, "review_turn_id", latest)); got["code"] != "stale_review" {
+		t.Errorf("the turn that asked nothing = %v", got)
+	}
+	if got := mcpCall(t, c.mcp, chatAnswerTool, with(args, "review_turn_id", asked)); got["status"] != workStatusPlanned {
+		t.Errorf("the turn that asks = %v", got)
+	}
+}
