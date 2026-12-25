@@ -146,16 +146,34 @@ func (s *managerWorkDB) storeReviewAnswer(
 	}
 	var stored workTurnView
 	replayed := false
+	direct := false
 	err = s.workTx(ctx, db, func(tx *sql.Tx) error {
 		var storeErr error
 		stored, replayed, storeErr = storeReviewAnswerAsTurn(
 			ctx, tx, body.ID, body.TaskID, body.Text, body.Author, body.ChoiceTurnID, now)
-		return storeErr
+		if storeErr != nil || replayed {
+			return storeErr
+		}
+		hold, err := directOf(ctx, tx, body.TaskID)
+		if err != nil {
+			return err
+		}
+		direct = hold != nil && hold.State == directStateHeld
+		if direct {
+			return insertDirectEvent(ctx, tx, body.TaskID, hold.Generation, stored.ID, "review_answer", body.ID)
+		}
+		return nil
 	})
 	if err != nil {
 		return workTurnView{}, false, err
 	}
-	if !replayed && s.hasMonitorLane() {
+	if direct {
+		select {
+		case s.directChanged <- struct{}{}:
+		default:
+		}
+	}
+	if !direct && !replayed && s.hasMonitorLane() {
 		s.sendAnswerNotice(ctx, body.TaskID, stored.ID)
 	}
 	return stored, replayed, nil

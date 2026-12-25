@@ -50,16 +50,10 @@ func workToolDefinitions(lane string) []map[string]any {
 		},
 		{
 			"name":        "task_put",
-			"description": "Creates (expected_version 0) or fully replaces (expected_version = the task's current version) one task. Full replacement: every field is required and unnamed fields are not preserved. The version increments on success; a stale version is a conflict. request_id replays the original committed answer. A deleted task id is retired and cannot be reused.",
+			"description": "Creates (expected_version 0) or fully replaces (expected_version = the task's current version) one task. Full replacement: every field is required and unnamed fields are not preserved. The version increments on success; a stale version is a conflict. request_id replays the original committed answer. A deleted task id is retired and cannot be reused. A manager's parent lane registers a person's new work here itself — expected_version 0, status planned — and the monitor's next round picks it up; any other write to a task it has not selected is refused. It does not move a task to " + workStatusReview + ": " + taskReviewOpenTool + " does, with the question.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 				"id": str(), "request_id": str(), "expected_version": integer(0),
-				"task": map[string]any{"type": "object", "properties": map[string]any{
-					"session_id":          map[string]any{"type": "string", "description": "The session that has this task. null means unassigned."},
-					"title":               str(),
-					"description":         map[string]any{"type": "string", "description": "What the task is for and what it requires."},
-					"completion_criteria": map[string]any{"type": "string", "description": "How this task will be known to be done."},
-					"status":              map[string]any{"type": "string", "description": "planned, running, review, completed, cancelled or unknown. completed means the completion criteria were met, and writing it needs your completion verdict on record (" + taskBookPutTool + " record.completion_verdict) quoting the criteria this write leaves on the task; cancelled means the task was called off and will not be finished. Both are terminal, and they are not interchangeable — a reader that cannot tell them apart counts abandoned work as delivered. review is the one status a person's judgement puts a task in. Writing it here lands, but it is a task whose decision nobody recorded — " + taskReviewOpenTool + " is what moves a task there with the question, the route and the basis in the same transaction. Taking a task *off* review is what this call will not do: every other status is refused while a task is shown as review, planned and unknown included, because the one thing that leaves review is the person it is waiting on submitting their review answer, which receives the task as planned in the transaction that stores their words. " + taskReviewResumeTool + "/" + taskReviewCompleteTool + " then run on the task from there; they are not an exit either. A task that is off review but still carries an open review record is also not moved to running or completed here, so the record is not left behind. cancelled is reached the same way as any other status once they have answered, and the backfill never writes it over live work."},
-				}, "required": []string{"session_id", "title", "description", "completion_criteria", "status"}, "additionalProperties": false},
+				"task": directNewTaskSchema(),
 			}, "required": []string{"id", "request_id", "expected_version", "task"}, "additionalProperties": false},
 		},
 		{
@@ -105,13 +99,14 @@ func workToolDefinitions(lane string) []map[string]any {
 				"operation_key":         str(), "operation_target": str(), "dispatch_state": str(), "observed": str(), "proof_id": str(), "expected_book_version": integer(1),
 			}, "required": []string{"task_id", "turn_id", "request_id", "expected_version", "expected_turn_version", "claim_token", "operation_key", "dispatch_state"}, "additionalProperties": false},
 		},
+		turnSendDefinition(),
 		turnCollectDefinition(),
 	}, workSurfaceTail(lane)...)
 }
 
 // workSurfaceTail is everything after the agreed records, in the order a reader
-// of tools/list should meet it: the parent's own bookkeeping beside a task, its
-// monitoring loops, the one-off that writes the cancelled status onto tasks
+// of tools/list should meet it: the parent's own bookkeeping beside a task, the
+// one-off that writes the cancelled status onto tasks
 // whose cancellation only that bookkeeping recorded, and — for the parent lane
 // of a manager that runs the pair — the two calls it hands work to the monitor
 // with (session_work_lane.go). The one-off sits after the records' own calls
@@ -121,7 +116,7 @@ func workToolDefinitions(lane string) []map[string]any {
 // not the state report, which is not re-offered under another name either
 // (session_work.go, workRemovedTools).
 func workSurfaceTail(lane string) []map[string]any {
-	tail := append(taskBookToolDefinitions(), monitorToolDefinitions()...)
+	tail := append(taskBookToolDefinitions(), taskCompletionVerdictDefinition())
 	if lane == laneMonitor {
 		tail = append(tail, roundDefinitions()...)
 	}
@@ -132,6 +127,7 @@ func workSurfaceTail(lane string) []map[string]any {
 	// that is the person's own submitted request, which arrives on the request
 	// route rather than through a tool.
 	tail = append(tail, reviewToolDefinitions()...)
+	tail = append(tail, sessionCleanupDefinitions()...)
 	// The cancellation one-off comes after them: it is a migration over work
 	// that already exists rather than a move anybody makes on a live task
 	// (session_work_cancel.go).
@@ -146,7 +142,7 @@ func workSurfaceTail(lane string) []map[string]any {
 
 func validateWork(name string, a workArgs) error {
 	if isRoundTool(name) {
-		return validateRound(name, a)
+		return validateRound(a)
 	}
 	bad := func(s string) error { return workFail("invalid_argument", s) }
 	if !isWorkTool(name) {
@@ -160,14 +156,20 @@ func validateWork(name string, a workArgs) error {
 		if !workID.MatchString(a.ID) {
 			return bad("id must be 1..128 letters, digits, _ or -")
 		}
-	case "turn_append", "turn_patch", "turn_list", "turn_dispatch", turnCollectTool,
-		taskBookGetTool, taskBookPutTool:
+	case "turn_append", "turn_patch", "turn_list", "turn_dispatch", turnSendTool, turnCollectTool,
+		taskBookGetTool, taskBookPutTool, taskCompletionVerdictTool:
 		if !workID.MatchString(a.TaskID) {
 			return bad("task_id must be 1..128 letters, digits, _ or -")
 		}
 	}
-	if name == turnCollectTool && (a.TurnID == nil || *a.TurnID < 1) {
+	if (name == turnCollectTool || name == turnSendTool) && (a.TurnID == nil || *a.TurnID < 1) {
 		return bad("turn_id is required")
+	}
+	if a.ReplyTicket != "" && a.CarriedByTurnID != nil {
+		return bad("name one of reply_ticket and carried_by_turn_id: a request is closed with one piece of evidence")
+	}
+	if name == turnSendTool && !workID.MatchString(a.ClaimToken) {
+		return bad("claim_token must be the token turn_patch returned when this turn was taken")
 	}
 	if (name == "task_put" || name == taskReviewCompleteTool) && a.Legacy != nil {
 		return bad("bookkeeping must be committed by task_book_put before completing")
@@ -177,6 +179,9 @@ func validateWork(name string, a workArgs) error {
 	}
 	if isReviewTool(name) {
 		return validateReviewTool(name, a)
+	}
+	if isSessionCleanupTool(name) {
+		return validateSessionCleanup(name, a)
 	}
 	if name == "task_list" {
 		if a.Limit < 0 || a.Limit > workListLimitMax {
@@ -203,8 +208,6 @@ func validateWork(name string, a workArgs) error {
 		return nil
 	}
 	switch name {
-	case monitorGetTool, monitorListTool, monitorPutTool, monitorDeleteTool:
-		return validateMonitorTool(name, a)
 	case taskCancelBackfillTool:
 		// It names no task, so there is no version for a caller to hold: it finds
 		// its own candidates from what the bookkeeping already says
@@ -227,12 +230,12 @@ func validateWork(name string, a workArgs) error {
 	// not something a caller decided while holding a view of the task, and
 	// calling it again is a repeat rather than a second change
 	// (session_work_collect.go). It still moves the turn counter.
-	if name == turnCollectTool {
+	if name == turnCollectTool || name == turnSendTool {
 		return nil
 	}
 	// The bookkeeping lane has its own counter and does not take the task
 	// version at all: its notes are about the task, not a new state of it.
-	if name != taskBookPutTool {
+	if name != taskBookPutTool && name != taskCompletionVerdictTool {
 		if a.ExpectedVersion == nil || *a.ExpectedVersion < 0 || *a.ExpectedVersion > requestSafeInt {
 			return bad("a safe nonnegative expected_version is required")
 		}
@@ -248,6 +251,16 @@ func validateWork(name string, a workArgs) error {
 	case taskBookPutTool:
 		if a.ExpectedBookVersion == nil || *a.ExpectedBookVersion < 1 || *a.ExpectedBookVersion > requestSafeInt {
 			return bad("expected_book_version must be the book_version " + taskBookGetTool + " returned")
+		}
+	case taskCompletionVerdictTool:
+		if a.ExpectedBookVersion == nil || *a.ExpectedBookVersion < 1 || *a.ExpectedBookVersion > requestSafeInt {
+			return bad("expected_book_version must be the book_version task_get returned beside the task")
+		}
+		if a.ResultTurnID == nil || *a.ResultTurnID < 1 || *a.ResultTurnID > requestSafeInt {
+			return bad("result_turn_id must name the collected result turn you judged")
+		}
+		if strings.TrimSpace(a.CompletionCriteria) == "" || strings.TrimSpace(a.Evidence) == "" {
+			return bad("completion_criteria and evidence are required")
 		}
 	}
 	if name == "turn_patch" || name == "turn_dispatch" {
@@ -391,4 +404,15 @@ func validateWorkDispatch(a workArgs) error {
 		return bad("observed, when given, must be not_accepted")
 	}
 	return nil
+}
+
+func directNewTaskSchema() map[string]any {
+	str := func() map[string]any { return map[string]any{"type": "string"} }
+	return map[string]any{"type": "object", "properties": map[string]any{
+		"session_id":          map[string]any{"type": "string", "description": "The session that has this task. null means unassigned."},
+		"title":               str(),
+		"description":         map[string]any{"type": "string", "description": "What the task is for and what it requires."},
+		"completion_criteria": map[string]any{"type": "string", "description": "How this task will be known to be done."},
+		"status":              map[string]any{"type": "string", "description": "planned, running, review, completed, cancelled or unknown. completed means the completion criteria were met, and writing it needs your completion verdict on record (" + taskCompletionVerdictTool + ") quoting the criteria this write leaves on the task; cancelled means the task was called off and will not be finished. Both are terminal, and they are not interchangeable — a reader that cannot tell them apart counts abandoned work as delivered. review is the one status a person's judgement puts a task in. Writing it here lands, but it is a task whose decision nobody recorded — " + taskReviewOpenTool + " is what moves a task there with the question, the route and the basis in the same transaction. Taking a task *off* review is what this call will not do: every other status is refused while a task is shown as review, planned and unknown included, because the one thing that leaves review is the person it is waiting on submitting their review answer, which receives the task as planned in the transaction that stores their words. " + taskReviewResumeTool + "/" + taskReviewCompleteTool + " then run on the task from there; they are not an exit either. A task that is off review but still carries an open review record is also not moved to running or completed here, so the record is not left behind. cancelled is reached the same way as any other status once they have answered, and the backfill never writes it over live work."},
+	}, "required": []string{"session_id", "title", "description", "completion_criteria", "status"}, "additionalProperties": false}
 }

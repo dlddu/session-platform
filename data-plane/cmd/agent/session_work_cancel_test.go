@@ -58,6 +58,9 @@ func backfilled(t *testing.T, answer map[string]any, key string) map[string]map[
 // way the others are.
 func TestCancelledIsItsOwnSelectableStatus(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": "cancelled"})
 	newWorkTask(t, s, "task-b", "c2", map[string]any{"status": "completed"})
 	page := mustWork(t, s, "task_list", map[string]any{"status": "cancelled"})
@@ -236,6 +239,9 @@ func TestCancelBackfillWritesOnlyStructuredStatements(t *testing.T) {
 // stays recorded.
 func TestCancelBackfillLeavesTurnsAndDispatchAlone(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	// Stopped, because that is the only kind the one-off writes — what this
 	// case is about is what cancelling does not touch.
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": "completed"})
@@ -276,6 +282,9 @@ func TestCancelBackfillLeavesTurnsAndDispatchAlone(t *testing.T) {
 // page is resumed with the cursor it was given.
 func TestCancelBackfillDryRunsPagesAndRepeats(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	versions := map[string]float64{}
 	for _, id := range []string{"task-a", "task-b", "task-c"} {
 		newWorkTask(t, s, id, "c-"+id, map[string]any{
@@ -357,6 +366,9 @@ func TestCancelBackfillDryRunsPagesAndRepeats(t *testing.T) {
 // scanned and passed over without being reported as refused.
 func TestCancelBackfillSaysNothingAboutTasksWithNoBookkeeping(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	newWorkTask(t, s, "task-a", "c1", nil)
 	answer := mustWork(t, s, taskCancelBackfillTool, map[string]any{"request_id": "run-1"})
 	if answer["scanned"].(float64) != 1 {
@@ -479,6 +491,9 @@ func TestCancelBackfillRefusesLiveTasksAndChangesNothingAboutThem(t *testing.T) 
 // not blocked by its narrowness.
 func TestCancelledIsReachedFromLiveWorkByTheOrdinaryWriteOnly(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	// planned is where a stored request leaves a task that had been in review
 	// (session_work_views.go, reviewAnswerReceiptStatus).
 	newWorkTask(t, s, "task-live", "seed-1", map[string]any{"status": workStatusRunning})

@@ -4,7 +4,7 @@ import { expect, test, type Page } from "@playwright/test";
 // JRN-agent-model-selection — /new 의 claude-code 모델 선택 UI.
 // 실 SUT 카탈로그로 도는 갈래와 주입 갈래의 경계는 MODEL-CONFIG-STATE(NET) 등재가 갖는다.
 
-const SUT_DEFAULT_MODEL = "claude-e2e-model";
+const SUT_DEFAULT_MODEL = "claude-opus-5-6";
 const SUT_ALTERNATE_MODEL = "claude-e2e-alternate";
 
 // 주입 응답에만 쓰는 이름들 — SUT 의 실제 카탈로그와 겹치지 않으므로, 화면에 이 값이

@@ -1,25 +1,19 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func callTestRound(t *testing.T, s *managerWorkDB, name string, params map[string]any) map[string]any {
 	t.Helper()
-	args := map[string]any{"id": "monitor", "generation": 1, "run_id": "one"}
-	if name != roundInspect {
-		args["expected_version"] = 1
+	if params == nil {
+		params = map[string]any{}
 	}
-	for k, v := range params {
-		args[k] = v
-	}
-	raw, err := json.Marshal(args)
+	raw, err := json.Marshal(params)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,8 +28,17 @@ func callTestRound(t *testing.T, s *managerWorkDB, name string, params map[strin
 	}
 	return decoded
 }
-func createRoundMonitor(t *testing.T, s *managerWorkDB) {
-	mustWork(t, s, monitorPutTool, map[string]any{"id": "monitor", "request_id": "monitor-create", "expected_version": 0, "monitor": map[string]any{"title": "fixture", "state": "running", "note": `{"dispatch_mode":"platform","generation":1,"run":{"id":"one"}}`}})
+
+// reserveLikeAnEarlierImage leaves the two rows an earlier image wrote when its
+// monitor reserved an assignment. This image never writes them, so a fixture
+// that needs a slot carrying one has to put it there itself.
+func reserveLikeAnEarlierImage(t *testing.T, s *managerWorkDB, task string, turn int64, target string) string {
+	t.Helper()
+	key := receiptDigest("fixture", task, turn, "assign", target)
+	workExec(t, s, "INSERT INTO sp_work_round_effect VALUES(?,?,'assign',?,?)", task, turn, target, key)
+	workExec(t, s, `INSERT INTO sp_work_round_permit(operation_key,monitor,generation,run,monitor_version,task_version,book_version)
+	 VALUES(?,'monitor',1,'one',1,1,1)`, key)
+	return key
 }
 
 // A round ends on its last page, not on a per-item write. The call that
@@ -59,8 +62,8 @@ func TestRoundSettlementIsNeitherOfferedNorCallable(t *testing.T) {
 	if isWorkTool(roundSettleTool) || isRoundTool(roundSettleTool) {
 		t.Fatalf("%s is still dispatched", roundSettleTool)
 	}
-	if !containsString(laneNames(t, db, workCaller{lane: laneMonitor, incarnation: "m1"}), roundIntent) {
-		t.Fatal("the monitor lane lost its reservation call along with the settlement call")
+	if !containsString(laneNames(t, db, workCaller{lane: laneMonitor, incarnation: "m1"}), roundInspect) {
+		t.Fatal("the monitor lane lost its reservation ledger along with the settlement call")
 	}
 	resp := managerWorkDBCall(t, h, "tools/call", map[string]any{"name": roundSettleTool, "arguments": map[string]any{}})
 	if resp.Error == nil {
@@ -74,37 +77,12 @@ func TestRoundSettlementIsNeitherOfferedNorCallable(t *testing.T) {
 	}
 }
 
-func TestRoundEffectRecoveryAndAuthority(t *testing.T) {
+// A reservation an earlier image made is still there after a restart, still
+// readable with what became of it, and it is the monitor lane's to read.
+func TestAnEarlierReservationSurvivesARestart(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "a", "create-a", nil)
-	createRoundMonitor(t, s)
-	args := map[string]any{"task_id": "a", "turn_id": 0, "action": "assign", "operation_target": "worker-1", "task_version": 1, "expected_turn_version": 1, "expected_book_version": 1}
-	ctx := context.Background()
-	parent := workCaller{lane: laneParent, incarnation: "direct-parent"}
-	setDirect := func(version int, state string) {
-		mustWork(t, s, taskBookPutTool, map[string]any{"task_id": "a", "request_id": "direct-" + state, "expected_book_version": version, "record": map[string]any{"stage": "planned", "owner": "monitor", "sessions": []any{}, "details": map[string]any{"direct_execution": map[string]any{"state": state, "selected_by": "parent"}}}})
-	}
-	setDirect(1, "active")
-	args["expected_book_version"] = 2
-	blocked := callTestRound(t, s, roundIntent, args)
-	if blocked["code"] != "conflict" {
-		t.Fatal(blocked)
-	}
-	// The held task is still walked — it is planned work — and what the hold
-	// stops is the reservation, which is the refusal above.
-	if got := roundWalk(t, s, 20); len(got) != 1 || got[0] != "a/0" {
-		t.Fatalf("walk = %v", got)
-	}
-	setDirect(2, "released")
-	args["expected_book_version"] = 2
-	if got := callTestRound(t, s, roundIntent, args); got["code"] != "conflict" {
-		t.Fatal(got)
-	}
-	args["expected_book_version"] = 3
-	got := callTestRound(t, s, roundIntent, args)
-	if got["may_attempt"] != true {
-		t.Fatal(got)
-	}
+	key := reserveLikeAnEarlierImage(t, s, "a", 0, "worker-1")
 	path := filepath.Dir(s.path)
 	s.Close()
 	resumed, err := newManagerWorkDB(path, false, testLogger())
@@ -112,202 +90,92 @@ func TestRoundEffectRecoveryAndAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer resumed.Close()
-	retry := callTestRound(t, resumed, roundIntent, args)
-	if retry["may_attempt"] != false || retry["operation_key"] != got["operation_key"] {
-		t.Fatal(retry)
-	}
-	args["expected_version"] = 2
-	stale := callTestRound(t, resumed, roundIntent, args)
-	if stale["code"] != "conflict" {
-		t.Fatal(stale)
-	}
-
-	args["expected_version"] = 1
-	args["proof_id"] = "receipt-1"
-	if denied := callTestRound(t, resumed, roundIntent, args); denied["code"] != "conflict" {
-		t.Fatal(denied)
-	}
-	mustWork(t, resumed, taskBookPutTool, map[string]any{"task_id": "a", "request_id": "record-refusal", "expected_book_version": 3, "record": map[string]any{"stage": "planned", "owner": "monitor", "sessions": []any{}, "details": map[string]any{"round_nonacceptance": map[string]any{"proof_id": "receipt-1", "target": "worker-1", "operation_key": got["operation_key"], "outcome": "not_accepted", "evidence": "receiver refused before enqueue"}}}})
-	args["expected_book_version"] = 4
-	for _, expect := range []bool{true, false} {
-		r := callTestRound(t, resumed, roundIntent, args)
-		if r["may_attempt"] != expect || r["operation_key"] != got["operation_key"] {
-			t.Fatal(r)
-		}
-	}
-	// The reservation is what the audit page carries — the round records no
-	// reading of its own beside it.
 	observed := callTestRound(t, resumed, roundInspect, nil)
-	item := observed["reservations"].([]any)[0].(map[string]any)
-	if item["action_intents"].([]any)[0].(map[string]any)["operation_key"] != got["operation_key"] {
-		t.Fatal(item)
-	}
 	if observed["reserved"] != float64(1) || observed["uncollected"] != float64(1) {
 		t.Fatalf("the audit lost the uncollected reservation: %v", observed)
 	}
-	// Reserving creates no user turn.
-	if task := mustWork(t, resumed, "task_get", map[string]any{"id": "a"}); task["turns_total"] != float64(0) {
-		t.Fatal(task)
+	item := observed["reservations"].([]any)[0].(map[string]any)
+	if item["action_intents"].([]any)[0].(map[string]any)["operation_key"] != key {
+		t.Fatal(item)
 	}
-	page, err := resumed.workTasksView(ctx, workArgs{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The work view is the task's own record. A round adds no second answer to
-	// it, so a reader of the task cannot find a stale verdict beside it.
-	raw, err := json.Marshal(page.(map[string]any)["tasks"].([]workTaskView)[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bytes.Contains(raw, []byte("monitor_observation")) {
-		t.Fatalf("the work view still carries a round's own observation: %s", raw)
-	}
-	version := int64(1)
-	zero := int64(0)
-	if _, err = resumed.work(ctx, parent, roundIntent, workArgs{ID: "monitor", RunID: "one", Generation: 1,
-		ExpectedVersion: &version, TaskID: "a", TurnID: &zero, Action: "assign", OperationTarget: "worker-1",
-		TaskVersion: 1, ExpectedTurnVersion: &version, ExpectedBookVersion: &version}); err == nil {
-		t.Fatal("the parent lane reserved monitor work")
+	parent := workCaller{lane: laneParent, incarnation: "direct-parent"}
+	if _, err = resumed.work(context.Background(), parent, roundInspect, workArgs{}); err == nil {
+		t.Fatal("the parent lane read the monitor's reservation ledger")
 	}
 }
 
-// Both arms use a real slot, loopback worker admission and matching final/end.
-// The runner alone is local and synthetic, so these timings include neither
-// remote queue pressure nor model inference.
-func TestRoundWorkerWaitAndAdmission(t *testing.T) {
-	for _, mode := range []string{"legacy", "platform"} {
-		t.Run(mode, func(t *testing.T) {
-			s, _ := newTestManagerWorkDB(t)
-			createRoundMonitor(t, s)
-			ids := []string{"task-a", "task-b"}
-			for _, id := range ids {
-				newWorkTask(t, s, id, "create-"+id, nil)
-				mustWork(t, s, "turn_append", map[string]any{"task_id": id, "request_id": "request-" + id, "turn": map[string]any{"request": "read fixture"}})
-			}
-			start := time.Now()
-			var first, last time.Duration
-			var calls int
-			if mode == "platform" {
-				if got := roundWalk(t, s, 20); len(got) != len(ids) {
-					t.Fatalf("walk = %v", got)
-				}
-				first = time.Since(start)
-				last = first
-				calls++
-			} else {
-				page := mustWork(t, s, "task_list", nil)
-				calls++
-				if len(page["tasks"].([]any)) != 2 {
-					t.Fatal(page)
-				}
-				for _, id := range ids {
-					mustWork(t, s, "task_get", map[string]any{"id": id})
-					book := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id})
-					turns := mustWork(t, s, "turn_list", map[string]any{"task_id": id, "open": true})
-					selected := turns["turns"].([]any)[0].(map[string]any)["id"]
-					mustWork(t, s, taskBookPutTool, map[string]any{"task_id": id, "request_id": "prepare-" + id, "expected_book_version": book["book_version"], "record": map[string]any{"stage": "planned", "owner": "monitor", "sessions": []any{}, "details": map[string]any{"pending_turn": selected}}})
-					calls += 4
-					last = time.Since(start)
-					if first == 0 {
-						first = last
-					}
-				}
-			}
-			var waits []time.Duration
-			for i, id := range ids {
-				turnID := int64(i + 1)
-				var key string
-				if mode == "platform" {
-					// The walk is the round: this task's own open page names
-					// the turn, read straight off the record.
-					page := mustWork(t, s, "turn_list", map[string]any{"task_id": id, "open": true, "limit": 1})
-					entry := page["turns"].([]any)[0].(map[string]any)
-					if int64(entry["id"].(float64)) != turnID {
-						t.Fatal(entry)
-					}
-				}
-				call := func(name string, fields map[string]any) map[string]any {
-					if mode == "platform" && name == "turn_dispatch" {
-						if key == "" {
-							book := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id})
-							intent := callTestRound(t, s, roundIntent, map[string]any{"task_id": id, "turn_id": turnID, "action": "assign", "operation_target": fields["operation_target"], "claim_token": fields["claim_token"], "task_version": fields["expected_version"], "expected_turn_version": fields["expected_turn_version"], "expected_book_version": book["book_version"]})
-							if intent["may_attempt"] != true {
-								t.Fatal(intent)
-							}
-							key = intent["operation_key"].(string)
-						}
-						fields["operation_key"] = key
-					}
-					return mustWork(t, s, name, fields)
-				}
-				answer := dispatchFixtureTurn(t, s, call, id, "dispatch-"+id, turnID, "read fixture")
-				waits = append(waits, answer.acceptedAt.Sub(start))
-				answerWorkTurn(t, s, id, "dispatch-"+id, turnID, answer)
-				if mode == "platform" {
-					// The worker's receipt on its own turn is what says the
-					// instruction landed, and asking the round to send the same
-					// assignment again is refused on that record.
-					if ticket := workRow(t, s, "SELECT ticket FROM sp_work_turn_admin WHERE turn_id=?", turnID)["ticket"]; ticket == nil || ticket == "" {
-						t.Fatalf("%s kept no worker receipt on turn %d", id, turnID)
-					}
-					book := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id})
-					again := callTestRound(t, s, roundIntent, map[string]any{"task_id": id, "turn_id": turnID, "action": "assign", "operation_target": "worker-" + id, "task_version": 1, "expected_turn_version": 1, "expected_book_version": book["book_version"]})
-					if again["may_attempt"] != false && again["code"] != "conflict" {
-						t.Fatalf("%s was cleared to send its instruction a second time: %v", id, again)
-					}
-				}
-			}
-			t.Logf("%s preparation calls=%d, first/last durable intent=%v/%v, loopback worker receipt waits=%v longest=%v", mode, calls, first, last, waits, waits[len(waits)-1])
-		})
-	}
-}
-
-func TestRoundRollbackRefusesAnAmbiguousSend(t *testing.T) {
+// The ledger pages on the two ids of the row the previous page ended on, and
+// every reservation is met exactly once.
+func TestTheReservationLedgerPages(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
-	createRoundMonitor(t, s)
+	for _, id := range []string{"a", "b", "c"} {
+		newWorkTask(t, s, id, "create-"+id, nil)
+		reserveLikeAnEarlierImage(t, s, id, 0, "worker-"+id)
+	}
+	var got []string
+	params := map[string]any{"limit": 1}
+	for {
+		page := callTestRound(t, s, roundInspect, params)
+		for _, row := range page["reservations"].([]any) {
+			got = append(got, row.(map[string]any)["task_id"].(string))
+		}
+		next, more := page["next_cursor"].(map[string]any)
+		if !more {
+			break
+		}
+		params["after_id"], params["after_turn_id"] = next["task_id"], next["turn_id"]
+	}
+	if strings.Join(got, ",") != "a,b,c" {
+		t.Fatalf("pages = %v", got)
+	}
+}
+
+// A send that meets an earlier reservation is refused until the receiver's own
+// refusal is on record, and one recorded refusal lets out exactly one send.
+func TestAReservedAssignmentGoesOutOnlyOnARecordedRefusal(t *testing.T) {
+	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "a", "create-a", nil)
 	appendResult := mustWork(t, s, "turn_append", map[string]any{"task_id": "a", "turn": map[string]any{"request": "original request"}, "request_id": "submit"})
 	id := appendResult["turn"].(map[string]any)["id"]
 	claim := mustWork(t, s, "turn_patch", map[string]any{"task_id": "a", "turn_id": id, "request_id": "take", "turn": map[string]any{"started_at": "2026-11-30T00:00:00Z", "instruction": "read fixture"}})
-	task := mustWork(t, s, "task_get", map[string]any{"id": "a"})
-	grant := callTestRound(t, s, roundIntent, map[string]any{"task_id": "a", "turn_id": id, "task_version": 1, "expected_turn_version": task["turn_version"], "expected_book_version": task["book_version"], "claim_token": claim["claim_token"], "action": "assign", "operation_target": "worker-a"})
-	if grant["may_attempt"] != true {
-		t.Fatal(grant)
-	}
-	mustWork(t, s, monitorPutTool, map[string]any{"id": "monitor", "expected_version": 1, "request_id": "rollback", "monitor": map[string]any{"title": "fixture", "state": "running", "note": `{"dispatch_mode":"legacy","generation":2}`}})
-	send := map[string]any{"task_id": "a", "turn_id": id, "request_id": "old-attempt", "claim_token": claim["claim_token"], "operation_key": grant["operation_key"], "operation_target": "worker-a", "dispatch_state": "intended"}
+	key := reserveLikeAnEarlierImage(t, s, "a", int64(id.(float64)), "worker-a")
+	send := map[string]any{"task_id": "a", "turn_id": id, "request_id": "old-attempt", "claim_token": claim["claim_token"], "operation_key": key, "operation_target": "worker-a", "dispatch_state": "intended"}
 	wantWorkCode(t, s, "turn_dispatch", send, "conflict")
-	// The ledger is still readable during the rollback, and the reservation the
-	// refused send hangs off is exactly what it carries.
+	// A key of the caller's own does not walk around the reservation either.
+	send["operation_key"], send["request_id"] = "another-key", "walk-around"
+	wantWorkCode(t, s, "turn_dispatch", send, "conflict")
 	if r := callTestRound(t, s, roundInspect, nil); r["reserved"] != float64(1) || len(r["reservations"].([]any)) != 1 {
 		t.Fatal(r)
 	}
-	proof := map[string]any{"operation_key": grant["operation_key"], "target": "worker-a", "proof_id": "refusal", "outcome": "not_accepted", "evidence": "fixture receiver refused before enqueue"}
-	mustWork(t, s, taskBookPutTool, map[string]any{"task_id": "a", "request_id": "audit", "expected_book_version": 1, "record": map[string]any{"stage": "planned", "owner": "monitor", "sessions": []any{}, "details": map[string]any{"round_nonacceptance": proof}}})
+	send["operation_key"] = key
 	send["observed"] = "not_accepted"
 	send["proof_id"] = "refusal"
-	send["expected_book_version"] = 2
+	send["expected_book_version"] = mustWork(t, s, "task_get", map[string]any{"id": "a"})["book_version"]
 	send["request_id"] = "recovered"
-	got := mustWork(t, s, "turn_dispatch", send)
-	if got["operation_key"] != grant["operation_key"] {
+	if got := mustWork(t, s, "turn_dispatch", send); got["operation_key"] != key {
 		t.Fatal(got)
 	}
 	send["request_id"] = "duplicate-proof"
 	wantWorkCode(t, s, "turn_dispatch", send, "conflict")
 }
 
-func TestRoundInheritsActualDirectHold(t *testing.T) {
-	if !isWorkTool("task_direct_claim") {
-		t.Skip("slot version predates the direct writer")
-	}
+// A task nobody reserved is sent the ordinary way: the guard has nothing to say
+// about it, and no row about a monitor is needed for it.
+func TestAnUnreservedAssignmentNeedsNoMonitorRow(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "a", "create-a", nil)
-	createRoundMonitor(t, s)
-	args := map[string]any{"task_id": "a", "turn_id": 0, "action": "assign", "operation_target": "worker", "task_version": 1, "expected_turn_version": 1, "expected_book_version": 1}
-	grant := callTestRound(t, s, roundIntent, args)
-	if grant["may_attempt"] != true {
-		t.Fatal(grant)
+	turn := mustWork(t, s, "turn_append", map[string]any{"task_id": "a", "turn": map[string]any{"request": "original request"}, "request_id": "submit"})["turn"].(map[string]any)["id"]
+	claim := mustWork(t, s, "turn_patch", map[string]any{"task_id": "a", "turn_id": turn, "request_id": "take", "turn": map[string]any{"started_at": "2026-11-30T00:00:00Z", "instruction": "read fixture"}})
+	got := mustWork(t, s, "turn_dispatch", map[string]any{"task_id": "a", "turn_id": turn, "request_id": "send", "claim_token": claim["claim_token"], "operation_key": "mine", "operation_target": "worker-a", "dispatch_state": "intended"})
+	if got["operation_key"] != "mine" {
+		t.Fatal(got)
 	}
+}
+
+func TestRoundInheritsActualDirectHold(t *testing.T) {
+	s, _ := newTestManagerWorkDB(t)
+	newWorkTask(t, s, "a", "create-a", nil)
+	key := reserveLikeAnEarlierImage(t, s, "a", 0, "worker")
 	result, rpc := s.callWork(context.Background(), workCaller{lane: laneParent, incarnation: "direct-parent"}, "task_direct_claim", json.RawMessage(`{"task_id":"a","request_id":"claim-a","selection_id":"selection","expected_version":1,"basis":"user direct request"}`))
 	if rpc != nil {
 		t.Fatal(rpc)
@@ -318,13 +186,10 @@ func TestRoundInheritsActualDirectHold(t *testing.T) {
 		} `json:"task"`
 	}
 	payload := result.(map[string]any)["content"].([]map[string]any)[0]["text"].(string)
-	if err := json.Unmarshal([]byte(payload), &claim); err != nil || len(claim.Task.Intents) != 1 || claim.Task.Intents[0].Key != grant["operation_key"] {
+	if err := json.Unmarshal([]byte(payload), &claim); err != nil || len(claim.Task.Intents) != 1 || claim.Task.Intents[0].Key != key {
 		t.Fatal(payload, err)
 	}
-	if denied := callTestRound(t, s, roundIntent, args); denied["code"] != "conflict" {
-		t.Fatal(denied)
-	}
-	// Still walked, still unreservable.
+	// Still walked: what a hold stops is the send, not the reading.
 	if got := roundWalk(t, s, 20); len(got) != 1 || got[0] != "a/0" {
 		t.Fatalf("walk = %v", got)
 	}
@@ -338,7 +203,6 @@ func TestRoundInheritsActualDirectHold(t *testing.T) {
 // asserted on the real review-answer write rather than on a hand-made origin row.
 func TestARoundStillCatchesASubmittedReviewAnswer(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
-	createRoundMonitor(t, s)
 	// Another planned task so "the answer comes first" is a real ordering
 	// rather than the only item there was.
 	newWorkTask(t, s, "other", "make-other", nil)
