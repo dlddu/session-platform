@@ -108,15 +108,10 @@ func (h resultLanes) collect(ctx context.Context, a resultAssignment, issued map
 }
 
 func (h resultLanes) close(a resultAssignment, answer map[string]any) {
-	book := h.monitor("task_book_get", map[string]any{"task_id": a.id})
-	sessions := []any{}
-	for _, v := range book["sessions"].([]any) {
-		if v.(map[string]any)["id"] != h.target {
-			sessions = append(sessions, v)
-		}
-	}
-	sessions = append(sessions, map[string]any{"id": h.target, "seq": answer["seq"], "end_seq": answer["seq"]})
-	h.monitor("task_book_put", map[string]any{"task_id": a.id, "request_id": a.key + "-cursor", "expected_book_version": book["book_version"], "record": map[string]any{"owner": book["owner"], "stage": book["stage"], "details": book["details"], "sessions": sessions}})
+	// The session cursor this used to append is one of the facts the retirement
+	// drops: the worker's seq and end are on the dispatch record, which is what
+	// every reader asks.
+	//
 	// The platform closes the turn with the worker's own end; nothing is typed.
 	collected := h.monitor("turn_collect", map[string]any{"task_id": a.id, "turn_id": a.turn, "close": true})
 	closed := collected["turn"].(map[string]any)
@@ -132,10 +127,12 @@ func (h resultLanes) verify(a resultAssignment, final map[string]any) {
 	if criteria != reportCriteria || final["final_answer"] != "Observed monitor instruction: "+a.prompt {
 		h.t.Fatalf("result for %v did not meet %v: %v", a.turn, criteria, final)
 	}
-	book := h.monitor("task_book_get", map[string]any{"task_id": a.id})
-	details := book["details"].(map[string]any)
-	details["criteria_met"], details["remaining"] = true, []string{}
-	h.monitor("task_book_put", map[string]any{"task_id": a.id, "request_id": a.key + "-verify", "expected_book_version": book["book_version"],
-		"record": map[string]any{"stage": book["stage"], "owner": book["owner"], "sessions": book["sessions"], "details": details,
-			"completion_verdict": map[string]any{"result_turn_id": a.turn, "completion_criteria": criteria, "evidence": fmt.Sprintf("Ticket %s returned the exact assigned instruction: %s", final["ticket"], a.prompt)}}})
+	// The verdict is its own call now, and the counter it swaps on is answered
+	// beside the task — no retired read is needed to learn it.
+	h.monitor("task_completion_verdict_put", map[string]any{
+		"task_id": a.id, "request_id": a.key + "-verify",
+		"expected_book_version": state["book_version"],
+		"result_turn_id":        a.turn, "completion_criteria": criteria,
+		"evidence": fmt.Sprintf("Ticket %s returned the exact assigned instruction: %s", final["ticket"], a.prompt),
+	})
 }

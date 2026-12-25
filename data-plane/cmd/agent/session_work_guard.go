@@ -102,8 +102,8 @@ func workGuardConflict(lane string) error {
 				"Read the task's turns again and write against the turn_version they carry")
 	default:
 		return workFail("conflict",
-			"expected_book_version does not match: another parent has written this task's bookkeeping since you read it. "+
-				"Read it again with "+taskBookGetTool+" and write against the book_version it carries")
+			"expected_book_version does not match: another parent has written beside this task since you read it. "+
+				"Read the task again with task_get and write against the book_version it carries")
 	}
 }
 

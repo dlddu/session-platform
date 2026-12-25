@@ -37,9 +37,16 @@ import (
 // is preserved, so a copy that lost it is a copy that cannot restore the slot.
 var workRoundCoreTables = []string{
 	"sp_work_meta", "sp_work_tasks", "sp_work_turns", "sp_work_turn_admin",
-	"sp_work_turn_claim", "sp_work_task_book", "sp_work_round_effect", "sp_work_round_permit",
+	"sp_work_turn_claim", "sp_work_round_effect", "sp_work_round_permit",
 	workRoundPreservedHeader,
 }
+
+// workRoundOptionalTables are counted and compared between the slot and its
+// copy whenever the slot has them, but their absence is not a fault. The
+// retired bookkeeping is one: it is no longer part of the live schema, so a
+// converted slot — and every slot created after the retirement — simply does
+// not have it, and requiring it here would make those slots unbackupable.
+var workRoundOptionalTables = []string{"sp_work_task_book"}
 
 // workRoundBackupReport is what a verified copy leaves behind: where it is,
 // when it was taken, what the copy's own integrity check said, the row counts
@@ -97,6 +104,27 @@ func (r workRoundBackupReport) verified(source string) error {
 // roster between the live slot and the copy. Counts are compared rather than
 // contents so that nothing from the records passes through this report.
 func workRoundBackup(ctx context.Context, db *sql.DB, source, dest string, now time.Time) (workRoundBackupReport, error) {
+	report, err := workSlotCopy(ctx, db, source, dest, now)
+	if err != nil {
+		return report, err
+	}
+	// The roster's own condition, unchanged: this is what a roster drop is
+	// allowed to be authorized by, and no other target's rules reach it.
+	if err := report.verified(source); err != nil {
+		return report, err
+	}
+	return report, nil
+}
+
+// workSlotCopy is the part two targets genuinely share: one consistent online
+// copy, opened again as its own database, its own integrity check, and a row
+// count of every table either target cares about compared on both sides.
+//
+// It deliberately states no verdict. What counts as a *verified* copy belongs
+// to the target being retired, because the tables a drop must be authorized
+// against are the target's own — sharing that decision would let a change to
+// one target move the other's evidence.
+func workSlotCopy(ctx context.Context, db *sql.DB, source, dest string, now time.Time) (workRoundBackupReport, error) {
 	report := workRoundBackupReport{Path: dest, Source: source, TakenAt: now.UTC().Format(time.RFC3339Nano), Rows: map[string]int64{}}
 	if strings.TrimSpace(dest) == "" {
 		return report, errors.New("backup destination required")
@@ -123,7 +151,8 @@ func workRoundBackup(ctx context.Context, db *sql.DB, source, dest string, now t
 	// Every core table and the roster are counted on both sides. A table the
 	// live slot does not have is skipped on both, which is how a slot that
 	// never carried the settlement era passes the same check.
-	for _, table := range append(append([]string{}, workRoundCoreTables...), workRoundDroppedTable) {
+	counted := append(append([]string{}, workRoundCoreTables...), workRoundDroppedTable)
+	for _, table := range append(counted, workRoundOptionalTables...) {
 		live, present, err := workTableRowCount(ctx, db, table)
 		if err != nil {
 			return report, err
@@ -141,9 +170,6 @@ func workRoundBackup(ctx context.Context, db *sql.DB, source, dest string, now t
 		report.Rows[table] = live
 	}
 	if err = copied.QueryRowContext(ctx, "SELECT page_count*page_size FROM pragma_page_count(),pragma_page_size()").Scan(&report.Bytes); err != nil {
-		return report, err
-	}
-	if err = report.verified(source); err != nil {
 		return report, err
 	}
 	return report, nil

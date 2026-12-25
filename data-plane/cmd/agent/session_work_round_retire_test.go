@@ -124,7 +124,9 @@ func TestTheRosterTripwireActuallyTrips(t *testing.T) {
 // touched the roster the call would fail rather than quietly succeed.
 func TestARoundTouchesNothingOfTheRetiredRoster(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
-	createRoundMonitor(t, s)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	newWorkTask(t, s, "plan", "make-plan", nil)
 	newWorkTask(t, s, "run", "make-run", map[string]any{"status": workStatusRunning})
 	mustWork(t, s, "turn_append", map[string]any{"task_id": "run", "request_id": "ask-run", "turn": map[string]any{"request": "fixture"}})
@@ -149,16 +151,8 @@ func TestARoundTouchesNothingOfTheRetiredRoster(t *testing.T) {
 		t.Fatalf("walk = %v, want %v", got, want)
 	}
 
-	// A reservation, its permission and its audit — still no roster.
-	task := mustWork(t, s, "task_get", map[string]any{"id": "plan"})
-	grant := callTestRound(t, s, roundIntent, map[string]any{
-		"task_id": "plan", "turn_id": 0, "action": "assign", "operation_target": "worker-1",
-		"task_version":          task["task"].(map[string]any)["version"],
-		"expected_turn_version": task["turn_version"], "expected_book_version": task["book_version"],
-	})
-	if grant["may_attempt"] != true {
-		t.Fatalf("intent = %v", grant)
-	}
+	// An earlier reservation and its audit — still no roster.
+	key := reserveLikeAnEarlierImage(t, s, "plan", 0, "worker-1")
 	audit := callTestRound(t, s, roundInspect, nil)
 	if audit["reserved"] != float64(1) || audit["uncollected"] != float64(1) {
 		t.Fatalf("audit = %v", audit)
@@ -187,11 +181,8 @@ func TestARoundTouchesNothingOfTheRetiredRoster(t *testing.T) {
 	if got := roundWalk(t, resumed, 2); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("walk after restart = %v, want %v", got, want)
 	}
-	if again := callTestRound(t, resumed, roundIntent, map[string]any{
-		"task_id": "plan", "turn_id": 0, "action": "assign", "operation_target": "worker-1",
-		"task_version":          task["task"].(map[string]any)["version"],
-		"expected_turn_version": task["turn_version"], "expected_book_version": task["book_version"],
-	}); again["may_attempt"] != false || again["operation_key"] != grant["operation_key"] {
+	again := callTestRound(t, resumed, roundInspect, nil)["reservations"].([]any)[0].(map[string]any)
+	if again["action_intents"].([]any)[0].(map[string]any)["operation_key"] != key {
 		t.Fatalf("the reservation did not survive the restart: %v", again)
 	}
 
@@ -210,7 +201,6 @@ func TestARoundTouchesNothingOfTheRetiredRoster(t *testing.T) {
 // is the state the image has to be able to open and work in.
 func TestARoundRunsWithTheRetiredTablesGone(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
-	createRoundMonitor(t, s)
 	newWorkTask(t, s, "plan", "make-plan", nil)
 	newWorkTask(t, s, "run", "make-run", map[string]any{"status": workStatusRunning})
 
@@ -231,14 +221,7 @@ func TestARoundRunsWithTheRetiredTablesGone(t *testing.T) {
 	if got := roundWalk(t, s, 20); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("walk = %v, want %v", got, want)
 	}
-	task := mustWork(t, s, "task_get", map[string]any{"id": "plan"})
-	if grant := callTestRound(t, s, roundIntent, map[string]any{
-		"task_id": "plan", "turn_id": 0, "action": "assign", "operation_target": "worker-1",
-		"task_version":          task["task"].(map[string]any)["version"],
-		"expected_turn_version": task["turn_version"], "expected_book_version": task["book_version"],
-	}); grant["may_attempt"] != true {
-		t.Fatalf("intent = %v", grant)
-	}
+	reserveLikeAnEarlierImage(t, s, "plan", 0, "worker-1")
 	if audit := callTestRound(t, s, roundInspect, nil); audit["reserved"] != float64(1) {
 		t.Fatalf("audit = %v", audit)
 	}
@@ -289,12 +272,9 @@ func TestRetiredRosterCallsAreAnsweredWithTheWalk(t *testing.T) {
 			}
 		}
 	}
-	// The two that remain are still there, on the monitor lane.
-	names := laneNames(t, db, workCaller{lane: laneMonitor, incarnation: "m1"})
-	for _, name := range []string{roundIntent, roundInspect} {
-		if !containsString(names, name) {
-			t.Fatalf("the monitor lane lost %s", name)
-		}
+	// The one that remains is still there, on the monitor lane.
+	if !containsString(laneNames(t, db, workCaller{lane: laneMonitor, incarnation: "m1"}), roundInspect) {
+		t.Fatalf("the monitor lane lost %s", roundInspect)
 	}
 }
 
@@ -304,6 +284,9 @@ func TestRetiredRosterCallsAreAnsweredWithTheWalk(t *testing.T) {
 // refuses and the slot keeps its tables.
 func TestWorkRoundBackupGatesTheDrop(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	newWorkTask(t, s, "kept", "make-kept", nil)
 	workExec(t, s, `CREATE TABLE sp_work_round_item(
 	 monitor TEXT NOT NULL, generation INTEGER NOT NULL, run TEXT NOT NULL, task TEXT NOT NULL,

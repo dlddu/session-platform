@@ -25,6 +25,10 @@ type claudeStreamProjector struct {
 	// background tasks prints one result per follow-up, so the last one is the
 	// turn's answer; a failed last result leaves the turn without one.
 	finalAnswer string
+	// observe, when set, sees every record before it is projected and reports
+	// whether it took the record over. The monitor lane's projector uses it to
+	// show and record tool calls (manager_monitor_claude_stream.go).
+	observe func(recordType string, line []byte) (bool, error)
 }
 
 func newClaudeStreamProjector(dst io.Writer) *claudeStreamProjector {
@@ -93,6 +97,12 @@ func (p *claudeStreamProjector) projectLine(line []byte, hadNewline bool) error 
 			return err
 		}
 		return nil
+	}
+
+	if p.observe != nil {
+		if taken, err := p.observe(envelope.Type, line); taken || err != nil {
+			return err
+		}
 	}
 
 	if envelope.Type == claudeNoticeType {

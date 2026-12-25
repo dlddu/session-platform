@@ -45,8 +45,22 @@
 | PRD | 지금의 계약만 적도록 정리 | 이력 |
 |-----|--------------------------|------|
 | [매니저 작업 체계](manager-work-system.md) | 2026-12-13 | [history/manager-work-system.md](history/manager-work-system.md) |
+| [세션 워크로드 — 클로드 코드 CLI](claude-code-workload.md) | 2026-12-15 | [history/claude-code-workload.md](history/claude-code-workload.md) |
+| [세션 워크로드 — Codex 매니저용](codex-workload.md) | 2026-12-15 | [history/codex-workload.md](history/codex-workload.md) |
+| [승인 게이트 — 워크로드 타입이 갖추는 보호 장치](approval-gate.md) | 2026-12-15 | [history/approval-gate.md](history/approval-gate.md) |
+| [세션 아키텍처 & 격리](architecture.md) | 2026-12-15 | [history/architecture.md](history/architecture.md) |
+| [세션 라이프사이클 & 워크로드별 스냅샷](lifecycle.md) | 2026-12-15 | [history/lifecycle.md](history/lifecycle.md) |
+| [세션 상태 일관성 & Read/Write API](state-api.md) | 2026-12-15 | [history/state-api.md](history/state-api.md) |
+| [세션 워크로드 — 인터랙티브 쉘](shell-workload.md) | 2026-12-15 | [history/shell-workload.md](history/shell-workload.md) |
+| [비공개 레포 접근 — 허용 목록과 접근 요청](repo-access.md) | 2026-12-15 | [history/repo-access.md](history/repo-access.md) |
+| [세션 워크로드 — MiniMax Code CLI](minimax-code-workload.md) | 2026-12-15 | [history/minimax-code-workload.md](history/minimax-code-workload.md) |
+| [세션 워크로드 — Codex 작업용](codex-task-workload.md) | 2026-12-15 | [history/codex-task-workload.md](history/codex-task-workload.md) |
+| [에이전트 인증 풀](agent-auth-pool.md) | 2026-12-15 | [history/agent-auth-pool.md](history/agent-auth-pool.md) |
+| [멀티테넌시 — 테넌트별 워크로드 타입과 세션 목록](multitenancy.md) | 2026-12-15 | [history/multitenancy.md](history/multitenancy.md) |
+| [세션별 플러그인 선택](session-plugins.md) | 2026-12-15 | [history/session-plugins.md](history/session-plugins.md) |
+| [세션 스케줄러 — 나중에·반복해서 도는 프롬프트](session-scheduler.md) | 2026-12-15 | [history/session-scheduler.md](history/session-scheduler.md) |
+| [drop 파일 전달](drop-file-share.md) | 2026-12-15 | [history/drop-file-share.md](history/drop-file-share.md) |
 
-이 표에 오른 PRD 는 CI 의 `scripts/check-prd-shape.py` 가 이 문서의 모양을 검사한다 — AC 칸(설명·달성 가치·구체화 대상),
-보완·퇴역 표시와 미결정 문장의 부재, AC 하나의 길이 상한, 짝 테스트 문서의 「AC 별 완료 조건」. PRD 를 정리하면 이 표에 한 줄을 더한다.
-
-표에 없는 PRD 는 아직 정리 전이라 본문에 📌 보완·개정 단락이 남아 있을 수 있다. 그 PRD 에서는 보완 단락이 옛 조항보다 우선한다.
+2026-12-15 에 모든 PRD 가 이 모양이 됐다. CI 의 `scripts/check-prd-shape.py` 가 `docs/prd/` 의 모든 PRD 에 대해 이 문서의 모양을
+검사한다 — AC 칸(설명·달성 가치·구체화 대상), 보완·퇴역 표시와 미결정 문장의 부재, AC 하나의 길이 상한, 짝 테스트 문서의
+「AC 별 완료 조건」. 새 PRD 는 처음부터 이 모양으로 쓰고 짝 테스트 문서를 함께 둔다. 이 표는 이력 파일이 있는 PRD 의 목록이다.

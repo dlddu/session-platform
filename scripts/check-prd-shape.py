@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """정리된 PRD 의 모양 검사.
 
-PRD 는 보완 단락·완료 조건·검증 목록이 덧붙으며 다시 늘어난다. docs/prd/README.md 「이력」 절의
-정리 현황 표에 오른 PRD 에 대해, 그 README 가 정한 모양을 강제한다(표에 없는 PRD 는 보지 않는다):
+PRD 는 보완 단락·완료 조건·검증 목록이 덧붙으며 다시 늘어난다. docs/prd/ 의 모든 PRD(README.md 와
+history/ 를 뺀 *.md)에 대해, docs/prd/README.md 가 정한 모양을 강제한다:
 
   P1  AC(`### AC-…`) 안의 칸은 설명·달성 가치·구체화 대상 셋뿐이다. 번호 항목(`- **3.**`, `3.`)과
       다른 칸(검증 방법 등)은 PRD 에 두지 않는다.
@@ -34,11 +34,8 @@ MARKERS = (
 UNDECIDED = re.compile(r"아직 정하지 않|미정|TBD|열린 질문")
 
 
-def refactored_prds() -> list[Path]:
-    text = README.read_text(encoding="utf-8")
-    section = text.split("## 이력", 1)[1] if "## 이력" in text else ""
-    names = re.findall(r"^\| \[[^\]]+\]\(([a-z0-9-]+\.md)\)", section, re.M)
-    return [PRD_DIR / n for n in names]
+def all_prds() -> list[Path]:
+    return sorted(p for p in PRD_DIR.glob("*.md") if p.name != README.name)
 
 
 def ac_sections(text: str) -> list[tuple[str, str]]:
@@ -50,7 +47,7 @@ def check_prd(prd: Path) -> list[str]:
     errs = []
     rel = prd.relative_to(ROOT)
     if not prd.exists():
-        return [f"{rel}: README 정리 현황 표에 있지만 파일이 없다"]
+        return [f"{rel}: 파일이 없다"]
     text = prd.read_text(encoding="utf-8")
     acs = ac_sections(text)
 
@@ -95,13 +92,13 @@ def check_prd(prd: Path) -> list[str]:
 
 
 def main() -> int:
-    prds = refactored_prds()
+    prds = all_prds()
     errs = [e for p in prds for e in check_prd(p)]
     if errs:
         print("\n".join(errs))
         print(f"PRD 모양 검사 실패: {len(errs)}건")
         return 1
-    print(f"PRD 모양 검사 통과: 정리된 PRD {len(prds)}개")
+    print(f"PRD 모양 검사 통과: PRD {len(prds)}개")
     return 0
 
 
