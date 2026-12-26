@@ -6,8 +6,7 @@ import (
 )
 
 // reviewOnOlderTurn builds the slot an image without the latest-turn check left
-// behind: the open review's question is on an earlier turn, and the answers to
-// the reviews before it and an ended result turn come after that turn.
+// behind: the open review's question is on an earlier turn.
 func reviewOnOlderTurn(t *testing.T, s *managerWorkDB, id string) (asked, latest int64) {
 	t.Helper()
 	newWorkTask(t, s, id, "create", map[string]any{"status": workStatusRunning})
@@ -47,9 +46,8 @@ func TestReviewQuestionOnAnOlderTurnIsShownAndAnswerable(t *testing.T) {
 	}
 }
 
-// A task put back to review without a question still carries its answered review
-// as the open subject. Offering that question again would ask for a decision
-// the person already made.
+// TestAnAnsweredReviewIsNotOfferedAgain: offering that question again would ask
+// for a decision the person already made.
 func TestAnAnsweredReviewIsNotOfferedAgain(t *testing.T) {
 	for _, pick := range []bool{true, false} {
 		s, _ := newTestManagerWorkDB(t)

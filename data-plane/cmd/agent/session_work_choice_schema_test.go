@@ -39,8 +39,7 @@ func TestAdvertisedDecisionChoices(t *testing.T) {
 				item["additionalProperties"] != false || !reflect.DeepEqual(item["required"], []any{"label", "request_text"}) {
 				t.Fatalf("published choice: %v", item)
 			}
-			// A turn write carries the same shape only to clear it: a person is
-			// asked only through task_review_open (AC-N13).
+			// 어느 주체가 이 배열을 쓰는지(turn 쓰기는 지우기만)의 정본은 workChoicesSchemaDescribed다.
 			newWorkTask(t, db, "choices", "create", map[string]any{"status": "planned"})
 			args := map[string]any{"task_id": "choices", "request_id": "offer", "turn": map[string]any{"question": "Which report action?",
 				"choices": []any{map[string]any{"label": "Read the report", "request_text": "Explain the report"}}}}
