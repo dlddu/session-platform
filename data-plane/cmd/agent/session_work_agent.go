@@ -171,7 +171,6 @@ func serveAgentReviewAnswers(w http.ResponseWriter, r *http.Request, c *claudeWo
 	}
 }
 
-// serveAgentWorkTasks relays one page of this slot's work tasks.
 func serveAgentWorkTasks(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
 	relayWorkView(w, r, c, sessionWorkTasksURLFor,
 		[]string{"limit", "after_id", "status", "session_id"}, nil, "the work task view")
