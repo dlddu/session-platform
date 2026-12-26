@@ -258,7 +258,6 @@ func TestClaudeMonitorLeavesTheWorkerReceipt(t *testing.T) {
 		t.Fatalf("conversation = %q, want %q", got, want)
 	}
 
-	// A write the gateway refused leaves none.
 	index = workerReceiptIndex{}
 	p = newClaudeMonitorProjector(&out)
 	p.recordTo(&index, nil, nil)
