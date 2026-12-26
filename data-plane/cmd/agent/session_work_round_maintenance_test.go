@@ -77,7 +77,6 @@ func populateRetiredSlot(t *testing.T, s *managerWorkDB) {
 	// A slot of the era this maintenance path is for still carries the retired
 	// bookkeeping, so the backup is exercised with it present.
 	unmigratedSlot(t, s)
-	createRoundMonitor(t, s)
 	for i := 0; i < 4; i++ {
 		id := fmt.Sprintf("task-%d", i)
 		newWorkTask(t, s, id, "make-"+id, nil)
@@ -87,19 +86,8 @@ func populateRetiredSlot(t *testing.T, s *managerWorkDB) {
 	newWorkTask(t, s, "asked", "make-asked", map[string]any{"status": workStatusReview})
 
 	// A reservation of the kind a restart has to find again.
-	task := mustWork(t, s, "task_get", map[string]any{"id": "task-0"})
 	turn := workRow(t, s, "SELECT id FROM sp_work_turns WHERE task_id='task-0' ORDER BY id LIMIT 1")["id"].(int64)
-	claim := mustWork(t, s, "turn_patch", map[string]any{"task_id": "task-0", "turn_id": turn, "request_id": "take-0",
-		"turn": map[string]any{"started_at": "2026-12-01T00:00:00Z", "instruction": "read fixture"}})
-	fresh := mustWork(t, s, "task_get", map[string]any{"id": "task-0"})
-	grant := callTestRound(t, s, roundIntent, map[string]any{
-		"task_id": "task-0", "turn_id": turn, "action": "assign", "operation_target": "worker-0",
-		"claim_token": claim["claim_token"], "task_version": task["task"].(map[string]any)["version"],
-		"expected_turn_version": fresh["turn_version"], "expected_book_version": fresh["book_version"],
-	})
-	if grant["may_attempt"] != true {
-		t.Fatalf("fixture reservation: %v", grant)
-	}
+	reserveLikeAnEarlierImage(t, s, "task-0", turn, "worker-0")
 
 	// The earlier image's roster, header and all.
 	workExec(t, s, `CREATE TABLE sp_work_round_item(

@@ -347,7 +347,7 @@ task_book_put({task_id, request_id,
 
 ```
 # running -> review : 사람이 결정해야 할 것이 생겼다. 같은 논리 턴에 기록하고 옮긴다.
-task_review_open({task_id, request_id, turn_id: <지금 쓰고 있는 턴>,
+task_review_open({task_id, request_id, turn_id: <지금 쓰고 있는 턴 — 작업의 마지막 턴>,
     expected_version, expected_turn_version, expected_book_version,
     review: {
       target:   "dlddu/session-platform",            # 정확한 대상. 분류가 아니다

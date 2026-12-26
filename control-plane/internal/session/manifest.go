@@ -108,6 +108,20 @@ func ArchiveKey(id string) string {
 	return "sessions/" + id + "/checkpoint.tar"
 }
 
+// LeftoverArchiveKey is where a leftover pod's own archive goes — one key per
+// pod, under the session it carries the id of.
+//
+// It cannot be ArchiveKey. That key is one per session and every writer
+// overwrites it, while a pod no record names is precisely one whose state may
+// have diverged from what is stored there: it kept running after the snapshot
+// was taken, or beside the pod a restore brought up. Archiving it to the
+// session's key would replace the session's current archive with a stale pod's
+// contents — losing the thing the archive exists to keep, in the act of
+// preserving the thing it was never meant to hold. A key of its own keeps both.
+func LeftoverArchiveKey(id, pod string) string {
+	return "sessions/" + id + "/leftover/" + pod + ".tar"
+}
+
 // SnapshotWriter names a snapshot's archive by its generation.
 func SnapshotWriter(generation string) string { return "generation:" + generation }
 
