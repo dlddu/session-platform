@@ -124,11 +124,17 @@
 **레포 고유 제외**는 아래 `comment-scope-exclude` 블록에 한 줄에 ERE 하나로 적는다. 줄마다 어느
 부류(①②③)인지를 블록 바로 위 산문에 적는다 — 부류를 댈 수 없는 제외는 둘 수 없다.
 
+아래 블록의 두 줄은 모두 **③ 주석 문법 없음**이다 — 시험 픽스처 데이터(바이너리 저장 형식과
+tar 아카이브)다. 바이너리에 주석은 없어 추출 대상이 되지 않지만, 게이트의 언어군 표는 이 경로를
+알지 못해 그 파일을 미분류로 센다 — 미분류 경로가 지문에 들어가므로, 미분류가 늘면 as-is 지문이
+바뀐다.
+
 ```comment-scope-exclude
+^control-plane/internal/repoaccess/testdata/formats/.*\.(db|tar)$
+^data-plane/cmd/agent/testdata/formats/.*\.(db|tar)$
 ```
 
-**현재 이 블록은 비어 있다** — 이 레포에 추가할 레포 고유 제외가 아직 없다. 블록이 비면
-고정부만 적용한다. (미분류 파일 `scripts/e2e/pocket-aide.Dockerfile` 은 제외가 아니라 **언어군
+고정부만 적용하는 것은 블록이 비어 있을 때다. (미분류 파일 `scripts/e2e/pocket-aide.Dockerfile` 은 제외가 아니라 **언어군
 표의 빈틈**이다 — 파일 이름이 `Dockerfile*` 패턴에 걸리지 않는다. 제외로 덮으면 주석이 사각지대에
 묻히므로, 고쳐야 할 곳은 템플릿의 언어군 표다.)
 
