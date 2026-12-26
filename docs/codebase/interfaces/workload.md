@@ -15,7 +15,7 @@ control plane은 `control-plane/internal/adapter/agent/client.go` `HTTPClient`�
     - `session_work_lane.go`·`session_work_answer_notice.go`: 사이드카가 `MANAGER_MONITOR_WRITE_URL`(`/monitor/write`)로 인계·답변 통지 프롬프트를 넣고, `GET /monitor/turn`으로 접수 번호를 푼다.
     - `session_work_monitor_view.go`: `GET /monitor/queue`·`/monitor/turns`를 읽는다.
     - `session_work_remote_receipt.go`·`session_work_parent_reply.go`: `GET /turn`에서 결과 수거 증거를 가져온다.
-- **입력**: `POST /write` 본문 — 프롬프트 한 건(최대 1 MiB, `http.MaxBytesReader`). 쿼리로 도구 승인 방식을 고를 수 있다(`claudeToolApprovalsChosen`). `GET /read`·`GET /stream`은 바이트 오프셋을 받는다.
+- **입력**: `POST /write` 본문 — 프롬프트 한 건(최대 1 MiB, `http.MaxBytesReader`). 쿼리로 도구 승인 방식을 고를 수 있다(`claudeToolApprovalsChosen`). 쿼리 `turnKey`로 턴에 호출자의 이름을 붙일 수 있고(`turn_key.go`, 상태 트리 `turn-keys/`에 보존), `GET /read`의 같은 쿼리는 그 턴을 답한다. `GET /read`·`GET /stream`은 바이트 오프셋을 받는다.
 - **출력**: 에이전트 `POST /write`는 큐에 넣고 [접수 번호](../glossary.md#접수-번호-turn-ticket)(JSON, `turn_ticket.go`)를 돌려준다. `GET /turn`은 그 번호 하나를, `GET /turns`는 이 실행의 최근 프롬프트를 답한다(`/turns`는 모니터 레인 현황을 위해 생겼다 — AC-N16). `GET /read`는 출력 버퍼의 한 구간과 `nextOffset`, `GET /stream`은 같은 버퍼를 실시간으로 흘린다.
 - **실패**: 프롬프트 초과 413, 큐 가득 참 429(`errClaudeQueueFull`), 출력 한도 초과 507(`errClaudeOutputFull`), 복원 대기·종료 중 503, 그 밖의 거절 409 — control plane은 이를 `session.ErrWorkloadQueueFull`, `ErrWorkloadOutputFull`, `ErrWorkloadBusy` 등으로 바꾼다.
 - **지켜야 할 조건**: 출력 커서는 바이트 오프셋이고, Claude 출력에서는 모든 커서가 UTF-8 경계다(README §Architecture). 한 대화의 프롬프트는 직렬 워커 하나가 차례로 처리한다.
