@@ -41,8 +41,6 @@ func TestASlotBuiltBeforeTheRestrictionPathsStillReadsAndConverts(t *testing.T) 
 		"approval": map[string]any{"merge": map[string]any{"restrictions": []any{"한 레포"}}},
 	})
 
-	// Put the slot back to the released shape: the old table, with a row in it
-	// the way an earlier carry left one.
 	workExec(t, s, "DROP TABLE IF EXISTS sp_work_task_restriction")
 	workExec(t, s, workRestrictionDDLBeforeThePaths)
 	workExec(t, s, `INSERT INTO sp_work_task_restriction
@@ -54,8 +52,6 @@ func TestASlotBuiltBeforeTheRestrictionPathsStillReadsAndConverts(t *testing.T) 
 		}
 	}
 
-	// Re-opening at the same version adds the columns by name, and the carried
-	// row survives it.
 	s.Close()
 	again, err := newManagerWorkDB(slotDirOf(s), false, testLogger())
 	if err != nil {
@@ -73,12 +69,10 @@ func TestASlotBuiltBeforeTheRestrictionPathsStillReadsAndConverts(t *testing.T) 
 	if n := workRow(t, again, "SELECT count(*) AS n FROM sp_work_task_restriction")["n"].(int64); n != 1 {
 		t.Fatalf("the carried row did not survive the upgrade: %d rows", n)
 	}
-	// The ordinary read answers rather than failing on a missing name.
 	if _, code := workCall(t, again, "task_get", map[string]any{"id": id}); code != "" {
 		t.Fatalf("task_get on an upgraded slot = %q", code)
 	}
 
-	// And the owner's path works end to end on it.
 	o := newBookOperator(t, again)
 	if code, report := o.preflight(); code != http.StatusOK {
 		t.Fatalf("preflight on an upgraded slot = %d %v", code, report)
@@ -117,7 +111,6 @@ func TestASlotBuiltBeforeTheRestrictionPathsStillReadsAndConverts(t *testing.T) 
 	}
 }
 
-// slotDirOf is the directory a slot's database lives in.
 func slotDirOf(s *managerWorkDB) string {
 	cut := strings.LastIndex(s.path, "/")
 	return s.path[:cut]
@@ -138,15 +131,12 @@ func TestTheApplyPreservesTheVerifiedOriginalNotTheEarlierCarry(t *testing.T) {
 		"approval": map[string]any{"merge": map[string]any{"restrictions": []any{"no export"}}},
 	})
 
-	// Opening the slot carried it once, from the record as it was then.
 	carryOneSlot(t, s)
 	first := mustWork(t, s, "task_get", map[string]any{"id": id})["restrictions"].([]any)
 	if !strings.Contains(first[0].(map[string]any)["restrictions"].(string), "no export") {
 		t.Fatalf("the first carry did not read the record: %v", first)
 	}
 
-	// The record is edited to the same byte length, then a fresh copy is taken
-	// — so the run's verified original is the new content.
 	workExec(t, s, `UPDATE sp_work_task_book
 	   SET details=replace(details,'no export','no upload') WHERE task_id=?`, id)
 	o := newBookOperator(t, s)
@@ -159,7 +149,6 @@ func TestTheApplyPreservesTheVerifiedOriginalNotTheEarlierCarry(t *testing.T) {
 		t.Fatalf("apply of the fresh run = %d %v", code, applied)
 	}
 
-	// The ordinary read answers the original this run verified.
 	kept := mustWork(t, s, "task_get", map[string]any{"id": id})["restrictions"].([]any)
 	if len(kept) != 1 {
 		t.Fatalf("restrictions after the conversion = %v", kept)
@@ -186,7 +175,6 @@ func TestTheApplyInventsNothingForATaskWithNoRemainingOriginal(t *testing.T) {
 		})
 	}
 	carryOneSlot(t, s)
-	// One task's legacy original is removed before the copy is taken.
 	workExec(t, s, "DELETE FROM sp_work_task_book WHERE task_id=?", gone)
 
 	o := newBookOperator(t, s)

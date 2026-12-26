@@ -81,7 +81,6 @@ func TestTheFullReportAndEveryNamedFindingAreRecovered(t *testing.T) {
 		for _, one := range kept {
 			byPath[one.SourcePath] = one
 		}
-		// The report itself.
 		report, found := byPath["preservation.full_report"]
 		if !found || report.ResultText != reportFixtureFullReport {
 			t.Fatalf("%s lost the full report: %+v", lane.lane, kept)
@@ -89,7 +88,6 @@ func TestTheFullReportAndEveryNamedFindingAreRecovered(t *testing.T) {
 		if report.State != "summary_in_parent_ledger" {
 			t.Fatalf("%s lost the state the record was left in: %+v", lane.lane, report)
 		}
-		// Each finding, under its own name, individually.
 		for _, want := range reportFixtureFindings {
 			path := "preservation.key_findings." + want.Role
 			got, found := byPath[path]
@@ -107,7 +105,6 @@ func TestTheFullReportAndEveryNamedFindingAreRecovered(t *testing.T) {
 			t.Fatalf("%s carried %d rows, want the record, the report and five findings", lane.lane, len(kept))
 		}
 	}
-	// None of the sentences was copied anywhere else.
 	for _, one := range append([]struct{ Role, Body string }{{"full_report", reportFixtureFullReport}},
 		reportFixtureFindings...) {
 		if n := workRow(t, again, `SELECT count(*) AS n FROM sp_work_turns

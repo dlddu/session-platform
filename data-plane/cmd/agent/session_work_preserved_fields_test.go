@@ -119,9 +119,9 @@ func TestEveryObservedPreservationFieldIsCarried(t *testing.T) {
 			for field, stated := range want {
 				switch field {
 				case "state", "target", "source", "basis":
-					continue // the record's own facts, checked below
+					continue
 				case "full_report", "key_findings":
-					continue // prose, checked below
+					continue
 				}
 				// A container is carried as its children, each at its own path,
 				// so the container name itself holds nothing.
@@ -197,7 +197,6 @@ func TestEveryObservedPreservationFieldIsCarried(t *testing.T) {
 					t.Fatalf("%s %s invented a dirty observation", lane.lane, id)
 				}
 			}
-			// The record's own facts come through the record rows.
 			if state, stated := want["state"].(string); stated {
 				kept := false
 				for _, one := range records {
@@ -212,7 +211,6 @@ func TestEveryObservedPreservationFieldIsCarried(t *testing.T) {
 		}
 	}
 
-	// The unique report and the five named findings, each on its own.
 	var kept []workPreservedRecord
 	workInTx(t, again, func(tx *sql.Tx) error {
 		var err error
