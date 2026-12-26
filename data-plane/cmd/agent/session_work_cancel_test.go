@@ -306,7 +306,6 @@ func TestCancelBackfillDryRunsPagesAndRepeats(t *testing.T) {
 			t.Fatalf("a dry run wrote %s: %v", id, task)
 		}
 	}
-	// One task at a time, resumed with the cursor the page gave back.
 	first := mustWork(t, s, taskCancelBackfillTool, map[string]any{"request_id": "page-1", "limit": 1})
 	if len(first["cancelled"].([]any)) != 1 || first["next_cursor"] != "task-a" {
 		t.Fatalf("first page = %v", first)
