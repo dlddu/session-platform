@@ -176,7 +176,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
   - `details`에서 코드가 읽는 키:
     - 열린 검토 `review`와 그 이력 `review_history`
     - 취소 진술 `cancelled`·`cancellation`
-    - 완료 여부 `criteria_met`·`remaining`(완료 판정을 쓸 때 함께 요구된다)
+    - 완료 여부 `criteria_met`·`remaining`(미전환 슬롯의 기장 쓰기에서만 요구된다 — 전용 호출 `task_completion_verdict_put` 은 이 키를 요구하지 않는다)
     - 회차 비수락 증거 `round_nonacceptance`
     - 옛 슬롯의 `direct_execution`·`lifecycle.*`
   - `sp_work_task_origin`은 옛 원장에서 옮겨 온 작업을 `ledger`로 표시한다. 보기의 `migrated`가 이 값을 읽는다.
@@ -199,7 +199,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
   - 수거는 다른 접수 번호·seq·final·끝 시각을 덮어쓰지 않는다. 다른 키로 다시 발송하면 `ticket`·`worker_ended_at`·`turn_key`가 비워지고, 접수 번호가 있으면 `observed=not_accepted` 재발송은 거절된다.
   - 완료 판정의 기준은 쓸 때 작업의 `completion_criteria`와 같아야 한다. 기준을 복사해 두지 않으므로, 결과를 받은 뒤 기준을 고치면 고친 기준으로 판정한다.
   - `completed`로 들어가는 쓰기(`task_put`·`task_review_complete`)는 판정 행이 있고 그 기준이 쓰기 뒤 작업의 기준과 같아야 한다(AC-N19).
-- **보존·삭제**: 완료 판정은 `task_delete`가 함께 지우고, 기장이 남은 일을 말하거나 판정한 결과 턴이 다시 열리거나 반납되면 지운다. 버전 7까지의 관측 묶음(`sp_work_observed_turn`·`sp_work_result_check`·`sp_work_check_source`·`sp_work_result_offer`·`sp_work_decided_result`·`sp_work_decided_basis`·`sp_work_completed_result`, 트리거 `sp_work_capture_result_criteria`)은 버전 8로 오를 때 옮기고 지운다
+- **보존·삭제**: 완료 판정은 `task_delete`가 함께 지우고, 판정한 결과 턴이 다시 열리거나 반납되면 지운다(미전환 슬롯의 기장 쓰기가 남은 일을 말하면 그 길도 지운다). 버전 7까지의 관측 묶음(`sp_work_observed_turn`·`sp_work_result_check`·`sp_work_check_source`·`sp_work_result_offer`·`sp_work_decided_result`·`sp_work_decided_basis`·`sp_work_completed_result`, 트리거 `sp_work_capture_result_criteria`)은 버전 8로 오를 때 옮기고 지운다
 
 ### 세션 정리
 
