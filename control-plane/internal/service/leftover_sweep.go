@@ -168,7 +168,6 @@ func (s *Service) withdrawAutoArchive(ctx context.Context, pod string) error {
 	return nil
 }
 
-// leftoverReclaimer is the part of the service a sweep acts through.
 type leftoverReclaimer interface {
 	PlanLeftoverReclaim(context.Context, k8s.ObservedWorkloadPod) (LeftoverReclaim, error)
 	ReclaimLeftoverPod(context.Context, string, k8s.ObservedWorkloadPod) (LeftoverReclaim, error)
