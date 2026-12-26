@@ -4,6 +4,11 @@
 > 스키마 버전 3에서 모두 제거됐다(AC-N10). 아래의 「옛 도구 → 새 도구」 표와 전환 상태별 분기는 **지금 할 일이 아니라 그때의 기록**이다.
 > 지금의 계약은 [매니저 작업 체계 계약](manager-work-system-contract.md) 「Work records (tasks and turns)」와 PRD
 > [`manager-work-system.md`](prd/manager-work-system.md)에 있다. 앱이 남기는 말은 이제 「사람 요청」이 아니라 검토 중인 작업에만 받는 **검토 답변**이다(AC-N7).
+>
+> **오늘의 기준은 §4 다.** §4 의 표는 오늘 이 이미지가 실제로 답하는 것을 적고,
+> `data-plane/cmd/agent/session_work_cutover_test.go` 의
+> `TestWorkCutoverLeavesTheParentAbleToWork` 가 그 표를 그대로 고정한다. §0~§3 과
+> §5~§7 은 같은 전환 세대의 기록이고, 오늘 그 이름이 무엇을 받는지는 §4 를 보라.
 
 > 대상: codex-chat 슬롯의 부모 세션과, 그 부모가 쓰는 관리 스킬
 > (`task-session-lifecycle` 계열). 근거 계약은 [매니저 작업 체계 계약](manager-work-system-contract.md)
@@ -219,67 +224,49 @@ task_id=<작업 id> turn_id=<턴 id> delivery=notice-<턴 id>
 
 ## 4. 부모 기장 — 승인·커서·보존·취소·모니터
 
-> 📌 **이 절은 오늘(2026-12-15) 기준이다.** §0 의 「옛 도구 → 새 도구」 표는
-> 전환 세대의 기록이고, 이 절은 **옛 도구를 아직 부르는 부모가 오늘 무엇을 받는지**를
-> 말한다. 이관이 끝나며 원장 표면까지 물러났으므로(AC-N10), 옛 이름은 「알 수 없는
-> 도구」가 아니라 **그 일을 하는 도구 이름**과 함께 거절된다.
+> 📌 **이 절은 오늘(2026-12-26) 기준이다.** §0 의 「옛 도구 → 새 도구」 표와
+> §1~§3 의 전환 상태별 분기는 **그때의 기록**이고, 이 절은 **옛 도구를 아직 부르는
+> 부모가 오늘 무엇을 받는지**를 말한다.
 
 합의한 task/turn 에는 부모의 기장이 **없다**(그래서 합의한 모양이다). 부모가 따로
-쓰는 기장은 `sp_work_task_book` 에 있다 — 이관이 남긴 원문도 그곳에 보존돼 있고,
-원장을 못 본 채 새로 생긴 작업에도 이 레인이 생긴다. 읽고 쓰는 공식 경로는
-두 갈래다. 어느 쪽인지는 **그 행을 작업 레코드가 소유하는지**로 갈린다.
+쓰던 기장(`sp_work_task_book`)은 **이 슬롯에서 물러났다** — 살아 있는 스키마는 그
+표를 만들지 않고, 전환을 마친 슬롯에는 그 표가 없다. 오늘 이 이미지는 두 가지를
+함께 말한다.
 
-### (a) 작업이 있는 행 — `task_book_get` / `task_book_put`
+- **옛 이름은 「알 수 없는 도구」가 아니라 그 일을 하는 도구 이름과 함께 거절된다.**
+  부모는 막히지 않고 갈 곳을 배운다.
+- **부모 기장 호출(`task_book_get`·`task_book_put`)도 이 슬롯에는 없다.** 그 두
+  호출은 표면에 없고 불러도 거절된다 — 거절은 「없다」가 아니라 **어디로 갔는지**를
+  함께 말한다.
 
-```
-task_book_get({task_id})
-  → {task_id, stage, owner,
-     sessions: [...커서와 seq 포함...], details: {...승인·보존·취소...},
-     task_version,          # 이 기장이 가리키는 작업 상태(참고용)
-     book_version}          # 이 레인의 CAS 값 — put 에 들고 갈 값
+### (a) 작업이 있는 행 — 부모 기장 (`task_book_get` / `task_book_put`)
 
-task_book_put({task_id, request_id,
-               expected_book_version: <book_version>,
-               record: {stage, owner, sessions, details}})   # 전체 교체
-```
+전환을 마친 슬롯에서는 이 두 호출이 **표면에 없다**(살아 있는 스키마가 그 표를
+만들지 않는다). 불러도 거절되며, 거절은 「없다」가 아니라 **어디로 갔는지**를
+말한다. 그 사실이 갈 곳은 다음과 같다.
 
-- **전체 교체**다. 커서 하나만 바꾸려면 `task_book_get` → 수정 →
-  `task_book_put`(read-modify-write). 일부만 담아 보내면 나머지가 사라진다.
-- 전환 세대의 이름(`work_legacy_get`·`work_legacy_put`)은 이 두 이름으로 이어진다 —
-  옛 이름을 부른 부모는 「이 슬롯에 그 도구는 없고, 대신 `task_book_get`·
-  `task_book_put` 이 있다」라는 답을 받는다.
-- `expected_book_version` 은 **이 레인의 카운터**이고, 교체가 성공하면 1 오른다.
-  두 부모가 같은 값을 들면 한 쪽만 성공한다(다른 쪽은 `conflict`).
-- 이 레인은 **작업 version 도, 턴 레인도 건드리지 않는다**. 그래서 커서를
-  전진시켜도 턴이 내놓은 선택지가 무효화되지 않는다 — 선택지는 작업의
-  **version** 을 기준으로 삼고, 그 값은 **진짜 작업 변경(`task_put`)** 에서만
-  움직인다. 실측으로 고정되어 있다.
-- 같은 `request_id` 는 그때 커밋된 답을 되돌려 준다(두 번 쓰지 않는다).
-- 작업이 커토버 뒤에 생겨 기장이 아직 없으면 **빈 레코드**가 온다(`not_found`
-  가 아니다). 거기서부터 쓰기 시작하면 된다.
+| 호출 | 오늘 이 슬롯이 답하는 것 |
+| --- | --- |
+| `task_book_get` | 거절(`not_found`) — CAS 카운터와 작업 상태는 `task_get`(`book_version`·`turn_version`) · 열린 결정과 그 앞의 정산은 검토 기록 · 완료 판정은 `task_completion_verdict_put` · 부모의 hold 는 `task_direct_get` · 과거 승인이 지금 무엇을 제한하는지는 작업에 남은 제한으로 |
+| `task_book_put` | 거절(`conflict`) — 전환 전에 커밋된 `request_id` 만 되풀이된다. 새 쓰기는 `task_completion_verdict_put` · `task_review_open` 과 그 두 정산 · `task_direct_claim` · `task_put` 으로 |
 
-### (b) 모니터 루프 — `monitor_put` / `monitor_delete`
+### (b) 옛 이름이 오늘 받는 답
 
-모니터 행은 사람의 작업이 아니어서 task 가 되지 않았다. 작업 레코드가 읽지
-않으므로 갈릴 것이 없고, **모니터는 자기 레코드를 따로 갖는다**:
-`monitor_get`/`monitor_list` 로 읽고 `monitor_put` 으로 쓴다. 옛 원장 경로
-(`ledger_put`)는 이 이미지에 없다 — 그 이름을 부르면 아래 표처럼 거절된다.
-
-### 막히는 것과 막히지 않는 것 (실측)
-
-| 옛 호출 | 오늘 |
+| 옛 호출 | 오늘 이 이미지가 답하는 것 |
 | --- | --- |
 | `ledger_get` · `ledger_list` | 거절 → `task_get`·`task_list`·`turn_list` |
-| `ledger_events_list` | 거절 → `turn_list` |
-| `ledger_put` | 거절 → `task_put`·`task_delete` (모니터 루프는 `monitor_put`·`monitor_delete`) |
-| `ledger_choices_put` · `ledger_choices_clear` | 거절 → `turn_patch` |
-| `ledger_requests_list` | 거절 → `turn_list` (open=true) |
+| `ledger_events_list` | 거절 → `turn_list` (작업의 이력은 그 작업의 턴들) |
+| `ledger_put` · `ledger_delete` | 거절 → `task_put`·`task_delete` |
+| `ledger_choices_put` · `ledger_choices_clear` | 거절 → `turn_patch` 의 `choices` |
+| `ledger_requests_list` | 거절 → `turn_list` (`open=true`) |
 | `ledger_requests_claim` · `ledger_requests_ack` | 거절 → `turn_patch` |
 | `ledger_requests_dispatch` | 거절 → `turn_dispatch` |
-| `work_legacy_get` · `work_legacy_put` | 거절 → `task_book_get`·`task_book_put` |
+| `monitor_get` · `monitor_list` · `monitor_put` · `monitor_delete` | 거절 → 이 이미지는 모니터 루프에 대한 행과 설정을 두지 않는다 · 등록된 루프와 다음 실행 시각은 스케줄러의 `schedule_list` · 할 일은 `task_list`(status=planned·running)와 `turn_list`(open=true) |
+| `work_legacy_get` | 거절 → `task_book_get` (그 이름도 (a) 처럼 거절된다) |
+| `work_legacy_put` | 거절 → `task_book_put` (그 이름도 (a) 처럼 거절된다) |
 
-(`data-plane/cmd/agent/session_work_cutover_test.go` 의
-`TestWorkCutoverLeavesTheParentAbleToWork` 가 이 표를 그대로 고정한다.)
+`data-plane/cmd/agent/session_work_cutover_test.go` 의
+`TestWorkCutoverLeavesTheParentAbleToWork` 가 이 두 표를 그대로 고정한다.
 
 ## 5. 이력
 
