@@ -14,7 +14,6 @@ func bookSlot(t *testing.T) *managerWorkDB {
 	s, _ := newTestManagerWorkDB(t)
 	// This fixture is an older image's slot, so it still carries the table.
 	unmigratedSlot(t, s)
-	createRoundMonitor(t, s)
 	for _, id := range []string{"keeps", "orphan", "approved", "kept", "broken"} {
 		newWorkTask(t, s, id, "make-"+id, nil)
 	}
@@ -127,20 +126,6 @@ func TestFencesReadTheOfficialRecordsNotTheBook(t *testing.T) {
 	// A direct hold written only into the retired bookkeeping grants nothing:
 	// the selection record is the authority.
 	workExec(t, s, `UPDATE sp_work_task_book SET details='{"direct_execution":{"state":"active","selected_by":"parent"}}' WHERE task_id='keeps'`)
-	task := mustWork(t, s, "task_get", map[string]any{"id": "keeps"})
-	grant := callTestRound(t, s, roundIntent, map[string]any{
-		"task_id": "keeps", "turn_id": 0, "action": "assign", "operation_target": "worker-1",
-		"task_version":          task["task"].(map[string]any)["version"],
-		"expected_turn_version": task["turn_version"], "expected_book_version": task["book_version"],
-	})
-	if grant["may_attempt"] != true {
-		t.Fatalf("a hold that exists only in the retired book still blocked a send: %v", grant)
-	}
-
-	// With no selection record at all the answer is a refusal, not "free". The
-	// live schema recreates that table on every open, so this is asserted on
-	// the fence itself rather than through a call that would heal the slot
-	// first — which is also why the branch is unreachable on a served slot.
 	db, err := s.handle(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -150,6 +135,14 @@ func TestFencesReadTheOfficialRecordsNotTheBook(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
+	if owner, err := roundDirectOwner(ctx, tx, "keeps"); err != nil || owner != "" {
+		t.Fatalf("a hold that exists only in the retired book still blocked a send: owner=%q err=%v", owner, err)
+	}
+
+	// With no selection record at all the answer is a refusal, not "free". The
+	// live schema recreates that table on every open, so this is asserted on
+	// the fence itself rather than through a call that would heal the slot
+	// first — which is also why the branch is unreachable on a served slot.
 	if _, err := tx.ExecContext(ctx, "DROP TABLE sp_work_direct"); err != nil {
 		t.Fatal(err)
 	}

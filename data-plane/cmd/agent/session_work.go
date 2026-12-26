@@ -4,11 +4,10 @@
 //
 // Nothing is smuggled into the two agreed entities: a reader of sp_work_tasks
 // sees the agreed columns only. What a task and a turn deliberately do not
-// carry — the parent's own bookkeeping, its monitoring loops, a turn's claim
+// carry — the parent's own bookkeeping, a turn's claim
 // token and the outside action it recorded — sits in records of its own beside
 // them, each named for what it is: sp_work_task_book
-// (session_work_parent.go), sp_work_monitor (session_work_monitor.go),
-// sp_work_turn_claim and sp_work_turn_admin. sp_work_task_title_original is
+// (session_work_parent.go), sp_work_turn_claim and sp_work_turn_admin. sp_work_task_title_original is
 // there for the same
 // reason: the title a task had before a one-off took a management prefix off
 // it is a record of that cleanup, not a second title column
@@ -83,7 +82,8 @@ CREATE TABLE IF NOT EXISTS sp_work_turn_admin (
 	dispatch_state TEXT NOT NULL,
 	dispatched_at TEXT NOT NULL,
 	ticket TEXT,
-	worker_ended_at TEXT
+	worker_ended_at TEXT,
+	turn_key TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS sp_work_turn_admin_ticket ON sp_work_turn_admin (operation_target, ticket) WHERE ticket IS NOT NULL;
 CREATE TABLE IF NOT EXISTS sp_work_turn_claim (
@@ -117,15 +117,7 @@ CREATE TABLE IF NOT EXISTS sp_work_turn_origin (
 	author TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS sp_work_turn_origin_source ON sp_work_turn_origin (origin, source_id);
-CREATE TABLE IF NOT EXISTS sp_work_monitor (
-	id TEXT PRIMARY KEY,
-	title TEXT NOT NULL,
-	state TEXT NOT NULL,
-	note TEXT NOT NULL,
-	version INTEGER NOT NULL,
-	updated_at TEXT NOT NULL
-);
-` + workCompletionVerdictDDL + workReviewDecisionDDL + workReviewSubjectDDL + workTaskRestrictionDDL + workPreservedRecordDDL + workPreservedObservationDDL + workPreservedObligationDDL + workSessionHoldDDL + workDirectDDL
+` + workCompletionVerdictDDL + workReviewDecisionDDL + workReviewSubjectDDL + workTaskRestrictionDDL + workPreservedRecordDDL + workPreservedObservationDDL + workPreservedObligationDDL + workSessionHoldDDL + workSessionCleanupDDL + workDirectDDL + directEventDDL
 
 // The records that existed only to manage the move onto the work records, and
 // that this image removes once a slot is past it: the step logs of the
@@ -287,7 +279,25 @@ const (
 	// written straight past an open question, so it is stopped at the schema
 	// gate on its first call instead.
 	workSchemaVersionReviewSubject = 12
+	// workSchemaVersionNoMonitorRow is the version this image writes and reads:
+	// the monitor keeps no row about its own loop (2026-12-17). The row was a
+	// title, a state and a free note, and the note is where the monitor had
+	// been writing settings of its own making and then obeying them — one of
+	// them stopped it restoring the sessions its work was waiting on. What the
+	// monitor needs is already recorded where it is a fact: the schedule is the
+	// scheduler's, and the work is the tasks and their turns. The step up drops
+	// the table (workMonitorRowDrop) and carries nothing over.
+	//
+	// The bump is fail-closed again: an image that knows version 12 would
+	// recreate the table empty and hand the monitor a loop that looks as if it
+	// had never been registered, so it is stopped at the schema gate on its
+	// first call instead.
+	workSchemaVersionNoMonitorRow = 13
 )
+
+// workMonitorRowDrop removes the monitor's own row. The rows are its notes
+// about itself and never a person's work, so nothing is moved out of them.
+const workMonitorRowDrop = "DROP TABLE IF EXISTS sp_work_monitor"
 
 // workReclaimKeyPrefix is how a reclaim claim was keyed while it shared the
 // old table with the write replies. A request_id never has a slash (workID),
@@ -537,11 +547,7 @@ type workTurnInput struct {
 }
 
 type workArgs struct {
-	ProofID     string `json:"proof_id,omitempty"`
-	Action      string `json:"action,omitempty"`
-	TaskVersion int64  `json:"task_version,omitempty"`
-	RunID       string `json:"run_id,omitempty"`
-	Generation  int64  `json:"generation,omitempty"`
+	ProofID string `json:"proof_id,omitempty"`
 
 	ID              string `json:"id,omitempty"`
 	TaskID          string `json:"task_id,omitempty"`
@@ -584,9 +590,6 @@ type workArgs struct {
 	// Legacy is the parent's own bookkeeping beside a task, not part of the
 	// agreed task (session_work_parent.go).
 	Legacy *workLegacyInput `json:"record,omitempty"`
-	// Monitor is one of the parent's own monitoring loops, which is not a task
-	// and never was (session_work_monitor.go).
-	Monitor *workMonitorInput `json:"monitor,omitempty"`
 	// ClaimToken proves the caller is the parent that took this turn. It is
 	// internal management state, not a field of the agreed turn
 	// (session_work_turns.go).
@@ -609,7 +612,10 @@ type workArgs struct {
 	NextAction            string `json:"next_action,omitempty"`
 	// Close asks turn_collect to end the turn with the end of the result it
 	// collected (session_work_collect.go).
-	Close *bool `json:"close,omitempty"`
+	Close           *bool  `json:"close,omitempty"`
+	ReplyTicket     string `json:"reply_ticket,omitempty"`
+	CarriedByTurnID *int64 `json:"carried_by_turn_id,omitempty"`
+	ToolApprovals   bool   `json:"tool_approvals,omitempty"`
 	// The completion verdict's own arguments (session_work_completion_record.go).
 	// They are flat because they are the whole call: which collected result was
 	// judged, the task's criteria quoted back, and what it was judged on. The
@@ -618,14 +624,20 @@ type workArgs struct {
 	ResultTurnID       *int64 `json:"result_turn_id,omitempty"`
 	CompletionCriteria string `json:"completion_criteria,omitempty"`
 	Evidence           string `json:"evidence,omitempty"`
+
+	AfterSessionID  string `json:"after_session_id,omitempty"`
+	IncludeRetained bool   `json:"include_retained,omitempty"`
+	IncludeUnlinked bool   `json:"include_unlinked,omitempty"`
+	RecheckWhen     string `json:"recheck_when,omitempty"`
+	RecheckAt       string `json:"recheck_at,omitempty"`
 }
 
 func (a workArgs) closes() bool { return a.Close != nil && *a.Close }
 
 var workTools = []string{
-	roundInspect, roundIntent,
+	roundInspect,
 	"task_get", "task_list", "task_put", "task_delete",
-	"turn_append", "turn_patch", "turn_list", "turn_dispatch",
+	"turn_append", "turn_patch", "turn_list", "turn_dispatch", turnSendTool,
 	// The platform writing a collected result on its turn: the worker's
 	// receipt and final, or the parent's own reply (session_work_collect.go).
 	turnCollectTool,
@@ -636,16 +648,13 @@ var workTools = []string{
 	// completion criteria, which is the one condition every way into
 	// `completed` shares (session_work_completion_record.go).
 	taskCompletionVerdictTool,
-	// The parent's monitoring loops, which are not a person's work and never
-	// became tasks. They used to be rows in the ledger; they are a record of
-	// their own now (session_work_monitor.go).
-	monitorGetTool, monitorListTool, monitorPutTool, monitorDeleteTool,
 	// The three review calls: entering the one status a person's judgement puts
 	// a task in, and the two that run after they have answered. They are their
 	// own calls rather than a status a task_put could write, because the status
 	// is the easy half — what makes a review real is the question, the route and
 	// the evidence landing with it (session_work_review.go).
 	taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool,
+	sessionCleanupListTool, sessionCleanupDeleteTool, sessionCleanupRetainTool,
 	// The one-off that writes the cancelled status onto tasks whose cancellation
 	// the parent had already recorded in its own bookkeeping, back when there was
 	// no status to write it to (session_work_cancel.go).
@@ -675,22 +684,20 @@ var workTools = []string{
 // here, on the lane, before an argument is read: isLaneOnlyLedgerWrite.
 func isWorkLedgerWrite(name string) bool {
 	switch name {
-	case "task_put", "task_delete", "turn_append", "turn_patch", "turn_dispatch", turnCollectTool,
-		taskBookPutTool, taskCompletionVerdictTool, monitorPutTool, monitorDeleteTool, taskCancelBackfillTool:
+	case "task_put", "task_delete", "turn_append", "turn_patch", "turn_dispatch", turnSendTool, turnCollectTool,
+		taskBookPutTool, taskCompletionVerdictTool, taskCancelBackfillTool:
 		return true
 	}
 	// The review moves write a task's status and the question on its turn,
 	// which is exactly what a person reads, so they belong to the lane that
 	// owns those rows (session_work_review.go).
-	return isReviewTool(name)
+	return isReviewTool(name) || isSessionCleanupWrite(name)
 }
 
 // isLaneOnlyLedgerWrite is the part of that set no direct hold can move, and
 // so the part that is still refused on the lane in front of the arguments:
-// deleting a task retires its id for good, the monitoring rows and the
-// cancellation scan are not about one task at all, and the three review calls
-// are where a person's judgement is recorded, which belongs to the
-// monitor.
+// deleting a task retires its id for good, and the cancellation scan is not
+// about one task at all.
 func isLaneOnlyLedgerWrite(name string) bool {
 	return isWorkLedgerWrite(name) && !isDirectUnlockedWrite(name)
 }
@@ -709,8 +716,8 @@ const workNoMoveAnswer = "this image performs no migration; the work records are
 var workRemovedTools = map[string]string{
 	"ledger_get":               "task_get, task_list and turn_list",
 	"ledger_list":              "task_get, task_list and turn_list",
-	"ledger_put":               "task_put and task_delete, or " + monitorPutTool + "/" + monitorDeleteTool + " for a monitoring loop",
-	"ledger_delete":            "task_put and task_delete, or " + monitorPutTool + "/" + monitorDeleteTool + " for a monitoring loop",
+	"ledger_put":               "task_put and task_delete",
+	"ledger_delete":            "task_put and task_delete",
 	"ledger_choices_put":       "turn_patch with choices",
 	"ledger_choices_clear":     "turn_patch with choices",
 	"ledger_requests_list":     "turn_list with open=true",
@@ -742,14 +749,40 @@ var workRemovedTools = map[string]string{
 	// call is gone and nothing takes its name.
 	roundSettleTool: "nothing — a round reads its inventory and records no observation of its own. " +
 		"Where a task stands is its own status and turns (task_get, turn_list); " +
-		"what the monitor reserved outside this database is still " + roundIntent + " and turn_dispatch",
+		"what the monitor is about to do outside this database is still turn_dispatch and " + turnSendTool,
 	// The roster and the call that paged it. A round takes no roster now: the
 	// monitor reads the live records with the calls everybody else uses, which
 	// is why these two are answered with those calls rather than with a new
 	// name. Nothing is re-offered — there is no second way to list the work.
 	roundPrepareTool: roundWalkAnswer,
 	roundNextTool:    roundWalkAnswer,
+	// The reservation a round made before sending. Its gate was the monitor's
+	// own row, and the claim and the dispatch record on the turn already keep
+	// one assignment from going out twice.
+	roundIntentTool: "turn_patch to take the turn, then turn_dispatch and " + turnSendTool,
+	// The monitor's row about its own loop, under all four of its calls.
+	monitorGetTool:    monitorRowAnswer,
+	monitorListTool:   monitorRowAnswer,
+	monitorPutTool:    monitorRowAnswer,
+	monitorDeleteTool: monitorRowAnswer,
 }
+
+// monitorRowAnswer is what a lane still holding the older list is told. It
+// names where each thing the row was read for really is, because a monitor that
+// is only told "gone" would look for somewhere else to keep the same note.
+const monitorRowAnswer = "nothing — this image keeps no row about a monitoring loop, and no settings of one. " +
+	"Whether a loop is registered, how often it runs and when it runs next is the scheduler's schedule_list; " +
+	"what there is to do is task_list with status=planned and status=running and turn_list with open=true"
+
+// The monitor row's calls and the reservation that read it, kept only so a lane
+// that calls one is told what to do instead of "unknown tool" (2026-12-17).
+const (
+	monitorGetTool    = "monitor_get"
+	monitorListTool   = "monitor_list"
+	monitorPutTool    = "monitor_put"
+	monitorDeleteTool = "monitor_delete"
+	roundIntentTool   = "monitor_round_intent"
+)
 
 // roundWalkAnswer is what a monitor still holding the older list is told. It
 // names the two walks that replace the roster, in the order a round does them,
@@ -801,7 +834,7 @@ func isWorkTool(name string) bool {
 func isWorkMutation(name string) bool {
 	switch name {
 	case "task_put", "task_delete", "turn_append", "turn_patch", "turn_dispatch",
-		taskBookPutTool, taskCompletionVerdictTool, monitorPutTool, monitorDeleteTool, taskCancelBackfillTool:
+		taskBookPutTool, taskCompletionVerdictTool, taskCancelBackfillTool:
 		return true
 	}
 	// Taking and handing back a selection are writes, and they are replayed for
@@ -852,7 +885,7 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionReviewSubject)
+		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionNoMonitorRow)
 		return err
 	}
 	var version int
@@ -863,7 +896,7 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	// any it still carries, so nothing in this image reads around them. Only a
 	// version this image serves is touched: a newer one is refused below before
 	// anything changes.
-	if version >= workSchemaVersionFinal && version <= workSchemaVersionReviewSubject {
+	if version >= workSchemaVersionFinal && version <= workSchemaVersionNoMonitorRow {
 		if err := dropWorkTransitionLeftovers(ctx, tx); err != nil {
 			return err
 		}
@@ -882,8 +915,15 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	if err := addWorkRestrictionColumns(ctx, tx); err != nil {
 		return err
 	}
-	// The notice rows are gone under whichever name this slot gave them.
-	if version >= workSchemaVersionRetired && version <= workSchemaVersionReviewSubject {
+	if err := addWorkTurnKeyColumn(ctx, tx); err != nil {
+		return err
+	}
+	// The notice rows are gone under whichever name this slot gave them, and so
+	// is the monitor's row about itself.
+	if version >= workSchemaVersionRetired && version <= workSchemaVersionNoMonitorRow {
+		if _, err := tx.ExecContext(ctx, workMonitorRowDrop); err != nil {
+			return err
+		}
 		for _, statement := range workAnswerNoticeDrops {
 			if _, err := tx.ExecContext(ctx, statement); err != nil {
 				return err
@@ -896,8 +936,14 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	// are never in this statement, so the step below cannot be undone by the
 	// next open recreating them as empty ones.
 	switch version {
-	case workSchemaVersionReviewSubject:
+	case workSchemaVersionNoMonitorRow:
 		_, err := tx.ExecContext(ctx, workSchemaLive)
+		return err
+	case workSchemaVersionReviewSubject:
+		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionNoMonitorRow)
 		return err
 	case workSchemaVersionAnswerNotice, workSchemaVersionWriteReplies, workSchemaVersionVerdict:
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
@@ -906,7 +952,7 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 		if err := carryReviewSubjects(ctx, tx); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionReviewSubject)
+		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionNoMonitorRow)
 		return err
 	case workSchemaVersionCollected:
 		return upgradeToVerdict(ctx, tx)
@@ -1183,15 +1229,15 @@ func (s *managerWorkDB) work(ctx context.Context, caller workCaller, name string
 	// already refused the calls no selection can move (manager_work_db_mcp.go); this
 	// is the one that knows *which* task was named (session_work_direct.go).
 	if isWorkLedgerWrite(name) {
-		if err = checkDirectWrite(ctx, tx, caller, name, workNamedTask(name, a)); err != nil {
+		if err = checkDirectWrite(ctx, tx, caller, name, a); err != nil {
 			return nil, err
 		}
 	}
 	now := workClock()
 	var result any
 	switch name {
-	case roundInspect, roundIntent:
-		result, err = runRound(ctx, tx, caller, name, a, now)
+	case roundInspect:
+		result, err = runRound(ctx, tx, caller, a)
 	case "task_get":
 		result, err = readWorkTask(ctx, tx, a.ID)
 	case "task_list":
@@ -1210,18 +1256,20 @@ func (s *managerWorkDB) work(ctx context.Context, caller workCaller, name string
 		result, err = listWorkTurns(ctx, tx, a)
 	case "turn_dispatch":
 		result, err = dispatchWorkTurn(ctx, tx, a, now)
+	case turnSendTool:
+		result, err = recordSentTurn(ctx, tx, a, now)
 	case taskBookGetTool:
 		result, err = readWorkLegacy(ctx, tx, a.TaskID)
 	case taskBookPutTool:
 		result, err = putWorkLegacy(ctx, tx, a, now)
-	case monitorGetTool, monitorListTool, monitorPutTool, monitorDeleteTool:
-		result, err = runMonitorTool(ctx, tx, name, a, now)
 	case taskCompletionVerdictTool:
 		result, err = putCompletionVerdict(ctx, tx, a)
 	case taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool:
 		result, err = runReviewTool(ctx, tx, name, a, now)
 	case taskCancelBackfillTool:
 		result, err = backfillCancelledTasks(ctx, tx, a, now)
+	case sessionCleanupRetainTool:
+		result, err = retainFinishedSession(ctx, tx, a, now)
 	case directClaimTool, directReleaseTool, directGetTool:
 		result, err = runDirectTool(ctx, tx, caller, name, a, now)
 	default:
@@ -1277,13 +1325,33 @@ func (s *managerWorkDB) callWork(ctx context.Context, caller workCaller, name st
 	if name == turnCollectTool {
 		ctx = s.readCollectEvidence(ctx, caller, raw)
 	}
-	result, err := s.work(ctx, caller, name, a)
+	var result any
+	// turn_send writes to the worker ahead of its transaction for the same
+	// reason (session_work_send.go).
+	if name == turnSendTool {
+		if err = validateWork(name, a); err == nil {
+			ctx, err = s.sendTurn(ctx, caller, a)
+		}
+	}
+	if name == sessionCleanupListTool || name == sessionCleanupDeleteTool {
+		if err = validateWork(name, a); err == nil {
+			result, err = s.runSessionCleanup(ctx, caller, name, a)
+		}
+	} else if err == nil {
+		result, err = s.work(ctx, caller, name, a)
+	}
 	if err != nil {
 		var known workError
 		if !errors.As(err, &known) {
 			known = workError{"storage_error", "work storage operation failed; whether it committed is unknown"}
 		}
 		return managerWorkDBToolResult(known, true), nil
+	}
+	if caller.lane == laneParent && (name == turnSendTool || name == turnCollectTool || name == directClaimTool) {
+		select {
+		case s.directChanged <- struct{}{}:
+		default:
+		}
 	}
 	return managerWorkDBToolResult(result, false), nil
 }

@@ -27,6 +27,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"time"
 )
 
 // workRetiredBookDDL is the shape an unmigrated slot still carries. It is kept
@@ -49,6 +50,29 @@ var workRetiredBookTables = []string{"sp_work_task_book"}
 func workBookRetiredOnThisSlot(ctx context.Context, tx *sql.Tx) (bool, error) {
 	present, err := workTableExists(ctx, tx, "sp_work_task_book")
 	return !present, err
+}
+
+// bookListingWait bounds how long a tools/list waits for the one connection. A
+// long maintenance transaction must not keep a runner from starting its turn.
+const bookListingWait = 2 * time.Second
+
+// bookkeepingRetired is the same question for tools/list. Anything short of a
+// clear yes is no: a list that is too long costs a refused call, one that is
+// too short hides a call an unconverted slot still needs.
+func (s *managerWorkDB) bookkeepingRetired(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, bookListingWait)
+	defer cancel()
+	db, err := s.handle(ctx)
+	if err != nil {
+		return false
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = tx.Rollback() }()
+	retired, err := workBookRetiredOnThisSlot(ctx, tx)
+	return err == nil && retired
 }
 
 // refuseRetiredBookRead is task_book_get's end. It names where each kind of

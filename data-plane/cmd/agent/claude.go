@@ -235,7 +235,13 @@ type promptJob struct {
 	toolApprovals bool
 	// ticket is the receipt this prompt's write returned, so the turn it
 	// becomes can be reported back to whoever queued it (turn_ticket.go).
-	ticket uint64
+	ticket  uint64
+	turnKey string
+	// attachments are the image files this turn shows the model, already
+	// validated and resolved to paths by the write that named them
+	// (codex_attachments.go). They belong to this turn alone: the runner is
+	// handed these paths and the model is given no tool to name another.
+	attachments []resolvedAttachment
 }
 
 // claudeWorkload owns one session's one-shot Claude invocations. A single
@@ -248,17 +254,22 @@ type claudeWorkload struct {
 	binary   string
 	runner   commandRunner
 	logger   *slog.Logger
-	redact   []string
-	tools    toolSurface
-	cli      agentCLI
-	out      scrollback
+	// toolLog is where this lane's tool calls are logged; nil logs none.
+	toolLog *slog.Logger
+	redact  []string
+	tools   toolSurface
+	cli     agentCLI
+	out     scrollback
 	// scrollbackFile is claudeConfig.ScrollbackFile.
 	scrollbackFile string
 	// tickets is the receipt book for prompts queued on this lane
 	// (turn_ticket.go). It is per-run, like the scrollback the answers live in.
-	workerReceipts workerReceiptIndex
-	tickets        *turnTicketBook
-	authSlot       *authSlot
+	workerReceipts   workerReceiptIndex
+	directDeliveries map[string]queuedTurnReceipt
+	directOrder      []string
+	tickets          *turnTicketBook
+	turnKeys         *turnKeyBook
+	authSlot         *authSlot
 
 	// laneRole and peer are this workload's place in a manager pod's pair
 	// (manager_lane.go): which lane this is, and the other lane of the same
@@ -401,6 +412,7 @@ func newClaudeWorkload(cfg claudeConfig) (*claudeWorkload, error) {
 		runEnv:          slices.Clone(cfg.RunEnv),
 		queue:           list.New(),
 		tickets:         newTurnTicketBook(),
+		turnKeys:        &turnKeyBook{dir: filepath.Join(stateDir, turnKeyDir)},
 		now:             time.Now,
 		ctx:             ctx,
 		cancel:          cancel,
@@ -423,6 +435,7 @@ func newClaudeWorkload(cfg claudeConfig) (*claudeWorkload, error) {
 		}
 		c.hasRun = hasRun
 		c.resumeScrollback()
+		c.settleTurnKeys(c.out.snapshot())
 		c.ready = true
 		c.accepting = true
 	}
@@ -467,14 +480,41 @@ type queuedTurnReceipt struct {
 	Status      string `json:"status"`
 	Ticket      string `json:"ticket"`
 	AcceptedSeq int    `json:"accepted_seq"`
+	TurnKey     string `json:"turn_key,omitempty"`
+	Replayed    bool   `json:"replayed,omitempty"`
 }
 
 func (c *claudeWorkload) enqueueWithReceipt(prompt string, toolApprovals bool) (queuedTurnReceipt, error) {
+	return c.enqueueEvent(prompt, toolApprovals, "", "")
+}
+func (c *claudeWorkload) enqueueEvent(prompt string, toolApprovals bool, key, turnKey string, attachments ...resolvedAttachment) (queuedTurnReceipt, error) {
 	if toolApprovals && !c.relaysToolApprovals() {
 		return queuedTurnReceipt{}, errToolApprovalsUnsupported
 	}
+	if len(attachments) > 0 && !c.takesAttachments() {
+		return queuedTurnReceipt{}, errAttachmentsUnsupported
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if turnKey != "" && c.ready {
+		record, ok, err := c.turnKeys.load(turnKey)
+		switch {
+		case err != nil:
+			return queuedTurnReceipt{}, errors.Join(errTurnKeyStorage, err)
+		case ok && record.PromptSHA256 != turnDigest(prompt, attachments):
+			return queuedTurnReceipt{}, errTurnKeyReused
+		case ok && record.State != turnKeyNotStarted:
+			return queuedTurnReceipt{Status: record.State, Ticket: record.Ticket, AcceptedSeq: record.Seq, TurnKey: turnKey, Replayed: true}, nil
+		}
+	}
+	if receipt, ok := c.directDeliveries[key]; key != "" && ok {
+		return receipt, nil
+	}
+	// User input already in the queue can stop or transfer the task.
+	// Re-evaluate the hold after that input has run.
+	if key != "" && (c.active || c.queue.Len() > 0) {
+		return queuedTurnReceipt{}, errDirectParentBusy
+	}
 	switch {
 	case c.stopping:
 		return queuedTurnReceipt{}, errClaudeStopping
@@ -489,11 +529,33 @@ func (c *claudeWorkload) enqueueWithReceipt(prompt string, toolApprovals bool) (
 	}
 	// Taken under the same lock as the queue append, so two writes at once get
 	// two receipts and two entries however alike their prompts are.
-	ticket := c.tickets.issue(c.timestamp())
-	c.queue.PushBack(promptJob{prompt: prompt, toolApprovals: toolApprovals, ticket: ticket})
+	queuedAt := c.timestamp()
+	ticket := c.tickets.issue(queuedAt)
+	receipt := queuedTurnReceipt{Status: "queued", Ticket: formatTurnTicket(ticket), AcceptedSeq: c.turns + c.queue.Len() + 1, TurnKey: turnKey}
+	if turnKey != "" {
+		// Kept before the prompt is queued: a turn that ran without its record
+		// would run again on the caller's resend.
+		if err := c.turnKeys.save(turnKeyRecord{Key: turnKey, PromptSHA256: turnDigest(prompt, attachments), Ticket: receipt.Ticket,
+			Seq: receipt.AcceptedSeq, State: turnTicketQueued, QueuedAt: queuedAt}); err != nil {
+			c.tickets.withdraw(ticket)
+			return queuedTurnReceipt{}, errors.Join(errTurnKeyStorage, err)
+		}
+	}
+	c.queue.PushBack(promptJob{prompt: prompt, toolApprovals: toolApprovals, ticket: ticket, turnKey: turnKey, attachments: attachments})
 	c.queuedBytes += len(prompt)
 	c.cond.Signal()
-	return queuedTurnReceipt{Status: "queued", Ticket: formatTurnTicket(ticket), AcceptedSeq: c.turns + c.queue.Len()}, nil
+	if key != "" {
+		if c.directDeliveries == nil {
+			c.directDeliveries = make(map[string]queuedTurnReceipt)
+		}
+		if len(c.directOrder) == turnTicketsKept {
+			delete(c.directDeliveries, c.directOrder[0])
+			c.directOrder = c.directOrder[1:]
+		}
+		c.directDeliveries[key] = receipt
+		c.directOrder = append(c.directOrder, key)
+	}
+	return receipt, nil
 }
 
 // appendPlatformNotice writes one platform-generated in-band marker into the
@@ -647,6 +709,7 @@ func (c *claudeWorkload) runWorker() {
 		c.turnRefreshNotice = ""
 		c.turns++
 		seq := c.turns
+		toolLog := c.toolLog
 		c.mu.Unlock()
 
 		prompt := c.openTurn(seq, job.prompt)
@@ -654,6 +717,7 @@ func (c *claudeWorkload) runWorker() {
 		// this turn's answer starts where its own output starts and the request
 		// is not quoted back inside it (turn_ticket.go).
 		c.tickets.begin(job.ticket, seq, c.out.size(), c.timestamp())
+		c.beginTurnKey(job.turnKey, seq)
 		output := newClaudeOutputSink(
 			&c.out,
 			c.redact,
@@ -663,14 +727,12 @@ func (c *claudeWorkload) runWorker() {
 		)
 		stdoutUTF8 := newUTF8NormalizingWriter(output)
 		stdout := c.cli.newProjector(stdoutUTF8)
-		if projector, ok := stdout.(*codexStreamProjector); ok {
-			projector.workerReceipts = &c.workerReceipts
+		if recorder, ok := stdout.(turnRecorder); ok {
 			// This turn's published events (AC-N16). The sink is bound to the
 			// receipt the turn was issued, so a turn's events can only ever
 			// land on that turn; marking the ticket is what makes an empty list
 			// mean "this turn showed nothing" rather than "nobody recorded it".
-			projector.public = c.tickets.eventSink(job.ticket)
-			projector.now = c.timestamp
+			recorder.recordTo(&c.workerReceipts, c.tickets.eventSink(job.ticket), c.timestamp)
 			c.tickets.markPublishing(job.ticket)
 		}
 		stderr := newUTF8NormalizingWriter(output)
@@ -689,8 +751,8 @@ func (c *claudeWorkload) runWorker() {
 				c.logger.Error("open the steering pipe; this turn takes no mid-turn messages", "err", c.redactString(err.Error()))
 			} else {
 				steerIn = stdin
-				if projector, ok := stdout.(*codexStreamProjector); ok {
-					projector.withSteerDesk(&c.steer)
+				if recorder, ok := stdout.(turnRecorder); ok {
+					recorder.hearSteerReplies(&c.steer)
 				}
 				closeSteer = closePipe
 			}
@@ -708,14 +770,21 @@ func (c *claudeWorkload) runWorker() {
 		} else {
 			runCtx, cancelRun = context.WithCancel(c.ctx)
 		}
+		var runnerOut io.Writer = stdout
+		closeToolLog := func() {}
+		if toolLog != nil {
+			tap := newToolLogTap(toolLog.With("turn", seq), c.redactString)
+			runnerOut, closeToolLog = io.MultiWriter(stdout, tap), tap.Close
+		}
 		stopSlotWatch := c.watchAuthSlot()
-		err := c.runner.Run(runCtx, c.argv(prompt, resume, job.toolApprovals), runnerOptions{
+		err := c.runner.Run(runCtx, c.argv(prompt, resume, job.toolApprovals, job.attachments...), runnerOptions{
 			Dir:    c.workDir,
 			Env:    append(environmentWithHome(c.homeDir), c.runEnv...),
 			Stdin:  steerIn,
-			Stdout: stdout,
+			Stdout: runnerOut,
 			Stderr: stderr,
 		})
+		closeToolLog()
 		timedOut := errors.Is(runCtx.Err(), context.DeadlineExceeded)
 		// The runner has exited: nothing can be steered into this turn any
 		// more, and whoever still waits is told so.
@@ -738,6 +807,8 @@ func (c *claudeWorkload) runWorker() {
 			final = source
 		}
 		c.finishTicket(job.ticket, seq, turnStatus, final)
+		c.finishTurnKey(job.turnKey, job.ticket, turnStatus)
+		c.keepParentReply(job.ticket, final)
 		c.dropTurnQuestions(seq)
 		c.dropTurnToolApprovals(seq)
 		c.mu.Lock()
@@ -1070,11 +1141,37 @@ func claudeToolApprovalsChosen(query url.Values) (bool, error) {
 
 // argv builds the turn's invocation. enqueue has already refused a turn whose
 // CLI cannot relay approvals.
-func (c *claudeWorkload) argv(prompt string, resume bool, toolApprovals bool) []string {
+func (c *claudeWorkload) argv(prompt string, resume bool, toolApprovals bool, attachments ...resolvedAttachment) []string {
 	if relay, ok := c.cli.(toolApprovalRelay); ok && toolApprovals {
 		return relay.argvWithToolApprovals(c.binary, c.model, prompt, resume)
 	}
+	if len(attachments) > 0 {
+		if taker, ok := c.cli.(attachmentCLI); ok {
+			return taker.argvWithAttachments(c.binary, c.model, prompt, resume, attachments)
+		}
+	}
 	return c.cli.argv(c.binary, c.model, prompt, resume)
+}
+
+// attachmentCLI is a CLI whose turns can show the model an image the write
+// named (AC-J5). A workload that does not implement it refuses attachments at
+// the write rather than dropping them, so an accepted attachment is never one
+// the model will not see.
+type attachmentCLI interface {
+	argvWithAttachments(binary, model, prompt string, resume bool, attachments []resolvedAttachment) []string
+}
+
+// takesAttachments reports whether this workload's turns carry attachments.
+func (c *claudeWorkload) takesAttachments() bool {
+	_, ok := c.cli.(attachmentCLI)
+	return ok
+}
+
+// attachmentStore is where this session's attachments live. It is derived from
+// the state directory rather than stored, so a restore that replaces the tree
+// is picked up without re-wiring.
+func (c *claudeWorkload) attachmentStore() attachmentStore {
+	return newAttachmentStore(c.stateDir)
 }
 
 // claudeRunnerArgv builds one claude-runner invocation (AC-E2). effort is
@@ -1350,6 +1447,7 @@ func (c *claudeWorkload) restore(r io.Reader) error {
 		c.logger.Warn("the archive ends inside a turn; closing it as canceled", "seq", seq)
 		c.endTurn(seq, "canceled")
 	}
+	c.settleTurnKeys(scrollbackBytes)
 	c.mu.Lock()
 	c.turns = bytes.Count(scrollbackBytes, []byte(claudeTurnMarkerLead+"input "))
 	c.hasRun = hasRun
@@ -1836,11 +1934,32 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		receipt, err := c.enqueueWithReceipt(string(prompt), toolApprovals)
+		key := r.Header.Get("X-Direct-Event")
+		if key != "" && (!fromLoopback(r) || len(key) != 64) {
+			http.Error(w, "invalid direct event", http.StatusForbidden)
+			return
+		}
+		turnKey, err := turnKeyChosen(r.URL.Query())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		attachments, err := attachmentsChosen(c, r.URL.Query()["attachment"])
+		if err != nil {
+			http.Error(w, c.redactString(err.Error()), attachmentStatus(err))
+			return
+		}
+		receipt, err := c.enqueueEvent(string(prompt), toolApprovals, key, turnKey, attachments...)
 		if err != nil {
 			switch {
+			case errors.Is(err, errAttachmentsUnsupported):
+				http.Error(w, err.Error(), attachmentStatus(err))
 			case errors.Is(err, errToolApprovalsUnsupported):
 				http.Error(w, err.Error(), http.StatusBadRequest)
+			case errors.Is(err, errTurnKeyReused):
+				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+			case errors.Is(err, errTurnKeyStorage):
+				http.Error(w, c.redactString(err.Error()), http.StatusInternalServerError)
 			case errors.Is(err, errClaudeQueueFull):
 				http.Error(w, err.Error(), http.StatusTooManyRequests)
 			case errors.Is(err, errClaudeOutputFull):
@@ -1885,6 +2004,14 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		// Mid-turn delivery carries text only. Rather than put a message into
+		// the running turn with its photos stripped, a message that names
+		// attachments is refused here; the caller's existing fallback holds the
+		// whole message — words and photos — for the next turn (AC-J9).
+		if len(r.URL.Query()["attachment"]) > 0 {
+			http.Error(w, errAttachmentsOnSteer.Error(), attachmentStatus(errAttachmentsOnSteer))
+			return
+		}
 		outcome, target, err := c.steerTargeted(r.Context(), strings.TrimSpace(body.Text), ticket, seq)
 		switch {
 		case errors.Is(err, errSteerInvalid), errors.Is(err, errSteerTicketInvalid):
@@ -1927,18 +2054,31 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 		}
 		payload, next := c.out.Since(offset)
 		page := map[string]any{"payload": string(payload), "nextOffset": next}
-		if raw := r.URL.Query().Get("ticket"); raw != "" {
+		turnKey, err := turnKeyChosen(r.URL.Query())
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		raw := r.URL.Query().Get("ticket")
+		if turnKey != "" {
+			if raw != "" {
+				http.Error(w, "name the turn by ticket or by turnKey, not both", http.StatusBadRequest)
+				return
+			}
+			turn, err := c.turnKeyOutcome(turnKey)
+			if err != nil {
+				http.Error(w, c.redactString(err.Error()), http.StatusInternalServerError)
+				return
+			}
+			c.attachTurnProgress(&turn)
+			page["turn"] = turn
+		} else if raw != "" {
 			turn, err := c.ticketOutcome(raw, false)
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
-			// What that turn did, in the facts a reader outside the session may
-			// see (AC-N16). Only here: this is the read a person's screen makes
-			// about one named receipt, where the sidecar's own /turn hop
-			// resolves receipts in bulk for the monitor view and has no reader
-			// for these.
-			turn.Events, turn.EventsDropped, turn.EventsCollected = c.publicTurnEvents(raw)
+			c.attachTurnProgress(&turn)
 			page["turn"] = turn
 		} else if turns := c.tickets.turnsInPage(offset, next); len(turns) > 0 {
 			page["turns"] = turns
@@ -1983,6 +2123,7 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 	registerQuestionRoutes(mux, c)
 	registerToolApprovalRoutes(mux, c)
 	registerGitHubCredentialsRoute(mux, c)
+	registerAttachmentRoutes(mux, c)
 
 	mux.HandleFunc("POST /checkpoint", func(w http.ResponseWriter, r *http.Request) {
 		archive, err := os.CreateTemp("", "claude-checkpoint-*.tar")
