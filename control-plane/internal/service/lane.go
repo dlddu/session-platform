@@ -34,12 +34,25 @@ type laneAgent interface {
 
 // ReadLane reads one lane's output after offset (AC-N11, AC-C2).
 func (s *Service) ReadLane(ctx context.Context, id string, lane session.Lane, offset int64) (*session.ReadResult, error) {
-	return s.ReadLaneTicket(ctx, id, lane, offset, "")
+	return s.ReadLaneTurn(ctx, id, lane, offset, session.TurnRef{})
 }
 
-func (s *Service) ReadLaneTicket(ctx context.Context, id string, lane session.Lane, offset int64, ticket string) (*session.ReadResult, error) {
+// ReadLaneTurn is ReadLane together with the one turn the caller names.
+func (s *Service) ReadLaneTurn(ctx context.Context, id string, lane session.Lane, offset int64, turn session.TurnRef) (*session.ReadResult, error) {
+	if turn.Key != "" {
+		if turn.Ticket != "" {
+			return nil, fmt.Errorf("%w: name the turn by ticket or by turnKey, not both", session.ErrInvalidInput)
+		}
+		current, err := s.Get(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkTurnKey(current, turn.Key); err != nil {
+			return nil, err
+		}
+	}
 	client, hasPage := s.agent.(interface {
-		ReadPage(context.Context, string, session.Lane, int64, string) (session.OutputPage, error)
+		ReadPage(context.Context, string, session.Lane, int64, session.TurnRef) (session.OutputPage, error)
 	})
 	if !hasPage && lane.IsDefault() {
 		return s.Read(ctx, id, offset)
@@ -54,7 +67,7 @@ func (s *Service) ReadLaneTicket(ctx context.Context, id string, lane session.La
 	}
 	var page session.OutputPage
 	if hasPage {
-		page, err = client.ReadPage(ctx, sess.Pod, lane, offset, ticket)
+		page, err = client.ReadPage(ctx, sess.Pod, lane, offset, turn)
 	} else {
 		page.Payload, page.NextOffset, err = reader.ReadLane(ctx, sess.Pod, lane, offset)
 	}
@@ -62,7 +75,7 @@ func (s *Service) ReadLaneTicket(ctx context.Context, id string, lane session.La
 		if adopted, lostErr := s.podLost(ctx, id, sess, err); !adopted {
 			return nil, lostErr
 		}
-		return s.ReadLaneTicket(ctx, id, lane, offset, ticket)
+		return s.ReadLaneTurn(ctx, id, lane, offset, turn)
 	}
 	s.touch(ctx, id)
 	return &session.ReadResult{

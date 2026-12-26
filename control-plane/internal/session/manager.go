@@ -2,7 +2,9 @@ package session
 
 import (
 	"context"
+	"fmt"
 	"io"
+	"regexp"
 )
 
 type CreateRequest struct {
@@ -82,16 +84,39 @@ type OutputPage struct {
 type TurnAcceptance struct {
 	Ticket      string `json:"ticket,omitempty"`
 	AcceptedSeq int    `json:"accepted_seq,omitempty"`
+	// TurnKey is echoed by an agent that kept the key. A write that asked for
+	// one and reads none back went to an agent that would queue a resend again.
+	TurnKey  string `json:"turn_key,omitempty"`
+	Replayed bool   `json:"replayed,omitempty"`
+}
+
+// TurnRef names the one turn a read is about, by the receipt its write returned
+// or by the key its write carried. The zero value names none.
+type TurnRef struct {
+	Ticket string
+	Key    string
+}
+
+var turnKeyPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// CheckTurnKey refuses a key the agent would refuse, before a pod is woken.
+func CheckTurnKey(key string) error {
+	if key != "" && !turnKeyPattern.MatchString(key) {
+		return fmt.Errorf("%w: turnKey must be 1..128 letters, digits, _ or -", ErrInvalidInput)
+	}
+	return nil
 }
 
 type TicketTurn struct {
-	Ticket      string `json:"ticket"`
-	Epoch       string `json:"epoch"`
-	Seq         int    `json:"seq"`
-	State       string `json:"state"`
-	Status      string `json:"status,omitempty"`
-	EndedAt     string `json:"ended_at,omitempty"`
-	FinalAnswer string `json:"final_answer,omitempty"`
+	PendingApprovalIDs []string `json:"pending_approval_ids,omitempty"`
+	TurnKey            string   `json:"turn_key,omitempty"`
+	Ticket             string   `json:"ticket"`
+	Epoch              string   `json:"epoch"`
+	Seq                int      `json:"seq"`
+	State              string   `json:"state"`
+	Status             string   `json:"status,omitempty"`
+	EndedAt            string   `json:"ended_at,omitempty"`
+	FinalAnswer        string   `json:"final_answer,omitempty"`
 	// Events is what that turn did, in the few facts a reader outside the
 	// session may see (AC-N16): the assistant's own sentences and the display
 	// names of the tools it called. It carries no reasoning, no tool arguments
