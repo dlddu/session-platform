@@ -13,17 +13,6 @@ import (
 	"time"
 )
 
-const directEventDDL = `
-CREATE TABLE IF NOT EXISTS sp_work_direct_source (
- turn_id INTEGER PRIMARY KEY, binding TEXT NOT NULL, lane TEXT NOT NULL, lookup_key TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS sp_work_direct_event (
- task_id TEXT NOT NULL, generation INTEGER NOT NULL, turn_id INTEGER NOT NULL,
- result_turn INTEGER NOT NULL, user_turn INTEGER NOT NULL,
- kind TEXT NOT NULL, detail TEXT NOT NULL, delivery TEXT NOT NULL DEFAULT '', settled INTEGER NOT NULL DEFAULT 0,
- PRIMARY KEY(task_id,generation,turn_id,kind,detail)
-);`
-
 type directReceipt struct {
 	Task       string `json:"task_id"`
 	Generation int64  `json:"generation"`

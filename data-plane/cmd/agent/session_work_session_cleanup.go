@@ -32,27 +32,6 @@ const (
 	workerDeleteCall      = 15 * time.Second
 )
 
-// A row exists only once somebody acted on the pair. A finished task's session
-// with no row is pending, which is what puts every task finished before this
-// table existed on the list without a migration.
-const workSessionCleanupDDL = `
-CREATE TABLE IF NOT EXISTS sp_work_session_cleanup (
-	task_id TEXT NOT NULL,
-	session_id TEXT NOT NULL,
-	state TEXT NOT NULL,
-	reason TEXT NOT NULL DEFAULT '',
-	recheck_when TEXT NOT NULL DEFAULT '',
-	recheck_at TEXT,
-	evidence TEXT NOT NULL DEFAULT '',
-	failed_attempts INTEGER NOT NULL DEFAULT 0,
-	last_error TEXT NOT NULL DEFAULT '',
-	delete_issued_at TEXT,
-	deleted_at TEXT,
-	updated_at TEXT NOT NULL,
-	PRIMARY KEY (task_id, session_id)
-);
-`
-
 // workSessionRelationsSQL is every (task, session) pair these records state. A
 // dispatch target can also name something that is not a session; such a pair
 // never matches the live session list, which is the only place it is used

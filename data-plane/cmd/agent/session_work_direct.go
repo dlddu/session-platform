@@ -51,40 +51,6 @@ import (
 	"time"
 )
 
-// workDirectDDL is additive on purpose, and there is no schema version bump
-// with it. An image without this file simply has no sp_work_direct: it opens
-// the database, ignores the table and keeps the AC-N11 boundary it already
-// enforced — a parent lane with no write tools at all, which is the *closed*
-// side of this change. So a rollback loses the direct path and cannot lose a
-// record, which is why this one does not need the fence a status change needed
-// (session_work.go, workSchemaVersionStatusFence).
-//
-// The released rows stay. A direct hold is a thing that happened to a task,
-// and the generation only means something if the row it came from is still
-// there — so the key is the pair, one row per episode, and claiming a task
-// again appends the next generation rather than writing over the one that was
-// handed back.
-// "Who held this, from when, until when and why they let go" is readable for
-// every generation a task has had (task_direct_get with a task_id).
-const workDirectDDL = `
-CREATE TABLE IF NOT EXISTS sp_work_direct (
-  task_id TEXT NOT NULL,
-  generation INTEGER NOT NULL,
-  selection_id TEXT NOT NULL,
-  holder_lane TEXT NOT NULL,
-  holder_incarnation TEXT NOT NULL,
-  basis TEXT NOT NULL,
-  version INTEGER NOT NULL,
-  state TEXT NOT NULL,
-  opened_at TEXT NOT NULL,
-  released_at TEXT,
-  release_reason TEXT,
-  release_next_action TEXT,
-  PRIMARY KEY (task_id, generation)
-);
-CREATE UNIQUE INDEX IF NOT EXISTS sp_work_direct_one_held ON sp_work_direct (state)
- WHERE state='held';`
-
 const (
 	directClaimTool   = "task_direct_claim"
 	directReleaseTool = "task_direct_release"

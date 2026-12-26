@@ -27,42 +27,6 @@ import (
 	"time"
 )
 
-const workReviewSubjectCreate = `
-CREATE TABLE IF NOT EXISTS sp_work_review_subject (
-	task_id TEXT NOT NULL,
-	seq INTEGER NOT NULL,
-	turn_id INTEGER NOT NULL,
-	target TEXT NOT NULL,
-	scope TEXT NOT NULL,
-	route TEXT NOT NULL,
-	question TEXT NOT NULL,
-	basis TEXT NOT NULL,
-	opened_at TEXT NOT NULL,
-	closed_at TEXT,
-	settlement_seq INTEGER,
-	PRIMARY KEY (task_id, seq)
-);
-CREATE TABLE IF NOT EXISTS sp_work_task_settlement (
-	task_id TEXT NOT NULL,
-	seq INTEGER NOT NULL,
-	from_status TEXT NOT NULL,
-	to_status TEXT NOT NULL,
-	settled_at TEXT NOT NULL,
-	evidence TEXT NOT NULL,
-	remaining TEXT,
-	accepted INTEGER,
-	accepted_turn_id INTEGER,
-	accepted_request TEXT,
-	PRIMARY KEY (task_id, seq)
-);
-`
-
-// The index is what makes two open decisions on one task unrepresentable.
-const workReviewSubjectDDL = workReviewSubjectCreate + `
-CREATE UNIQUE INDEX IF NOT EXISTS sp_work_review_subject_open
-	ON sp_work_review_subject(task_id) WHERE closed_at IS NULL;
-`
-
 // readOpenReviewSubject answers the open decision on one task in the shape its
 // readers already speak, so the question "what is open here?" has one answer
 // whether it is asked by a status write, a decision record or the app.

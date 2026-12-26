@@ -88,6 +88,8 @@ data-plane/cmd/agent/approval_wait.go
 data-plane/cmd/agent/session_mcp_tools.go
 data-plane/Dockerfile
 control-plane/Dockerfile
+data-plane/internal/workschema/
+docs/data-model/fullscan-criteria.md
 ```
 
 ## 의도적 제외

@@ -25,14 +25,6 @@ import (
 
 const roundInspect = "monitor_round_inspect"
 
-const workRoundDDL = `
-CREATE TABLE IF NOT EXISTS sp_work_round_scope(id INTEGER PRIMARY KEY CHECK(id=1), scope TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS sp_work_round_effect(task TEXT NOT NULL, turn INTEGER NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL, operation_key TEXT NOT NULL, PRIMARY KEY(task,turn,action));
-CREATE TABLE IF NOT EXISTS sp_work_round_permit (
- operation_key TEXT PRIMARY KEY, monitor TEXT NOT NULL,generation INTEGER NOT NULL,run TEXT NOT NULL,
- monitor_version INTEGER NOT NULL,task_version INTEGER NOT NULL,book_version INTEGER NOT NULL,linked_turn INTEGER);
-CREATE TABLE IF NOT EXISTS sp_work_round_retry(operation_key TEXT NOT NULL,proof_id TEXT NOT NULL,book_version INTEGER NOT NULL,PRIMARY KEY(operation_key,proof_id));`
-
 // workRoundUntouchedTables are the round's own roster and the header that said
 // a roster had been taken. Nothing in this image creates, reads or writes
 // either: the round walks the live records instead (see the file comment), so a

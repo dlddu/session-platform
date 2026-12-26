@@ -6,16 +6,6 @@ import (
 	"errors"
 )
 
-// The monitor's latest completion verdict on a task, one row per task: which
-// collected result it judged, the task's completion criteria it quoted, and
-// what it judged on. The criteria are compared with the task's own when the
-// verdict is written and again when the task is completed; nothing keeps an
-// older copy of them.
-const workCompletionVerdictDDL = `
-CREATE TABLE IF NOT EXISTS sp_work_completion_verdict (
- task_id TEXT PRIMARY KEY, result_turn_id INTEGER NOT NULL, criteria TEXT NOT NULL, evidence TEXT NOT NULL
-);`
-
 // workCompletionVerdict is the optional part of a book write in which the
 // monitor says one collected result meets the task's completion criteria.
 // Completing the task requires it (requireCompletionVerdict).

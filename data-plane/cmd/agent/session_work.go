@@ -34,6 +34,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/dlddu/session-platform/data-plane/internal/workschema"
 	"strconv"
 	"strings"
 	"time"
@@ -45,79 +46,12 @@ import (
 // need are not here and must never be re-added — a CREATE TABLE IF NOT EXISTS
 // over a database that is past the move would resurrect them as empty ones,
 // which reads as "the transition is still here" to anything that checks.
-const workSchemaLive = workRoundDDL + `CREATE TABLE IF NOT EXISTS sp_work_meta (version INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS sp_work_tasks (
-	id TEXT PRIMARY KEY,
-	session_id TEXT,
-	title TEXT NOT NULL,
-	description TEXT,
-	completion_criteria TEXT,
-	status TEXT NOT NULL,
-	version INTEGER NOT NULL,
-	created_at TEXT,
-	updated_at TEXT
-);
-CREATE TABLE IF NOT EXISTS sp_work_turns (
-	id INTEGER PRIMARY KEY AUTOINCREMENT,
-	task_id TEXT NOT NULL REFERENCES sp_work_tasks(id),
-	session_seq INTEGER,
-	request TEXT,
-	instruction TEXT,
-	response TEXT,
-	explanation TEXT,
-	question TEXT,
-	choices TEXT NOT NULL DEFAULT '[]',
-	artifacts TEXT NOT NULL DEFAULT '[]',
-	requested_at TEXT NOT NULL,
-	started_at TEXT,
-	ended_at TEXT
-);
-CREATE INDEX IF NOT EXISTS sp_work_turns_task ON sp_work_turns (task_id, id);
-CREATE TABLE IF NOT EXISTS sp_work_write_replies (id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, response TEXT NOT NULL);
-` + workReclaimClaimDDL + `CREATE TABLE IF NOT EXISTS sp_work_retired (id TEXT PRIMARY KEY);
-CREATE TABLE IF NOT EXISTS sp_work_turn_admin (
-	turn_id INTEGER PRIMARY KEY,
-	operation_key TEXT NOT NULL,
-	operation_target TEXT NOT NULL,
-	dispatch_state TEXT NOT NULL,
-	dispatched_at TEXT NOT NULL,
-	ticket TEXT,
-	worker_ended_at TEXT,
-	turn_key TEXT
-);
-CREATE UNIQUE INDEX IF NOT EXISTS sp_work_turn_admin_ticket ON sp_work_turn_admin (operation_target, ticket) WHERE ticket IS NOT NULL;
-CREATE TABLE IF NOT EXISTS sp_work_turn_claim (
-	turn_id INTEGER PRIMARY KEY,
-	claim_token TEXT NOT NULL,
-	claimed_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS sp_work_task_guard (
-	task_id TEXT PRIMARY KEY,
-	turn_version INTEGER NOT NULL,
-	book_version INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS sp_work_task_origin (task_id TEXT PRIMARY KEY, origin TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS sp_work_task_title_original (
-	task_id TEXT PRIMARY KEY,
-	title TEXT NOT NULL,
-	recorded_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS sp_work_review_answer_decision (
-	turn_id INTEGER PRIMARY KEY,
-	choice_turn_id INTEGER NOT NULL,
-	choice_index INTEGER NOT NULL,
-	action TEXT NOT NULL,
-	target TEXT,
-	recorded_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS sp_work_turn_origin (
-	turn_id INTEGER PRIMARY KEY,
-	origin TEXT NOT NULL,
-	source_id TEXT NOT NULL,
-	author TEXT NOT NULL
-);
-CREATE UNIQUE INDEX IF NOT EXISTS sp_work_turn_origin_source ON sp_work_turn_origin (origin, source_id);
-` + workCompletionVerdictDDL + workReviewDecisionDDL + workReviewSubjectDDL + workTaskRestrictionDDL + workPreservedRecordDDL + workPreservedObservationDDL + workPreservedObligationDDL + workSessionHoldDDL + workSessionCleanupDDL + workDirectDDL + directEventDDL
+//
+// The statements live in data-plane/internal/workschema — one .sql file per group,
+// applied in name order — so that the slot and the data-model checker run the same
+// DDL. The two review triggers stay Go constants: the cleanup tool runs them on
+// its own and they are not invariant-1 elements.
+var workSchemaLive = workschema.Live + workReviewDecisionDDL
 
 // The records that existed only to manage the move onto the work records, and
 // that this image removes once a slot is past it: the step logs of the
@@ -1073,7 +1007,7 @@ func splitWorkReceipts(ctx context.Context, tx *sql.Tx) error {
 	}
 	prefix := strconv.Itoa(len(workReclaimKeyPrefix))
 	for _, statement := range []string{
-		workReclaimClaimDDL,
+		workschema.ReclaimClaimDDL,
 		"INSERT INTO sp_work_reclaim_claims (uid, fingerprint, outcome) SELECT substr(id, " + prefix + "+1), fingerprint, response FROM sp_work_receipts WHERE substr(id, 1, " + prefix + ") = '" + workReclaimKeyPrefix + "'",
 		"DELETE FROM sp_work_receipts WHERE substr(id, 1, " + prefix + ") = '" + workReclaimKeyPrefix + "'",
 		"ALTER TABLE sp_work_receipts RENAME TO sp_work_write_replies",
