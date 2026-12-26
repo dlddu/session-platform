@@ -114,7 +114,6 @@ func (d *questionDesk) add(ask *pendingAsk) error {
 	return nil
 }
 
-// status is what the runner's poll reads.
 func (d *questionDesk) status(id string) (pendingAsk, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -154,7 +153,6 @@ func (d *questionDesk) answer(id string, answers map[string]string) (pendingAsk,
 	return *ask, nil
 }
 
-// cancel closes one pending question, reporting whether it was pending.
 func (d *questionDesk) cancel(id, reason string) bool {
 	d.mu.Lock()
 	defer d.mu.Unlock()
