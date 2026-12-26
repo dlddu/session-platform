@@ -6,11 +6,13 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -75,7 +77,12 @@ func TestMonitorVerifierAcrossContainerUIDs(t *testing.T) {
 	if !slices.Equal(data, digest[:]) {
 		t.Fatal("shared file must contain only the binary verifier")
 	}
-	db := &managerWorkDB{monitorLane: &monitorLaneClient{}, reclaimURL: "http://control"}
+	db, err := newManagerWorkDB(t.TempDir(), false, testLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	db.monitorLane, db.reclaimURL = &monitorLaneClient{}, "http://control"
 	handler := withManagerWorkDBMCP(http.NotFoundHandler(), db)
 	for _, tc := range []struct {
 		lane, bearer string
@@ -147,7 +154,8 @@ func TestMonitorReclaimPreservesReceipts(t *testing.T) {
 				}
 				if mode == "refused" {
 					w.Header().Set("X-Session-Reclaim", "refused")
-					w.WriteHeader(409)
+					w.Header().Set("X-Session-Reclaim-Reason", "grant-not-pinned")
+					w.WriteHeader(403)
 					return
 				}
 				if mode == "lost response" {
@@ -169,8 +177,8 @@ func TestMonitorReclaimPreservesReceipts(t *testing.T) {
 			outcome, err := s.reclaimStoredWorker(ctx, target)
 			switch mode {
 			case "refused":
-				if err == nil || calls != 1 {
-					t.Fatal("expected definite refusal")
+				if !errors.Is(err, errReclaimRefused) || !strings.Contains(err.Error(), "(HTTP 403): grant-not-pinned") || calls != 1 {
+					t.Fatalf("expected definite refusal with reason, got %v", err)
 				}
 				if _, err = s.reclaimStoredWorker(ctx, target); err == nil || calls != 2 {
 					t.Fatal("definite refusal blocked retry")
@@ -199,5 +207,35 @@ func TestMonitorReclaimPreservesReceipts(t *testing.T) {
 				t.Fatal("reused UID crossed targets")
 			}
 		})
+	}
+}
+
+func TestMonitorReclaimRefusalCompatibility(t *testing.T) {
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		reason  string
+		marked  bool
+		refused bool
+	}{
+		{"", true, true},
+		{"unexpected private data", true, true},
+		{"grant-missing", false, false},
+	} {
+		h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if tc.marked {
+				w.Header().Set("X-Session-Reclaim", "refused")
+			}
+			w.Header().Set("X-Session-Reclaim-Reason", tc.reason)
+			http.Error(w, "private body", http.StatusForbidden)
+		}))
+		s := &managerWorkDB{reclaimURL: h.URL, reclaimTokenFile: token}
+		_, err := s.submitMonitorReclaim(context.Background(), monitorPodTarget{"worker", "pod", "uid", "node"})
+		h.Close()
+		if err == nil || errors.Is(err, errReclaimRefused) != tc.refused || strings.Contains(err.Error(), "private") {
+			t.Errorf("reason %q marked %t: %v", tc.reason, tc.marked, err)
+		}
 	}
 }

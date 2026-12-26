@@ -11,7 +11,7 @@
     - [부모 기장·직접 진행](interfaces/parent.md)
     - [레인·인계](interfaces/lanes.md)
     - [세션 밖 경로·답변 통지](interfaces/outside.md)
-    - [모니터 루프·회차·회수](interfaces/monitor.md)
+    - [모니터 회차·회수](interfaces/monitor.md)
     - [스케줄러](interfaces/scheduler.md)
 - [데이터와 하위 영역](data.md) — 테이블마다 정의·쓰기·지우기·읽기 영역
 - [외부 의존성](external-dependencies.md) — SQLite, 루프백 에이전트, control plane 내부 API, 레포 밖 계약 상대
@@ -49,5 +49,4 @@
 
 ### 확인 필요
 
-- 운영 슬롯의 모니터 행이 `dispatch_mode=platform`인지([복잡성](complexity.md#회차-실행-허가가-발송-경로에-끼어-있다))
 - control plane `session` 타입과 data plane 보기의 JSON 모양을 무엇이 대조하는지([control plane 타입](interfaces/outside.md#control-plane-타입))
