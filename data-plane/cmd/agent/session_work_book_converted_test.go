@@ -51,6 +51,14 @@ func TestTheBookTripwireFiresOnAnyMentionOfTheName(t *testing.T) {
 func TestBothLanesWorkOnAConvertedSlotWithTheOldNameArmed(t *testing.T) {
 	db, parent, monitor := newLaneTestDB(t)
 	unmigratedSlot(t, db)
+	// Until the owner converts it, the slot's bookkeeping is live and both
+	// lanes are offered it.
+	for lane, caller := range map[string]workCaller{"parent": parent, "monitor": monitor} {
+		offered := laneNames(t, db, caller)
+		if !containsString(offered, taskBookGetTool) || !containsString(offered, taskBookPutTool) {
+			t.Fatalf("the %s lane of an unconverted slot is not offered its bookkeeping: %v", lane, offered)
+		}
+	}
 	const id = "task-lanes"
 	const body = "무엇을: 전환된 슬롯에서 양 레인을 돌린다\n\n왜: 사람이 읽는 본문이 그대로인지는 추론이 아니라 측정이다"
 
@@ -70,21 +78,20 @@ func TestBothLanesWorkOnAConvertedSlotWithTheOldNameArmed(t *testing.T) {
 	}
 	armBookTripwire(t, db)
 
-	// Both lanes still offer the same surface, and the retired pair is still on
-	// it — a tool a parent may be holding from an older tools/list must answer
-	// something it can act on, not vanish.
+	// The retired pair leaves both lanes' lists with the conversion: a model
+	// that is shown it calls it, and the only answer left is a refusal.
 	for lane, caller := range map[string]workCaller{"parent": parent, "monitor": monitor} {
 		offered := laneNames(t, db, caller)
 		if !containsString(offered, taskCompletionVerdictTool) {
 			t.Fatalf("the %s lane is not offered the verdict call: %v", lane, offered)
 		}
-		if !containsString(offered, taskBookGetTool) || !containsString(offered, taskBookPutTool) {
-			t.Fatalf("the %s lane lost the retired pair from tools/list: %v", lane, offered)
+		if containsString(offered, taskBookGetTool) || containsString(offered, taskBookPutTool) {
+			t.Fatalf("the %s lane is still offered the retired pair: %v", lane, offered)
 		}
 	}
 
-	// The retired pair is refused on both lanes, and the refusal is the
-	// retirement's — not a missing table, and not a lane error.
+	// A caller holding an older list still gets an answer it can act on: the
+	// refusal is the retirement's — not a missing table, and not a lane error.
 	for lane, caller := range map[string]workCaller{"parent": parent, "monitor": monitor} {
 		got, rpcError := laneTool(t, db, caller, taskBookGetTool, map[string]any{"task_id": id})
 		if rpcError != "" {

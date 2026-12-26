@@ -19,6 +19,7 @@ package main
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -88,8 +89,8 @@ func TestNoWriterLeavesShownReviewWithoutASubmission(t *testing.T) {
 			},
 		},
 		{
-			// No formal review recorded — a bare write is the one door into
-			// review that records nothing. The guard must not depend on it.
+			// No formal review recorded: a row an older image's task_put moved
+			// to review bare. The guard must not depend on the record.
 			id: "task-no-record", shown: workStatusReview,
 			build: func(t *testing.T, s *managerWorkDB, _ http.Handler, id string) {
 				seedStoredStatus(t, s, id, workStatusReview)
@@ -272,4 +273,82 @@ func taskOpenRequests(t *testing.T, s *managerWorkDB, id string) int {
 		}
 	}
 	return stored
+}
+
+// task_put does not put a task into review: the question would be missing, and
+// once there the task is out of every writer's reach. The answered row is the
+// one this was seen on — the person had answered, the old review record was
+// still open, task_review_open refused, and a bare write went through instead.
+func TestTaskPutDoesNotEnterReviewWithoutAQuestion(t *testing.T) {
+	put := func(t *testing.T, s *managerWorkDB, id, requestID string, version float64, title string) (map[string]any, string) {
+		t.Helper()
+		return workCall(t, s, "task_put", map[string]any{
+			"id": id, "request_id": requestID, "expected_version": version,
+			"task": map[string]any{
+				"session_id": "worker-1", "title": title, "description": "목적과 요구",
+				"completion_criteria": "PR 이 머지되면 끝", "status": workStatusReview,
+			},
+		})
+	}
+	refused := func(t *testing.T, decoded map[string]any, code string) {
+		t.Helper()
+		message, _ := decoded["error"].(string)
+		if code != "conflict" || !strings.Contains(message, taskReviewOpenTool) {
+			t.Fatalf("task_put → review = %q %v, want a conflict naming %s", code, decoded, taskReviewOpenTool)
+		}
+	}
+	for _, from := range []struct {
+		name  string
+		shown string
+		build func(t *testing.T, s *managerWorkDB, h http.Handler, id string)
+	}{
+		{"planned", workStatusPlanned, func(t *testing.T, s *managerWorkDB, _ http.Handler, id string) {
+			newWorkTask(t, s, id, "c-"+id, nil)
+		}},
+		{"running", workStatusRunning, func(t *testing.T, s *managerWorkDB, _ http.Handler, id string) {
+			newWorkTask(t, s, id, "c-"+id, map[string]any{"status": workStatusRunning})
+		}},
+		{"answered", workStatusPlanned, func(t *testing.T, s *managerWorkDB, h http.Handler, id string) {
+			newWorkTask(t, s, id, "c-"+id, map[string]any{"status": workStatusRunning})
+			receiveReviewAnswerState(t, s, h, id, id, repoApproval())
+		}},
+		{"unknown", "unknown", func(t *testing.T, s *managerWorkDB, _ http.Handler, id string) {
+			seedStoredStatus(t, s, id, legacyBlockedWord)
+		}},
+	} {
+		t.Run(from.name, func(t *testing.T) {
+			s, _ := newTestManagerWorkDB(t)
+			id := "task-" + from.name
+			from.build(t, s, workViewHandler(t, s), id)
+			version, stored := taskVersionOf(t, s, id), storedStatusOf(t, s, id)
+			decoded, code := put(t, s, id, "bare", version, "작업 '하나'")
+			refused(t, decoded, code)
+			if got := taskStatusOf(t, s, id); got != from.shown {
+				t.Fatalf("a refused write moved the task to %q, want %q", got, from.shown)
+			}
+			if storedStatusOf(t, s, id) != stored || taskVersionOf(t, s, id) != version {
+				t.Fatalf("a refused write changed the row")
+			}
+		})
+	}
+	t.Run("created", func(t *testing.T) {
+		s, _ := newTestManagerWorkDB(t)
+		decoded, code := put(t, s, "task-new", "create", 0, "작업 '하나'")
+		refused(t, decoded, code)
+		wantWorkCode(t, s, "task_get", map[string]any{"id": "task-new"}, "not_found")
+	})
+	// Correcting a task while its question stays open is not an entry.
+	t.Run("kept", func(t *testing.T) {
+		s, _ := newTestManagerWorkDB(t)
+		newWorkTask(t, s, "task-kept", "c1", map[string]any{"status": workStatusRunning})
+		openOneReview(t, s, "task-kept", "kept", repoApproval())
+		decoded, code := put(t, s, "task-kept", "retitle", taskVersionOf(t, s, "task-kept"), "고친 제목")
+		if code != "" || decoded["task"].(map[string]any)["title"] != "고친 제목" {
+			t.Fatalf("correcting a task at review = %q %v", code, decoded)
+		}
+		latest := mustWork(t, s, "task_get", map[string]any{"id": "task-kept"})["latest_turn"].(map[string]any)
+		if latest["question"] == nil {
+			t.Fatal("correcting the task lost its open question")
+		}
+	})
 }

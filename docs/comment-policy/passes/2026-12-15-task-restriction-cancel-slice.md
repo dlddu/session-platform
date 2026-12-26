@@ -3,6 +3,24 @@
 이번 패스는 **L 표면 2행 393줄**을 가져왔다. 두 범위는 파일을 공유하지 않으므로 두 덩어리이며,
 정의 「판정 슬라이스」의 400줄 예산 안에 들어간다(393줄).
 
+**재측정(2026-12-26)** — 이 패스는 `main` `72ca2a4` 위에서 다시 준비했다. 두 대상 파일
+(`data-plane/cmd/agent/session_work_task_restriction.go` · `data-plane/cmd/agent/session_work_cancel_test.go`)의
+주석 내용은 base `f4dfd40` 이후 변하지 않았고, 원장 두 행의 줄 수·지문도 그대로다
+(272줄 `7e9e151bd24d` · 119줄 `495b2f734620`). 따라서 아래 판정·제거 목록·유지 사유는 유효하며
+증분 재판정은 없다.
+
+**400줄 예산의 잔여 7줄** — 정의 「판정 슬라이스」의 예산(400줄)에 못 미친 7줄의 사유를 밝힌다.
+7줄짜리 미판정 L 행은 `control-plane/internal/adapter/agent/auto_archive.go`(7줄) ·
+`control-plane/internal/adapter/checkpointstore/manifest.go`(7줄) ·
+`control-plane/internal/adapter/k8s/workload_pod_profile_test.go`(7줄) ·
+`control-plane/internal/repoaccess/stored_format_test.go`(7줄) ·
+`control-plane/internal/service/stale_pod_census_test.go`(7줄) ·
+`control-plane/internal/session/workload_catalog_test.go`(7줄) ·
+`web/e2e/multitenancy-4-operator-ui.spec.ts`(7줄) 7개인데, `checkpointstore/manifest.go` 는 열린 PR #517 이
+같은 파일을 고치고 `workload_catalog_test.go` 는 열린 PR #282 가 같은 파일을 고친다 — 정의 「좁히는 사유가
+아닌 것」의 「파일이 실제로 겹치는 열린 PR」 사유가 성립한다. 나머지 5개는 열린 형제 task 의 원장에서
+판정 칸이 이미 `완료`여서 형제 몫이다. 이번 패스가 가져갈 수 있는 7줄짜리 미판정 덩어리가 남아 있지 않다.
+
 판정 결과는 **제거 2 · 유지 391**이다. 유지 391줄은 아래 표에 **같은 사유를 공유하는 묶음**으로 묶어
 사유 한 문장씩 적었다 — 「유지는 기록으로 끝난다」.
 

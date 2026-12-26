@@ -80,6 +80,15 @@ type WriteOptions struct {
 	// The zero value is the person's chat, so a caller that knows nothing about
 	// lanes writes where it always did.
 	Lane Lane
+	// TurnKey is the caller's own name for the turn (AC-C3). Empty is a write
+	// that a resend would queue again.
+	TurnKey string
+	// Attachments are the digests of images already uploaded to this session
+	// that this turn shows the model (AC-J5). They name files the session's own
+	// pod stored, so a digest from another session's conversation resolves to
+	// nothing there; the workload refuses rather than delivering a message with
+	// its photos missing.
+	Attachments []string
 }
 
 var (
