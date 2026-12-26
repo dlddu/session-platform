@@ -17,9 +17,14 @@
 // --approvals-url, every call the platform's policy would allow waits for the
 // session owner's decision instead (askApproval), bounded by
 // CLAUDE_RUNNER_APPROVAL_WAIT_MS; the policy's denials stay denials either way.
+//
+// --mode monitor runs a codex-manager's monitor lane instead (monitor.mjs): the
+// pod's MCP servers and plugin skills, no shell, a new conversation every turn,
+// and messages into the running turn on stdin.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import readline from "node:readline";
 import { fileURLToPath } from "node:url";
 import { getSessionInfo, query } from "@anthropic-ai/claude-agent-sdk";
 import {
@@ -47,6 +52,7 @@ import {
   sameCliVersion,
   sessionFileContent,
 } from "./lib.mjs";
+import { decideMonitorTool, monitorLeftovers, monitorOptions, parseSteerLine, steerResultLine } from "./monitor.mjs";
 
 function emit(line) {
   return new Promise((resolve) => {
@@ -135,6 +141,9 @@ async function main(argv) {
     return EXIT_USAGE;
   }
   const cwd = process.cwd();
+  if (args.monitor) {
+    return runMonitorTurn(args, cwd, claudeBin);
+  }
   const sessionFile = path.join(home, SESSION_FILE);
   const recordedId = args.resume ? readSessionId(sessionFile) : null;
   const plan = resumePlan({
@@ -241,17 +250,21 @@ async function main(argv) {
     stderr: (data) => process.stderr.write(data),
   });
 
+  return runTurn(new TurnInput({ prompt: args.prompt }), options, (sessionId) => writeSessionId(sessionFile, sessionId));
+}
+
+// runTurn drives one SDK query to its end. onSession gets the conversation's id
+// as soon as the CLI reports it, so a turn that fails later still leaves the
+// conversation it did create for the next resume.
+async function runTurn(input, options, onSession) {
   let outcome = null;
-  const input = new TurnInput({ prompt: args.prompt });
   try {
     for await (const message of query({ prompt: input.messages(), options })) {
       await emit(JSON.stringify(message) + "\n");
       input.observe(message);
       const verdict = classify(message);
-      // Recorded as soon as the CLI reports it, so a turn that fails later
-      // still leaves the conversation it did create for the next resume.
       if (verdict.sessionId) {
-        writeSessionId(sessionFile, verdict.sessionId);
+        onSession(verdict.sessionId);
       }
       if (verdict.outcome) {
         outcome = verdict.outcome;
@@ -267,6 +280,41 @@ async function main(argv) {
     input.close();
   }
   return outcome === "completed" ? EXIT_OK : EXIT_TURN_FAILED;
+}
+
+async function runMonitorTurn(args, cwd, claudeBin) {
+  for (const dir of monitorLeftovers(process.env.HOME)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const options = monitorOptions({
+    args,
+    env: process.env,
+    cwd,
+    claudeBin,
+    canUseTool: async (toolName, input, policy) => {
+      const verdict = decideMonitorTool(toolName, input, policy);
+      if (verdict.allow) {
+        return { behavior: "allow", updatedInput: input };
+      }
+      await notice(`denied ${toolName}: ${verdict.message}`);
+      return { behavior: "deny", message: verdict.message };
+    },
+    stderr: (data) => process.stderr.write(data),
+  });
+  const input = new TurnInput({ prompt: args.prompt });
+  const steering = readline.createInterface({ input: process.stdin });
+  steering.on("line", (line) => {
+    const request = parseSteerLine(line);
+    if (request) {
+      emit(steerResultLine(request.id, input.steer(request.text)));
+    }
+  });
+  try {
+    return await runTurn(input, options, () => {});
+  } finally {
+    steering.close();
+    process.stdin.destroy();
+  }
 }
 
 main(process.argv.slice(2)).then(

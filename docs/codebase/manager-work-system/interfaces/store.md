@@ -47,8 +47,7 @@ DB를 열고, 호출 하나를 트랜잭션 하나로 감싸고, 도구 이름�
 | `task_review_open`·`resume`·`complete` | `runReviewTool` | [상태 전이·검토](transitions.md#runreviewtool) |
 | `task_cancel_backfill` | `backfillCancelledTasks` | [상태 전이·검토](transitions.md#backfillcancelledtasks) |
 | `task_direct_claim`·`release`·`get` | `runDirectTool` | [직접 진행](parent.md#rundirecttool) |
-| `monitor_get`·`list`·`put`·`delete` | `runMonitorTool` | [모니터 루프](monitor.md#runmonitortool) |
-| `monitor_round_*` 넷 | `runRound` | [모니터 회차](monitor.md#runround) |
+| `monitor_round_inspect` | `runRound` | [모니터 회차](monitor.md#runround) |
 | `lane_ask`·`lane_answer` | `managerWorkDB.callLaneHandover` (트랜잭션 밖) | [레인·인계](lanes.md#calllanehandover) |
 | `reclaim_snapshot_workload_pod` | `managerWorkDB.callMonitorReclaim` (트랜잭션 밖) | [회수](monitor.md#callmonitorreclaim) |
 | `task_direct_reply_context` | `managerWorkDB.directReplyContext` (트랜잭션 밖) | [결과 수거](results.md#작업자-접수-색인) |

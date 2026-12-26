@@ -2,23 +2,24 @@
 
 기존 30분 통합 예약의 프롬프트가 같은 모니터 레인을 깨운다(예약은 그대로다). 2026-12-14부터 회차는 **자기 명단을 만들지 않는다.** 모니터가 기존 읽기 도구로 살아 있는 기록을 직접 순회한다 — `task_list status=planned`, 이어서 `task_list status=running`(각각 자기 `next_cursor`를 `after_id`로), 그리고 그 결과의 각 작업마다 `turn_list open=true`(자기 `next_cursor`를 `after_turn_id`로). 새 명단·해시·커서는 없고, 쓰는 것도 없다. 마지막 페이지 밖의 작업, 요청이 여러 개인 작업, 턴이 없는 최초 등록도 포함된다. review·completed·cancelled·unknown 작업은 열린 요청이 남아 있어도 쿼리 단계에서 빠진다 — 그 요청을 어떻게 할지는 작업 자신의 상태가 이미 답했기 때문이다(review 는 사람을 기다리고, completed·cancelled 는 끝났고, 모르는 상태는 사람이 정리할 일이다). 저장된 상태 칸으로 거르는 것이 곧 공식 상태로 거르는 것이다 — 아는 상태는 그대로 읽히고, 모르는 말은 planned·running 이 아니라 unknown 으로 투영된다(`projectUnknownWorkStatus`). 순회는 Task·Turn 및 사용자의 검토 선택지를 생성하지 않고 아무것도 쓰지 않는다. 회차는 항목마다 판단을 적지 않는다 — 어디까지 왔는지는 Task·Turn의 공식 기록과 작업자 영수증이 답한다(2026-12-14, monitor_round_settle 제거).
 
-**끊긴 순회는 첫 페이지부터 다시 읽는다.** 중단 지점을 남기는 저장된 커서가 없기 때문이고, 그래서 같은 회차를 두 번 돌아도 바깥 효과가 두 번 나가지 않는다 — 중복을 막는 것은 순회가 아니라 `sp_work_round_effect`의 실행 키와 그 권한(`sp_work_round_permit`), 그리고 발송 직전 `turn_dispatch`가 다시 보는 fence다.
+**끊긴 순회는 첫 페이지부터 다시 읽는다.** 중단 지점을 남기는 저장된 커서가 없기 때문이고, 그래서 같은 회차를 두 번 돌아도 바깥 효과가 두 번 나가지 않는다 — 중복을 막는 것은 순회가 아니라 턴 claim과 발송 기록(`turn_dispatch`·`turn_send`)이다.
 
 **소비자가 알아야 할 동작 변화 하나**: 옛 명단에는 「시작하지 않은 검토 답변 턴을 같은 순번의 다른 턴보다 먼저」라는 우선순위 칸이 있었다. 순회에는 그 칸이 없고 `turn_list`는 턴의 출처를 싣지 않으므로, **그 우선순위는 사라졌다.** 검토 답변의 빠른 길은 원래 답변 통지이고 회차는 백스톱이므로 기능이 끊기지는 않지만, 백스톱 안에서의 순서는 작업 id·턴 id 순이다.
 
 | 모니터 전용 도구 | 근거와 결과 |
 |---|---|
-| monitor_round_intent | 명단에 있었는지 묻지 않는다 — 살아 있는 작업·턴을 그대로 읽는다. 최신 담당, 원장의 task·turn·book 버전, 과거 intent를 확인하고, 작업의 현재 상태가 그 행동을 허용해야 한다(planned, 또는 cancel·실제 턴이면 running). 실행 키는 슬롯별 난수·task·실제 turn(등록은 0)·행동·대상에서 만든다. 새 키만 한 번 may_attempt를 반환한다. 실제 턴은 기존 turn claim과 turn_dispatch를 통과해야 한다. |
-| monitor_round_inspect | 이 슬롯이 발급한 예약 원장을 읽는다 — 실행 키, 발급 당시 권한(permit), 받는 턴의 영수증 유무. 집계는 `reserved`·`uncollected`, 배열은 `reservations`(항목마다 `task_id`·`turn_id`·`action_intents`). **세대로 거르지 않는다** — 재시작이 대조해야 할 것은 옛 세대가 예약하고 수거하지 못한 키이기 때문이다. 다음 페이지는 next_cursor의 두 필드를 after_id·after_turn_id로 전달한다. |
+| monitor_round_inspect | 옛 이미지의 회차가 남긴 예약 원장을 읽는다 — 실행 키, 발급 당시 권한(permit), 받는 턴의 영수증 유무. 집계는 `reserved`·`uncollected`, 배열은 `reservations`(항목마다 `task_id`·`turn_id`·`action_intents`). **세대로 거르지 않는다** — 재시작이 대조해야 할 것은 옛 세대가 예약하고 수거하지 못한 키이기 때문이다. 다음 페이지는 next_cursor의 두 필드를 after_id·after_turn_id로 전달한다. |
 
 외부 효과 전 최신 원문과 권한을 대조한다. direct 선택이 선행하면 모니터 인계를 차단하고, intent가 선행하면 direct 인수 시 이미 예약된 키가 보인다. 응답 유실과 unknown_run은 외부 결과 대조가 필요한 상태다. 작업자 접수·같은 seq의 final/end·결과 수락은 기존 계약을 사용한다. 완료·취소를 관측한 결과만으로 새 상태 전이를 쓰지 않는다. 삭제되거나 처리 불명인 작업은 그 항목 자체에 reconcile 행동과 원인이 실려 나오므로 페이지가 끊기지 않는다. 회차 항목에는 처리 여부·판단을 적는 칸도, 중단 지점을 남기는 체크포인트도 없다 — 중간에 끊긴 순회는 첫 페이지부터 다시 읽는다.
+
+**모니터 자신에 대한 행은 없다(2026-12-17, 스키마 버전 13).** `sp_work_monitor`와 `monitor_get`·`monitor_list`·`monitor_put`·`monitor_delete`, 그 행을 조건으로 삼던 `monitor_round_intent`가 함께 퇴역했다. 예약이 있는지·주기·다음 실행은 `schedule_list`가 답하고, 할 일은 위의 순회가 답한다. 스케줄은 사이드카 메모리에만 있으므로 파드가 다시 뜨면 예약이 사라지고, 켜져 있었다는 기록도 없다. 다시 켜는 것은 사람이다.
 
 ## 적용 및 복구
 
 1. 플랫폼, 모니터 스킬, 작업 화면의 읽기 지원을 먼저 반영한다. 운영 전환 전 기존 읽기 경로와 격리된 동일 데이터의 ID·턴별 대조를 수행한다.
-2. 운영 전환 결정이 있으면 기존 monitor note에 dispatch_mode를 platform으로 기록한다. 각 run claim에 같은 note의 generation 및 run.id를 기록한다. 첫 페이지부터 마지막 페이지까지 monitor version을 유지하고, 남길 것이 있으면 작업 기장(task_book)과 공식 Task·Turn에 쓴다. 세대나 운영 선택이 바뀌면 오래된 run은 거절된다.
+2. 회차는 자기 실행을 DB에 적지 않는다. 남길 것은 공식 Task·Turn에 쓴다. 모니터 레인은 한 번에 한 턴만 돌므로 회차 둘이 겹치지 않는다.
 3. 레인 재시작 시 회차를 첫 페이지부터 다시 읽고 기존 영수증과 대조한다. 사이드카 재시작 시 기존 예약 유실 계약도 적용한다. Pod 검증 뒤 마지막 페이지까지 읽고 나면 원래 예약에서 다음 회차를 정한다. 정산 기록이 없으므로 이전 회차가 남긴 미결이 다음 회차의 우선순위가 되지 않는다.
-4. 이전 경로로 복구할 때는 monitor_put CAS로 dispatch_mode를 해제하고 version을 올린다. 구버전 이미지로 되돌리면 그 이미지가 `sp_work_round_item`·`sp_work_round`를 `CREATE TABLE IF NOT EXISTS`로 다시 만들고 다시 명단을 쓴다 — 아직 표를 지우지 않은 슬롯에서는 그대로 되돌아가고, 이미 지운 슬롯에서는 빈 표로 다시 시작한다(옛 행은 백업 사본에만 남는다). 신·구 이미지를 같은 슬롯에 번갈아 붙이는 것은 경계 밖이다. inspect 및 task_book_get의 action_intents를 작업자 영수증과 대조한 뒤 기존 회차에 넘긴다. 이미 발행된 효과를 취소하거나 재전송하는 전환이 아니다. 새 10분 또는 작업별 예약을 만들지 않는다.
+4. 스키마 버전 13으로 올라간 슬롯은 버전 12까지 아는 이미지가 거절한다(`schema_version`). 되돌리려면 버전 13을 아는 이미지로 서빙한다. 회차 명단을 쓰던 구버전 이미지로 되돌리면 그 이미지가 `sp_work_round_item`·`sp_work_round`를 `CREATE TABLE IF NOT EXISTS`로 다시 만들고 다시 명단을 쓴다 — 아직 표를 지우지 않은 슬롯에서는 그대로 되돌아가고, 이미 지운 슬롯에서는 빈 표로 다시 시작한다(옛 행은 백업 사본에만 남는다). 신·구 이미지를 같은 슬롯에 번갈아 붙이는 것은 경계 밖이다. inspect 및 task_book_get의 action_intents를 작업자 영수증과 대조한 뒤 기존 회차에 넘긴다. 이미 발행된 효과를 취소하거나 재전송하는 전환이 아니다. 새 10분 또는 작업별 예약을 만들지 않는다.
 
 로컬 재현은 data-plane에서 `go test -p 1 ./cmd/agent -run '^TestRound|^TestARound|^TestThe|^TestRetired|^TestWorkRound' -count=1 -v`로 실행한다(아래 측정 표는 2026-12-14 명단 시절의 실행값이고, 순회로 바뀐 뒤 다시 재지 않았다). SQLite 기반의 실제 작업 도구를 호출하며 운영 슬롯이나 운영 작업자를 사용하지 않는다. 목록 준비, 외부 작업자 접수 대기, 작업 자체의 완료 시간은 각각 구분해서 비교한다.
 
@@ -34,7 +35,7 @@ Linux arm64, Go 1.25.5, 임시 SQLite, 순차 호출, 같은 작업 집합을 �
 
 마지막 작업자의 대기는 이 실행에서 늘었다. 준비시간 단축을 작업자 대기시간 단축으로 환산하지 않는다. 운영 적용 후 같은 정의로 접수 대기와 가장 오래 기다린 작업을 별도로 관측한다. dry_run 응답의 sha256은 작업 ID 오름차순·턴 번호 오름차순으로 각 항목을 `task_id/십진 turn_id`와 LF로 이어 계산한다. 기존 전체 페이지에서 만든 지문과 비교하면 개수만 같은 다른 대상을 검출할 수 있다.
 
-실제 턴의 intent는 현재 claim_token도 확인한다. 등록 근거로 예약한 배정은 instruction만 있는 실제 인계 턴 하나에 같은 operation_key로 연결한다. 발송 직전 turn_dispatch(intended) 트랜잭션이 모니터 세대·version, 작업·권한 기장 버전을 다시 검사한다. 기존 영수증 보존은 권한 회수 후에도 가능하다. 미접수 재시도는 수신 측의 거절 증거를 task_book의 details.round_nonacceptance에 operation_key·target·proof_id·outcome=not_accepted·evidence로 기록한 경우에만 같은 키로 인수한다. 같은 증거는 한 번만 소비된다. 구 경로 복귀 표시는 monitor.note의 dispatch_mode=legacy이다. 기존 예약 키는 turn_dispatch에 observed=not_accepted, proof_id, expected_book_version을 명시하고 동일한 증거 검사를 통과해 회수한다.
+옛 이미지가 남긴 예약이 있는 작업은 `turn_dispatch`(intended)가 막는다. 허가가 가리키던 모니터 행이 없어 그 허가가 아직 유효한지 물을 수 없기 때문이다. 받는 쪽이 거절했고 그 키를 단 턴에 영수증이 없으면, observed=not_accepted·proof_id·expected_book_version을 함께 보내 같은 키로 한 번 다시 보낸다. 같은 증거는 한 번만 소비된다. 등록 근거로 예약된 배정은 instruction만 있는 실제 인계 턴 하나에 묶인다.
 
 직접 진행 소유자는 기존 슬롯의 task_book.details.direct_execution과 #303이 설치된 슬롯의 held 선택 행에서 읽는다. 소유 이관이 불명확하면 항목을 보류한다. 같은 Task의 task_get 및 task_book_get에는 아직 대조할 action_intents가 포함된다. #303의 인수 응답에서도 task에 포함된 동일 기록을 읽는다.
 

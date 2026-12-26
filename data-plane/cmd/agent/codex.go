@@ -26,9 +26,11 @@ const (
 	legacyWorkloadCodexChat = "codex-chat"
 
 	// Keep in sync with control-plane/internal/adapter/k8s (CodexModelEnvVar).
-	codexModelEnv           = "CODEX_MODEL"
-	codexReasoningEffortEnv = "CODEX_REASONING_EFFORT"
-	codexRunnerBinaryEnv    = "CODEX_RUNNER_BIN"
+	codexModelEnv                = "CODEX_MODEL"
+	codexReasoningEffortEnv      = "CODEX_REASONING_EFFORT"
+	codexRunnerBinaryEnv         = "CODEX_RUNNER_BIN"
+	managerMonitorCodexModelEnv  = "MANAGER_MONITOR_CODEX_MODEL"
+	managerMonitorCodexEffortEnv = "MANAGER_MONITOR_CODEX_EFFORT"
 	// codex's telemetry goes straight to Grafana Cloud's OTLP gateway. The
 	// endpoint is the gateway's base URL (…grafana.net/otlp); username is the
 	// stack's numeric instance id and token an access policy token with
@@ -92,11 +94,16 @@ type codexCLI struct {
 	schedulerURL     string
 	otelEndpoint     string
 	// lane is this workload's manager lane, empty for a single-lane manager or
-	// codex-task; it names the telemetry's environment.
-	lane           string
-	probeSidecar   func(proxyURL string) (codexSidecar, error)
-	refreshSidecar func(proxyURL string) (miniMaxRefreshResult, error)
-	logger         *slog.Logger
+	// codex-task; it names the telemetry's environment and the lane this
+	// workload reaches the K3s MCP as (AC-N11).
+	lane string
+	// laneIncarnation is this run of that lane. It goes into the lane's K3s MCP
+	// address beside the role, so the sidecar can tell this run from an earlier
+	// one — the same reason the work database and the scheduler carry it.
+	laneIncarnation string
+	probeSidecar    func(proxyURL string) (codexSidecar, error)
+	refreshSidecar  func(proxyURL string) (miniMaxRefreshResult, error)
+	logger          *slog.Logger
 }
 
 func newCodexCLI(k3sProxyURL string, logger *slog.Logger) codexCLI {
@@ -147,6 +154,31 @@ func (c codexCLI) argv(binary, model, prompt string, resume bool) []string {
 	return append(argv, "--", prompt)
 }
 
+// Each `--image` is a path this agent minted in the session's own attachment
+// directory, so the runner builds `{"type":"localImage","path":…}` input items
+// from paths the model never chose and cannot substitute — the reason this is
+// an input path and not a restored `view_image` tool.
+//
+// Each `--document` is a path to text this agent already extracted, which the
+// runner turns into one more `text` input item. A document takes that route
+// because the model has no way to read a PDF itself and giving it one would be
+// the surface change this whole design avoids (codex_documents.go).
+func (c codexCLI) argvWithAttachments(binary, model, prompt string, resume bool, attachments []resolvedAttachment) []string {
+	argv := c.argv(binary, model, prompt, resume)
+	// The prompt is the single positional after `--`, so the attachments go in
+	// front of it rather than being appended.
+	cut := len(argv) - 2
+	flags := make([]string, 0, len(attachments)*2)
+	for _, a := range attachments {
+		if a.IsDocument() {
+			flags = append(flags, "--document", a.TextPath)
+			continue
+		}
+		flags = append(flags, "--image", a.Path)
+	}
+	return append(append(append([]string{}, argv[:cut]...), flags...), argv[cut:]...)
+}
+
 func (c codexCLI) schedulerStateURL() string {
 	return schedulerStateURLFor(c.schedulerURL)
 }
@@ -193,7 +225,7 @@ func (c codexCLI) ensureHome(homeDir string, _ toolSurface) error {
 		}
 	}
 	if sidecar.configured {
-		mcpURL, err := k3sProxyMCPURL(c.k3sProxyURL)
+		mcpURL, err := c.laneK3SMCPURL()
 		if err != nil {
 			return err
 		}
@@ -303,37 +335,20 @@ func validateLoopbackSidecarEndpoint(raw string, wantPort int) error {
 	return nil
 }
 
-// newCodexWorkloadFromEnv builds a codex agent from the pod environment the
-// control plane injects (AC-J1, AC-J6; AC-M1, AC-M2, AC-M4).
-//
-// lane is which lane of a manager pair this workload is (AC-N11,
-// manager_lane.go). The zero lane is a workload that is the only one in its pod,
-// which is every type but a paired manager and every manager created before the
-// pair.
-func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode bool, lane managerLane) (*claudeWorkload, error) {
+// codexLaneCLIFromEnv is what a lane is told about its pod: the sidecar, the
+// agent and the MCP addresses, each the lane's own. Whichever CLI runs the lane
+// takes these from here, so a lane cannot be addressed two ways.
+func codexLaneCLIFromEnv(workload string, logger *slog.Logger, lane managerLane) (codexCLI, error) {
 	proxy, err := validateCodexClientEnv()
 	if err != nil {
-		return nil, err
-	}
-	runTimeout, err := claudeRunTimeoutFromEnv()
-	if err != nil {
-		return nil, err
+		return codexCLI{}, err
 	}
 	cli := newCodexCLI(proxy, logger)
+	cli.lane = lane.role
+	cli.laneIncarnation = lane.incarnation
 	cli.agentURL = loopbackAgentURL(env("DATA_PLANE_AGENT_ADDR", defaultAddr))
-	effort := os.Getenv(codexReasoningEffortEnv)
-	// Both types keep their ChatGPT login in a pool slot (AC-M2, AC-N6). A
-	// manager's two lanes share one slot object: the login is one file, and one
-	// process's lock is what keeps their copies from racing (auth_slot.go).
-	slot := lane.slot
-	if slot == nil {
-		slot, err = newAuthSlotFromEnv(codexAuthFile, codexAuthHomeRel, logger)
-		if err != nil {
-			return nil, err
-		}
-	}
 	if cli.schedulerURL, err = schedulerMCPURLFromEnv(os.Getenv); err != nil {
-		return nil, err
+		return codexCLI{}, err
 	}
 	// The monitor lane's refresh_skills calls its own conversation's route. The
 	// refresh is the pod's — one clone, installed into both lanes — but the
@@ -350,11 +365,77 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 	// (AC-P4).
 	if cli.schedulerURL != "" && lane.role != "" {
 		if cli.schedulerURL, err = schedulerLaneMCPURL(cli.schedulerURL, lane.role, lane.incarnation); err != nil {
+			return codexCLI{}, err
+		}
+	}
+	if workload == workloadCodexTask {
+		cli.task = true
+	} else {
+		if cli.managerWorkDBURL, err = managerWorkDBMCPURLFromEnv(); err != nil {
+			return codexCLI{}, err
+		}
+		// A lane calls the database as itself. Deriving the address here rather
+		// than taking one from the environment keeps the lane's identity tied to
+		// the workload the platform started as that lane (AC-N11).
+		if cli.managerWorkDBURL != "" && lane.role != "" {
+			if cli.managerWorkDBURL, err = managerWorkDBLaneMCPURL(cli.managerWorkDBURL, lane.role, lane.incarnation); err != nil {
+				return codexCLI{}, err
+			}
+		}
+	}
+	return cli, nil
+}
+
+const monitorProofEnv = "SESSION_MONITOR_PROOF"
+
+// monitorProofFromEnv mints the proof that lets the manager work database tell
+// the monitor lane from any other loopback caller, empty for a lane or a pod
+// that has none.
+func monitorProofFromEnv(lane managerLane) (string, error) {
+	path := os.Getenv("MONITOR_LANE_PROOF_FILE")
+	if lane.role != laneMonitor || path == "" {
+		return "", nil
+	}
+	return newMonitorProof(path)
+}
+
+// newCodexWorkloadFromEnv builds a codex agent from the pod environment the
+// control plane injects (AC-J1, AC-J6; AC-M1, AC-M2, AC-M4).
+//
+// lane is which lane of a manager pair this workload is (AC-N11,
+// manager_lane.go). The zero lane is a workload that is the only one in its pod,
+// which is every type but a paired manager and every manager created before the
+// pair.
+func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode bool, lane managerLane) (*claudeWorkload, error) {
+	cli, err := codexLaneCLIFromEnv(workload, logger, lane)
+	if err != nil {
+		return nil, err
+	}
+	runTimeout, err := claudeRunTimeoutFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	model := env(codexModelEnv, platformDefaultModel)
+	effortKey := codexReasoningEffortEnv
+	if lane.role == laneMonitor && !cli.task {
+		model = env(managerMonitorCodexModelEnv, model)
+		if os.Getenv(managerMonitorCodexEffortEnv) != "" {
+			effortKey = managerMonitorCodexEffortEnv
+		}
+	}
+	effort := os.Getenv(effortKey)
+	// Both types keep their ChatGPT login in a pool slot (AC-M2, AC-N6). A
+	// manager's two lanes share one slot object: the login is one file, and one
+	// process's lock is what keeps their copies from racing (auth_slot.go).
+	slot := lane.slot
+	if slot == nil {
+		slot, err = newAuthSlotFromEnv(codexAuthFile, codexAuthHomeRel, logger)
+		if err != nil {
 			return nil, err
 		}
 	}
 	if effort != "" && !slices.Contains(codexReasoningEfforts, effort) {
-		return nil, fmt.Errorf("%s must be one of %s, got %q", codexReasoningEffortEnv, strings.Join(codexReasoningEfforts, ", "), effort)
+		return nil, fmt.Errorf("%s must be one of %s, got %q", effortKey, strings.Join(codexReasoningEfforts, ", "), effort)
 	}
 	cli.effort = effort
 	otel, err := codexOTelFromEnv()
@@ -364,40 +445,24 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 		return nil, err
 	}
 	cli.otelEndpoint = otel.endpoint
-	cli.lane = lane.role
-	if workload == workloadCodexTask {
-		cli.task = true
-	} else {
-		if cli.managerWorkDBURL, err = managerWorkDBMCPURLFromEnv(); err != nil {
-			return nil, err
-		}
-		// A lane calls the database as itself. Deriving the address here rather
-		// than taking one from the environment keeps the lane's identity tied to
-		// the workload the platform started as that lane (AC-N11).
-		if cli.managerWorkDBURL != "" && lane.role != "" {
-			if cli.managerWorkDBURL, err = managerWorkDBLaneMCPURL(cli.managerWorkDBURL, lane.role, lane.incarnation); err != nil {
-				return nil, err
-			}
-		}
-	}
 	stateDir := env("CLAUDE_CODE_STATE_DIR", defaultClaudeStateDir)
 	if lane.stateDir != "" {
 		stateDir = lane.stateDir
 	}
 	redact := codexRedactionLiterals()
 	runEnv := otel.runEnv(os.Getenv(sessionIDEnv), cli.workloadName(), lane.role)
-	if path := os.Getenv("MONITOR_LANE_PROOF_FILE"); lane.role == laneMonitor && path != "" {
-		proof, err := newMonitorProof(path)
-		if err != nil {
-			return nil, err
-		}
-		runEnv = append(runEnv, "SESSION_MONITOR_PROOF="+proof)
+	proof, err := monitorProofFromEnv(lane)
+	if err != nil {
+		return nil, err
+	}
+	if proof != "" {
+		runEnv = append(runEnv, monitorProofEnv+"="+proof)
 		redact = append(redact, proof)
 		cli.monitorAuth = true
 	}
 	return newClaudeWorkload(claudeConfig{
 		StateDir:    stateDir,
-		Model:       env(codexModelEnv, platformDefaultModel),
+		Model:       model,
 		Binary:      env(codexRunnerBinaryEnv, defaultCodexRunnerBinary),
 		RestoreMode: restoreMode,
 		Runner:      execCommandRunner{},

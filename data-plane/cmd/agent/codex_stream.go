@@ -26,6 +26,15 @@ type codexStreamProjector struct {
 	finalAnswer    string
 	reply          parentReplyContext
 	ambiguousReply bool
+	tasks          []string
+	turnEventRecorder
+}
+
+// turnEventRecorder is what a lane's projector keeps about its turn besides the
+// text: the worker receipts the platform collects results by (AC-N18) and the
+// events a reader outside the session sees (AC-N16). The Codex and the Claude
+// projector both embed it, so either runner's lane leaves the same record.
+type turnEventRecorder struct {
 	workerReceipts *workerReceiptIndex
 	writing        map[string]writeInFlight
 	// public, when set, receives this turn's published events (AC-N16,
@@ -36,6 +45,17 @@ type codexStreamProjector struct {
 	// now stamps those events. Injected so a test can read a fixed clock.
 	now func() string
 }
+
+func (r *turnEventRecorder) recordTo(receipts *workerReceiptIndex, public publicEventSink, now func() string) {
+	r.workerReceipts, r.public, r.now = receipts, public, now
+}
+
+type turnRecorder interface {
+	recordTo(receipts *workerReceiptIndex, public publicEventSink, now func() string)
+	hearSteerReplies(desk *steerDesk)
+}
+
+var _ turnRecorder = (*codexStreamProjector)(nil)
 
 const (
 	// codexMaxRecordBytes bounds one buffered line. A record past it is
@@ -66,6 +86,8 @@ func (p *codexStreamProjector) withSteerDesk(desk *steerDesk) *codexStreamProjec
 	p.steer = desk
 	return p
 }
+
+func (p *codexStreamProjector) hearSteerReplies(desk *steerDesk) { p.withSteerDesk(desk) }
 
 func (p *codexStreamProjector) Write(chunk []byte) (int, error) {
 	originalLen := len(chunk)
@@ -158,12 +180,7 @@ func (p *codexStreamProjector) projectLine(line []byte) error {
 	case codexSteerType:
 		// A protocol line for the platform, not a line of the conversation:
 		// it is routed and never written to the session output.
-		if p.steer != nil {
-			var reply steerReply
-			if json.Unmarshal(line, &reply) == nil && reply.ID != "" {
-				p.steer.resolve(reply.ID, steerOutcome{Status: reply.Status, TurnID: reply.TurnID, Reason: reply.Reason})
-			}
-		}
+		routeSteerReply(p.steer, line)
 		return nil
 	case codexNoticeType:
 		if text := jsonString(record.Text); text != "" {
@@ -202,6 +219,9 @@ func (p *codexStreamProjector) projectItem(event string, item codexStreamItem) e
 		}
 	case "mcp_tool_call":
 		p.workerToolEvent(event, item)
+		if event == "item.completed" && jsonString(item.Server) == codexManagerWorkDBServerName {
+			p.nameTask(item)
+		}
 		if event == "item.completed" && jsonString(item.Server) == codexManagerWorkDBServerName && jsonString(item.Tool) == parentReplyTool {
 			if p.finalAnswer != "" {
 				p.ambiguousReply = true
@@ -234,14 +254,14 @@ func (p *codexStreamProjector) projectItem(event string, item codexStreamItem) e
 // A new kind of item the projector learns to show is not published until
 // somebody adds a call here — which is the point: the default for a new item is
 // "not published".
-func (p *codexStreamProjector) publishMessage(text string) {
+func (p *turnEventRecorder) publishMessage(text string) {
 	if p.public == nil {
 		return
 	}
 	p.public.publishMessage(text, p.stamp())
 }
 
-func (p *codexStreamProjector) publishTool(name, status string) {
+func (p *turnEventRecorder) publishTool(name, status string) {
 	if p.public == nil {
 		return
 	}
@@ -252,7 +272,7 @@ func (p *codexStreamProjector) publishTool(name, status string) {
 	p.public.publishToolStarted(name, p.stamp())
 }
 
-func (p *codexStreamProjector) stamp() string {
+func (p *turnEventRecorder) stamp() string {
 	if p.now == nil {
 		return ""
 	}

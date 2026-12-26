@@ -114,3 +114,49 @@ main 진행으로 이 18행의 주석이 바뀌어(가장 크게 `data-plane/cmd
   여전히 주석 0줄이라 행이 없다(빈 범위는 등재가 아니다 — R1).
 - 나머지 15행은 줄 수·지문을 병합 트리 실측으로 갱신하고 판정 칸을 `완료` 로 두었다.
   게이트 `scripts/check_comment_policy.py` 는 rc=0 — R1~R6 위반 0.
+
+## 2026-12-26 증분 재판정 (최신 main `c6c79420` 병합 후)
+
+### 왜 다시 쟀나
+
+이 패스의 두 번째 증분(2026-12-16)의 base 는 `f3fe10d`였고, 그 뒤 main 은 101커밋을 따라갔다
+(`c6c79420`). main 진행으로 이 슬라이스의 네 파일에 새 주석이 들어와(총 41줄 —
+`data-plane/cmd/agent/codex.go` 28 · `data-plane/cmd/agent/codex_stream.go` 8 ·
+`control-plane/test/codex_orchestrator_test.go` 4 · `control-plane/test/e2e_codex_2_pod_shape_test.go` 1)
+원장 15행의 줄 수·지문이 어긋났고, 새 주석은 필요성 시험도 · 유지 사유도 없었다. 이번 증분은
+**최신 main `c6c79420` 을 이 브랜치에 `merge --no-ff` 로 얹은 트리에서 다시 판정한 결과**다 —
+재측정만으로 닫지 않고, main 이 새로 더한 41줄마다 필요성 시험을 걸었다.
+
+첫 판정 398줄(제거 118 · 유지 280) · 2026-12-16 증분 415줄(제거 6 · 유지 409) · 이번 41줄(제거 11 · 유지 30) —
+**누적 854줄 판정 · 제거 135 · 유지 719**.
+
+### 제거 — 11줄 (증분)
+
+| 파일 | 제거 | 줄 | 좌표 |
+| --- | --- | ---: | --- |
+| `data-plane/cmd/agent/codex.go` | `argvWithAttachments` doc 첫 줄(선언 재진술)과 그 아래 구분 `//`, `argvWithAttachments` 안의 `--document` 반복 서술 4줄, `monitorProofEnv` const doc | 7 | 함수·상수 이름과 바로 아래 코드, AC-J5·AC-N11 |
+| `data-plane/cmd/agent/codex_stream.go` | `recordTo` doc, `turnRecorder` doc | 4 | 메서드·인터페이스 이름과 시그니처, AC-N16·AC-N18 |
+
+`argvWithAttachments` 의 첫 줄은 함수 이름과 시그니처를 그대로 옮겨 적는 재진술이었고, 그 아래 본문은 남겼다 —
+본문이 첨부 경로 계약의 유일한 자리다. 반복 서술은 같은 사실(문서를 텍스트 항목으로 넘긴다)을 함수
+doc과 안쪽 블록이 두 번 말하고 있어 안쪽 쪽을 지웠다 — 근거는 함수 doc에 남았다. `recordTo`·`turnRecorder`
+doc 은 메서드 시그니처를 그대로 옮겨 적는 재진술이다.
+
+### 유지 — 증분 사유 (main 이 새로 더한 주석)
+
+| 묶음 | 줄 | 필요 사유 |
+| --- | ---: | --- |
+| 첨부 입력 계약 (`data-plane/cmd/agent/codex.go` 11줄) | 11 | 「첨부 경로는 이 에이전트가 만든 경로라 모델이 고르거나 바꿀 수 없다」·「`--document` 는 추출된 텍스트 경로라 러너가 `text` 입력 항목으로 만든다」·「프롬프트는 `--` 뒤의 유일한 위치라 첨부 플래그는 앞에 붙는다」는 세 규칙은 코드 형태에서 드러나지 않는다 — 지우면 첨부가 프롬프트로 들어가거나 PDF 를 못 읽는 이유를 되찾으려면 설계 문서를 다시 파야 한다 |
+| 레인 식별 계약 (`data-plane/cmd/agent/codex.go` 7줄) | 7 | 「lane 필드는 텔레메트리 환경 표시뿐 아니라 K3s MCP 주소의 역할 이름으로도 쓰인다」·「이번 실행의 incarnation 이 주소에 들어가 사이드카가 이 실행과 이전 실행을 가른다」·「lane 의 CLI 설정은 한 곳에서만 나오게 한다」는 규칙은 필드 이름에서 드러나지 않는다 — 지우면 한 lane 이 두 주소로 지목되는 수정의 근거가 사라진다 |
+| 모니터 레인 증명 (`data-plane/cmd/agent/codex.go` 3줄) | 3 | 「monitor lane 의 증명은 워크 DB 가 다른 loopback 호출자와 monitor 를 가른다」는 보안 계약이라 코드만 읽으면 평범한 환경변수처럼 읽힌다 — 이 근거를 지우면 증명을 다른 호출자에게도 주는 수정이 통과한다 |
+| 기록 표면 공유 (`data-plane/cmd/agent/codex_stream.go` 4줄) | 4 | 「Codex 와 Claude 프로젝터가 같은 기록 구조를 물려받으니 어느 러너의 lane 이든 같은 기록을 남긴다」는 규칙은 임베딩 구조에서 드러나지 않는다 — 지우면 러너마다 기록이 갈라지는 수정의 근거가 없다 |
+| 시크릿 예외 계약 (`control-plane/test/codex_orchestrator_test.go` 4줄 · `control-plane/test/e2e_codex_2_pod_shape_test.go` 1줄) | 5 | 「AC-J6 예외는 이제 둘이다 — 텔레메트리 토큰과 아무 CLI 도 읽지 않는 이름의 monitor lane 토큰」과 「monitor 의 러너·모델·effort 는 부모의 것이 아니다」는 제약이라 테스트 이름과 단언만으로는 복원되지 않는다 — 지우면 워크로드 파드에 자격증명이 들어가는 수정이 통과한다 |
+
+### 원장 반영 (증분)
+
+- 15행의 줄 수·지문을 **병합 트리 실측값**으로 갱신하고 판정 칸을 `완료` 로 두었다
+  (합계 434줄 — control-plane 9행 163줄 · data-plane cmd/agent 6행 271줄).
+- `control-plane/cmd/control-plane/tenancy.go` · `data-plane/cmd/agent/codex_skills_mcp_test.go` 는
+  여전히 주석 0줄이라 행이 없다(빈 범위는 등재가 아니다 — R1).
+- 게이트 `scripts/check_comment_policy.py` 는 rc=0 — R1~R6 위반 0 · `L 판정 완료 962줄 / 30행`
+  · `등재 파일 L 550 / 550` (이 패스 15행 = 434줄).
