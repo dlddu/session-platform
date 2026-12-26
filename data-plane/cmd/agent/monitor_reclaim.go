@@ -224,9 +224,15 @@ func verifyTaskWorkerTurns(ctx context.Context, tx *sql.Tx, id, sid string) erro
 	// there, and its accepted seq and final are on the turn — including a turn
 	// still open because a question about the result is pending on it
 	// (session_work_collect.go).
+	// ended and responded are read apart from preserved, which conflates them
+	// with the dispatch state and the accepted seq. Telling "this turn produced
+	// nothing" from "this turn's result has not arrived yet" needs them
+	// separately, and those two cases must not share an answer.
 	rows, err := tx.QueryContext(ctx, `SELECT t.id,coalesce(a.operation_target,''),length(trim(coalesce(a.ticket,'')))>0,
  COALESCE(a.dispatch_state='dispatched' AND t.session_seq>0 AND length(trim(coalesce(t.response,'')))>0
- AND length(trim(coalesce(t.ended_at,a.worker_ended_at,'')))>0,0)
+ AND length(trim(coalesce(t.ended_at,a.worker_ended_at,'')))>0,0),
+ length(trim(coalesce(t.ended_at,a.worker_ended_at,'')))>0,
+ length(trim(coalesce(t.response,'')))>0
  FROM sp_work_turns t LEFT JOIN sp_work_turn_admin a ON a.turn_id=t.id
  WHERE t.task_id=? AND (t.session_seq IS NOT NULL OR t.instruction IS NOT NULL OR a.turn_id IS NOT NULL)
  ORDER BY t.id`, id)
@@ -238,14 +244,36 @@ func verifyTaskWorkerTurns(ctx context.Context, tx *sql.Tx, id, sid string) erro
 	for rows.Next() {
 		var n int64
 		var assigned string
-		var received, preserved bool
-		if err := rows.Scan(&n, &assigned, &received, &preserved); err != nil {
+		var received, preserved, ended, responded bool
+		if err := rows.Scan(&n, &assigned, &received, &preserved, &ended, &responded); err != nil {
 			return err
 		}
 		if assigned != "" && assigned != sid && assigned != "session/"+sid && (received || preserved) {
 			continue
 		}
-		if assigned == "" || !received {
+		if assigned == "" {
+			return fmt.Errorf("task %s turn %d lacks a collected worker receipt", id, n)
+		}
+		// A turn that ended holding neither a receipt nor an answer produced
+		// nothing, so there is nothing of it to lose. Reading it as unpreserved
+		// work made a duplicate dispatch — two turns sent to the same worker at
+		// the same moment, one of which never ran — block the reclaim of a pod
+		// forever, because the task it belongs to is finished and no retry can
+		// put a result on a turn that ended empty.
+		//
+		// `ended` is what keeps this narrow. A turn with no answer and no end is
+		// work still in flight, and that is the case this guard exists for.
+		if ended && !received && !responded {
+			continue
+		}
+		// A receipt and a recorded result are two ways of saying the same thing:
+		// the ledger holds what this turn produced. Requiring the receipt *and*
+		// nothing else on the worker's own turns — while accepting either on
+		// another worker's, four lines above — had no safety behind it. What it
+		// had was an era: turns from before the platform handed receipts to the
+		// sender carry none and never can, so one of them anywhere in a finished
+		// task sealed the pod in place.
+		if !received && !preserved {
 			return fmt.Errorf("task %s turn %d lacks a collected worker receipt", id, n)
 		}
 		if !preserved {
@@ -284,6 +312,15 @@ func (s *managerWorkDB) submitMonitorReclaim(ctx context.Context, target monitor
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.Header.Get("X-Session-Reclaim") == "refused" {
+		reason := resp.Header.Get("X-Session-Reclaim-Reason")
+		switch reason {
+		case "caller-not-manager-pod", "target-malformed", "grant-absent-or-not-pinned",
+			"grant-missing", "grant-read-failed", "grant-not-immutable-or-deleting",
+			"grant-not-pinned", "grant-pins-unavailable", "grant-does-not-name-this-target",
+			"caller-is-the-target", "grant-slot-malformed", "caller-does-not-mount-the-slot",
+			"caller-does-not-hold-the-slot-lease", "grant-names-no-worker-tenant":
+			return "", fmt.Errorf("%w (HTTP %d): %s", errReclaimRefused, resp.StatusCode, reason)
+		}
 		return "", fmt.Errorf("%w (HTTP %d)", errReclaimRefused, resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {

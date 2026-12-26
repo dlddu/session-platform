@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -196,5 +198,38 @@ func TestAnUnmigratedSlotKeepsTheOldContractAcrossARestart(t *testing.T) {
 	}
 	if !strings.Contains(details, "재시작 전") {
 		t.Fatalf("the record read back as %q", details)
+	}
+}
+
+// A list that cannot ask the database is the whole list: hiding the pair on a
+// guess would take a live record away from an unconverted slot.
+func TestTheRetiredPairIsListedWhenTheSlotCannotBeRead(t *testing.T) {
+	s, err := newManagerWorkDB(filepath.Join(t.TempDir(), "not-mounted"), false, testLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	var names []string
+	for _, definition := range s.toolDefinitions(context.Background(), workCaller{}) {
+		names = append(names, definition["name"].(string))
+	}
+	if !containsString(names, taskBookGetTool) || !containsString(names, taskBookPutTool) {
+		t.Fatalf("tools = %v", names)
+	}
+}
+
+// Only the bookkeeping pair tells its caller to read the bookkeeping. Every
+// other call that swaps book_version points at task_get, which carries it on
+// every slot.
+func TestStaleBookVersionPointsAtTaskGet(t *testing.T) {
+	var refused workError
+	if err := workGuardConflict(workGuardBook); !errors.As(err, &refused) ||
+		strings.Contains(refused.ErrorText, taskBookGetTool) || !strings.Contains(refused.ErrorText, "task_get") {
+		t.Fatalf("refusal = %v", err)
+	}
+	version := int64(1)
+	err := validateReviewTool(taskReviewResumeTool, workArgs{TaskID: "task-a", ExpectedVersion: &version})
+	if err == nil || strings.Contains(err.Error(), taskBookGetTool) || !strings.Contains(err.Error(), "task_get") {
+		t.Fatalf("refusal = %v", err)
 	}
 }

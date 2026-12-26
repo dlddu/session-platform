@@ -1,35 +1,4 @@
 #!/usr/bin/env bash
-# check-scenario-mapping.sh — enforce the 테스트 시나리오 ↔ e2e 1:1 mapping mechanically.
-#
-# The rules it checks live in docs/test/e2e.md ("시나리오 ↔ e2e 매핑 규칙"):
-#   1. scenario → file: every scenario that is on neither registration table
-#      (exceptions, deferrals) is declared by exactly one matching-unit file.
-#   2. file → scenario: every matching-unit file declares exactly one existing
-#      scenario (or `없음` for a registered smoke/infra file).
-#   3. non-scenario files must be registered in docs/test/e2e.md.
-#   4. the two registration tables may only name scenarios that exist, neither may
-#      name a scenario that also has a declaring file, and no scenario may sit on
-#      both at once.
-#   5. no declaration may reference a scenario that does not exist.
-#   6. the registry's mapping rows, non-scenario rows and totals must match
-#      reality.
-#   7. a scenario that is not excepted but cannot have a matching file right now
-#      goes on the deferral table with its reason, its current stand-in
-#      verification (if any), its owner and its release condition.
-#   8. no unclassified gap: a scenario with neither a file nor a row on one of
-#      the two tables fails the run. A gap is a judgement someone has to write
-#      down, not a counter that may quietly grow — 2026-09-08 축 교체 left 16 of
-#      them standing under a green run, which is what this rule exists to stop.
-#      Escape hatch for a new scenario: one row in 「유예」 saying why it cannot
-#      have a file yet and what has to land first.
-#
-# Matching units (everything else — the shared harness, web/e2e/journeys/**,
-# the Go suites, integration/unit/envtest — is deliberately outside):
-#   - web/e2e/*.spec.ts                     (Playwright, top level only)
-#
-# Go tests under control-plane/test/ are NOT matching units. They may stand in for
-# a deferred scenario and keep declaring it; the registry's 유예 표 must then name
-# the same pair in its 현행 대체 검증 column, which this script checks as a diff.
 #
 # Sources of truth: the `### 시나리오 N: …` headings of docs/test/*.md (the
 # registry docs/test/e2e.md itself excluded) for the scenario set, the
@@ -76,8 +45,8 @@ if [ "$sc_total" -eq 0 ]; then
 fi
 
 # ------------------------------------------------- declarations (matching units)
-: >"$tmp/decl"   # "<path>\t<scenario id>"
-: >"$tmp/nonsc"  # "<path>"
+: >"$tmp/decl"
+: >"$tmp/nonsc"
 matching=0
 for f in web/e2e/*.spec.ts; do
 	[ -e "$f" ] || continue
@@ -114,7 +83,7 @@ done
 # that is useful to a reader of the test — but every such pair must be named by
 # the 유예 표 as (시나리오, 현행 대체 검증). Checked as a diff below, so a stale
 # declaration and a stale table row both turn the gate red.
-: >"$tmp/standin"   # "<path>\t<scenario id>"
+: >"$tmp/standin"
 for f in control-plane/test/*_test.go web/e2e/*/*.spec.ts; do
 	[ -e "$f" ] || continue
 	grep -qE '^//[[:space:]]*검증 시나리오:' "$f" || continue
@@ -139,7 +108,7 @@ done <"$tmp/dups"
 cut -f2 "$tmp/decl" | sort -u >"$tmp/declared"
 
 # ------------------------------------------------------- registry blocks (docs)
-block() { # block <marker> -> the lines between <!-- marker:begin --> / :end
+block() {
 	awk -v m="$1" '
 		$0 ~ "<!-- " m ":begin -->" { on = 1; next }
 		$0 ~ "<!-- " m ":end -->"   { on = 0 }
@@ -172,7 +141,7 @@ for kind in exceptions deferred; do
 done
 # …and no scenario may sit on both. The two answer different questions
 # (영구 면제 / 지금은 둘 수 없다) and a scenario has one answer.
-overlap() { # overlap <a> <b> <말>
+overlap() {
 	comm -12 "$tmp/$1" "$tmp/$2" >"$tmp/both"
 	while read -r sc; do
 		[ -n "$sc" ] || continue
@@ -219,7 +188,7 @@ gap_total=$(grep -c . "$tmp/gaps" || true)
 gap_list=$(paste -sd'\n' "$tmp/gaps" | sed -e ':a' -e 'N' -e '$!ba' -e 's/\n/ · /g')
 
 summary=$(block scenario-summary)
-check_num() { # check_num <label> <expected>
+check_num() {
 	got=$(printf '%s\n' "$summary" | sed -nE "s/^- $1: *([0-9]+).*/\1/p" | head -1)
 	if [ -z "$got" ]; then
 		err "$REGISTRY 집계에 '- $1: <숫자>' 줄이 없다 (규칙 6)"

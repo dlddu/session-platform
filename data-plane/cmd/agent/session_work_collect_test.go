@@ -66,8 +66,8 @@ func TestAVersionSevenSlotCarriesItsObservationsOver(t *testing.T) {
 
 	mustWork(t, s, "task_list", map[string]any{})
 
-	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionReviewSubject {
-		t.Fatalf("version = %d, want %d", v, workSchemaVersionReviewSubject)
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionNoMonitorRow {
+		t.Fatalf("version = %d, want %d", v, workSchemaVersionNoMonitorRow)
 	}
 	for _, table := range []string{"sp_work_completion_check", "sp_work_observed_turn", "sp_work_completed_result", "sp_work_decided_result",
 		"sp_work_decided_basis", "sp_work_result_offer", "sp_work_result_check", "sp_work_check_source"} {
@@ -174,8 +174,8 @@ func TestAVersionEightSlotRenamesItsCompletionChecks(t *testing.T) {
 
 	mustWork(t, s, "task_list", map[string]any{})
 
-	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionReviewSubject {
-		t.Fatalf("version = %d, want %d", v, workSchemaVersionReviewSubject)
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionNoMonitorRow {
+		t.Fatalf("version = %d, want %d", v, workSchemaVersionNoMonitorRow)
 	}
 	if workTableIsThere(t, s, "sp_work_completion_check") {
 		t.Fatal("the old table survived the step")
