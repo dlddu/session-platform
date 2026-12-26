@@ -79,10 +79,10 @@
 ### OpenTelemetry 수집기
 
 - **종류**: 관측 인프라
-- **사용 도메인**: 워크로드 실행
-- **연결 코드**: `data-plane/cmd/agent/claude_otel.go`, codex 쪽 `CODEX_OTEL_*`
-- **설정**: `CLAUDE_CODE_OTEL_ENDPOINT`, `CLAUDE_CODE_OTEL_USERNAME`, `CLAUDE_CODE_OTEL_TOKEN`, `CODEX_OTEL_ENDPOINT`, `CODEX_OTEL_USERNAME`, `CODEX_OTEL_TOKEN`. 토큰 값은 출력 리댁션 목록에 들어간다(`claudeOTelRedactionLiterals`)
-- **실패 시 동작**: 확인 필요
+- **사용 도메인**: 워크로드 실행 · control plane 요청 경로 계측
+- **연결 코드**: `data-plane/cmd/agent/claude_otel.go`, codex 쪽 `CODEX_OTEL_*` · control plane 은 `control-plane/internal/observability/trace.go`·`trace_export.go`(`cmd/control-plane/main.go` 가 배선)
+- **설정**: `CLAUDE_CODE_OTEL_ENDPOINT`, `CLAUDE_CODE_OTEL_USERNAME`, `CLAUDE_CODE_OTEL_TOKEN`, `CODEX_OTEL_ENDPOINT`, `CODEX_OTEL_USERNAME`, `CODEX_OTEL_TOKEN`. 토큰 값은 출력 리댁션 목록에 들어간다(`claudeOTelRedactionLiterals`). control plane 은 `OTEL_EXPORTER_OTLP_ENDPOINT`(base 주소 — `/v1/traces` 는 코드가 붙인다)·`OTEL_SERVICE_NAME`(스팬이 보고되는 service 이름 · 기본 `control-plane`)을 읽는다. 이 레포의 배포 매니페스트(`deploy/base/deployment.yaml`)는 이 둘을 두지 않는다 — 계측은 주소를 정한 배포에서만 켜진다
+- **실패 시 동작**: data plane 쪽은 확인 필요. control plane 은 완성된 스팬을 OTLP/HTTP JSON 으로 `/v1/traces` 에 배치 내보내고, 큐(2048개)가 차면 스팬을 버린다(버린 개수를 센다). 수집기가 답하지 않으면 그 배치만 버리고 재시도하지 않는다 — 요청을 막지 않는다. 수집기에 자격 증명을 싣지 않는다
 
 ### Authelia (SPA 앞단)
 
