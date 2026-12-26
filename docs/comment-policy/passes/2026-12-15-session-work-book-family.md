@@ -1,13 +1,18 @@
-# 16차 판정 패스 — 세션 작업 장부 계열 (2026-12-15)
+# 22차 판정 패스 — 세션 작업 장부 계열 (2026-12-15)
 
-**범위** — `data-plane/cmd/agent/` 의 장부(task book)·보존(book) 계열 여덟 파일.
-L 표면 8행 399줄(판정 전 실측): `session_work_book_maintenance.go` · `session_work_book_evidence.go` ·
-`session_work_book_retired.go` · `session_work_book_retired_test.go` · `session_work_book_converted_test.go` ·
+**범위** — `data-plane/cmd/agent/` 의 장부(task book)·보존(book) 계열 여섯 파일.
+L 표면 6행 356줄(판정 전 실측): `session_work_book_maintenance.go` ·
+`session_work_book_retired.go` · `session_work_book_retired_test.go` ·
 `session_work_task_book_retire.go` · `session_work_task_book_retire_test.go` · `session_work_task_book_slot_test.go`.
+
+**이번 판정이 담지 않은 것** — `session_work_book_evidence.go`(9줄)·`session_work_book_converted_test.go`(45줄)·
+`session_work_book_maintenance_test.go`(36줄)·`session_work_book_tamper_test.go`(20줄)·
+`session_work_book_upgrade_test.go`(35줄) 다섯 행은 열린 PR이 그 파일을 고치고 원장에서도 `완료` 로
+등재해 있어 「파일이 실제로 겹치는 열린 PR이 있을 때만 그 덩어리를 뺀다」에 따라 이번 범위에서 뺀다.
 
 **판정 기준** — `docs/comment-policy/README.md` 「필요성 시험」: 이 주석을 지우면 이 코드를 고치러 온
 사람이 틀린 판단을 하거나 그 판단에 필요한 사실을 확인하는 데 상당한 비용을 치르는가.
-**결과** — 제거 15줄 · 유지 384줄(아래 유지 목록의 사유 한 문장씩).
+**결과** — 제거 15줄 · 유지 341줄(아래 유지 목록의 사유 한 문장씩).
 
 ## 걷은 것 — 15줄
 
@@ -54,13 +59,11 @@ L 표면 8행 399줄(판정 전 실측): `session_work_book_maintenance.go` · `
 | `session_work_book_maintenance.go` · 사전검사 재실행 | 아무도 설명하지 못하는 행이 하나라도 있으면 대상을 그대로 둔 채 여기서 멈추므로, 이 재실행이 전환의 조건이라는 점이 드러나지 않는다. |
 | `session_work_book_maintenance.go` · 커밋 전 확인 | 「전환됨」과 「사실이 읽힌다」가 두 상태가 아니라 하나여야 하므로, 옮긴 기록을 확인한 뒤에야 커밋한다는 사실이 코드만으로는 불명확하다. |
 | `session_work_book_maintenance.go` · `workBookStoredTriggers` | 이 이미지가 소유하는 트리거 이름이며 전환 중 `workReviewDecisionDDL` 에서 다시 만들어진다는 사실은 왜 이 목록이 여기 있는지 알려 준다. |
-| `session_work_book_evidence.go` · 지문 두 가지 | 파일 지문은 독립된 VACUUM INTO 사본을 가리키고 논리 지문은 물리적 페이지 배치가 다를 수 있는 살아 있는 슬롯에서도 통하므로, 두 지문의 용도를 나눈 이유가 코드에는 없다. |
-| `session_work_book_evidence.go` · 일관된 읽기 인증 | 살아 있는 슬롯을 사본과 한 번에 인증하고 반복은 옮기고 내리는 그 트랜잭션 안에서 비교를 다시 한다므로, 두 번 도는 경로가 왜 다른지 코드에는 없다. |
-| `session_work_book_evidence.go` · 담는 대상 | 대상 전체·사전검사와 옮길 때 쓰는 공식 기록·옮김에 영향을 주는 네 관계·저장된 스키마를 담고, 기본키 순서라 VACUUM 의 행 배치가 무관하므로 이 선택의 이유가 코드에는 없다. |
-| `session_work_book_evidence.go` · 길이 접두사 | TEXT 와 BLOB 에 길이 접두사를 붙여 임베디드 NUL 과 임의 바이트가 살아남고 NULL 을 포함한 모든 SQLite 저장 클래스가 구분되므로, 이 형식이 없으면 값이 조용히 잘린다. |
 | `session_work_book_retired.go` · 파일 머리 | 전환은 슬롯 단위이고 슬롯 자신이 어느 상태인지 말하므로, 잘못 설정한 플래그에서 추론하지 않고 무엇도 두 번 알려주지 않아도 되며, 전환 후 두 호출이 갈리는 이유(한쪽은 되감기할 수 있고 다른 쪽은 past 답이 없다)가 여기에만 있다. |
 | `session_work_book_retired.go` · `workRetiredBookDDL` | 이 DDL 을 살아 있는 스키마 밖의 여기에 둬야 이 테이블을 가진 데이터베이스가 이미 그 테이블을 가진 것뿐이 되므로, 그 이유가 코드에는 없다. |
 | `session_work_book_retired.go` · `workRetiredBookTables` | 전환이 지우는 대상을 한 번만 이름 붙여야 운영 스키마와 검사 장치가 범위 disagrees 하지 않으므로, 그 이유가 코드에는 없다. |
+| `session_work_book_retired.go` · `bookListingWait` | 도구 목록이 하나의 연결을 기다리는 시간에 상한을 두는 이유는 유지보수 트랜잭션이 길어져도 러너가 턴을 시작하지 못하는 일이 없어야 하기 때문이고, 그 상한이 2초인 값까지는 코드에 드러나지 않는다. |
+| `session_work_book_retired.go` · `bookkeepingRetired` | 명확한 예가 아니면 아니라고 판단하는 근거는 두 실패의 대가가 다르기 때문이다 — 너무 오래 걸리면 거절 한 번으로 끝나고 너무 빨리 끊으면 미전환 슬롯에 필요한 호출이 사라진다 — 이 비대칭은 코드 형태만으로는 드러나지 않는다. |
 | `session_work_book_retired.go` · `refuseRetiredBookRead` | 읽기 거부는 각 사실이 어디로 갔는지까지 말해야 호출자가 추측하거나 멈추지 않는다. |
 | `session_work_book_retired.go` · `refuseRetiredBookWrite` | 전환 전에 커밋된 쓰기는 이 지점 앞에서 되감기되므로, 이 거부에 도달하지 않는다는 사실이 없다면 여기서 무엇이 빠졌다고 오해할 수 있다. |
 | `session_work_book_retired_test.go` · `unmigratedSlot` | 이니셔티브 이 이미지가 남긴 그대로의 슬롯이며 소유자가 전환하기 전까지 물린 장부를 들고 있다는 사실이 픽스처의 기준이다. |
@@ -70,7 +73,8 @@ L 표면 8행 399줄(판정 전 실측): `session_work_book_maintenance.go` · `
 | `session_work_book_retired_test.go` · 되감기 | 이미 답한 쓰기가 같은 키로 다시 오면 원래 답을 그대로 되감기하고副作用 없이 끝나며, 되감기의 근거는 표가 아니라 영수증이라, 이 구분이 실제 동작의 핵심이다. |
 | `session_work_book_retired_test.go` · 새 쓰기 거부 | 이 슬롯이 본 적 없는 키는 새 쓰기라 거부되며, 되감기와 새 거부를 가르는 기준은 키가 같은지가 아니라 답의 존재 여부이므로, 그 기준이 코드에는 없다. |
 | `session_work_book_retired_test.go` · 읽기 거부 | 읽기에는 request_id 가 처음부터 없었으므로 되감을 past 답이 없고, 빈 기록으로 답하지 않고 outright 로 거절하므로 두 거절의 답이 다르다. |
-| `session_work_book_converted_test.go` · `armBookTripwire` | 존재하지 않는 표에 대한 조회는 이름 해석 단계에서 읽기와 쓰기 모두 실패하므로, 제품 어딘가에 남은 `sp_work_task_book` 참조가 조용히 빈 결과를 내지 않고 오류로 드러나며, 이는 tomorrow 추가될 JOIN도 잡아낸다. |
+| `session_work_book_retired_test.go` · `TestTheRetiredPairIsListedWhenTheSlotCannotBeRead` | 데이터베이스를 물을 수 없을 때조차 퇴역한 두 도구를 목록에서 숨기지 않는 이유는 추측으로 감추면 미전환 슬롯의 살아 있는 기록을 빼앗기 때문이며, 이 보존 규칙은 테스트 이름만으로는 드러나지 않는다. |
+| `session_work_book_retired_test.go` · `TestStaleBookVersionPointsAtTaskGet` | 장부 버전이 낡았을 때 읽으라고 안내할 곳이 기장 도구 둘뿐이고 나머지 호출은 모든 슬롯이 지닌 `task_get` 을 가리키는 이유가 코드만으로는 드러나지 않는다. |
 | `session_work_task_book_retire.go` · 파일 머리 | 이 읽기는 쓰기 트랜잭션을 열지 않고, 사실이 마지막 자리를 잃을 수 있는 종류를 행 단위로 이름 붙여야 사람이 결정할 수 있으며, 슬롯 소유자가 확인하고 사본을 확보한 뒤에야 전환하므로, 그 순서가 코드에만 있다. |
 | `session_work_task_book_retire.go` · `workBookBlocker` | 값이 사람의 말을 담지 않고 키 이름이나 id 만 담는다는 사실이 사전검사가 사실 모양에 대한 증거라는 뜻이므로, 그 구분이 코드에는 없다. |
 | `session_work_task_book_retire.go` · blocker 종류 | 네 종류가 각각 마지막 자리가 사라질 사실을 가리키므로, 이 분류 자체가 막으려는 실패를 말해 준다. |
