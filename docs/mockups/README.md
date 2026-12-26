@@ -162,6 +162,8 @@ mockup의 `<div class="panel">` 안 `<h4>` 제목과, 구현의 `className="pane
 > 역방향으로 `Delete session` · `Switch (AC-C4)`)는 아직 대조하지 않습니다 — 후속 작업이며,
 > `Vitals`(CPU/메모리)·`Pod uptime`처럼 **실데이터 소스가 API에 있는지**부터 확인해야 방향
 > (구현을 늘릴지 · mockup을 줄일지)이 정해지는 항목이 섞여 있습니다.
+> (단, `agent-workspace.html`은 2026-11-27부터 Lifecycle 패널의 액션 줄에 codex 세션 전용
+> `Refresh plugin skills` CTA(AC-J7)를 그린다 — 이 표는 패널 층위만 세므로 그 CTA는 여기서 세지 않는다.)
 
 ---
 
@@ -454,6 +456,7 @@ DOM이 정본이고, 표와 DOM이 어긋나면 `tools/journey-prototype.test.mj
 
 ## 마지막 갱신
 
+- **2026-11-27** — **codex 세션 전용 `Refresh plugin skills` CTA를 화면 목업에 반영 (AC-J7)**. `web/src/screens/Workspace.tsx`는 `codex-manager`·`codex-task` 세션의 Actions 패널에 `.btn.btn-ghost` 버튼(`Refresh plugin skills` · 대기 중 `Refreshing skills…` · title `Fetch the platform plugin skills again — the conversation is kept`)과 결과 알림 카피 5종을 두고 있는데 화면 목업에는 대응 요소가 없었다(`docs/mockups/*.html` 전체에서 `refresh` 0 hit). `agent-workspace.html`의 Lifecycle 패널 액션 줄(`.lc-actions` — 구현 `.action-stack`의 대응물)에 codex 세션에서만 보이는 버튼을 하나 더 그렸다. 라벨·title·대기 중 라벨·결과 알림 카피 5종(`This session has no plugin marketplace to refresh` · `Plugin skills are already up to date` · `Plugin skills refreshed — N added, M updated, K removed` · `Plugin skills refresh between turns — try again when the reply finishes` · `Could not refresh plugin skills: …`)은 구현과 1:1이고, `?refresh=unconfigured|upToDate|changed|busy|failed`로 각 결과를 골라 볼 수 있다(기본은 마켓플레이스가 없는 SUT의 실제 결과). 동결(snapshot) 화면에는 살아 있는 세션 CTA가 없다는 목업의 관례대로 이 버튼도 동결 화면에서는 숨긴다(구현은 `disabled` 로 비활성 표시한다 — 차이는 「패널 구조 차집합」의 후속 대조 대상). **mockup 수·매핑 표의 행·패널 구조 상한·여정 커버리지 합계는 변하지 않는다.**
 - **2026-11-25** — **여정 mockup의 `sessions` 화면에 테넌트 필터·태그 (AC-K2·AC-K4)**: `docs/journeys/JRN-idle-resume`·`JRN-manual-freeze`·`JRN-multi-session-switch`·`JRN-session-deletion` 4개 페이지의 `sessions` 화면 5곳에 구현 `web/src/screens/Sessions.tsx` 의 테넌트 필터(전체 · 각 테넌트 · 무소속)와 `web/src/app/SessionCard.tsx` 의 테넌트 태그를 그렸다 — 이전엔 이 페이지들이 구현 화면의 단면이었다(화면 목업 `index.html` 에는 있고 여정 페이지에는 없던 축). 테넌트 필터가 0건을 만들 수 있으므로 `STP-session-list` 밖의 4개 화면에 `empty` 안내가 늘었고 아래 「단계별 화면·상태 목록」의 해당 4행에 `empty` 를 더했다. 테넌트 이름은 자리표시자다(`pocket-aide`·`ops-bot` — 「mockup 내용의 잠정성」 §테넌트 예시와 같다).
 - **2026-11-14** — **턴 중 질문 카드 SPA 구현 (AC-E2)**: `web/src/app/QuestionCard.tsx`가 `claude-code` 턴의 `AskUserQuestion`에 답하는 콘솔 안 카드를 그린다. 대응 mockup이 없어 매핑 표에 ❌로 등재했다(매핑된 구현 파일 13→14). `agent-workspace.html`에 질문 대기 상태를 그리는 것은 후속이다.
 - **2026-11-07** — **Codex 채팅용·작업용 분리와 추론 수준 (AC-J1·AC-M1·AC-E8·AC-M4)**: `codex`가 `codex-manager`으로 이름이 바뀌고 작업용 `codex-task`가 생기면서 세 mockup을 같은 PR의 SPA 구현과 함께 고쳤다. `new-session.html`은 `codex` 카드를 `codex-manager`으로 바꾸고 `codex-task` 카드(셸·파일 편집·네트워크, 로그인 슬롯)를 더했으며, 모델 아래에 `Reasoning effort` 세그먼트(첫 칸 CLI default = 필드 생략)를 `claude-code`·`codex-task`에서만 보이게 그렸다. `codex-task`의 고정 안내문은 로그인 슬롯(AC-N2) 문장이다(`claude-code`는 게이트웨이 모드에서도 같은 화면이라 안내문을 바꾸지 않았다). `index.html`·`agent-workspace.html`은 타입 리터럴만 `codex-manager`으로 바꿨다. 새 여정 단계 없이 기존 `STP-workload-choice`에 붙였다. mockup 수·매핑 표의 행·패널 구조·여정 커버리지 합계는 변하지 않았다.
