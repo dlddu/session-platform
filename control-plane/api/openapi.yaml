@@ -1084,6 +1084,146 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+  /sessions/{id}/work/monitor:
+    get:
+      summary: Where this session's monitor lane stands right now (AC-N16)
+      operationId: readWorkMonitor
+      description: >
+        The work reads answer about tasks, not about the lane that writes
+        those records, so a person whose request was handed to a monitor could
+        see the task in review and not whether anything was looking at it. This
+        read answers that, on the same shape of path as the work reads, and it
+        takes no parameters — the answer is about that session's one monitor
+        lane, so there is nothing to page through and nothing a caller could
+        point elsewhere.
+
+        It is passive in the same way: no restore, no access, no turn, and it
+        queues the monitor nothing.
+
+        The distinctions are the whole reason for the shape, and in each the
+        wrong reading is the reassuring one. A session with no monitor answers
+        ‘paired: false’ and nothing else rather than a lane that reads as
+        resting. A lane that does not answer is ‘observed: false’ with why,
+        because a zero value would paint an unreachable lane as a resting one.
+        And the recent activity carries ‘scope: "this_lane_run"’ because it
+        is the lane's own in-memory receipts, so a reader that took it for the
+        history would report a restart as work that vanished.
+
+        There is no queue of owed notices (2026-12-13): a review answer notice
+        is one hop the slot does not record, and the standing round is what
+        finds an open turn.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "200":
+          description: Where that session's monitor lane stands
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkMonitorView" }
+        "404":
+          description: Session not found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The session is snapshotted and has no live pod to ask; restore explicitly first
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "501":
+          description: This deployment's agent cannot be asked where the monitor lane stands
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /sessions/{id}/work/monitor/round:
+    get:
+      summary: Whether this session's regular monitoring round is on (AC-P5)
+      operationId: readWorkMonitorRound
+      description: >
+        The monitor view says what the lane is doing now, which cannot tell a
+        lane resting between rounds from one with no rounds left. This says
+        which of the two it is: whether the standing round is on, how often it
+        runs and when it next runs. The answer is the scheduler's own, not a
+        restatement of a request.
+
+        It is off by default, and when it is off the interval, the next run
+        and the schedule id are empty — a ‘every 30 minutes’ printed beside an
+        off switch reads as a round that is merely paused. ‘On’ and
+        ‘running right now’ are different fields: an on round is usually between
+        runs.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "200":
+          description: The standing round as the scheduler holds it
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkMonitorRound" }
+        "404":
+          description: Session not found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The session is snapshotted and has no live pod to ask; restore explicitly first
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "501":
+          description: This deployment's agent cannot be asked about the monitoring round
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+    put:
+      summary: Turn this session's regular monitoring round on or off (AC-P5)
+      operationId: setWorkMonitorRound
+      description: >
+        The body states the state wanted, and saying it again is safe — a
+        screen whose button was pressed twice, or a client retrying a reply it
+        never saw, must not end up having toggled the round. Turning it off is
+        not an error on an already-off round.
+
+        The answer is the scheduler's own after the change, not an echo of the
+        request, which is what lets a screen show one state rather than two:
+        what it displays after the press is what the platform is actually
+        holding, including an interval the platform chose because the request
+        named none.
+
+        The round runs in the monitor lane's conversation; the person's chat
+        gets no input and no turn.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/WorkMonitorRoundSwitch" }
+      responses:
+        "200":
+          description: The standing round as the scheduler holds it after the change
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/WorkMonitorRound" }
+        "400":
+          description: Malformed request body, unknown field, or an interval outside the allowed range
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404":
+          description: Session not found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: The session is snapshotted and has no live pod to switch; restore explicitly first
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "501":
+          description: This deployment's agent cannot switch the monitoring round
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
   /repo-access:
     get:
       summary: Allow list and pending requests (AC-H1/AC-H4)
@@ -1926,6 +2066,13 @@ components:
             `not_started` (the session took the prompt and its run ended before
             running it; writing the key again queues it) or `absent` (this
             session has no record of the key). Not together with a ticket.
+        ticket:
+          type: string
+          description: >
+            Optional: the receipt a write returned for the request this read
+            answers (AC-N16). It resolves after the session's pod was replaced
+            too, where a receipt answers ‘unknown_run’. Not together with a
+            turn key.
         offset:
           type: integer
           format: int64
@@ -1960,6 +2107,107 @@ components:
             stream request. For Claude output it is always a UTF-8 code-point
             boundary. Clients must use this value rather than calculating a
             JavaScript string length.
+        turn:
+          $ref: "#/components/schemas/TicketTurn"
+          description: >
+            The turn the receipt named, when the request named one. It is the
+            lane's own turn, with the public facts about it.
+        turns:
+          type: array
+          items: { $ref: "#/components/schemas/TicketTurn" }
+          description: The lane's turns, when the request asked for them.
+    TicketTurn:
+      type: object
+      required: [ticket, epoch, seq, state]
+      description: >
+        One turn of a lane, as the lane's own run numbers it. It is the shape
+        a read answers with when the caller named a receipt.
+      properties:
+        pending_approval_ids:
+          type: array
+          items: { type: string }
+          description: The tool approvals this turn is waiting on.
+        turn_key:
+          type: string
+          description: >
+            The caller's own name for this turn (AC-C3), when one was given.
+            The same key written again with the same payload returns the
+            first write's receipt instead of running a second turn.
+        ticket: { type: string }
+        epoch:
+          type: string
+          description: >
+            The run of the lane that answered. A receipt from an earlier run
+            resolves to ‘unknown_run’ rather than to this run's turn of the same
+            number.
+        seq:
+          type: integer
+          description: The turn's number in the lane's conversation.
+        state:
+          type: string
+          description: The turn's state as the lane holds it.
+        status:
+          type: string
+          description: The turn's end status, absent until it has ended.
+        ended_at:
+          type: string
+          format: date-time
+          description: When the turn ended.
+        final_answer:
+          type: string
+          description: The turn's final answer.
+        events:
+          type: array
+          items: { $ref: "#/components/schemas/TurnPublicEvent" }
+          description: >
+            What that turn did, in the few facts a reader outside the session
+            may see (AC-N16): the assistant's own sentences and the display
+            names of the tools it called. It carries no reasoning, no tool
+            arguments or results and no failure text.
+        events_dropped:
+          type: integer
+          description: >
+            How many events the pod's own list cut, which is a limit it says
+            out loud rather than a silent omission.
+        events_collected:
+          type: boolean
+          description: >
+            False means that turn was never recorded — a receipt from a
+            previous run of the lane, or a turn from before the pod published
+            any of this. It is a different answer from an empty list, and a
+            reader that collapsed the two would report an unrecorded turn as
+            a quiet one.
+    TurnPublicEvent:
+      type: object
+      required: [kind]
+      description: >
+        One public fact about a turn: either a sentence the assistant wrote
+        into its own conversation, or a tool call's display name and whether
+        it started or failed.
+      properties:
+        kind:
+          type: string
+          enum: [message, tool]
+        text:
+          type: string
+          description: The assistant's own sentence, for a ‘message’ event.
+        truncated:
+          type: boolean
+          description: Whether the pod's list cut this sentence.
+        tool:
+          type: string
+          description: >
+            ‘<server>.<tool>’ — the name the lane's conversation already shows,
+            which is the same name the session's management settings allowed
+            the lane to call.
+        status:
+          type: string
+          enum: [started, failed]
+          description: How the tool call went, for a ‘tool’ event.
+        at:
+          type: string
+          format: date-time
+          description: When the event happened.
     WriteResult:
       type: object
       properties:
@@ -1992,6 +2240,217 @@ components:
         removed:
           type: array
           items: { type: string }
+        lanes:
+          type: array
+          items: { $ref: "#/components/schemas/PluginLaneChanges" }
+          description: >
+            What the refresh installed into each lane of this session's pod,
+            for a pod that runs more than one conversation (AC-N11). The pod
+            clones the marketplace once and installs it into every lane, so
+            this is where a lane that did not take it becomes visible; the
+            fields above stay the asking lane's own. Absent means the pod has
+            one conversation and the fields above are the whole answer.
+    PluginLaneChanges:
+      type: object
+      required: [role, state, added, updated, removed]
+      description: >
+        One lane's own answer about the refresh, so a reader can tell the lane
+        that took the marketplace from the one that did not.
+      properties:
+        role:
+          $ref: "#/components/schemas/Lane"
+        state:
+          type: string
+          enum: [ready, skipped, failed]
+          description: >
+            ‘ready’ is a lane the refresh installed into. ‘skipped’ is a lane
+            it did not install into on purpose. ‘failed’ is one it tried and
+            could not; the reason is in ‘error’.
+        revision: { type: string }
+        added:
+          type: array
+          items: { type: string }
+        updated:
+          type: array
+          items: { type: string }
+        removed:
+          type: array
+          items: { type: string }
+        error:
+          type: string
+          description: Why this lane did not get the marketplace, when it did not.
+    WorkMonitorView:
+      type: object
+      required: [paired]
+      description: >
+        Where this session's monitor lane stands, as the lane itself reports
+        it (AC-N16). ‘paired’ false means the session runs one conversation and
+        has no monitor at all — not a degraded pair — and then neither
+        ‘lane’ nor ‘activity’ is there. A lane that is there but did
+        not answer says so with ‘observed: false’ and why, rather than with
+        zero values that would paint it as resting.
+      properties:
+        paired:
+          type: boolean
+          description: >
+            Whether this session's pod runs a monitor lane at all. It is the
+            same fact as the lane list's ‘paired’ (AC-N11), so the two surfaces
+            cannot disagree.
+        lane: { $ref: "#/components/schemas/WorkMonitorLane" }
+        activity: { $ref: "#/components/schemas/WorkMonitorActivity" }
+    WorkMonitorLane:
+      type: object
+      required: [observed]
+      description: >
+        The monitor lane's own answer about itself — whether it is working,
+        and which run that answer is about.
+      properties:
+        observed:
+          type: boolean
+          description: >
+            Whether the lane gave an answer. False is ‘cannot be asked’, not
+            ‘idle’, and ‘unobserved’ says why.
+        unobserved:
+          type: string
+          description: Why the lane gave no answer, when it did not.
+        epoch:
+          type: string
+          description: >
+            The run of the lane this answer is about. Two answers naming
+            different runs are how a reader learns the lane restarted — its
+            conversation and its receipts both start again.
+        working:
+          type: boolean
+          description: >
+            A lane that would not start a new prompt immediately: running a
+            turn, holding one queued, or held by a checkpoint or a restore.
+        finished:
+          type: integer
+          format: int64
+          description: >
+            How many turns this run has completed. It resets with the run,
+            like ‘epoch’.
+    WorkMonitorActivity:
+      type: object
+      required: [scope, observed, turns]
+      description: >
+        What this run of the lane has been doing — the volatile half. The
+        lane keeps its receipts in memory, so a restart empties this, and
+        ‘scope’ says so rather than letting an empty list read as a quiet
+        monitor.
+      properties:
+        scope:
+          type: string
+          enum: [this_lane_run]
+          description: >
+            Always ‘this_lane_run’. It travels in the answer rather than living
+            in a document because the one thing a reader must not do is take
+            this list for the monitor's history.
+        observed:
+          type: boolean
+          description: Whether the lane gave an activity answer at all.
+        unobserved:
+          type: string
+          description: Why there is no activity, when there is none.
+        turns:
+          type: array
+          items: { $ref: "#/components/schemas/WorkMonitorTurn" }
+        kept:
+          type: integer
+          description: How many turns this run kept, when the list was cut short.
+        truncated:
+          type: boolean
+          description: Whether the list was cut short.
+    WorkMonitorTurn:
+      type: object
+      required: [ticket, state]
+      description: >
+        One turn of the monitor lane, as the lane's own run numbers it —
+        the ticket and the sequence number are what a reader of this and a
+        reader of that conversation use to mean the same turn.
+      properties:
+        ticket: { type: string }
+        state:
+          type: string
+          description: The turn's state as the lane holds it.
+        seq:
+          type: integer
+          description: The turn's number in the lane's conversation.
+        status:
+          type: string
+          description: >
+            The turn's end status, absent until it has ended. A turn that
+            ended badly is a result, not a missing one.
+        queuedAt:
+          type: string
+          format: date-time
+          description: When the turn was queued.
+        startedAt:
+          type: string
+          format: date-time
+          description: When the turn started running.
+        endedAt:
+          type: string
+          format: date-time
+          description: When the turn ended.
+    WorkMonitorRound:
+      type: object
+      required: [paired, enabled]
+      description: >
+        The whole answer about the standing round (AC-P5). ‘paired’ false means
+        the session has no monitoring lane at all, which makes ‘enabled’
+        meaningless rather than false — there is nothing to switch, and saying
+        ‘off’ would invite somebody to turn on what cannot exist.
+      properties:
+        paired:
+          type: boolean
+          description: Whether this session has a monitoring lane at all.
+        enabled:
+          type: boolean
+          description: Whether the standing round is on.
+        id:
+          type: string
+          description: >
+            The schedule the round is, so this answer and the lane's own
+            schedule list are visibly about one thing.
+        interval:
+          type: string
+          description: >
+            How often the round runs. Empty when the round is off, and empty
+            when it was turned on without naming one and the platform chose
+            the default.
+        nextRunAt:
+          type: string
+          format: date-time
+          description: When the round next runs. Empty when it is off.
+        running:
+          type: boolean
+          description: >
+            Whether a round is in flight at this moment, which is not what
+            ‘enabled’ means — an enabled round is usually between runs.
+        runs:
+          type: integer
+          description: >
+            How many rounds this schedule has started. It restarts with the
+            schedule, because turning the round off and on again makes a new
+            one.
+    WorkMonitorRoundSwitch:
+      type: object
+      additionalProperties: false
+      required: [enabled]
+      description: >
+        The state wanted of the standing round. It is read as a state, not as
+        a toggle, so saying it again is safe.
+      properties:
+        enabled:
+          type: boolean
+          description: Whether the round should be on.
+        interval:
+          type: string
+          description: >
+            How often the round should run. Read only when ‘enabled’ is true, and
+            may be empty for the platform's default. Turning the round off has
+            nothing to configure.
     AttachmentResult:
       type: object
       required: [session, path, attachment]
