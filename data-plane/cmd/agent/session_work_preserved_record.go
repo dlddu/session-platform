@@ -42,7 +42,6 @@ CREATE TABLE IF NOT EXISTS sp_work_preserved_record (
 );
 `
 
-// workPreservedRecord is one stated preservation fact as a reader gets it.
 type workPreservedRecord struct {
 	Task       string `json:"task_id"`
 	Seq        int64  `json:"seq"`
@@ -60,7 +59,6 @@ type workPreservedRecord struct {
 	RecordedAt string `json:"recorded_at"`
 }
 
-// readPreservedRecords answers what was stated about keeping this task's work.
 func readPreservedRecords(ctx context.Context, tx *sql.Tx, taskID string) ([]workPreservedRecord, error) {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT task_id,seq,state,target,source,basis,coalesce(result_text,''),role,source_path,recorded_at

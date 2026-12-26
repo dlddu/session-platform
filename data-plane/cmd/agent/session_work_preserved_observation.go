@@ -77,8 +77,7 @@ const (
 	workObservationList = "list"
 )
 
-// workObservationCategories places each observed field name under what it is
-// about. The names are the ones the records actually use, spelling and all.
+// The names are the ones the records actually use, spelling and all.
 var workObservationCategories = map[string]string{
 	// Away from this machine: what was confirmed, and where it can be seen.
 	"remote": workObservationRemote, "remote_confirmed": workObservationRemote,
@@ -139,7 +138,6 @@ var workObservationCategories = map[string]string{
 	"session": workObservationClosing,
 }
 
-// workObservationCredentialFields are the fields whose subject is a credential.
 // Only the fact that a cleanup, deletion or revocation was observed is carried;
 // the stated value is never read, so no credential string can reach a row, a
 // refusal or a log.
@@ -192,7 +190,6 @@ type workPreservedObligation struct {
 	RecordedAt string `json:"recorded_at"`
 }
 
-// readPreservedObligations answers the duties standing against one task.
 func readPreservedObligations(ctx context.Context, tx *sql.Tx, taskID string) ([]workPreservedObligation, error) {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT task_id,seq,forbids,field,target,basis,source_path,recorded_at
@@ -213,7 +210,6 @@ func readPreservedObligations(ctx context.Context, tx *sql.Tx, taskID string) ([
 	return out, rows.Err()
 }
 
-// workPreservedObservation is one observed field as a reader gets it.
 type workPreservedObservation struct {
 	Task       string `json:"task_id"`
 	Seq        int64  `json:"seq"`
@@ -227,7 +223,6 @@ type workPreservedObservation struct {
 	RecordedAt string `json:"recorded_at"`
 }
 
-// readPreservedObservations answers what one task's record observed.
 func readPreservedObservations(ctx context.Context, tx *sql.Tx, taskID string) ([]workPreservedObservation, error) {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT task_id,seq,category,field,source_path,value_kind,
