@@ -30,7 +30,6 @@ func unmigratedSlot(t *testing.T, s *managerWorkDB) {
 	}
 }
 
-// convertedSlot is one whose owner has converted it: the table is gone.
 func convertedSlot(t *testing.T, s *managerWorkDB) {
 	t.Helper()
 	for _, table := range workRetiredBookTables {
@@ -79,8 +78,6 @@ func TestAFreshSlotNeverBuildsTheRetiredBookkeeping(t *testing.T) {
 // contract allows, and everything the slot is actually for keeps working.
 func TestTheGenericCallsEndOnAConvertedSlot(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
-	// An existing slot still carries the retired bookkeeping until its
-	// owner converts it; the live schema does not build it any more.
 	unmigratedSlot(t, s)
 	const id = "task-conv"
 	turn := collectedWork(t, s, id, "c1")
