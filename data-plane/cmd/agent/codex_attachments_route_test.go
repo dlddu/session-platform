@@ -74,7 +74,6 @@ func TestArgvCarriesAttachmentsAsImageFlags(t *testing.T) {
 		t.Fatalf("attachment-only argv = %q, want %q", only, wantOnly)
 	}
 
-	// Regression: a text-only turn's argv is untouched by any of this.
 	text := w.argv("plain", true, false)
 	wantText := []string{"/opt/runner", "--model", "gpt-6", "--resume", "--", "plain"}
 	if !reflect.DeepEqual(text, wantText) {
@@ -145,7 +144,6 @@ func TestAttachmentRouteStoresAndRefuses(t *testing.T) {
 		"empty":         {nil, http.StatusBadRequest},
 		"one over":      {syntheticPNG(maxAttachmentBytes + 1), http.StatusRequestEntityTooLarge},
 		"at the cap":    {syntheticJPEG(maxAttachmentBytes), http.StatusOK},
-		// A readable document goes through, which is the point of this branch.
 		"pdf with text": {syntheticPDF(pdfTestSentence, true), http.StatusOK},
 		"text document": {[]byte("계약서 초안 본문입니다. 충분히 긴 문장.\n"), http.StatusOK},
 	} {
@@ -198,7 +196,6 @@ func TestWriteBindsOnlyThisSessionsAttachments(t *testing.T) {
 		})
 	}
 
-	// No attachments at all stays the plain text path.
 	if got, err := attachmentsChosen(w, nil); err != nil || got != nil {
 		t.Fatalf("attachmentsChosen(nil) = %v, err %v", got, err)
 	}
