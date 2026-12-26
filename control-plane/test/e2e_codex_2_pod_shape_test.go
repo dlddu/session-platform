@@ -5,11 +5,17 @@ package e2e_test
 
 import (
 	"context"
+	"encoding/json"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 )
 
 func TestCodex2_OnePodTokenOnlyInSidecar(t *testing.T) {
@@ -84,4 +90,175 @@ func TestCodex2_OnePodTokenOnlyInSidecar(t *testing.T) {
 			}
 		}
 	}
+}
+
+// The memory tier the scenario names reaches both the wire and the pod: a
+// codex-manager session that omits memoryMultiplier runs at tier 2 (request
+// 1Gi / limit 2Gi) and the API reports that tier, while a session that names
+// tier 1 explicitly lands on the base 512Mi / 1Gi. Tier 2 also carries the
+// high-memory placement the deployment configured; tier 1 is left alone.
+// Placement is compared without the tolerations the cluster gives every pod,
+// so what is compared is the placement the product chose.
+func TestCodex2_MemoryTierReachesThePodAndTheWire(t *testing.T) {
+	cs, _, ok := kubeClient(t)
+	if !ok {
+		t.Skip("no kube credentials for the SUT")
+	}
+
+	// Tier 2 by default: the create omits memoryMultiplier, so codex-manager
+	// takes its own default (control-plane/internal/session/memory.go).
+	grade2 := createAs(t, "", map[string]any{"name": uniqueName(t), "workloadType": "codex-manager"})
+	if got := sessionMemoryMultiplier(t, grade2.ID); got != 2 {
+		t.Fatalf("GET session memoryMultiplier = %d, want 2", got)
+	}
+	pod2 := sessionWorkloadPod(t, cs, grade2.ID)
+	assertWorkloadMemory(t, pod2, "1Gi", "2Gi")
+
+	// Tier 1 named explicitly: the base tier, and no high-memory placement.
+	grade1 := createAs(t, "", map[string]any{
+		"name": uniqueName(t), "workloadType": "codex-manager", "memoryMultiplier": 1,
+	})
+	pod1 := sessionWorkloadPod(t, cs, grade1.ID)
+	assertWorkloadMemory(t, pod1, "512Mi", "1Gi")
+	if len(pod1.Spec.NodeSelector) != 0 || len(placementTolerations(pod1.Spec.Tolerations)) != 0 {
+		t.Errorf("tier 1 pod placement = selector %v tolerations %+v, want none",
+			pod1.Spec.NodeSelector, placementTolerations(pod1.Spec.Tolerations))
+	}
+
+	// Tier 2 carries the placement the deployment configured. The scenario
+	// says "if the deployment set it", so the expectation is read from the
+	// deployment instead of being fixed here.
+	wantSelector, wantTolerations := deploymentHighMemoryPlacement(t, cs)
+	if !maps.Equal(pod2.Spec.NodeSelector, wantSelector) {
+		t.Errorf("tier 2 pod nodeSelector = %v, want %v", pod2.Spec.NodeSelector, wantSelector)
+	}
+	if !slices.Equal(placementTolerations(pod2.Spec.Tolerations), wantTolerations) {
+		t.Errorf("tier 2 pod tolerations = %+v, want %+v",
+			placementTolerations(pod2.Spec.Tolerations), wantTolerations)
+	}
+}
+
+// placementTolerations drops the tolerations every pod in the cluster carries
+// — node.kubernetes.io/not-ready and node.kubernetes.io/unreachable, both
+// NoExecute — so what is left is the placement the product chose: the
+// high-memory tolerations, or nothing at all.
+func placementTolerations(tolerations []corev1.Toleration) []corev1.Toleration {
+	out := make([]corev1.Toleration, 0, len(tolerations))
+	for _, tol := range tolerations {
+		switch tol.Key {
+		case "node.kubernetes.io/not-ready", "node.kubernetes.io/unreachable":
+			continue
+		}
+		out = append(out, tol)
+	}
+	return out
+}
+
+// assertWorkloadMemory checks the workload container's memory request and limit.
+func assertWorkloadMemory(t *testing.T, pod corev1.Pod, wantRequest, wantLimit string) {
+	t.Helper()
+	var main *corev1.Container
+	for i := range pod.Spec.Containers {
+		if pod.Spec.Containers[i].Name == "session" {
+			main = &pod.Spec.Containers[i]
+		}
+	}
+	if main == nil {
+		t.Fatalf("pod %s has no container named session: %+v", pod.Name, pod.Spec.Containers)
+	}
+	gotRequest := main.Resources.Requests[corev1.ResourceMemory]
+	gotLimit := main.Resources.Limits[corev1.ResourceMemory]
+	if gotRequest.Cmp(resource.MustParse(wantRequest)) != 0 {
+		t.Errorf("%s memory request = %s, want %s", main.Name, gotRequest.String(), wantRequest)
+	}
+	if gotLimit.Cmp(resource.MustParse(wantLimit)) != 0 {
+		t.Errorf("%s memory limit = %s, want %s", main.Name, gotLimit.String(), wantLimit)
+	}
+}
+
+// sessionMemoryMultiplier reads the memory tier the API reports for a session.
+func sessionMemoryMultiplier(t *testing.T, id string) int {
+	t.Helper()
+	resp, raw := doAs(t, "", http.MethodGet, "/api/v1/sessions/"+id, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("get %s: %d %s", id, resp.StatusCode, raw)
+	}
+	var got struct {
+		MemoryMultiplier *int `json:"memoryMultiplier"`
+	}
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("decode session: %v body=%s", err, raw)
+	}
+	if got.MemoryMultiplier == nil {
+		return 0
+	}
+	return *got.MemoryMultiplier
+}
+
+// deploymentHighMemoryPlacement reads what the control plane was told to use
+// for a session whose memory tier is above 1 — SESSION_HIGH_MEMORY_NODE_SELECTOR
+// and SESSION_HIGH_MEMORY_TOLERATIONS, in the formats
+// cmd/control-plane/memory_placement.go reads.
+func deploymentHighMemoryPlacement(t *testing.T, cs kubernetes.Interface) (map[string]string, []corev1.Toleration) {
+	t.Helper()
+	deployments, err := cs.AppsV1().Deployments(metav1.NamespaceAll).List(context.Background(), metav1.ListOptions{})
+	if err != nil {
+		t.Fatalf("list deployments: %v", err)
+	}
+	var selector map[string]string
+	var tolerations []corev1.Toleration
+	found := false
+	for _, d := range deployments.Items {
+		if d.Name != "control-plane" {
+			continue
+		}
+		found = true
+		for _, c := range d.Spec.Template.Spec.Containers {
+			for _, e := range c.Env {
+				switch e.Name {
+				case "SESSION_HIGH_MEMORY_NODE_SELECTOR":
+					selector = parseNodeSelectorPairs(e.Value)
+				case "SESSION_HIGH_MEMORY_TOLERATIONS":
+					tolerations = parseTolerationItems(e.Value)
+				}
+			}
+		}
+	}
+	if !found {
+		t.Fatal("no control-plane deployment in the cluster — the high-memory placement it configures cannot be read")
+	}
+	return selector, tolerations
+}
+
+// parseNodeSelectorPairs reads the comma-separated key=value form
+// cmd/control-plane/memory_placement.go reads.
+func parseNodeSelectorPairs(raw string) map[string]string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	out := map[string]string{}
+	for _, item := range strings.Split(raw, ",") {
+		key, value, _ := strings.Cut(strings.TrimSpace(item), "=")
+		out[key] = value
+	}
+	return out
+}
+
+// parseTolerationItems reads the comma-separated key=value:Effect / key:Effect
+// form cmd/control-plane/memory_placement.go reads.
+func parseTolerationItems(raw string) []corev1.Toleration {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var out []corev1.Toleration
+	for _, item := range strings.Split(raw, ",") {
+		item = strings.TrimSpace(item)
+		keyValue, effect, _ := strings.Cut(item, ":")
+		t := corev1.Toleration{Key: keyValue, Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffect(effect)}
+		if key, value, hasValue := strings.Cut(keyValue, "="); hasValue {
+			t.Key, t.Operator, t.Value = key, corev1.TolerationOpEqual, value
+		}
+		out = append(out, t)
+	}
+	return out
 }
