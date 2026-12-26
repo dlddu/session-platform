@@ -88,9 +88,6 @@ func pollState(t *testing.T, q questionClient, id string) (int, map[string]any) 
 	return code, out
 }
 
-// AC-E2: the turn's AskUserQuestion waits for a person; the control plane
-// lists it and answers it, the runner's poll reads the answer, and the
-// transcript shows both sides.
 func TestClaudeQuestionWaitsForAPersonsAnswer(t *testing.T) {
 	runner := newFakeClaudeRunner()
 	runner.release = make(chan struct{})
