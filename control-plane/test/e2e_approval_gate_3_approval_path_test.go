@@ -57,7 +57,6 @@ func f3PromptFor(sessionID string) string {
 		`:{"url":"` + f3OriginBase + f3DocPath(sessionID) + `"}`
 }
 
-// f3OriginEntry is one line of the origin's own access log.
 type f3OriginEntry struct {
 	Method string `json:"method"`
 	URL    string `json:"url"`
