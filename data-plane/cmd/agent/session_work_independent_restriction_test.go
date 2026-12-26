@@ -57,8 +57,7 @@ func scopeFixtureRows() []scopeRow {
 			Action:    "표본 분류",
 			AppliesTo: fmt.Sprintf("합성 전시물 %d", row+1),
 			Limits:    []string{"전시물의 여백을 보존한다."},
-			// Its own source, independent of the legacy record.
-			Source: fmt.Sprintf("독립 출처 %d", row+1),
+			Source:    fmt.Sprintf("독립 출처 %d", row+1),
 		})
 	}
 	return rows
@@ -119,8 +118,6 @@ func TestAnIndependentlyRecordedRestrictionSurvivesTheConversion(t *testing.T) {
 			rows := scopeFixtureRows()
 			ids := seedScopeFixture(t, s, rows, shape.onlyNonBlocking)
 
-			// Before the conversion, both lanes read every independent
-			// restriction with its own action, target, source and sentence.
 			before := map[string]int{}
 			for _, lane := range []workCaller{{lane: laneParent, incarnation: "p"}, {lane: laneMonitor, incarnation: "m"}} {
 				for _, id := range ids {
@@ -151,8 +148,6 @@ func TestAnIndependentlyRecordedRestrictionSurvivesTheConversion(t *testing.T) {
 				t.Fatalf("apply = %d %v", code, applied)
 			}
 
-			// Restart, then compare both lanes against the fixture held outside
-			// the database.
 			s.Close()
 			again, err := newManagerWorkDB(slotDirOf(s), false, testLogger())
 			if err != nil {
@@ -230,7 +225,6 @@ func TestReconcileFollowsEachOriginSeparately(t *testing.T) {
 	seedTaskBook(t, s, id, map[string]any{"approval": map[string]any{
 		"scope": []any{"가상 도록 1권에서 그림 목록을 점검한다."},
 	}})
-	// Same wording, different origin and target.
 	workExec(t, s, `INSERT INTO sp_work_task_restriction
 	 (task_id,seq,action,target,restrictions,source,recorded_at,source_path,applies_to,
 	  explicit_denial,statement_kind,qualifiers)
@@ -239,7 +233,6 @@ func TestReconcileFollowsEachOriginSeparately(t *testing.T) {
 		id, `["가상 도록 1권에서 그림 목록을 점검한다."]`)
 	carryOneSlot(t, s)
 
-	// The legacy original is then narrowed: the sentence is withdrawn there.
 	workExec(t, s, `UPDATE sp_work_task_book SET details=? WHERE task_id=?`,
 		`{"approval":{"scope":[],"withdrawn_at":"2026-12-09T00:00:00Z"}}`, id)
 	o := newBookOperator(t, s)

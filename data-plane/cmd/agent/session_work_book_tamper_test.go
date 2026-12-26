@@ -34,7 +34,6 @@ func TestApplyRefusesAValueChangeThatKeepsEveryCount(t *testing.T) {
 	runID := run["run_id"].(string)
 	before := bookDumpOf(t, s)
 
-	// The same byte length, in place, on a row that was already there.
 	workExec(t, s, `UPDATE sp_work_task_book
 	   SET details=replace(details,'한 레포','두 레포') WHERE task_id='tampered'`)
 	after := bookDumpOf(t, s)
@@ -46,23 +45,18 @@ func TestApplyRefusesAValueChangeThatKeepsEveryCount(t *testing.T) {
 	if code != http.StatusConflict {
 		t.Fatalf("apply over a changed value = %d %v, want 409", code, refused)
 	}
-	// Nothing was carried and nothing was dropped.
 	if !workTableIsThere(t, s, "sp_work_task_book") {
 		t.Fatal("a refused apply dropped the target")
 	}
 	if n := workRow(t, s, "SELECT count(*) AS n FROM sp_work_task_restriction")["n"].(int64); n != 0 {
 		t.Fatalf("a refused apply carried %d restrictions", n)
 	}
-	// The slot's own values are exactly as the tamper left them: the refusal
-	// restored nothing and destroyed nothing.
 	if now := bookDumpOf(t, s); len(now) != len(after) || now[0]["details"] != after[0]["details"] {
 		t.Fatalf("the refusal rewrote the slot: %v → %v", after, now)
 	}
-	// Retrying the same run is refused again, not eventually accepted.
 	if code, again := o.apply(runID); code != http.StatusConflict {
 		t.Fatalf("retrying the same run = %d %v, want 409", code, again)
 	}
-	// A new backup of the slot as it is now verifies, and converts.
 	code, fresh := o.backup()
 	if code != http.StatusOK {
 		t.Fatalf("a new backup = %d %v", code, fresh)
@@ -99,8 +93,6 @@ func TestApplyRefusesASwappedCopyOfTheSameSize(t *testing.T) {
 	runID := run["run_id"].(string)
 	mine := filepath.Join(filepath.Dir(s.path), workBookMaintenanceDir, runID, workRoundBackupName)
 
-	// Another slot takes its own copy, and that copy is put in place of this
-	// run's. It is a valid database, and of the same size.
 	_, theirRun := newBookOperator(t, other).backup()
 	theirs := filepath.Join(filepath.Dir(other.path), workBookMaintenanceDir,
 		theirRun["run_id"].(string), workRoundBackupName)
@@ -133,7 +125,6 @@ func TestApplyRefusesASwappedCopyOfTheSameSize(t *testing.T) {
 	if now := bookDumpOf(t, s); len(now) != len(before) || now[0]["details"] != before[0]["details"] {
 		t.Fatalf("the refusal rewrote the slot: %v → %v", before, now)
 	}
-	// And a new run, with a copy this slot really took, converts.
 	code, fresh := o.backup()
 	if code != http.StatusOK {
 		t.Fatalf("a new backup = %d %v", code, fresh)

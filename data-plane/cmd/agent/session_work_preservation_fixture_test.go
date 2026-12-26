@@ -68,7 +68,6 @@ func TestPreservationRecordsAndTheirResultsSurviveTheConversion(t *testing.T) {
 		t.Fatalf("apply = %d %v", code, applied)
 	}
 
-	// Restart, then read through both lanes.
 	s.Close()
 	again, err := newManagerWorkDB(slotDirOf(s), false, testLogger())
 	if err != nil {
@@ -79,8 +78,6 @@ func TestPreservationRecordsAndTheirResultsSurviveTheConversion(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, lane := range []workCaller{{lane: laneParent, incarnation: "p"}, {lane: laneMonitor, incarnation: "m"}} {
-		// (a) The ten completed records keep their own target, source and the
-		// grounds stated at the time.
 		for i, id := range completed {
 			answer, err := again.work(ctx, lane, "task_get", workArgs{ID: id})
 			if err != nil {
@@ -99,8 +96,6 @@ func TestPreservationRecordsAndTheirResultsSurviveTheConversion(t *testing.T) {
 				t.Fatalf("%s %s lost the state it was left in: %+v", lane.lane, id, kept[0])
 			}
 		}
-		// (b) All five result sentences, whole, in order, each with where it
-		// was written.
 		answer, err := again.work(ctx, lane, "task_get", workArgs{ID: cancelled})
 		if err != nil {
 			t.Fatalf("%s task_get(%s): %v", lane.lane, cancelled, err)
@@ -124,7 +119,6 @@ func TestPreservationRecordsAndTheirResultsSurviveTheConversion(t *testing.T) {
 			}
 		}
 	}
-	// The target is gone and no result text was copied onto a task or a turn.
 	if workTableIsThere(t, again, "sp_work_task_book") {
 		t.Fatal("the apply reported success with the target still there")
 	}
@@ -145,8 +139,6 @@ func TestAPreservationRecordStatingNothingIsRefused(t *testing.T) {
 	ctx := context.Background()
 	const id = "p-silent"
 	newWorkTask(t, s, id, "seed-"+id, map[string]any{"status": workStatusCompleted})
-	// keep / unpushed / uncollected / unclassified, with nothing stated about
-	// what it is about, where it came from or on what grounds.
 	seedTaskBook(t, s, id, map[string]any{"preservation": map[string]any{
 		"keep": true, "unpushed": true, "uncollected": true, "unclassified": true,
 	}})

@@ -69,8 +69,6 @@ func workDecisionTail(ctx context.Context, tx *sql.Tx, task workTaskAnswer) (int
 	return total, &withoutOffer, nil
 }
 
-// openReviewTurn answers the turn the task's open review asks on, or nil when
-// there is none whose offer still stands.
 func openReviewTurn(ctx context.Context, tx *sql.Tx, taskID string) (*workTurn, error) {
 	open, found, err := readOpenReviewSubject(ctx, tx, taskID)
 	if err != nil || !found {
