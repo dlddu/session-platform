@@ -104,7 +104,6 @@ func convertStandingSlot(t *testing.T, s *managerWorkDB, dir string, record map[
 		applied["phase"] != workRoundPhaseApplied {
 		t.Fatalf("apply = %d %v", code, applied)
 	}
-	// Retrying the same run neither revives nor duplicates.
 	if code, retried := o.apply(runID); code != http.StatusOK ||
 		retried["phase"] != workRoundPhaseApplied {
 		t.Fatalf("retry = %d %v", code, retried)
@@ -168,7 +167,6 @@ func TestAnOldRowStopsBeingCurrentWhenTheRecordNoLongerBearsItOut(t *testing.T) 
 						past = append(past, one)
 					}
 				}
-				// The first limit is never current any more.
 				for _, one := range current {
 					if one.Restrictions == `["`+standingFirstLimit+`"]` && shape.name != "withdrawn" {
 						t.Fatalf("%s %s: the superseded first limit still reads as current: %+v",
@@ -189,8 +187,6 @@ func TestAnOldRowStopsBeingCurrentWhenTheRecordNoLongerBearsItOut(t *testing.T) 
 					}
 				}
 				if shape.name == "withdrawn" {
-					// Exactly one statement, carrying the withdrawal time; no
-					// companion row without it.
 					if current[0].WithdrawnAt != standingWithdrawn {
 						t.Fatalf("%s withdrawn: the current statement lost its time: %+v", lane.lane, current[0])
 					}
@@ -200,7 +196,6 @@ func TestAnOldRowStopsBeingCurrentWhenTheRecordNoLongerBearsItOut(t *testing.T) 
 						}
 					}
 				}
-				// The old text is kept and readable as past.
 				if shape.name != "withdrawn" {
 					found := 0
 					for _, one := range past {
