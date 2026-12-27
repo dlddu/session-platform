@@ -127,6 +127,13 @@
 - **📌 보완 (2026-12-13) — 큐가 없다(AC-N16 보완)**: 통지 행이 없으므로 사전 조건의 「전달 행이 남아 있다」와 (d)·(f) 의 단계, (b) 의 큐(`durable: true`), 큐 상한에 관한 검증 경계는 더 이상 해당하지 않는다. (a)·(b) 의 답에 `queue` 필드가 **아예 없다**. 남는 기대는 쌍 여부·레인의 관측 여부와 이유·이 런의 활동이다. 데이터 플레인 단위 테스트 `TestTheMonitorViewCarriesNoQueueOfNotices` 가 확인한다.
 - **검증 AC**: AC-N16
 
+### 시나리오 17: 끝난 작업이 쓰던 세션은 정리되거나, 남은 이유가 있다
+- **사전 조건**: `codex-manager` 세션(`manager-monitor-lane: "1"`)과 그 슬롯. `completed` 작업 하나와 `cancelled` 작업 하나 — 각 작업이 쓰던 세션이 슬롯의 세션 목록에 그대로 남아 있다. 끝나지 않은(`running`) 작업이 쓰는 세션 하나, 다른 작업이 유지하고 있는 세션 하나, 매니저 자신의 세션 하나, 아무 작업에도 묶이지 않은 세션 하나. 실제 매니저 작업 DB
+- **실행 단계**: (a) 모니터가 `session_cleanup_list` 를 부른다 → (b) 끝난 작업의 세션 하나를 `session_cleanup_delete` 로 지운다 → (c) 같은 도구를 다시 부른다 → (d) 목록을 다시 읽는다 → (e) 끝나지 않은 작업이 쓰는 세션·다른 작업이 유지하는 세션·매니저 자신의 세션을 지워 본다 → (f) `session_cleanup_retain` 으로 이유와 다시 볼 때를 남긴다 → (g) 지울 수 없어 실패한 세션의 목록 행을 다시 읽는다 → (h) 부모 레인에서 같은 도구를 부른다 → (i) `include_unlinked` 로 목록을 읽는다
+- **기대 결과**: (a) `completed`·`cancelled` 작업의 세션만 목록에 오른다 — **등록하는 단계가 없어서** 이 도구가 생기기 전에 끝난 작업도 들어온다. 묶임은 작업의 `session_id`·턴의 발송 대상·옛 보존 기록에서 읽고, 결정 단위는 작업과 세션의 쌍이다. (b) 삭제를 요청한 직후의 답은 **`pending`** 이다 — 지웠다는 것은 목록이 확인한다. (c) 같은 요청을 다시 보내도 결과가 뒤집히지 않는다. (d) 목록에서 사라진 뒤에야 **`done`** 이다 — 목록은 부르는 테넌트의 세션만 보여 주므로, 요청한 적 없이 목록에 없는 것은 `done` 이 아니다. 목록을 읽지 못하면 `pending` 으로 남고 다음 `session_cleanup_list` 가 정한다. (e) **`conflict`** 로 거절된다 — 끝나지 않은 작업이 그 세션을 쓰거나, 다른 작업이 유지하거나, 보낸 턴이 끝나지 않았거나, 보존 의무·옛 유지 표시가 있거나, 매니저 자신의 세션이면 거절이다. 목록의 `blocked_by` 가 같은 검사의 답이다. (f) 유지는 **`reason`** 을 요구하고 `recheck_at` 이 없으면 7일 뒤다 — 그때까지 목록에서 빠지고 때가 되면 돌아온다. 끝나지 않은 작업의 세션은 유지 대상이 아니다. (g) 실패는 대기로 남고 `failed_attempts`(연속 횟수)·`last_error` 가 목록에 나온다. (h) 부모 레인은 **목록만 읽고** 지우지 못한다 — 부모가 직접 맡은 작업의 세션은 모니터도 지우지 못한다. (i) 묶이지 않은 세션은 보고만 되고 이 도구로는 지울 수 없다. **어느 단계에서도 작업의 상태나 `version` 은 움직이지 않는다** — 끝나지 않은 일이 진행 중으로 보이지 않으며, 상태 쓰기는 정리를 기다리지 않는다
+- **📌 검증 경계**: 목록·묶이지 않은 세션·삭제 확인과 재호출·복구된 세션·실패 횟수와 응답 유실·목록을 읽지 못한 삭제·거절 조건·유지·레인 권한은 **데이터 플레인 단위 테스트**가 실제 매니저 작업 DB 와 가짜 제어면으로 단언한다 — `data-plane/cmd/agent/session_work_session_cleanup_test.go` 의 `TestAFinishedTasksSessionsWaitForCleanup`·`TestDeletingAFinishedSessionIsConfirmedByTheList`·`TestAFailedDeletionStaysPendingAndIsCounted`·`TestAnUnconfirmedDeletionIsSettledByTheNextList`·`TestASessionStillNeededIsNotDeleted`·`TestARunningSessionIsNotDeleted`·`TestAKeptSessionComesBackToTheList`·`TestSessionCleanupBelongsToTheMonitor`. **실제 세션 삭제는 배포 뒤 검증이다**
+- **검증 AC**: AC-N24
+
 ## AC 별 완료 조건
 
 > [PRD](../prd/manager-work-system.md)의 각 AC 가 무엇을 만족해야 하는지 — 코드·테스트가 「AC-N7 3번」처럼 가리키는 번호 항목 — 는
