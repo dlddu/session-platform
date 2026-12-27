@@ -34,8 +34,22 @@ func (s *Service) reclaimWorkloadPod(ctx context.Context, id string, target sess
 	if sess.Tenant != tenant {
 		return "", session.ErrNotFound
 	}
-	if sess.State != session.StateSnapshot || sess.WorkloadType != session.WorkloadTypeCodexTask || len(sess.Pods()) != 0 || sess.SnapshotTransaction != nil || sess.Checkpoint == nil || sess.Checkpoint.Ref == "" {
-		return "", fmt.Errorf("%w: a committed codex-task snapshot with no current pods is required", session.ErrConflict)
+	// What has to be true is that the session is frozen with its state durably
+	// elsewhere — not that it is one particular workload type. Pinning the type
+	// to codex-task made the reclaim unusable for every other type that freezes
+	// the same way: a claude-code session that reached snapshot state did so
+	// through the same generation-fenced archive, recorded the same checkpoint,
+	// and wrote the same manifest. The conditions below already say all of that,
+	// and the durable verification after them says it again against the object
+	// store, so the type equality added no safety — only a silent refusal for
+	// five sixths of the leftover pods it was meant to cover.
+	//
+	// The manager lane stays out, and not because its archive is different: it
+	// is what supervises the other sessions, so reclaiming it removes the
+	// supervisor.
+	if sess.State != session.StateSnapshot || sess.WorkloadType == session.WorkloadTypeCodexManager ||
+		len(sess.Pods()) != 0 || sess.SnapshotTransaction != nil || sess.Checkpoint == nil || sess.Checkpoint.Ref == "" {
+		return "", fmt.Errorf("%w: a committed snapshot of a non-manager session with no current pods is required", session.ErrConflict)
 	}
 	if s.manifests == nil || s.autoArchives == nil {
 		return "", fmt.Errorf("%w: durable archive verification unavailable", session.ErrConflict)

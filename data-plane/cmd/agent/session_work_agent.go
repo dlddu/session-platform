@@ -56,6 +56,17 @@ func mountManagerWorkRoutes(mux *http.ServeMux, c, monitor *claudeWorkload) {
 		serveAgentWorkMonitor(w, r, c)
 	})
 
+	// AC-P5: the monitor's regular round, read and switched by its owner. It is
+	// the one route in this group that is not passive — a PUT starts or ends
+	// the schedule — but it still starts no turn of its own, and it reaches the
+	// scheduler rather than the work database (scheduler_round_relay.go).
+	mux.HandleFunc("GET "+agentWorkMonitorRoundPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentMonitorRound(w, r, c)
+	})
+	mux.HandleFunc("PUT "+agentWorkMonitorRoundPath, func(w http.ResponseWriter, r *http.Request) {
+		serveAgentMonitorRound(w, r, c)
+	})
+
 	// The one write: a person's review answer becomes the next turn of a task.
 	// It starts no turn of the session's own — the monitor picks it up from the
 	// notice or its next round.

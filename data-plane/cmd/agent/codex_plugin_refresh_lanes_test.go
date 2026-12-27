@@ -56,6 +56,12 @@ func newLaneRefreshPair(t *testing.T, monitorRestoreMode bool) *laneRefreshPair 
 	build := func(stateDir string, restoreMode bool, lane string) *claudeWorkload {
 		cli := sidecar.cli(t)
 		cli.lane = lane
+		// A lane that names a role names a run of it too: the lane's managed
+		// config carries both in the addresses it renders (k3s_mcp_lane.go), so
+		// a role without an incarnation is not a lane a pod could have started.
+		// One per role rather than one shared, because that is what a paired pod
+		// mints (main.go) and what lets the sidecar tell the two apart.
+		cli.laneIncarnation = lane + "run1"
 		cli.agentURL = loopbackAgentURL(defaultAddr)
 		if lane == laneMonitor {
 			cli.agentURL += managerLanePathPrefix

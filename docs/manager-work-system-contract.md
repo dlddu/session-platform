@@ -15,8 +15,13 @@
 > from outside is [Reading the work from outside the session](#reading-the-work-from-outside-the-session).
 
 The `db` MCP on the codex-manager loopback sidecar offers the **work records** —
-`task_*` and `turn_*`, the parent's bookkeeping beside a task
-(`task_book_get`/`task_book_put`) and its monitoring loops (`monitor_*`).
+`task_*` and `turn_*`, and the parent's bookkeeping beside a task
+(`task_book_get`/`task_book_put`, on a slot whose bookkeeping has not been
+retired yet). There is no row about the monitor's own loop: `monitor_*` was
+removed at schema version 13, and whether a loop is registered is the
+scheduler's `schedule_list`. Once a slot is converted
+the pair is left out of `tools/list`; a client that calls it from an older list
+is still told where each fact went.
 Which of them a lane may call is the lane's (AC-N11, AC-N17): a paired
 manager's parent lane reads, registers new work (`task_put` with
 `expected_version` 0 and status `planned`) and writes the one task a person
@@ -572,7 +577,7 @@ cannot orphan an open review. The review calls use the following evidence.
 
 | Call | Transition | Evidence |
 | --- | --- | --- |
-| `task_review_open` | `→ review` | On the current open turn record the target, scope, route, basis, full decision question and at least one sendable choice. A wait on a machine stays running. While a review is still open the same subject answers `already_open` and a different one conflicts. A `completed` or `cancelled` task is refused with `conflict` — a correction is new work. |
+| `task_review_open` | `→ review` | On the task's latest turn, which must still be open (an earlier or an ended turn is refused with `conflict`), record the target, scope, route, basis, full decision question and at least one sendable choice. A wait on a machine stays running. While a review is still open the same subject answers `already_open` and a different one conflicts. A `completed` or `cancelled` task is refused with `conflict` — a correction is new work. |
 | `task_review_resume` | `planned → running` | A request stored after the review was opened. Record the applicable decision in `outcome.evidence` and the work left in `outcome.remaining`. |
 | `task_review_complete` | `→ completed` | A task that still carries the open review (after the person's request), or running work whose review was already resumed. A completion verdict must be on record quoting the task's current criteria (AC-N19). Supply what the person's answer told you as `outcome.evidence`, the original completion criteria verbatim and empty remaining work; no request turn may still be open. `outcome.accepted`, `outcome.accepted_turn_id` and `outcome.accepted_request` are optional and recorded on the closed review for a reader; `accepted=false` is refused. Which choice the person picked is not read. |
 
@@ -629,6 +634,10 @@ is a word in the domain (`planned`, `running`, `review`, `completed`,
 move to make, and what has to have happened first, is the monitor's convention.
 What still holds, because it is not about events:
 
+- **Entering `review` is `task_review_open`.** `task_put` neither creates a task
+  at `review` nor moves one there (`conflict`): it has no field for the question,
+  so the person would be shown a review with nothing to answer. Correcting a task
+  already shown as `review` is allowed (AC-N13 14번).
 - **Leaving `review` is the person's request.** A task shown as `review` becomes
   `planned` in the transaction that stores their request (AC-N7 6번); no
   `task_put` and no review call takes it off `review` (AC-N7 7번·AC-N13).
@@ -674,7 +683,24 @@ as a condition.
   the parent utterance to the request; once that utterance has ended,
   `turn_collect` writes its final verbatim as `turn.explanation` and closes the
   request with that utterance's end. The worker sequence and response stay
-  empty.
+  empty. The request may be any open one nobody was handed, not only the
+  task's newest turn.
+- **A request the parent answered without binding it (AC-N18 16–18,
+  2026-12-25).** When a parent utterance ends well, the agent keeps its final
+  with the tasks its work record calls named, in the state tree, so a restart
+  does not lose it. Naming a task is not answering a request, so nothing is
+  closed from that alone: `turn_collect` refuses and lists the kept replies
+  that could be the answer (ticket, end, opening words), and the writer that
+  has read them calls again with `reply_ticket`. The words and the end are
+  still the platform's own reading. A reply that ended before the request was
+  made, that was bound to another request, or that never named the task is
+  refused, and so is one that would replace an explanation already there.
+- **A request a later turn carried.** `carried_by_turn_id` names a later turn
+  of the same task whose instruction named this request by its turn number
+  and whose result is collected and closed. The request ends with that turn's
+  end, keeps its explanation (required), and answers `collected: handed_over`.
+  It carries no result of its own: a completion verdict on it is refused and
+  names the turn that carried it.
 - **Closing.** `close: true` ends a dispatched turn with the worker's own end.
   Without it the turn stays open, so a review question about the result can
   still be asked on it; closing later reads the end kept beside the receipt,
@@ -706,6 +732,13 @@ for what `session_write`'s `toolApprovals` asks for.
   said nothing; `worker_status` names which. `collected: lost` is a turn the
   worker no longer has, because its session came back from an older state.
   `close: true` ends either with `response` empty.
+- `collected: undelivered` is a turn the worker never took (AC-N18 15,
+  2026-12-23): it has no receipt, and the worker, asked by its key, has no
+  record of it or dropped it before running it. `close: true` ends it with
+  `response` empty, so an instruction that should no longer go out does not
+  have to be sent to be closed. A turn carrying a request needs its
+  `explanation` first. If the worker cannot be asked, or has the turn, the
+  close is a `conflict`: a write whose reply was lost looks the same from here.
 - A worker whose image keeps no keys does not echo one. Its turn is recorded
   without `turn_key` and collected like one sent with `session_write`.
 
@@ -805,7 +838,7 @@ Four properties, each enforced rather than described:
   it can move are refused inside the write's own transaction — the answer depends on
   which task was named and on a row that could change between reading it
   outside and writing it inside. The tool list offers those writes to both lanes,
-  because a list that reads no state cannot know which task is selected, and
+  because the list does not read the selection and cannot know which task it is;
   hiding them would hide them from the lane that is supposed to use them the
   moment a person selects one. The boundary is the guard, not the menu.
 - **One direct hold.** A partial unique index on `state='held'` makes "at most
@@ -870,7 +903,9 @@ on.
 (§「Cancelling a task」), the three selection calls `task_direct_claim`,
 `task_direct_release` and `task_direct_get` (§「The one task a parent lane may
 write itself」 — they write no record of a person's work, they decide which lane
-writes one task's records under the selected task guard), and the two migration tools below. Reads change
+writes one task's records under the selected task guard), the three session cleanup
+calls `session_cleanup_list`, `session_cleanup_delete` and `session_cleanup_retain`
+(§「Sessions of a finished task」), and the two migration tools below. Reads change
 nothing; `task_get` carries `turns_total` and the latest turn, so a parent sees
 at a glance whether a request is waiting, and `turn_list({open: true})` selects
 the turns that still need it — a request arrived and the turn has no `ended_at`.
@@ -888,7 +923,9 @@ same transaction as the write. Before schema version 10 this was called the
 "idempotency receipt" and the table was `sp_work_receipts`. It applies to the
 write tools of the manager work DB only: `lane_ask`'s resend (a ticket kept in
 sidecar memory), a review answer's `id` (its turn origin) and `turn_collect`
-(no `request_id`; the same values change nothing) keep their own rules.
+(no `request_id`; the same values change nothing) keep their own rules. So do the
+session cleanup calls, which take no `request_id`: deleting a session that is
+already gone answers `done` again, and keeping one again replaces the reason.
 
 **Exclusion is a compare-and-swap, in three separate lanes.** Comparing a
 version without moving it is not a lock, and an earlier revision of this
@@ -947,6 +984,31 @@ is why the parent records the key *before* acting. Once a turn has ended, its `r
 `instruction`, `response` and `explanation` are the record a person was shown
 and are not rewritten; reopen a request by clearing `ended_at`, or append the
 next turn. A dispatched turn's end is the worker's and is not cleared.
+
+### Sessions of a finished task
+
+Finishing a task and cleaning up its worker sessions are separate facts (AC-N24).
+No status write waits for a cleanup, and no cleanup moves a status or a version.
+
+A session of a `completed` or `cancelled` task is *pending* as soon as the task
+finishes. That is derived, not registered: `session_cleanup_list` joins the
+relations these records state — the task's `session_id`, its turns' dispatch
+targets, the preserved relations — against the live `session_list`.
+`sp_work_session_cleanup` holds a row only for a pair somebody acted on.
+
+`session_cleanup_delete` refuses with `conflict` while the records say the session
+is needed (an unfinished task uses it, another task keeps it, a turn sent to it
+has not ended, a preservation duty or an old retention mark stands) or while it
+is running a turn. Whether the work inside is preserved is the caller's to
+establish and say in `evidence`. The state becomes `done` only when a deletion was
+issued from here **and** the session is absent from the list; absence alone is not
+evidence, because the list carries only the caller's tenant. A deletion that did
+not remove the session stays `pending` and counts in `failed_attempts`.
+
+`session_cleanup_retain` keeps a session with a reason until `recheck_at`, seven days
+by default, when it returns to the list. Deleting and keeping are the monitor
+lane's; the parent lane reads the list. Sessions no task names are only reported
+(`include_unlinked`).
 
 ### Reading the work from outside the session
 
@@ -1149,7 +1211,9 @@ on the schema gate.
 
 **A person is asked only in review, and a finished task stays finished
 (2026-12-11).** A question and its choices are written by `task_review_open`
-alone, in the transaction that moves the task to `review`; `turn_append` and
+alone, in the transaction that moves the task to `review`, on the task's latest
+turn; a reader follows the turn the open review names, so a review an earlier
+image opened on an older turn is still shown and answerable. `turn_append` and
 `turn_patch` may only clear them, and refuse to set them with
 `invalid_argument`. Reads offer choices only on a task shown as `review` — the
 latest turn of any other task is projected without its question, which stays
@@ -1223,8 +1287,8 @@ move: `work_migrate`, `work_migration_report` and `work_rollback_export` went
 with the ledger itself (AC-N10), and `work_retire`, the snapshot pair
 `work_backups`/`work_backups_prune` and the state report `work_state` are
 removed now that no slot can be mid-move. **Nothing replaces them, under this
-name or any other.** The surface is the agreed records, the parent's own
-bookkeeping beside a task, and its monitoring loops — and that is all it is.
+name or any other.** The surface is the agreed records and the parent's own
+bookkeeping beside a task — and that is all it is.
 
 A call to one of the removed names is still answered rather than met with
 "unknown tool", so a parent holding an older `tools/list` learns the change on
@@ -1342,13 +1406,13 @@ row went altogether: the sidecar sends the monitor lane one notice after the
 store commits and keeps nothing — no row, lease, receipt, re-delivery or attempt
 count — and a replay sends nothing. A slot at 2 to 11 loses
 `sp_work_request_wake`, `sp_work_review_answer_wake` and
-`sp_work_review_answer_notice` on open, rows and all, and moves on to 12; the
+`sp_work_review_answer_notice` on open, rows and all, and stays at 11; the
 rename step above is gone with it. The answer to storing a review answer
 carries no `notice`, the monitor view carries no `queue`, and the control plane
 no longer reads the old `relay` and `handovers` fields — a pod that has not
 restarted may still send them, and they are ignored. The prompt drops
-`attempt=`. An image that knows 11 recreates an empty notice table, so the
-notice row needed no bump of its own.
+`attempt=`. An image that knows 11 recreates an empty notice table and serves
+on, so no bump is needed.
 
 **Version 12 gives the review decision and its settlement their own relations
 (2026-12-15).** A review decision and the settlement that closed it are each
@@ -1363,6 +1427,16 @@ afterwards. A slot that has already been carried is left alone rather than
 doubled. An image that knows only version 11 would read the carried decision
 from a key that no longer holds it and let a task be written straight past an
 open question, so it is stopped at the schema gate.
+
+**Version 13 leaves the monitor no row about its own loop (2026-12-17).** The
+monitor used to keep a row about itself - a title, a state and a free note -
+and that note was where the monitor had been writing settings of its own
+making and then obeying them. The table is dropped on open
+(`workMonitorRowDrop`) and nothing is carried out of it: the schedule is the
+scheduler's, and the work is the tasks and their turns. A slot at 2 to 12 loses
+`sp_work_monitor` on open, rows and all. An image that knows only version 12
+would recreate the table empty and hand the monitor a loop that looks as if it
+had never been registered, so it is stopped at the schema gate.
 
 ## External operation reconciliation
 

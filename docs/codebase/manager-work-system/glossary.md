@@ -10,7 +10,7 @@
 |---|---|---|---|
 | 1층 | 사람(앱 사용자)과 매니저가 함께 | 무슨 일이 어디까지 왔고, 내가 무엇을 할 수 있나 | [작업 기록](#작업-기록-work-records), [작업 기록의 턴](#작업-기록의-턴-work-turn), [작업 상태](#작업-상태-work-status), [검토](#검토-review), [검토 답변](#검토-답변-review-answer), [선택지](#선택지-choice) |
 | 2층 | 매니저 세션(부모·모니터 레인)과 플랫폼 | 누가 기록을 쓰고, 상태는 어떻게 움직이고, 결과는 어떻게 믿나 | [레인](#레인-lane), [인계](#인계-handover), [직접 진행](#직접-진행-direct-hold), [수거](#수거-collection), [완료 판정](#완료-판정-completion-verdict), [검토 답변 통지](#검토-답변-통지-review-answer-notice), [모니터 회차](#모니터-회차-monitor-round), [매니저 작업 DB 쓰기 멱등성](#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency) |
-| 3층 | 코드와 DB | 재시작·동시 쓰기·재시도에도 그 규칙이 어떻게 지켜지나 | [매니저 작업 DB](#매니저-작업-db-manager-work-db), [스키마 게이트](#스키마-게이트-schema-gate), [claim 토큰](#claim-토큰-claim-token), [발송 기록](#발송-기록-dispatch), [작업자 영수증](#작업자-영수증-worker-receipt), [부모 기장](#부모-기장-task-book), [회차 실행 허가](#회차-실행-허가-round-permit), [모니터 루프](#모니터-루프-monitor-row), [스케줄](#스케줄-schedule) |
+| 3층 | 코드와 DB | 재시작·동시 쓰기·재시도에도 그 규칙이 어떻게 지켜지나 | [매니저 작업 DB](#매니저-작업-db-manager-work-db), [스키마 게이트](#스키마-게이트-schema-gate), [claim 토큰](#claim-토큰-claim-token), [발송 기록](#발송-기록-dispatch), [작업자 영수증](#작업자-영수증-worker-receipt), [부모 기장](#부모-기장-task-book), [회차 실행 허가](#회차-실행-허가-round-permit), [스케줄](#스케줄-schedule) |
 
 [매니저 작업 체계](#매니저-작업-체계-manager-work-system)는 세 층 전체를 가리키는 이름이라 층에 넣지 않았다.
 
@@ -26,7 +26,7 @@
 | [선택지](#선택지-choice) | [수거](#수거-collection) — 결과를 끝내는 선택지는 수거된 결과가 있는 턴에만 낸다 | 결정 기록(`sp_work_review_answer_decision`) |
 | [작업 기록의 턴](#작업-기록의-턴-work-turn) | [인계](#인계-handover), [수거](#수거-collection), [완료 판정](#완료-판정-completion-verdict) | [claim 토큰](#claim-토큰-claim-token), [발송 기록](#발송-기록-dispatch), [회차 실행 허가](#회차-실행-허가-round-permit) |
 | [작업 기록](#작업-기록-work-records) | [레인](#레인-lane)(누가 쓰나), [직접 진행](#직접-진행-direct-hold)(쓰기 권리를 옮긴다), [매니저 작업 DB 쓰기 멱등성](#매니저-작업-db-쓰기-멱등성-manager-work-db-write-idempotency)(같은 쓰기는 한 번) | [매니저 작업 DB](#매니저-작업-db-manager-work-db)의 `sp_work_write_replies`, [부모 기장](#부모-기장-task-book) |
-| (모니터가 일을 돌본다는 사실) | [모니터 회차](#모니터-회차-monitor-round) | [모니터 루프](#모니터-루프-monitor-row), [스케줄](#스케줄-schedule), [회차 실행 허가](#회차-실행-허가-round-permit) |
+| (모니터가 일을 돌본다는 사실) | [모니터 회차](#모니터-회차-monitor-round) | [스케줄](#스케줄-schedule), [회차 실행 허가](#회차-실행-허가-round-permit) |
 
 작업 기록 이전의 모양인 [원장](retired-terms.md#원장-ledger)과, 수거 이전에 결과를 따로 적어 두던 [결과 관측](retired-terms.md#결과-관측-observed-turn)은 [퇴역 용어](retired-terms.md)에 있다.
 
@@ -62,7 +62,7 @@
 
 - **정의**: 작업이 어디에 있는가. `planned`(받았고 아직 아무도 안 잡음) · `running` · `review`(사람의 판단 대기) · `completed`(완료 기준 충족) · `cancelled`(그만둠). 읽을 때만 `unknown`이 나올 수 있다.
 - **도메인**: 매니저 작업 체계
-- **쓰는 법**: 쓰는 쪽이 version CAS 아래 쓴 값 그대로다. 서버는 영역 안의 낱말인지만 보고, 막는 이동은 검토의 것뿐이다 — `review`를 떠나는 길은 검토 답변 저장이고, 열린 검토 기록은 `task_put`으로 버려지지 않는다([task_put의 상태 쓰기](interfaces/transitions.md#task_put의-상태-쓰기)).
+- **쓰는 법**: 쓰는 쪽이 version CAS 아래 쓴 값 그대로다. 서버는 영역 안의 낱말인지만 보고, 막는 이동은 검토의 것과 완료 판정 없는 `completed`뿐이다 — `review`로 들어가는 길은 `task_review_open`이고, 떠나는 길은 검토 답변 저장이고, 열린 검토 기록은 `task_put`으로 버려지지 않는다([task_put의 상태 쓰기](interfaces/transitions.md#task_put의-상태-쓰기)).
 - **하위 영역**: [상태 전이·검토·종단](interfaces/transitions.md)
 - **코드 이름**: `workStatuses`, `workTerminalStatuses` (`data-plane/cmd/agent/session_work.go`), `session.WorkStatuses` (`control-plane/internal/session/work.go`), 이름 상수 `session_work_review.go`·`session_work_request_decisions.go`
 - **혼동 주의**: [세션 상태](../glossary.md#세션-상태-state)와 다른 축이다. `completed`와 `cancelled`는 둘 다 끝이지만, 전달된 일을 셀 때는 `completed`만 센다. 끝난 작업은 다시 열리지 않고 요청도 받지 않는다(`task_closed`). 정정은 새 작업이다(2026-12-11). 퇴역한 `blocked`는 입력에서 거절하고, 그 낱말로 저장된 옛 행은 `unknown`으로 답한다([퇴역 용어](retired-terms.md#blocked-작업-상태)). 응답의 `status`는 표시 상태이고, 투영된 행은 `stored_status`·`status_basis`를 함께 싣는다.
@@ -115,7 +115,7 @@
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [부모 기장·직접 진행](interfaces/parent.md)
 - **코드 이름**: 도구 `task_direct_claim`·`task_direct_release`·`task_direct_get` (`data-plane/cmd/agent/session_work_direct.go`), 테이블 `sp_work_direct`, `directUnlockedWrites`
-- **혼동 주의**: 옮겨 가는 것은 쓰기 여섯 가지(`task_put`, `turn_append`, `turn_patch`, `turn_dispatch`, `turn_collect`, `task_book_put`)뿐이다. 삭제·검토·모니터 행·취소 백필은 여전히 모니터의 몫이다. 이 DB 밖에서는 아무 권한도 주지 않는다. 옛 슬롯에는 같은 뜻이 기장의 `details.direct_execution`으로 남아 있을 수 있다.
+- **혼동 주의**: 옮겨 가는 것은 쓰기 여섯 가지(`task_put`, `turn_append`, `turn_patch`, `turn_dispatch`, `turn_collect`, `task_book_put`)뿐이다. 삭제·검토·취소 백필은 여전히 모니터의 몫이다. 이 DB 밖에서는 아무 권한도 주지 않는다. 옛 슬롯에는 같은 뜻이 기장의 `details.direct_execution`으로 남아 있을 수 있다.
 
 ### 수거 (Collection)
 
@@ -143,11 +143,11 @@
 
 ### 모니터 회차 (Monitor round)
 
-- **정의**: 모니터 레인이 한 번 돌며 진행 중이거나 예정된 작업(공식 상태 planned·running)과 그 작업의 미결 요청을 훑고 처리하는 단위. 자기 명단을 만들지 않고 `task_list`·`turn_list`로 살아 있는 기록을 순회하며, 끊기면 첫 페이지부터 다시 읽는다(2026-12-14). 준비·다음·의도·조회 도구로 진행한다. 마지막 페이지를 읽으면 끝이고, 항목마다 판단을 적지 않는다.
+- **정의**: 모니터 레인이 한 번 돌며 진행 중이거나 예정된 작업(공식 상태 planned·running)과 그 작업의 미결 요청을 훑고 처리하는 단위. 자기 명단을 만들지 않고 `task_list`·`turn_list`로 살아 있는 기록을 순회하며, 끊기면 첫 페이지부터 다시 읽는다(2026-12-14). 마지막 페이지를 읽으면 끝이고, 항목마다 판단을 적지 않는다.
 - **도메인**: 매니저 작업 체계
-- **하위 영역**: [모니터 루프·회차·회수](interfaces/monitor.md)
-- **코드 이름**: `monitor_round_intent`·`monitor_round_inspect` (`data-plane/cmd/agent/session_work_round.go`), 순회는 `task_list`·`turn_list`, 테이블 `sp_work_round_scope`·`_effect`·`_permit`·`_retry` (`docs/monitor-task-round.md`). 2026-12-14에 없어진 것: 도구 `monitor_round_settle`·`monitor_round_prepare`·`monitor_round_next`, 작업 보기의 `monitor_observation`, 그리고 명단 자체 — `sp_work_round_item`·`sp_work_round`은 이 이미지가 만들지도 읽지도 쓰지도 않는다(남은 슬롯의 행은 보존). 물리 제거는 `sp_work_round_item`과 그 전용 색인만이고 헤더는 보존하며, 운영자가 사이드카 루프백으로 부르는 backup→verify→apply 경로다
-- **혼동 주의**: 한 회차는 `(모니터 행 id, generation, run_id)`로 식별하고, [모니터 루프](#모니터-루프-monitor-row) 행의 `note`가 `dispatch_mode: "platform"`과 같은 세대·실행을 가리켜야 열린다. 회차는 자기 행을 남기지 않는다 — 남는 것은 예약 원장(`sp_work_round_effect`·`_permit`)뿐이고, 그것이 재시작이 대조하는 전부다. 레인 짝의 모니터 레인은 회차마다 새 대화로 시작하므로(AC-N11 11번) 회차를 넘어 이어질 것은 대화가 아니라 기록에 적는다.
+- **하위 영역**: [모니터 회차·회수](interfaces/monitor.md)
+- **코드 이름**: `monitor_round_inspect` (`data-plane/cmd/agent/session_work_round.go`), 순회는 `task_list`·`turn_list`, 테이블 `sp_work_round_scope`·`_effect`·`_permit`·`_retry` (`docs/monitor-task-round.md`). 2026-12-17에 없어진 것: 도구 `monitor_round_intent`. 2026-12-14에 없어진 것: 도구 `monitor_round_settle`·`monitor_round_prepare`·`monitor_round_next`, 작업 보기의 `monitor_observation`, 그리고 명단 자체 — `sp_work_round_item`·`sp_work_round`은 이 이미지가 만들지도 읽지도 쓰지도 않는다(남은 슬롯의 행은 보존). 물리 제거는 `sp_work_round_item`과 그 전용 색인만이고 헤더는 보존하며, 운영자가 사이드카 루프백으로 부르는 backup→verify→apply 경로다
+- **혼동 주의**: 회차를 여는 것은 [스케줄](#스케줄-schedule)이 넣는 프롬프트이고, 회차를 식별하거나 여는 행은 DB에 없다(2026-12-17, [퇴역한 모니터 행](retired-terms.md#모니터-루프-monitor-row)). 회차는 자기 행을 남기지 않는다 — 남는 것은 예약 원장(`sp_work_round_effect`·`_permit`)뿐이고, 그것이 재시작이 대조하는 전부다. 레인 짝의 모니터 레인은 회차마다 새 대화로 시작하므로(AC-N11 11번) 회차를 넘어 이어질 것은 대화가 아니라 기록에 적는다.
 
 ### 매니저 작업 DB 쓰기 멱등성 (Manager work DB write idempotency)
 
@@ -209,19 +209,11 @@
 
 ### 회차 실행 허가 (Round permit)
 
-- **정의**: 모니터 회차가 바깥 행동(작업자 배정 등)을 예약할 때 그 순간의 모니터 행 version·generation·run과 작업·기장 version을 적어 둔 행. 실제 발송(`turn_dispatch`의 `intended`) 직전에 이 값들이 모두 그대로인지 다시 확인한다.
+- **정의**: 옛 이미지의 모니터 회차가 바깥 행동(작업자 배정 등)을 예약하며 적어 둔 행. 이 이미지는 새로 만들지 않는다. 남아 있는 예약이 있으면 실제 발송(`turn_dispatch`의 `intended`)은 받는 쪽의 거절 증거가 있을 때만 한 번 통과한다.
 - **도메인**: 매니저 작업 체계
-- **하위 영역**: [모니터 루프·회차·회수](interfaces/monitor.md)
-- **코드 이름**: 테이블 `sp_work_round_permit`, `sp_work_round_effect` (`data-plane/cmd/agent/session_work_round.go` `recordRoundPermit`, `reserveRoundEffect`, `guardRoundDispatch`)
-- **혼동 주의**: [모니터 회차](#모니터-회차-monitor-round)의 `monitor_round_intent`가 만든다. 회차가 예약하지 않은 발송에는 허가 검사가 없다. 부모 기장 읽기의 `action_intents`는 이 예약 행동이다.
-
-### 모니터 루프 (Monitor row)
-
-- **정의**: 부모가 자기 감시 루프가 돌았는지, 마지막에 무엇을 봤는지 적어 두는 행. 사람의 작업이 아니다.
-- **도메인**: 매니저 작업 체계
-- **하위 영역**: [모니터 루프·회차·회수](interfaces/monitor.md)
-- **코드 이름**: 테이블 `sp_work_monitor`, 도구 `monitor_get`·`monitor_list`·`monitor_put`·`monitor_delete` (`data-plane/cmd/agent/session_work_monitor.go`)
-- **혼동 주의**: 옛 원장에서는 `details.kind == "monitor"`인 작업 행이었다. 지금은 따로 된 레코드라 작업 보기에 나오지 않는다. [모니터 회차](#모니터-회차-monitor-round)는 이 행의 `note`·`version`으로 자기 실행을 확인한다.
+- **하위 영역**: [모니터 회차·회수](interfaces/monitor.md)
+- **코드 이름**: 테이블 `sp_work_round_permit`, `sp_work_round_effect` (`data-plane/cmd/agent/session_work_round.go` `guardRoundDispatch`, `consumeRoundRefusal`)
+- **혼동 주의**: 2026-12-17에 퇴역한 `monitor_round_intent`가 만들었다. 예약이 없는 발송에는 이 검사가 없다. 부모 기장 읽기의 `action_intents`는 이 예약 행동이다.
 
 ### 스케줄 (Schedule)
 
@@ -229,5 +221,5 @@
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [스케줄러](interfaces/scheduler.md)
 - **코드 이름**: `schedule` (`data-plane/cmd/agent/scheduler.go`), `scheduler` MCP, `SESSION_SCHEDULER_MCP_URL`
-- **혼동 주의**: 매니저 작업 DB가 아니라 사이드카 메모리에 있어 사이드카 재시작·동결·복원·삭제에서 사라진다. 작업 기록의 [모니터 루프](#모니터-루프-monitor-row)는 루프가 돌았다는 기록일 뿐이고 실행 시계는 이 스케줄이다.
+- **혼동 주의**: 매니저 작업 DB가 아니라 사이드카 메모리에 있어 사이드카 재시작·동결·복원·삭제에서 사라진다. 루프가 등록돼 있는지, 얼마나 자주 도는지, 다음이 언제인지는 이 스케줄(`schedule_list`)만 답한다. DB에는 같은 것을 적는 행이 없다.
 

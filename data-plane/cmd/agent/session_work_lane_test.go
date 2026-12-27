@@ -55,12 +55,13 @@ func laneTool(t *testing.T, db *managerWorkDB, caller workCaller, name string, a
 // the parent is offered the two calls that hand work over.
 func TestLaneSurfaceSplitsReadsFromWrites(t *testing.T) {
 	db, parent, monitor := newLaneTestDB(t)
+	// Unconverted, so the bookkeeping pair is on the surface being split.
+	unmigratedSlot(t, db)
 	parentTools := laneNames(t, db, parent)
 	monitorTools := laneNames(t, db, monitor)
 
 	// Slot-wide operations and deletion stay on the monitor.
-	writes := []string{"task_delete", monitorPutTool, monitorDeleteTool,
-		taskCancelBackfillTool}
+	writes := []string{"task_delete", taskCancelBackfillTool}
 	for _, name := range writes {
 		if containsString(parentTools, name) {
 			t.Errorf("the parent lane is offered %s; the monitor lane owns writing the records", name)
@@ -95,7 +96,7 @@ func TestLaneSurfaceSplitsReadsFromWrites(t *testing.T) {
 	if !containsString(monitorTools, directGetTool) || !containsString(parentTools, directGetTool) {
 		t.Error("both lanes read the selection: the parent to find it, the monitor to skip it")
 	}
-	reads := []string{"task_get", "task_list", "turn_list", taskBookGetTool, monitorGetTool, monitorListTool}
+	reads := []string{"task_get", "task_list", "turn_list", taskBookGetTool}
 	for _, name := range reads {
 		if !containsString(parentTools, name) {
 			t.Errorf("the parent lane cannot read %s; it reads the records directly", name)
@@ -119,7 +120,8 @@ func TestLaneSurfaceSplitsReadsFromWrites(t *testing.T) {
 	// A manager with one lane keeps the whole record surface and is offered no
 	// handover: there is no other lane to hand anything to.
 	single := laneNames(t, db, workCaller{})
-	if strings.Join(single, ",") != workToolNames {
+	if strings.Join(single, ",") != strings.Replace(workToolNames, taskCompletionVerdictTool,
+		taskBookGetTool+","+taskBookPutTool+","+taskCompletionVerdictTool, 1) {
 		t.Fatalf("an unpaired manager's surface = %v, want the whole one", single)
 	}
 	for _, name := range laneHandoverTools {
