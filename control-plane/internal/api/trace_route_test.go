@@ -31,7 +31,6 @@ func (m *tracedWorkManager) StreamLane(context.Context, string, session.Lane, in
 	return io.NopCloser(strings.NewReader("data: hello\n\n")), nil
 }
 
-// discardSpans is an exporter for a test that only needs tracing switched on.
 type discardSpans struct{}
 
 func (discardSpans) Export([]*observability.Span) {}
