@@ -50,7 +50,7 @@ func workToolDefinitions(lane string) []map[string]any {
 		},
 		{
 			"name":        "task_put",
-			"description": "Creates (expected_version 0) or fully replaces (expected_version = the task's current version) one task. Full replacement: every field is required and unnamed fields are not preserved. The version increments on success; a stale version is a conflict. request_id replays the original committed answer. A deleted task id is retired and cannot be reused. A manager's parent lane registers a person's new work here itself — expected_version 0, status planned — and the monitor's next round picks it up; any other write to a task it has not selected is refused.",
+			"description": "Creates (expected_version 0) or fully replaces (expected_version = the task's current version) one task. Full replacement: every field is required and unnamed fields are not preserved. The version increments on success; a stale version is a conflict. request_id replays the original committed answer. A deleted task id is retired and cannot be reused. A manager's parent lane registers a person's new work here itself — expected_version 0, status planned — and the monitor's next round picks it up; any other write to a task it has not selected is refused. It does not move a task to " + workStatusReview + ": " + taskReviewOpenTool + " does, with the question.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 				"id": str(), "request_id": str(), "expected_version": integer(0),
 				"task": directNewTaskSchema(),
@@ -127,6 +127,7 @@ func workSurfaceTail(lane string) []map[string]any {
 	// that is the person's own submitted request, which arrives on the request
 	// route rather than through a tool.
 	tail = append(tail, reviewToolDefinitions()...)
+	tail = append(tail, sessionCleanupDefinitions()...)
 	// The cancellation one-off comes after them: it is a migration over work
 	// that already exists rather than a move anybody makes on a live task
 	// (session_work_cancel.go).
@@ -164,6 +165,9 @@ func validateWork(name string, a workArgs) error {
 	if (name == turnCollectTool || name == turnSendTool) && (a.TurnID == nil || *a.TurnID < 1) {
 		return bad("turn_id is required")
 	}
+	if a.ReplyTicket != "" && a.CarriedByTurnID != nil {
+		return bad("name one of reply_ticket and carried_by_turn_id: a request is closed with one piece of evidence")
+	}
 	if name == turnSendTool && !workID.MatchString(a.ClaimToken) {
 		return bad("claim_token must be the token turn_patch returned when this turn was taken")
 	}
@@ -175,6 +179,9 @@ func validateWork(name string, a workArgs) error {
 	}
 	if isReviewTool(name) {
 		return validateReviewTool(name, a)
+	}
+	if isSessionCleanupTool(name) {
+		return validateSessionCleanup(name, a)
 	}
 	if name == "task_list" {
 		if a.Limit < 0 || a.Limit > workListLimitMax {

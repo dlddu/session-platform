@@ -25,7 +25,7 @@ FROM node:22-trixie-slim AS claude-build
 # CLI over a private protocol, so the two move together: the SDK release
 # 0.3.N is built for Claude Code 2.1.N, and the runtime stage refuses a pair
 # that drifted apart (claude-runner --check-cli).
-ARG CLAUDE_CODE_VERSION=2.1.220
+ARG CLAUDE_CODE_VERSION=2.1.354
 # The MiniMax Code CLI (`mcode`) for the minimax-code workload, pinned the same
 # way. It needs Node 22.19+, which this stage provides, and installs from the
 # public npm package rather than the vendor's curl|bash installer so the image
@@ -48,11 +48,9 @@ RUN npm ci --omit=dev --omit=optional --ignore-scripts && npm cache clean --forc
 COPY data-plane/claude-runner/*.mjs ./
 RUN node --test
 
-# The monitor lane's own SDK and CLI (AC-N11). Claude Opus 5.5 refuses Claude
-# Code older than 2.1.280, and moving the CLI above would move every claude-code
-# session — its tools and what its `opus` alias means — with it. Here the SDK's
-# bundled binary is the CLI, so the two cannot drift; the musl build the SDK also
-# installs is dropped, as the runtime is glibc.
+# Keep the monitor's SDK and CLI independently pinned (AC-N11) so a monitor
+# upgrade cannot change tools or model aliases for ordinary sessions. The SDK
+# bundles its matching CLI. Only the glibc binary is needed at runtime.
 FROM node:22-trixie-slim AS claude-monitor-runner-build
 WORKDIR /opt/claude-monitor-runner
 COPY data-plane/claude-monitor-runner/package.json data-plane/claude-monitor-runner/package-lock.json ./
