@@ -263,3 +263,14 @@ type steerReply struct {
 	TurnID string `json:"turn_id"`
 	Reason string `json:"reason"`
 }
+
+// routeSteerReply hands one runner reply line to the desk that waits for it.
+func routeSteerReply(desk *steerDesk, line []byte) {
+	if desk == nil {
+		return
+	}
+	var reply steerReply
+	if json.Unmarshal(line, &reply) == nil && reply.ID != "" {
+		desk.resolve(reply.ID, steerOutcome{Status: reply.Status, TurnID: reply.TurnID, Reason: reply.Reason})
+	}
+}

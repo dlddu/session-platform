@@ -39,10 +39,16 @@ func claudeOTelFromEnv(logger *slog.Logger) (codexOTel, error) {
 // percent-decode it, so `Basic%20…` would go out literally, and it takes the
 // space as is.
 func (o codexOTel) claudeRunEnv(sessionID string) []string {
+	return o.claudeRunEnvAs(sessionID, workloadClaudeCode, "")
+}
+
+// claudeRunEnvAs is claudeRunEnv under another workload's and lane's identity,
+// for the manager's monitor lane.
+func (o codexOTel) claudeRunEnvAs(sessionID, workload, lane string) []string {
 	if o.endpoint == "" {
 		return nil
 	}
-	identity := (codexOTel{endpoint: o.endpoint}).runEnv(sessionID, workloadClaudeCode, "")
+	identity := (codexOTel{endpoint: o.endpoint}).runEnv(sessionID, workload, lane)
 	env := []string{
 		"CLAUDE_CODE_ENABLE_TELEMETRY=1",
 		"OTEL_METRICS_EXPORTER=otlp",
