@@ -275,7 +275,7 @@ func TestDirectWorkerResumption(t *testing.T) {
 			// Replaying an earlier running/approval observation after the end must not wake a model.
 			err = restored.workTx(ctx, db, func(tx *sql.Tx) error {
 				ticket := receipt["ticket"].(string)
-				return observeDirect(ctx, tx, directReceipt{"task", 1, int64(turn.(float64)), "worker", ticket, 1}, turnTicketAnswer{State: turnTicketRunning, Ticket: ticket, Seq: 1, PendingApprovalIDs: []string{"old"}})
+				return observeDirect(ctx, tx, directReceipt{"task", 1, int64(turn.(float64)), "worker", ticket, 1, ""}, turnTicketAnswer{State: turnTicketRunning, Ticket: ticket, Seq: 1, PendingApprovalIDs: []string{"old"}})
 			})
 			if err != nil {
 				t.Fatal(err)

@@ -31,7 +31,7 @@
 - **위치**: `data-plane/cmd/agent/session_work_open_decision.go` `workReviewDecisionDDL`, `legacyDecisionPredicate` · `session_work_tasks.go` `refuseToLeaveReviewWithoutTheAnswer`
 - **왜 복잡한가**:
   - 검토 중인 작업은 트리거 둘이 지킨다. 턴 추가를 막는 트리거와 질문·선택지 변경을 막는 트리거다. 질문·선택지 트리거는 옛 결정 판정을 SQL로 다시 옮겨 적었다(`legacyDecisionPredicate`).
-  - 상태 이동 자체는 제약이 거의 없다(2026-12-12, AC-N15 퇴역). 그래서 검토에 걸린 규칙 — `review`를 떠나는 길은 사람의 요청뿐, 열린 검토 기록은 `task_put`으로 버려지지 않음 — 이 상태를 지키는 거의 유일한 서버 쪽 울타리다.
+  - 상태 이동 자체는 제약이 거의 없다(2026-12-12, AC-N15 퇴역). 그래서 검토에 걸린 규칙 — `review`로 들어가는 길은 `task_review_open`뿐, 떠나는 길은 사람의 요청뿐, 열린 검토 기록은 `task_put`으로 버려지지 않음 — 이 상태를 지키는 거의 유일한 서버 쪽 울타리다.
 - **종류**: 본질적 — 사람의 판단을 기다리는 동안 기록을 지킨다 / 우연적 — 같은 판정이 Go와 SQL에 두 번 있다
 - **이해하려면**: [상태 이동](interfaces/work.md#상태-이동), [검토](manager-work-system/glossary.md#검토-review), [스키마 버전](data.md#스키마-버전)
 - **바꿀 때 주의**:
@@ -72,7 +72,7 @@
   - 회차 쪽(`roundDirectOwner`)은 옛 슬롯의 기장 `details.direct_execution`과 새 `sp_work_direct`를 모두 읽는다.
 - **종류**: 본질적 — 한 작업에 쓰는 쪽은 언제나 하나
 - **이해하려면**: [직접 진행](manager-work-system/glossary.md#직접-진행-direct-hold), [claim 토큰](manager-work-system/glossary.md#claim-토큰-claim-token), [task_direct_claim·task_direct_release·task_direct_get](interfaces/work.md#task_direct_claimtask_direct_releasetask_direct_get), [직접 진행](data.md#직접-진행)
-- **바꿀 때 주의**: `directUnlockedWrites`에 도구를 더하면 그 도구가 부모 목록에 나타나고 모니터 쪽 거절이 생긴다. 삭제·검토·모니터 행처럼 한 작업에 묶이지 않거나 사람의 판단을 기록하는 호출은 일부러 빠져 있다.
+- **바꿀 때 주의**: `directUnlockedWrites`에 도구를 더하면 그 도구가 부모 목록에 나타나고 모니터 쪽 거절이 생긴다. 삭제·검토처럼 한 작업에 묶이지 않거나 사람의 판단을 기록하는 호출은 일부러 빠져 있다.
 
 ## 결과 수거
 
@@ -80,7 +80,7 @@
 - **왜 복잡한가**:
   - 작업자 결과는 사슬로 이어져야 한다 — 지시, claim 토큰, 발송 키·대상, 작업자의 접수 번호와 seq, 같은 seq의 성공한 `final_answer`, 끝 시각.
   - 이 값은 모델이 넘긴 인자에서 오지 않는다. `turn_collect`가 들어오면 사이드카가 같은 파드 에이전트의 `/turn`에 물어 가져와 턴에 직접 쓴다. 에이전트는 매니저 러너의 도구 이벤트(`session_write`·`session_read` 결과)를 `codex_stream.go`에서 분류해 메모리 색인에 남겨 둔다. 색인은 재시작하면 사라지므로 작업자 끝 시각은 발송 기록에 따로 남긴다.
-  - 부모가 작업자 없이 직접 답한 경우는 `task_direct_reply_context` → 부모 발화의 final → `turn.explanation`이라는 다른 사슬이다. 모니터 레인에 넘긴 배정은 `lane_answer`가 같은 쓰기로 수거한다.
+  - 부모가 작업자 없이 직접 답한 경우는 `task_direct_reply_context` → 부모 발화의 final → `turn.explanation`이라는 다른 사슬이다. 묶지 않은 답은 상태 디렉터리에 남은 기록을 `reply_ticket`으로 대고, 뒤 턴이 이어받은 요청은 `carried_by_turn_id`로 그 턴의 결과를 댄다. 모니터 레인에 넘긴 배정은 `lane_answer`가 같은 쓰기로 수거한다.
   - 같은 사슬을 잔류 파드 회수 전 확인(`verifyTaskWorkerTurns`)이 SQL 한 문장으로 다시 검사한다.
 - **종류**: 본질적 — "작업자가 실제로 그렇게 답했다"를 모델의 말이 아니라 플랫폼이 읽은 값으로 세운다. 2026-12-12(AC-N18) 전에는 모델이 같은 값을 옮겨 적고 서버가 따로 남긴 관측 행과 대조하는 우연적 복잡성이 더 있었다
 - **이해하려면**: [수거](manager-work-system/glossary.md#수거-collection), [완료 판정](manager-work-system/glossary.md#완료-판정-completion-verdict), [발송 기록](manager-work-system/glossary.md#발송-기록-dispatch), [수거와 완료 판정](data.md#수거와-완료-판정), [turn_collect](interfaces/work.md#turn_collect), [턴](glossary.md#턴-turn)
