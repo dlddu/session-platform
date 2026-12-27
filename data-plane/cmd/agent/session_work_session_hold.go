@@ -24,18 +24,6 @@ import (
 	"database/sql"
 )
 
-const workSessionHoldDDL = `
-CREATE TABLE IF NOT EXISTS sp_work_session_hold (
-	task_id TEXT NOT NULL,
-	session_id TEXT NOT NULL,
-	task_status TEXT NOT NULL,
-	retained INTEGER NOT NULL,
-	had_cursor INTEGER NOT NULL,
-	recorded_at TEXT NOT NULL,
-	PRIMARY KEY (task_id, session_id)
-);
-`
-
 // workSessionHold is one preserved relation as a reader gets it.
 //
 // Retained and HadCursor are reported as the marks they were, never collapsed

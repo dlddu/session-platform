@@ -25,23 +25,6 @@ import (
 	"sort"
 )
 
-const workPreservedRecordDDL = `
-CREATE TABLE IF NOT EXISTS sp_work_preserved_record (
-	task_id TEXT NOT NULL,
-	seq INTEGER NOT NULL,
-	state TEXT NOT NULL,
-	target TEXT NOT NULL,
-	source TEXT NOT NULL,
-	basis TEXT NOT NULL,
-	result_text TEXT,
-	role TEXT NOT NULL DEFAULT '',
-	derived_from TEXT NOT NULL DEFAULT '',
-	source_path TEXT NOT NULL,
-	recorded_at TEXT NOT NULL,
-	PRIMARY KEY (task_id, seq)
-);
-`
-
 // workPreservedRecord is one stated preservation fact as a reader gets it.
 type workPreservedRecord struct {
 	Task       string `json:"task_id"`

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"github.com/dlddu/session-platform/data-plane/internal/workschema"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -231,7 +232,7 @@ func reviewDetailsOf(t *testing.T, s *managerWorkDB, id string) map[string]any {
 // tests build before any current writer has opened them.
 func seedOpenReview(t *testing.T, s *managerWorkDB, id, target string) {
 	t.Helper()
-	workExec(t, s, workReviewSubjectCreate)
+	workExec(t, s, workschema.ReviewSubjectTables)
 	workExec(t, s, `INSERT INTO sp_work_review_subject
  (task_id,seq,turn_id,target,scope,route,question,basis,opened_at)
  VALUES (?,1,0,?,'','','','','2026-11-28T00:00:00Z')`, id, target)

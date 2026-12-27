@@ -32,31 +32,6 @@ import (
 	"strings"
 )
 
-const workTaskRestrictionDDL = `
-CREATE TABLE IF NOT EXISTS sp_work_task_restriction (
-	task_id TEXT NOT NULL,
-	seq INTEGER NOT NULL,
-	action TEXT NOT NULL,
-	target TEXT NOT NULL,
-	restrictions TEXT NOT NULL,
-	source TEXT NOT NULL,
-	quoted TEXT,
-	describes_task TEXT,
-	recorded_at TEXT NOT NULL,
-	withdrawn_at TEXT,
-	source_path TEXT NOT NULL DEFAULT '',
-	applies_to TEXT NOT NULL DEFAULT '',
-	explicit_denial INTEGER NOT NULL DEFAULT 0,
-	statement_kind TEXT NOT NULL DEFAULT 'limit',
-	qualifiers TEXT NOT NULL DEFAULT '{}',
-	derived_from TEXT NOT NULL DEFAULT '',
-	superseded INTEGER NOT NULL DEFAULT 0,
-	standing TEXT NOT NULL DEFAULT 'current',
-	supersedes TEXT NOT NULL DEFAULT '',
-	PRIMARY KEY (task_id, seq)
-);
-`
-
 // workTaskRestrictionColumns are the columns a slot created before them does
 // not have. CREATE TABLE IF NOT EXISTS leaves an existing table exactly as it
 // is, so a slot that already carried restrictions keeps its old shape and the

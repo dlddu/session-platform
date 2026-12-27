@@ -42,23 +42,6 @@ import (
 	"strings"
 )
 
-const workPreservedObservationDDL = `
-CREATE TABLE IF NOT EXISTS sp_work_preserved_observation (
-	task_id TEXT NOT NULL,
-	seq INTEGER NOT NULL,
-	category TEXT NOT NULL,
-	field TEXT NOT NULL,
-	source_path TEXT NOT NULL,
-	value_kind TEXT NOT NULL,
-	text_value TEXT,
-	bool_value INTEGER,
-	int_value INTEGER,
-	derived_from TEXT NOT NULL DEFAULT '',
-	recorded_at TEXT NOT NULL,
-	PRIMARY KEY (task_id, seq)
-);
-`
-
 // The categories. A closed set: a field this image cannot place in one of them
 // is still refused, with its name, rather than being filed as "other".
 const (
@@ -163,21 +146,6 @@ var workPreservationObligations = map[string]string{
 	"do_not_delete":            "delete",
 	"preserve":                 "archive_or_delete",
 }
-
-const workPreservedObligationDDL = `
-CREATE TABLE IF NOT EXISTS sp_work_preserved_obligation (
-	task_id TEXT NOT NULL,
-	seq INTEGER NOT NULL,
-	forbids TEXT NOT NULL,
-	field TEXT NOT NULL,
-	target TEXT NOT NULL,
-	basis TEXT NOT NULL,
-	source_path TEXT NOT NULL,
-	derived_from TEXT NOT NULL DEFAULT '',
-	recorded_at TEXT NOT NULL,
-	PRIMARY KEY (task_id, seq)
-);
-`
 
 // workPreservedObligation is one duty as a reader gets it. It grants nothing;
 // it withholds.

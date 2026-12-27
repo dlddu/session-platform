@@ -237,84 +237,11 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
   - 남는 것은 예약 원장뿐이다(`_effect`의 실행 키, `_permit`의 발급 당시 권한, `_retry`의 비수락 증거). 중단 지점을 남기는 체크포인트는 없다.
 - **보존·삭제**: 예약 원장을 지우는 코드는 없다
 
-### 현재 스키마 (스키마 버전 11)
+### 현재 스키마
 
-이 이미지의 `migrateWork`로 빈 파일에 새 매니저 작업 DB를 만들고 `sqlite_master`에서 뽑은 것이다. `sp_work_` 접두의 테이블 21개, 인덱스 4개, 트리거 2개로, 아래 세 표의 행 수와 같다(2026-12-14 실측 — 같은 날 회차 명단 `sp_work_round_item`·`sp_work_round`과 전용 색인이 빠져 23/5에서 줄었다. 남은 슬롯은 그 표를 아직 들고 있지만 이 이미지는 닿지 않는다). 원문 DDL은 [스키마 위치](#매니저-작업-db-sqlite)의 상수들에 있다. 트리거 본문은 처음 만들어질 때의 텍스트로 DB에 남는다. 그 뒤 2026-12-17 버전 13에서 `sp_work_monitor`가 빠졌고 아래 표에서도 뺐다.
+현재 스키마의 지도(표·컬럼·키·인덱스)는 [`docs/data-model/erd.md`](../data-model/erd.md) 에 있다 —
+그 문서는 매니그레이션을 전부 적용한 빈 DB 의 엔진 카탈로그에서 만들어지고, 체커
+(`data-plane/cmd/datamodelcheck`)가 같은 카탈로그와 대조한다. 여기에는 표를 베끼지 않는다 —
+같은 사실이 두 벌이면 다시 갈라진다.
 
-표기: 컬럼 타입은 모두 `TEXT` 또는 `INTEGER`다. `!`는 `NOT NULL`, `='[]'`는 기본값이다. JSON 필드(`choices`, `artifacts`, `sessions`, `details`, `evidence` 등)도 `TEXT`로 저장된다. 연결이 `foreign_keys(1)`이라 아래 외래 키는 실제로 검사된다.
-
-#### 테이블
-
-| 테이블 | 묶음 | 기본 키 | 컬럼 | 그 밖의 제약 |
-|---|---|---|---|---|
-| `sp_work_meta` | [스키마 버전](#스키마-버전) | — | `version INTEGER!` | — |
-| `sp_work_tasks` | [작업과 턴](#작업과-턴) | id | `id TEXT`, `session_id TEXT`, `title TEXT!`, `description TEXT`, `completion_criteria TEXT`, `status TEXT!`, `version INTEGER!`, `created_at TEXT`, `updated_at TEXT` | — |
-| `sp_work_turns` | [작업과 턴](#작업과-턴) | id (AUTOINCREMENT) | `id INTEGER`, `task_id TEXT!`, `session_seq INTEGER`, `request TEXT`, `instruction TEXT`, `response TEXT`, `explanation TEXT`, `question TEXT`, `choices TEXT! ='[]'`, `artifacts TEXT! ='[]'`, `requested_at TEXT!`, `started_at TEXT`, `ended_at TEXT` | task_id → sp_work_tasks.id |
-| `sp_work_write_replies` | [쓰기 응답](#쓰기-응답과-은퇴-id) | id | `id TEXT`, `fingerprint TEXT!`, `response TEXT!` | — |
-| `sp_work_reclaim_claims` | [파드 회수 기록](#파드-회수-기록) | uid | `uid TEXT`, `fingerprint TEXT!`, `outcome TEXT!` | — |
-| `sp_work_retired` | [쓰기 응답](#쓰기-응답과-은퇴-id) | id | `id TEXT` | — |
-| `sp_work_task_guard` | [턴 부기](#턴-부기) | task_id | `task_id TEXT`, `turn_version INTEGER!`, `book_version INTEGER!` | — |
-| `sp_work_turn_claim` | [턴 부기](#턴-부기) | turn_id | `turn_id INTEGER`, `claim_token TEXT!`, `claimed_at TEXT!` | — |
-| `sp_work_turn_admin` | [턴 부기](#턴-부기) | turn_id | `turn_id INTEGER`, `operation_key TEXT!`, `operation_target TEXT!`, `dispatch_state TEXT!`, `dispatched_at TEXT!`, `ticket TEXT`, `worker_ended_at TEXT`, `turn_key TEXT` | 부분 유니크 인덱스 `sp_work_turn_admin_ticket` |
-| `sp_work_turn_origin` | [턴 부기](#턴-부기) | turn_id | `turn_id INTEGER`, `origin TEXT!`, `source_id TEXT!`, `author TEXT!` | 유니크 인덱스 `sp_work_turn_origin_source` |
-| `sp_work_review_answer_decision` | [턴 부기](#턴-부기) | turn_id | `turn_id INTEGER`, `choice_turn_id INTEGER!`, `choice_index INTEGER!`, `action TEXT!`, `target TEXT`, `recorded_at TEXT!` | — |
-| `sp_work_task_book` | [부모 기장](#부모-기장) | task_id | `task_id TEXT`, `stage TEXT!`, `owner TEXT!`, `sessions TEXT!`, `details TEXT!` | — |
-| `sp_work_task_origin` | [부모 기장](#부모-기장) | task_id | `task_id TEXT`, `origin TEXT!` | — |
-| `sp_work_task_title_original` | [부모 기장](#부모-기장) | task_id | `task_id TEXT`, `title TEXT!`, `recorded_at TEXT!` | — |
-| `sp_work_completion_verdict` | [수거와 완료 판정](#수거와-완료-판정) | task_id | `task_id TEXT`, `result_turn_id INTEGER!`, `criteria TEXT!`, `evidence TEXT!` | — |
-| `sp_work_session_cleanup` | [세션 정리](#세션-정리) | task_id, session_id | `task_id TEXT!`, `session_id TEXT!`, `state TEXT!`, `reason TEXT!`, `recheck_when TEXT!`, `recheck_at TEXT`, `evidence TEXT!`, `failed_attempts INTEGER!`, `last_error TEXT!`, `delete_issued_at TEXT`, `deleted_at TEXT`, `updated_at TEXT!` | — |
-| `sp_work_direct` | [직접 진행](#직접-진행) | task_id, generation | `task_id TEXT!`, `generation INTEGER!`, `selection_id TEXT!`, `holder_lane TEXT!`, `holder_incarnation TEXT!`, `basis TEXT!`, `version INTEGER!`, `state TEXT!`, `opened_at TEXT!`, `released_at TEXT`, `release_reason TEXT`, `release_next_action TEXT` | — |
-| `sp_work_round_effect` | [모니터 회차](#모니터-회차) | task, turn, action | `task TEXT!`, `turn INTEGER!`, `action TEXT!`, `target TEXT!`, `operation_key TEXT!` | — |
-| `sp_work_round_permit` | [모니터 회차](#모니터-회차) | operation_key | `operation_key TEXT`, `monitor TEXT!`, `generation INTEGER!`, `run TEXT!`, `monitor_version INTEGER!`, `task_version INTEGER!`, `book_version INTEGER!`, `linked_turn INTEGER` | — |
-| `sp_work_round_retry` | [모니터 회차](#모니터-회차) | operation_key, proof_id | `operation_key TEXT!`, `proof_id TEXT!`, `book_version INTEGER!` | — |
-| `sp_work_round_scope` | [모니터 회차](#모니터-회차) | id | `id INTEGER`, `scope TEXT!` | CHECK(id=1) |
-
-외래 키는 하나뿐이다(턴 → 작업). 나머지 부기 테이블은 `task_id`·`turn_id`를 값으로만 들고 있고, 함께 지우는 일은 코드(`deleteWorkTask`)가 맡는다.
-
-#### 인덱스
-
-| 인덱스 | 테이블 | 컬럼 | 종류 |
-|---|---|---|---|
-| `sp_work_turns_task` | `sp_work_turns` | task_id, id | 일반 |
-| `sp_work_turn_origin_source` | `sp_work_turn_origin` | origin, source_id | 유니크 |
-| `sp_work_direct_one_held` | `sp_work_direct` | state | 유니크, `WHERE state='held'` |
-| `sp_work_turn_admin_ticket` | `sp_work_turn_admin` | operation_target, ticket | 유니크, `WHERE ticket IS NOT NULL` |
-
-#### 트리거
-
-| 트리거 | 시점 | 막는 조건 | ABORT 메시지 |
-|---|---|---|---|
-| `sp_work_review_refuses_turn` | BEFORE INSERT ON `sp_work_turns` | 작업이 `review`다. 2026-12-12 전 이미지가 만든 슬롯의 트리거는 `blocked` 행도 막는다(기장에 [기술적 대기](manager-work-system/retired-terms.md#기술적-대기-technical-wait)가 적힌 행은 빼 준다) | review requires official request submission |
-| `sp_work_review_preserves_offer` | BEFORE UPDATE OF question, choices ON `sp_work_turns` | 검토 중(`review`)인 작업의 열린 질문 턴에서 질문이나 선택지를 바꾸려 한다. 그 선택지에 결정이 이미 있거나 뒤에 검토 답변 턴이 붙었으면 허용 | preserve the outstanding review question and choices |
-
-## 레포 접근 DB (SQLite)
-
-`allowlist`·`access_requests` 테이블.
-
-- **저장소**: SQLite 파일 하나, 운영 환경에서는 네트워크 파일 시스템 위 (`control-plane/internal/repoaccess/store.go` `Open`)
-- **스키마 위치**: `control-plane/internal/repoaccess/store.go`
-- **소유 도메인**: 승인 게이트·세션 MCP
-- **담는 것**: 비공개 레포 [허용 목록](glossary.md#허용-목록-allowlist)과 대기 중인 [접근 요청](glossary.md#접근-요청-access-request)
-- **지켜야 할 조건**: control plane 레플리카 하나만 이 파일을 연다. AC-C1(여러 레플리카가 공유하는 상태)의 예외이며, 그래서 배포가 레플리카를 하나로 고정한다(AC-H1, `store.go` 주석). journal mode는 기본(rollback)으로 둔다
-
-## 스케줄·레인 인계·승인 알림 (메모리)
-
-- **저장소**: 프로세스 메모리
-  - 스케줄: `data-plane/cmd/agent/scheduler.go`의 `schedules` 맵(사이드카)
-  - 레인 인계 기억: `session_work_lane.go` `monitorLaneClient`의 `request_id` → 접수 번호 표(사이드카, 최대 256개)
-  - 승인 알림: `session_mcp_notices.go`의 순번 피드
-- **소유 도메인**: 스케줄과 레인 인계는 매니저 작업 체계, 승인 알림은 승인 게이트·세션 MCP
-- **지켜야 할 조건**:
-  - 알림이 메모리에만 있는 이유는 `docs/doc-tracker`의 AC-F3·F5 항목에 있다.
-  - 인계 기억이 메모리에만 있는 이유는 접수 번호가 그것을 발급한 레인 실행 안에서만 뜻이 있기 때문이다(`laneAskIdempotencyKept` 주석).
-- **보존·삭제**:
-  - 스케줄은 사이드카가 재시작하거나 파드가 새로 뜨면(동결·복원·삭제) 사라진다. 레인만 재시작하면 남고, 그때 돌던 회차만 잃는다(`scheduler.go` 파일 주석, 도구 설명의 `schedulerVolatileNote`).
-  - 인계 기억은 사이드카가 재시작하면 사라진다. 그 뒤 같은 `request_id`로 `lane_ask`를 부르면 새 턴이 열린다.
-
-## 플랫폼 설정 (ConfigMap·Secret)
-
-- **저장소**: Kubernetes ConfigMap·Secret — `claude-code-config`, `claude-code-credentials`, `codex-config`, `codex-credentials`, `codex-task-config`, `codex-task-credentials`, `minimax-code-config`, `minimax-code-credentials`, `session-platform-tenants`, 체크포인트 S3 설정, 그리고 운영자가 만드는 불변 `monitor-reclaim-<pod UID>`
-- **스키마 위치**: `deploy/base/*.example.yaml`
-- **소유 도메인**: 없음 — 운영자·배포(Flux)가 쓴다
-- **읽는 도메인**: 세션 수명주기 (파드에 투영), 진입점·테넌시 (`SESSION_PLATFORM_TENANTS`, `monitor-reclaim-*`)
-- **지켜야 할 조건**: 자격 증명 키는 사이드카 컨테이너에만 투영한다. 실제 허가 데이터는 레포에 두지 않는다(README)
+보존 규칙·소유 영역·트리거 서술은 이 문서에 남긴다.
