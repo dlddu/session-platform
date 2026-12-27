@@ -36,7 +36,7 @@ func monitorPodEnv(t *testing.T) managerLane {
 func TestClaudeMonitorTurnIsTheLanesOwn(t *testing.T) {
 	home := t.TempDir()
 	cli := &claudeMonitorCLI{codexCLI: codexCLI{
-		lane: laneMonitor, effort: "high", agentBinary: "/agent", k3sProxyURL: "http://127.0.0.1:8093",
+		lane: laneMonitor, laneIncarnation: "m1", effort: "high", agentBinary: "/agent", k3sProxyURL: "http://127.0.0.1:8093",
 		managerWorkDBURL: "http://127.0.0.1:8093/manager-work-db/mcp/lane/monitor/m1",
 		schedulerURL:     "http://127.0.0.1:8093/scheduler/mcp/monitor/m1",
 		agentURL:         "http://127.0.0.1:8090/monitor", logger: testLogger(),
@@ -50,7 +50,10 @@ func TestClaudeMonitorTurnIsTheLanesOwn(t *testing.T) {
 	got := cli.argv("claude-runner", "claude-opus-5-5", "--resume", true)
 	want := []string{
 		"claude-runner", "--mode", "monitor", "--model", "claude-opus-5-5", "--effort", "high",
-		"--k3s-mcp-url", "http://127.0.0.1:8093/mcp",
+		// The lane's own K3s MCP address, like the database's and the
+		// scheduler's: the approval-gated tools are off this lane's surface
+		// whichever runner it is (k3s_mcp_lane.go, AC-J6 monitor exception).
+		"--k3s-mcp-url", "http://127.0.0.1:8093/mcp/lane/monitor/m1",
 		"--db-mcp-url", "http://127.0.0.1:8093/manager-work-db/mcp/lane/monitor/m1",
 		"--scheduler-mcp-url", "http://127.0.0.1:8093/scheduler/mcp/monitor/m1",
 		"--skills-agent", "/agent", "--skills-agent-url", "http://127.0.0.1:8090/monitor",
@@ -96,6 +99,10 @@ func TestManagerMonitorTokenReachesOnlyTheMonitorsRunner(t *testing.T) {
 	}
 
 	lane := monitorPodEnv(t)
+	t.Setenv(managerMonitorCodexEffortEnv, "invalid")
+	t.Setenv(managerMonitorCodexModelEnv, "gpt-6.3-astra")
+	t.Setenv(managerMonitorClaudeModelEnv, "claude-opus-5-6")
+	t.Setenv(managerMonitorClaudeEffortEnv, "medium")
 	cfg, err := claudeMonitorConfigFromEnv(workloadCodexManager, testLogger(), token, lane)
 	if err != nil {
 		t.Fatal(err)
@@ -120,10 +127,55 @@ func TestManagerMonitorTokenReachesOnlyTheMonitorsRunner(t *testing.T) {
 		t.Fatal("the Claude lane copies the Codex login")
 	}
 	if w.binary != defaultClaudeMonitorRunnerBinary {
-		t.Fatalf("runner = %q: the claude-code runner's CLI is too old for the lane's model", w.binary)
+		t.Fatalf("runner = %q, want %q", w.binary, defaultClaudeMonitorRunnerBinary)
 	}
-	if w.model != "claude-opus-5-5" || w.cli.workloadName() != workloadCodexManager {
+	if got := w.cli.(*claudeMonitorCLI).effort; got != "medium" {
+		t.Fatalf("Claude monitor effort = %q, want medium", got)
+	}
+	if w.model != "claude-opus-5-6" || w.cli.workloadName() != workloadCodexManager {
 		t.Fatalf("model %q, workload %q", w.model, w.cli.workloadName())
+	}
+}
+
+func TestCodexManagerLaneModelAndEffort(t *testing.T) {
+	for _, tc := range []struct {
+		name, role, model, effort, wantModel, wantEffort string
+	}{
+		{"chat", laneParent, "other", "medium", "gpt-6.3-astra", "high"},
+		{"monitor", laneMonitor, "gpt-6.3-astra", "medium", "gpt-6.3-astra", "medium"},
+		{"inherit both", laneMonitor, "", "", "gpt-6.3-astra", "high"},
+		{"model only", laneMonitor, "other", "", "other", "high"},
+		{"effort only", laneMonitor, "", "medium", "gpt-6.3-astra", "medium"},
+		{"invalid monitor effort", laneMonitor, "", "max", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lane := monitorPodEnv(t)
+			lane.role = tc.role
+			t.Setenv(authSlotDirEnv, t.TempDir())
+			t.Setenv(managerMonitorRunnerEnv, managerMonitorRunnerCodex)
+			t.Setenv(codexModelEnv, "gpt-6.3-astra")
+			t.Setenv(codexReasoningEffortEnv, "high")
+			t.Setenv(managerMonitorCodexModelEnv, tc.model)
+			t.Setenv(managerMonitorCodexEffortEnv, tc.effort)
+			w, err := newCodexWorkloadFromEnv(workloadCodexManager, testLogger(), true, lane)
+			if w != nil {
+				defer w.Close()
+			}
+			if tc.wantModel == "" {
+				if err == nil || !strings.Contains(err.Error(), managerMonitorCodexEffortEnv) {
+					t.Fatalf("expected monitor effort error, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := w.cli.argv("runner", w.model, "prompt", false)
+			want := []string{"runner", "--model", tc.wantModel, "--effort", tc.wantEffort, "--", "prompt"}
+			if !slices.Equal(got, want) {
+				t.Fatalf("argv = %q, want %q", got, want)
+			}
+		})
 	}
 }
 

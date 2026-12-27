@@ -108,7 +108,7 @@ data:
     // seeing it in a session pod proves the bytes came from this deployment and
     // not from a cached or default response somewhere along the way.
     const REPLY = "session-platform-e2e-provider-ok";
-    const MODEL = process.env.REPLY_MODEL || "claude-e2e-model";
+    const MODEL = process.env.REPLY_MODEL || "claude-opus-5-6";
 
     // A shaped reply is opt-in and keyed off the prompt, the only channel a test
     // has into this process. Everything about the shape is in the directive, so
