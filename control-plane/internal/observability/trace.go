@@ -80,7 +80,6 @@ func NewTracer(service string, exporter SpanExporter) *Tracer {
 	return &Tracer{service: service, exporter: exporter}
 }
 
-// Service is the identity this tracer's spans are reported under.
 func (t *Tracer) Service() string { return t.service }
 
 // traceContext is one position in a trace: the W3C ids and flags, plus the
@@ -130,7 +129,6 @@ func WithTracer(ctx context.Context, t *Tracer) context.Context {
 	return context.WithValue(ctx, tracerKey{}, t)
 }
 
-// tracerFrom reads the tracer ctx carries, if any.
 func tracerFrom(ctx context.Context) *Tracer {
 	t, _ := ctx.Value(tracerKey{}).(*Tracer)
 	return t
