@@ -66,8 +66,8 @@ func TestAVersionSevenSlotCarriesItsObservationsOver(t *testing.T) {
 
 	mustWork(t, s, "task_list", map[string]any{})
 
-	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionReviewSubject {
-		t.Fatalf("version = %d, want %d", v, workSchemaVersionReviewSubject)
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionNoMonitorRow {
+		t.Fatalf("version = %d, want %d", v, workSchemaVersionNoMonitorRow)
 	}
 	for _, table := range []string{"sp_work_completion_check", "sp_work_observed_turn", "sp_work_completed_result", "sp_work_decided_result",
 		"sp_work_decided_basis", "sp_work_result_offer", "sp_work_result_check", "sp_work_check_source"} {
@@ -108,6 +108,7 @@ func TestTypedResultsAreRefusedEverywhere(t *testing.T) {
 		"turn": map[string]any{"instruction": "do it"}})["turn"].(map[string]any)
 	wantWorkCode(t, s, "turn_patch", map[string]any{"task_id": id, "turn_id": turn["id"], "request_id": "patch-response",
 		"turn": map[string]any{"response": "done"}}, "invalid_argument")
+	// Nobody was handed this turn and it is not a request: nothing to collect.
 	wantWorkCode(t, s, turnCollectTool, map[string]any{"task_id": id, "turn_id": turn["id"]}, "conflict")
 	if got := mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any); got["response"] != nil {
 		t.Fatalf("a typed response landed: %v", got)
@@ -173,8 +174,8 @@ func TestAVersionEightSlotRenamesItsCompletionChecks(t *testing.T) {
 
 	mustWork(t, s, "task_list", map[string]any{})
 
-	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionReviewSubject {
-		t.Fatalf("version = %d, want %d", v, workSchemaVersionReviewSubject)
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionNoMonitorRow {
+		t.Fatalf("version = %d, want %d", v, workSchemaVersionNoMonitorRow)
 	}
 	if workTableIsThere(t, s, "sp_work_completion_check") {
 		t.Fatal("the old table survived the step")

@@ -98,8 +98,12 @@
 - **1.** Write 는 read 와 같은 통일 규칙을 따른다 — `active` 는 pod 에 직접 write, `idle` 은 `idle→active` atomic 승격(AC-C1) 후 write, `snapshot` 은 복원(AC-B2)으로 `active` 전이 후 write. snapshot write 는 거부하지 않고 복원 후 적용한다.
 - **2.** write 가 반영하는 것은 타입마다 다르다 — `shell` 은 쉘 stdin 입력(AC-D2), `claude-code` 는 프롬프트 1회 실행 트리거(AC-E2), 게이트를 쓰는 타입은 같은 프롬프트 실행이되 외부 도구가 승인 게이트에서 큐 안에 블로킹된다(AC-F3). 비블로킹 반환은 모든 타입이 같다 — 승인 대기도 write 의 반환을 늦추지 않는다.
 - **3.** body 계약은 AC-C2 8번과 같다. `claude-code` write 는 decoded UTF-8 payload 1 MiB 를 추가로 제한하며, snapshot 세션도 이 검증을 복원보다 먼저 수행해 초과 prompt 를 413 으로 거부한다.
+- **4.** **턴 키**: write 가 턴이 되는 타입에서 호출자는 그 턴에 자기 이름(`turnKey`, 글자·숫자·`_`·`-` 1~128자)을 붙일 수 있다. 세션은 키를 프롬프트가 큐에 들어가기 **전에** 자기 상태 트리에 남기고, 응답에 `turn_key` 로 되돌려 준다. 남기지 못하면 write 를 거부한다. `turn_key` 가 없는 응답은 키를 모르는 옛 이미지의 것이고, 그 세션에는 같은 키로 다시 보내도 턴이 하나 더 생긴다.
+- **5.** 같은 키·같은 payload 를 다시 쓰면 새 턴을 만들지 않고 처음 접수를 `replayed: true` 로 돌려준다 — 응답을 잃은 뒤에도, 동결·복원이나 컨테이너 재시작으로 세션이 바뀐 뒤에도 같다. 같은 키·다른 payload 는 400 이다. 예외는 하나다: 세션이 받았지만 실행 전에 끝나 버린 프롬프트(`not_started`)는 같은 키로 다시 쓰면 큐에 들어간다.
+- **6.** read 에 `turnKey` 를 주면 `turn` 이 그 키의 턴을 답한다(`ticket` 과 함께는 400). 상태는 `queued`·`running`·`done`·`not_started`·`absent` 이고, `done` 은 끝 상태·끝 시각과, 정상으로 끝났으면 최종 답을 담는다. 접수 번호와 달리 발급한 실행이 끝난 뒤에도 풀린다. 이전 실행이 열어 둔 턴은 출력의 끝 마커를 따르고, 없으면 `canceled` 로 닫는다. `absent` 는 이 세션에 기록이 없다는 뜻일 뿐 실행된 적이 없다는 증거가 아니다(옛 아카이브로 복원한 세션일 수 있다).
+- **7.** `shell` 세션에는 턴이 없으므로 `turnKey` 를 준 read·write 는 활성화 전에 400 이다.
 
-- **검증 방법**: active/idle/snapshot 세션에 각각 write 요청 시 대상이 `active` 로 처리되어 데이터가 일관되게 반영되고 상태 전이가 atomic 하게 일어남을 확인한다.
+- **검증 방법**: active/idle/snapshot 세션에 각각 write 요청 시 대상이 `active` 로 처리되어 데이터가 일관되게 반영되고 상태 전이가 atomic 하게 일어남을 확인한다. 턴 키는 Go 단위 테스트가 본다 — 재전송·다른 payload·아카이브 복원·이전 실행이 열어 둔 턴·기록 실패는 `data-plane/cmd/agent/turn_key_test.go`, 라우트의 전달과 활성화 전 거절은 `control-plane/internal/api/turn_key_test.go`.
 
 ### AC-C4 완료 조건
 
@@ -120,5 +124,7 @@
 - **3.** pod 가 아직 있거나 상태를 읽지 못하면 원래 오류를 그대로 돌려주고 세션을 유지한다 — 일시적인 연결 실패로 세션을 지우지 않는다.
 - **4.** 사라진 파드가 자동 아카이브를 올렸으면 지우지 않는다 — 세션을 그 아카이브의 `snapshot` 으로 전이하고 read/write 는 복원 뒤의 결과로 답한다(AC-B5 8번).
 - **5.** 같은 판단을 유휴 리퍼가 주기 스캔마다 해서, 아무도 접근하지 않는 세션도 파드를 잃으면 곧 채택되거나 정리된다.
+- **6.** 파드가 없다는 것만으로는 잃은 것이 아니다 — 정리와 채택은 세션의 Lease 를 잡고 다시 읽은 기록이 **여전히 그 파드에서 돌고 있을 때만** 한다. 그 사이 동결됐거나, 다른 파드로 복원됐거나, 동결이 확정된 세션은 아무것도 바꾸지 않고 두며, read/write 는 지금 상태로 다시 시도한다.
+- **7.** prepare 중이던 동결의 원본 파드가 사라져도 그 동결이 세션을 가두지 않는다 — prepare 는 커밋된 아카이브를 들고 있지 않고 그것이 닫은 입장 장벽은 그 파드 안에 살았으므로, 파드 소실이 확인되면 중단 요청이 실패해도 트랜잭션을 정리하고 접근을 이어 간다. 그러지 않으면 모든 read·write·유휴 동결이 같은 중단을 죽은 파드에 다시 던지고, 그 실패가 세션을 풀어 줄 이 정리에 닿기 전에 끝난다. 파드가 아직 있거나 상태를 읽지 못하면(3번) 중단 실패는 그대로 실패다 — 닿는 파드를 조용히 가둬 두지 않는다.
 
-- **검증 방법**: 자동 아카이브가 없는 active 세션의 pod 를 control plane 을 거치지 않고 지운 뒤 read 와 write 가 각각 404 를 반환하고 레코드가 없어짐을 확인한다(자동 아카이브가 있을 때는 AC-B5). pod 가 살아 있는데 agent 호출만 실패하면 원래 오류가 나고 레코드가 남음을 확인한다. 자동화: Go 단위 `control-plane/internal/service/lost_pod_test.go`, 통합 `control-plane/test/client_orchestrator_gone_test.go`.
+- **검증 방법**: 자동 아카이브가 없는 active 세션의 pod 를 control plane 을 거치지 않고 지운 뒤 read 와 write 가 각각 404 를 반환하고 레코드가 없어짐을 확인한다(자동 아카이브가 있을 때는 AC-B5). pod 가 살아 있는데 agent 호출만 실패하면 원래 오류가 나고 레코드가 남음을 확인한다. 목록을 읽은 뒤 동결·복원된 세션과 동결이 확정된 채 끊긴 세션이 스캔에도 남음을 확인한다. 자동화: Go 단위 `control-plane/internal/service/lost_pod_test.go`, `control-plane/internal/service/lost_pod_stale_test.go`(6번), `control-plane/internal/service/lost_pod_recover_test.go`(7번), 통합 `control-plane/test/client_orchestrator_gone_test.go`.

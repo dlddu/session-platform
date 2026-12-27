@@ -199,11 +199,28 @@ const (
 	podNotLost lostPodOutcome = iota
 	lostPodAdopted
 	lostPodTerminated
+	// lostPodSuperseded: the pod is gone because the session moved on from it
+	// after the caller read the record. Nothing was lost or changed.
+	lostPodSuperseded
 )
+
+var errPodSuperseded = errors.New("session has moved on from the pod")
+
+// stillRunsIn reports whether the session's only copy is in pod. A frozen
+// session, one restored elsewhere, and one whose snapshot has committed are
+// not: losing that pod loses nothing.
+func stillRunsIn(sess *session.Session, pod string) bool {
+	if sess.Pod != pod || sess.State == session.StateSnapshot {
+		return false
+	}
+	txn := sess.SnapshotTransaction
+	return txn == nil || txn.Phase == session.SnapshotPhasePreparing
+}
 
 // handleLostPod resolves a session whose workload pod no longer exists (AC-C5):
 // it becomes a snapshot of the pod's automatic archive when one was written
-// (AC-B5), and is terminated otherwise.
+// (AC-B5), and is terminated otherwise. sess may be stale, so both decide on
+// the record they reload under the session's Lease.
 func (s *Service) handleLostPod(ctx context.Context, sess *session.Session) (lostPodOutcome, error) {
 	if sess.Pod == "" || sess.State == session.StateSnapshot {
 		return podNotLost, nil
@@ -219,17 +236,21 @@ func (s *Service) handleLostPod(ctx context.Context, sess *session.Session) (los
 	if adopted {
 		return lostPodAdopted, nil
 	}
-	if err := s.terminate(context.WithoutCancel(ctx), sess.ID, false); err != nil && !errors.Is(err, session.ErrNotFound) {
+	err = s.terminate(context.WithoutCancel(ctx), sess.ID, sess.Pod)
+	switch {
+	case errors.Is(err, errPodSuperseded):
+		return lostPodSuperseded, nil
+	case err != nil && !errors.Is(err, session.ErrNotFound):
 		return podNotLost, err
 	}
 	return lostPodTerminated, nil
 }
 
 // ReconcileLostPod applies handleLostPod to one session for the idle reaper,
-// reporting whether the session's pod was gone.
+// reporting whether the session had lost its pod.
 func (s *Service) ReconcileLostPod(ctx context.Context, sess *session.Session) (bool, error) {
 	outcome, err := s.handleLostPod(ctx, sess)
-	return outcome != podNotLost, err
+	return outcome == lostPodAdopted || outcome == lostPodTerminated, err
 }
 
 // adoptAutoArchive freezes the session onto lostPod's automatic archive when
@@ -261,11 +282,7 @@ func (s *Service) adoptAutoArchive(ctx context.Context, id, lostPod string) (ado
 	if err != nil {
 		return false, err
 	}
-	if sess.Pod != lostPod || sess.State == session.StateSnapshot || !s.autoArchiveFor(sess.WorkloadType) {
-		return false, nil
-	}
-	if txn := sess.SnapshotTransaction; txn != nil && txn.Phase != session.SnapshotPhasePreparing {
-		// A committed snapshot is already durable; its recovery finishes it.
+	if !stillRunsIn(sess, lostPod) || !s.autoArchiveFor(sess.WorkloadType) {
 		return false, nil
 	}
 	ref, err := s.autoArchives.ArchiveRef(id)
