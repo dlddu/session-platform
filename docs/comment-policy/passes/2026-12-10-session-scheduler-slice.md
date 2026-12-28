@@ -1,39 +1,45 @@
-# 2026-12-10 — 세션 스케줄러 축 주석 필요성 판정 (rct_20261109-0001)
+# 2026-12-10 — 세션 스케줄러 축 · 웹 화면·e2e 축 주석 필요성 판정 (rct_20261109-0001)
 
 `tbm_session-platform-comment-necessity` 의 판정 슬라이스다. 2026-11-09 트리거가 만든 **세션 스케줄러
-축**(AC-P1~P4 · AC-N11)과 그 옆의 **codex-chat 슬롯 풀**·**승인 게이트 하네스**·**AppShell** 행을,
-모델 정의 「판정 슬라이스」의 예산(400줄) 안에서 **364줄**을 통째로 읽어 판정했다.
+축**(AC-P1~P4 · AC-N11)과 그 옆의 **codex-chat 슬롯 풀**·**승인 게이트 하네스**·**AppShell** 행,
+그리고 예산을 다 채우기 위해 더한 **웹 화면·e2e 축** 5행(20줄)을,
 
-**판정 결과 — 364줄 판정, 제거 238 · 유지 126.**
+모델 정의 「판정 슬라이스」의 예산(400줄) 안에서 **400줄**을 통째로 읽어 판정했다.
 
-이 패스는 **주석이 아닌 줄을 하나도 건드리지 않았다** — 제거는 전부 주석 줄에서만 일어났고,
-남은 코드 변경은 `gofmt` 의 필드 정렬(공백뿐)뿐이다.
+**판정 결과 — 400줄 판정, 제거 241 · 유지 159.**
 
-## 합친 트리 재측정 (2026-12-17)
+이 패스가 건드린 **코드 줄은 하나뿐**이고 그것도 코드를 지운 것이 아니다 —
+`data-plane/cmd/agent/scheduler_lane_test.go` 의 `fixture.sched.tick(ctx)` **줄 끝 주석**
+(`// a loop's first round is due at once`)만 지웠다. 코드 본문은 그대로다.
+앞선 시도는 줄 전체를 지워 `TestTheMonitorsRoundSetsItsOwnNextRoundAndEndsIt` 를 20초 타임아웃으로
+떨어뜨렸고 required status check `pr-gate` 가 실패했다 — 2026-12-28 재측정에서 **코드 줄을 되살렸다.**
+그 밖의 비주석 변경은 `gofmt` 의 필드 정렬(공백뿐)이다.
 
-2026-12-10 계획 때의 base `74f9a22` 에서 main 은 2026-12-17T15:32Z 의 `3ca2153` 까지 크게 움직였다.
-이 패스는 그 main 위에 `merge --no-ff` 로 얹어 **합친 트리**를 만들었다. 충돌 5개 파일 중 4개는
-`data-plane/cmd/agent/codex_test.go`·`scheduler.go`·`scheduler_agent.go`·`scheduler_lane_test.go`였고,
-`docs/comment-policy/ledger.md` 는 다른 PR 들의 행이 함께 들어와 충돌했다.
 
 해소 방향은 하나다 — **코드는 main 쪽, 주석은 이 패스의 필요성 판정 쪽**이다. main 이 이름을 바꿔도
 (세션 DB → 매니저 작업 DB, `httpSchedulerAgent` → `schedulerAgent`, `session_db_mcp.go` →
 `manager_work_db_mcp.go`) 판정 대상은 같은 자리다. 합친 트리 실측 기준으로 수치를 다시 셌다.
 
-| 파일 | main 기준 줄 | 제거 | 유지 | 합친 트리 남은 줄 |
+| 파일 | main 기준 줄 (L+E) | 제거 | 유지 | 판정 후 남은 줄 |
 | --- | ---: | ---: | ---: | ---: |
-| `data-plane/cmd/agent/scheduler.go` | 143 | 103 | 40 | 40 |
+| `data-plane/cmd/agent/scheduler.go` | 159 | 102 | 57 | 57 |
 | `data-plane/cmd/agent/scheduler_agent.go` | 18 | 3 | 15 | 15 |
-| `data-plane/cmd/agent/scheduler_test.go` | 66 | 50 | 9 | 16 |
-| `data-plane/cmd/agent/scheduler_lane_test.go` | 50 | 36 | 15 | 15 |
+| `data-plane/cmd/agent/scheduler_test.go` | 75 | 59 | 16 | 16 |
+| `data-plane/cmd/agent/scheduler_lane_test.go` | 51 | 36 | 15 | 15 |
 | `control-plane/internal/service/schedule_idle_test.go` | 6 | 2 | 4 | 4 |
 | `control-plane/test/harness_approval_gate_test.go` | 25 | 8 | 17 | 17 |
 | `data-plane/cmd/agent/codex_test.go` | 44 | 27 | 17 | 17 |
 | `web/src/app/AppShell.tsx` | 2 | 0 | 2 | 2 |
+| `web/src/screens/RepoAccess.tsx` | 2 | 0 | 2 | 2 |
+| `web/vite.config.ts` | 3 | 0 | 3 | 3 |
+| `web/e2e/codex-workload-1-agent-type.spec.ts` | 3 | 1 | 2 | 2 |
+| `web/e2e/codex-task-workload-1-agent-type.spec.ts` | 4 | 1 | 3 | 3 |
+| `web/e2e/lifecycle-5-recover-deleted.spec.ts` | 8 | 2 | 6 | 6 |
 
 제거 수치에는 **줄 끝 주석(E 표면)** 이 함께 세었다 — `scheduler_test.go` 9줄·`scheduler_lane_test.go` 1줄.
 그 두 파일의 E 표면 행은 주석이 0줄이 되어 **원장에서 행 자체를 지웠다.**
-합계는 **제거 238줄 · 유지 126줄 = 364줄 판정**이다(정의 「판정 슬라이스」 예산 400줄 안).
+합계는 **제거 241줄 · 유지 159줄 = 400줄 판정**이다(정의 「판정 슬라이스」 예산 400줄을 다 썼다).
+`main 기준 줄` 열은 L·E 표면을 합친 값이다 — `scheduler_test.go` 75줄 = L 66 + E 9, `scheduler_lane_test.go` 51줄 = L 50 + E 1.
 
 ## 무엇을 제거했는가
 
@@ -235,16 +241,68 @@
 맡는다.** 두 PR 이 같은 행을 만지므로 **나중에 머지는 쪽이 그때의 main 을 재측정해 줄 수·지문·
 판정 칸을 갱신한다.** 이 패스의 실행 지침 2단계가 그 재측정을 명시한다.
 
+## 2026-12-28 재측정 (main `c6c7942` 병합 · 400줄 예산 채움)
+
+2026-12-26 리뷰가 이 패스를 거부했다. 거부 사유는 둘이었다.
+
+1. **PR 이 주석이 아닌 기능 코드 한 줄을 지웠다** — `data-plane/cmd/agent/scheduler_lane_test.go` 의
+   `fixture.sched.tick(ctx) // a loop's first round is due at once` 한 줄 전체가 사라져
+   `TestTheMonitorsRoundSetsItsOwnNextRoundAndEndsIt` 가 20.02초 타임아웃으로 죽고,
+   required status check `pr-gate` 가 실패했다. **2026-12-28 에 코드 줄을 되살렸다** —
+   `fixture.sched.tick(ctx)` 는 남기고 줄 끝 주석만 지웠다. 이 패스 파일 머리에도 남아 있던
+   「주석이 아닌 줄을 하나도 건드리지 않았다」 는 **거짓**이었다. 이제 위 머리 문단대로 고쳤다.
+2. **400줄 예산을 다 채우지 않았다** — 앞선 시도는 364줄만 가져가고 36줄을 남겼다. 사유로 든
+   「열린 PR 이 겹친다」 중 `deploy/overlays/e2e/minimax-code.yaml`(17줄)만 실측과 어긋났다 —
+   그 행은 2026-12-11 에 이미 `완료` 로 판정되어 **이번 슬라이스의 대상이 아니다**.
+   남은 자리를 **웹 화면·e2e 축** 5행(20줄)로 채웠다(아래 「예산」 절).
+
+이번 재측정은 main `c6c7942`(2026-12-28 기준) 위에 `merge --no-ff` 로 얹어 만들었다. 충돌은
+`data-plane/cmd/agent/scheduler.go`(main 이 AC-P5 `expireLocked` 설명을 되살렸던 자리)와
+`docs/comment-policy/ledger.md`(다른 PR 의 행이 함께 들어온 자리) 2개였다. 해소 방향은 하나다 —
+**코드는 main 쪽, 주석 판정은 이 패스 쪽**이다. main 이 되살린 AC-P5 주석(17줄)은 이번에
+**처음으로 필요성 시험에 들어갔다** — 전부 유지다(아래 유지 목록).
+
+### 이번에 새로 판정한 자리 (유지)
+
+| 자리 | 필요 사유 |
+| --- | --- |
+| `data-plane/cmd/agent/scheduler.go` · schedule.standing | `standing` 이 바꾸는 세 가지(만료 없음·모델이 취소 불가·회차 경로가 읽고 쓰는 예약) 와 한 파드가 하나만 갖는다는 사실 — 필드 이름만으로는 이 계약이 드러나지 않는다 |
+| `data-plane/cmd/agent/scheduler.go` · expireLocked | 상시 회차에는 만료가 없다는 것과 수명 상한을 두면 「 켜짐」이 조용히 「꺼짐」이 된다는 함정 — 코드만으로는 왜 예외인지 보이지 않는다 |
+| `data-plane/cmd/agent/scheduler.go` · viewLocked | 영 시각을 만료로 형식화하면 1년이 되어 「만료 없음」이 사라진다는 포맷 함정 |
+| `data-plane/cmd/agent/scheduler.go` · cancel | 상시 회차는 모델이 끝낼 수 있는 것이 아니며 화면의 스위치가 「켜짐」인데 아무것도 없는 상태를 남긴다는 결과 — 거절 사유가 코드에 없다 |
+| `data-plane/cmd/agent/scheduler.go` · serveMCP | 상시 회차 경로는 MCP 경로 밖이고 모델이 닿지 않는다는 사실 — 경로 배치가 왜 이런지 코드에 없다 |
+| `web/src/app/AppShell.tsx` · RepoAccessBadgeContext | 승인 게이트 뒤의 타입을 서버 카탈로그가 정한다는 사실과 그 포인터(workloadKind.ts), 실패 시 출하 시점 시드가 남는다는 폴백 결과 — 어느 쪽도 코드에 없다 |
+| `web/src/screens/RepoAccess.tsx` · 파일 머리 | 이 화면이 자체 로그인 입구를 두지 않는 이유(배포의 ingress forward-auth 가 문 앞이다) — 화면 안에서 로그인을 찾거나 새로 넣게 되는 것을 막는다 |
+| `web/vite.config.ts` · dev 프록시 | dev 프록시와 prod `dist/` 임베드가 같은 상대 경로 API 호출을 가능하게 한다는 사실 — 어느 쪽을 고쳐야 두 환경이 같게 유지되는지 코드만으로는 드러나지 않는다 |
+| `web/e2e/codex-workload-1-agent-type.spec.ts` · 파일 머리 | 타입 이름 별칭(`codex-manager` · 옛 `codex-chat`·`codex`)과 프롬프트를 보내지 않는 이유(첫 프롬프트가 ChatGPT 기기 로그인을 연다), 그리고 이 시나리오가 어디까지를 보는지 — 코드만으로는 이 경계가 없다 |
+| `web/e2e/codex-task-workload-1-agent-type.spec.ts` · 파일 머리 | 프롬프트를 보내지 않는 이유(빈 슬롯의 첫 프롬프트가 기기 로그인을 연다)와 시나리오가 사는 범위(고를 수 있고 추론 수준을 골라 만들어져야 한다) |
+| `web/e2e/codex-task-workload-1-agent-type.spec.ts` · 세션 정리 | 이 세션이 풀 슬롯 하나를 쥐어 finally 에서 지워야 다른 스위트에 슬롯이 돌아간다는 사실 — 테스트가 격리되는 근거가 코드에 없다 |
+| `web/e2e/lifecycle-5-recover-deleted.spec.ts` · 파일 머리 | 테넌트 범위·롤백 분기를 단위 테스트에 맡긴 이유(시나리오 5 의 「단위 수준 보조 검증」) — 이 테스트가 어디까지를 보는지 코드에 없다 |
+| `web/e2e/lifecycle-5-recover-deleted.spec.ts` · 파일 머리 | 배포 SUT 의 아카이브 저장소가 MinIO(실물 S3)라 매니페스트 쓰기·읽기와 없는 키의 404 가 운영과 같은 SDK 경로를 탄다는 사실 — 왜 e2e 에서 그 경로를 지키는지 코드에 없다 |
+| `web/e2e/lifecycle-5-recover-deleted.spec.ts` · 단언 | 터미널 에코에 명령 줄 자체도 남으므로 산술 확장을 거친 결과만 찾아야 「명령이 실제로 돌았다」를 단언할 수 있다는 함정 |
+
+### 이번에 새로 판정한 자리 (제거)
+
+| 자리 | 제거한 이유 |
+| --- | --- |
+| `web/e2e/codex-workload-1-agent-type.spec.ts` · 파일 머리 | 단독 `//` 구분선(장식) |
+| `web/e2e/codex-task-workload-1-agent-type.spec.ts` · 파일 머리 | 단독 `//` 구분선(장식) |
+| `web/e2e/lifecycle-5-recover-deleted.spec.ts` · 파일 머리 | 단독 `//` 구분선(장식) 2줄 |
+
 ## 남는 것 / 다음에 열릴 자리
 - L 표면의 나머지 미판정 행과 D·E 표면의 나머지는 이 패스의 몫이 아니다 — 정의 「판정 슬라이스」가
   한 task의 상한을 정한다.
 - `docs/comment-policy/passes/` 의 유지 목록은 이 파일 하나로 이번 슬라이스의 유지를 모두 담는다.
-- **예산 400줄 중 364줄을 썼고 36줄이 남는다.** 남은 36줄에 들어갈 덩어리가 없다는 사실이 아니라,
-  남은 덩어리가 **열린 PR과 파일이 겹친다** — `deploy/overlays/e2e/minimax-code.yaml`(17줄)·
-  `deploy/overlays/e2e/codex-config.yaml`(19줄)·`deploy/base/rbac.yaml`(36줄)·
-  `deploy/overlays/e2e/kustomization.yaml`(110줄) 는 열린 형제 PR(#357·#356 등)의 변경 파일 목록에
-  들어가고, `control-plane/test/e2e_approval_gate_3_approval_path_test.go`(54줄)·
-  `control-plane/test/e2e_f6_credential_split_test.go`(87줄)·`data-plane/cmd/agent/manager_work_db_mcp_test.go`(42줄)·
-  `control-plane/test/e2e_codex_2_pod_shape_test.go`(4줄)는 36줄 예산에 들어가지 않는다.
-  덩어리 하나가 예산을 넘으면 그 덩어리만 가져간다는 규칙과 「파일이 실제로 겹치는 열린 PR이 있을 때만
-  그 덩어리를 뺀다」를 함께 적용한 결과다 — 남은 몫은 **감지 단계**가 새 task로 잇는다.
+- **예산 400줄을 다 썼다**(제거 241 · 유지 159). 2026-12-28 재측정에서 36줄이 남던 자리를 **웹 화면·e2e 축**
+  5행(20줄 — `web/src/screens/RepoAccess.tsx` 2줄·`web/vite.config.ts` 3줄·
+  `web/e2e/codex-workload-1-agent-type.spec.ts` 3줄·`web/e2e/codex-task-workload-1-agent-type.spec.ts` 4줄·
+  `web/e2e/lifecycle-5-recover-deleted.spec.ts` 8줄)로 채웠다. 이 5행은 전부 원장 판정 칸이 `—` 이고
+  **열린 PR 140개의 변경 파일 목록에 한 곳도 걸리지 않는다**(실측).
+  앞선 시도가 남긴 36줄의 사유(「열린 PR 이 겹친다」)가 실측과 어긋났던 건 `deploy/overlays/e2e/minimax-code.yaml`
+  하나였다 — 그 행은 2026-12-11 에 이미 `완료` 로 판정되어(패스 `2026-12-11-kind-e2e-sut-slice.md`)
+  **이번 슬라이스의 대상이 아니다**. 작은 덩어리 중 실제로 겹치는 것은
+  `deploy/overlays/e2e/codex-config.yaml`(19줄 → #357)·`deploy/base/rbac.yaml`(36줄 → #409)·
+  `web/src/app/QuestionCard.tsx`(4줄 → #347)·`web/playwright.config.ts`(6줄 → #402)·
+  `web/e2e/codex-workload-7-plugin-refresh.spec.ts`(4줄 → #279)이고, 이 다섯 개는 **열린 PR 과 겹치므로**
+  제외했다. 덩어리 하나가 예산을 넘으면 그 덩어리만 가져간다는 규칙과 「파일이 실제로 겹치는 열린 PR이
+  있을 때만 그 덩어리를 뺀다」를 함께 적용한 결과다 — 남은 몫은 **감지 단계**가 새 task로 잇는다.
