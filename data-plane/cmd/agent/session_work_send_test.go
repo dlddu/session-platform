@@ -328,6 +328,80 @@ func TestATurnTheWorkerNoLongerHasIsClosedAsLost(t *testing.T) {
 	}
 }
 
+// Turns 882 and 958: the write was refused, another turn did the work, and the
+// request stayed open because only sending it again could close it.
+func TestATurnTheWorkerNeverTookIsClosedAsUndelivered(t *testing.T) {
+	b := newSendBench(t, "must not run")
+	b.call("turn_patch", map[string]any{"task_id": "task", "turn_id": b.turn, "request_id": "ask", "turn": map[string]any{"request": "merge it"}})
+	b.intend("op")
+	b.fail = func(tool string) (bool, bool) { return tool != "session_write", tool != "session_write" }
+	if _, code := b.send(); code != "conflict" {
+		t.Fatalf("send = %q, want the write refused", code)
+	}
+	b.fail = func(string) (bool, bool) { return true, true }
+
+	if got, code := b.collect(false); code != "conflict" || !strings.Contains(workRefusal(got), "close=true") {
+		t.Fatalf("collect = %v %v, want both ways on named", code, got)
+	}
+	if got, code := b.collect(true); code != "conflict" || !strings.Contains(workRefusal(got), "explanation") {
+		t.Fatalf("closing an unexplained request = %v %v", code, got)
+	}
+	b.call("turn_patch", map[string]any{"task_id": "task", "turn_id": b.turn, "request_id": "why", "turn": map[string]any{"explanation": "turn 2 did it"}})
+
+	var version any
+	for i := range 2 {
+		got, code := b.collect(true)
+		turn, _ := got["turn"].(map[string]any)
+		if code != "" || got["collected"] != collectedUndelivered || got["ticket"] != "" || turn["ended_at"] == nil || turn["response"] != nil {
+			t.Fatalf("close = %v %v, want it ended with no receipt and no response", code, got)
+		}
+		if i == 1 && got["turn_version"] != version {
+			t.Fatalf("closing again moved turn_version from %v to %v", version, got["turn_version"])
+		}
+		version = got["turn_version"]
+	}
+	if open := workRow(t, b.s, "SELECT count(*) AS n FROM sp_work_turns WHERE request IS NOT NULL AND ended_at IS NULL"); open["n"] != int64(0) {
+		t.Fatalf("open requests = %v, want none holding the task open", open)
+	}
+	if _, code := b.send(); code != "conflict" {
+		t.Fatalf("send after the close = %q, want a refusal", code)
+	}
+	if n := runCount(b.runner); n != 0 {
+		t.Fatalf("an undelivered turn ran (%d)", n)
+	}
+}
+
+func TestAnUnconfirmedTurnStaysOpenUntilTheWorkerSaysItHasNone(t *testing.T) {
+	b := newSendBench(t, "the answer")
+	b.intend("op")
+	taken := false
+	b.fail = func(tool string) (bool, bool) {
+		forward := tool == "session_write" && !taken
+		taken = taken || forward
+		return forward, false
+	}
+	if _, code := b.send(); code != "conflict" {
+		t.Fatalf("send = %q, want the reply lost", code)
+	}
+	if got, code := b.collect(true); code != "conflict" || !strings.Contains(workRefusal(got), "could not be asked") {
+		t.Fatalf("close with the worker unreachable = %v %v", code, got)
+	}
+	b.fail = func(string) (bool, bool) { return true, true }
+	if got, code := b.collect(true); code != "conflict" || !strings.Contains(workRefusal(got), "has this turn") {
+		t.Fatalf("close of a turn the worker took = %v %v", code, got)
+	}
+	if row := b.row(); row["ended_at"] != nil {
+		t.Fatalf("turn = %v, want it still open", row)
+	}
+	if got := b.mustSend(); got["replayed"] != true {
+		t.Fatalf("send = %v, want the first receipt", got)
+	}
+	b.finishRun()
+	if n := runCount(b.runner); n != 1 {
+		t.Fatalf("the instruction ran %d times", n)
+	}
+}
+
 func TestAWorkerWithoutKeysIsNotSentToTwice(t *testing.T) {
 	b := newSendBench(t, "the answer")
 	b.noKeys = true
