@@ -319,6 +319,8 @@ mockup의 `<div class="panel">` 안 `<h4>` 제목과, 구현의 `className="pane
   `data-session-state` 다 — 구현 `web/src/app/SessionCard.tsx` 의 `data-state` 와 이름이 겹치지 않게 한다.
 - **여정 밖 행동(off-path)** — 여정 경로에 속하지 않는 보조 행동. `data-offpath="<action-id>"`.
   `data-advance-to` · `data-branch-row` 를 함께 갖지 않는다.
+- **화면별 앱 크롬** — 헤더·뒤로가기·헤더 액션·탭 바와 여정 밖 행동의 실측 목록은
+  「화면별 앱 크롬·여정 밖 행동 목록」 절에 있다(화면 식별자 SSOT는 여기, 그 목록의 정본은 DOM).
 - `data-state` · `data-offpath` 를 가진 요소는 반드시 화면 표면 안에 있어야 한다.
 
 | 화면 식별자 | 구현 | mockup | 쓰는 여정 |
@@ -338,6 +340,31 @@ DOM이 정본이고, 표와 DOM이 어긋나면 `tools/journey-prototype.test.mj
 **실패**한다 — 표를 손으로 DOM에 맞추는 게 아니라 어긋남을 고쳐야 한다.
 
 ---
+
+## 화면별 앱 크롬·여정 밖 행동 목록
+
+정의 5(i)3(단면이 아닌 화면)이 요구하는 축이다 — 화면마다 앱 크롬(헤더·뒤로가기·헤더 액션·탭 바)과
+여정 밖 행동(다른 탭·메뉴 항목·보조 버튼)을 그린다. 여정 밖 행동은 `data-offpath` 로 표시하고
+여정 경로의 행동(전진·분기)과 섞지 않는다. **같은 화면은 단계·여정이 달라도 같은 구조다** —
+아래 표의 요소 집합은 화면 식별자별로 하나뿐이다. DOM이 정본이고 이 표는 그 실측이다 —
+표와 DOM이 어긋나면 `tools/journey-prototype.test.mjs` 가 CI(`journey-prototype` 잡)에서 실패한다.
+
+| 화면 식별자 | 앱 크롬 | 여정 밖 행동(`data-offpath`) | 표면 수 | 근거 |
+|---|---|---|:--:|---|
+| `sessions` | 헤더 액션(새로고침 · 새 세션) · 탭 바 | `act-refresh` · `act-new-session` · `tab-repo-access` · `act-account-menu` | 5 | `web/src/screens/Sessions.tsx`(Refresh·New session) · `web/src/app/AppShell.tsx`(레일) |
+| `workspace` | 뒤로가기(← Sessions) · 탭 바 | `back-sessions` · `tab-repo-access` · `act-account-menu` | 13 | `web/src/screens/Workspace.tsx`(`← Sessions` 백 링크) · `web/src/app/AppShell.tsx`(레일) |
+| `agent-workspace` | 뒤로가기(← Sessions) · 탭 바 | `back-sessions` · `tab-repo-access` · `act-account-menu` | 4 | `web/src/screens/Workspace.tsx`(게이트 없는 에이전트 변형) |
+| `gated-workspace` | 뒤로가기(← Sessions) · 탭 바 | `back-sessions` · `tab-repo-access` · `act-account-menu` | 6 | `web/src/screens/Workspace.tsx`(승인 게이트 변형) |
+| `restore` | 뒤로가기(← Sessions) · 탭 바 | `back-sessions` · `tab-repo-access` · `act-account-menu` | 1 | `web/src/screens/Restore.tsx`(`← Sessions` 백 링크) |
+| `new-session` | 헤더(모달) · 탭 바 | `tab-repo-access` · `act-account-menu` | 2 | `web/src/screens/NewSession.tsx`(생성 모달) · `web/src/app/AppShell.tsx`(레일) |
+| `delete-session-dialog` | 헤더(다이얼로그) · 탭 바 | `tab-repo-access` · `act-account-menu` | 1 | `web/src/app/DeleteSessionDialog.tsx` · `web/src/app/AppShell.tsx`(레일) |
+| `repo-access` | 헤더 · 탭 바 | `tab-sessions` · `act-account-menu` | 2 | `web/src/screens/RepoAccess.tsx` · `web/src/app/AppShell.tsx`(레일) |
+| `authelia-login` | **없음** | **없음** | 1 | 근거: 이 레포에 대응 구현 화면이 없다 — 인그레스가 Authelia forward-auth 에서 먼저 막는다. 사유: 외부 제품 화면이라 이 레포의 앱 크롬이 없고, 여정 페이지는 그 안내만 그린다. |
+
+합계: 화면 표면 **35개 중 34개**가 앱 크롬을 담고, `data-offpath` 는 **103건**(크롬 102 + 기존 `cancel-create` 1)이다.
+`authelia-login` 1건만 앱 크롬이 없는 쪽인데 그 사유는 위 표에 적었다 — 그려진 화면을 「의도적 제외」에
+등재하면 하네스가 「등재했는데 DOM에 그려져 있다」로 실패하므로, 화면이 아니라 그릴 수 없는 **요소**
+exclusion 은 이 표의 근거·사유 열이 그 자리다.
 
 ## 단계별 화면·상태 목록
 
@@ -455,6 +482,8 @@ DOM이 정본이고, 표와 DOM이 어긋나면 `tools/journey-prototype.test.mj
 ---
 
 ## 마지막 갱신
+
+- **2026-12-28 (rct_20261226-0001)** — **여정 mockup 화면에 앱 크롬과 여정 밖 행동을 시공한다 (정의 5(i)3·5(i)4)**: 9개 여정 페이지의 화면 표면 35개 중 34개가 그 화면 구역 안에 앱 크롬(헤더·뒤로가기·헤더 액션·탭 바)과 여정 밖 행동(`data-offpath`)을 담는다. 이전에는 35개 전체의 `data-offpath` 가 `cancel-create` 1건뿐이었고 탭 바·뒤로가기·다른 탭·메뉴 항목이 한 곳에도 그려지지 않았다 — 레포 자체 규약 `docs/journeys/README.md` 「단면 금지」도 「이 축의 실제 시공은 아직 없다」로 적혀 있었다. 크롬은 구현을 근거로 그렸다 — 백 링크는 `web/src/screens/Workspace.tsx`·`web/src/screens/Restore.tsx` 의 `← Sessions`, 레일(탭 바·계정 메뉴)은 `web/src/app/AppShell.tsx`, 헤더 액션은 `web/src/screens/Sessions.tsx` 의 Refresh·New session 이다. 여정 밖 행동은 `data-offpath` 로 표시했고 전진·분기와 섞지 않았다(규약 10). `data-offpath` 는 1건 → **103건**(화면 식별자별 목록은 위 「화면별 앱 크롬·여정 밖 행동 목록」). `authelia-login` 1개만 앱 크롬이 없다 — 외부 Authelia 화면이라 이 레포의 앱 크롬이 없고, 그 근거·사유를 같은 표에 적었다(그려진 화면은 「의도적 제외」에 등재할 수 없다 — 하네스가 「등재했는데 DOM에 그려져 있다」로 실패한다). 「의도적 제외」 2건과 「단계별 화면·상태 목록」 35행(화면·상태 집합 불변), 「화면 식별자 규약」의 화면 식별자 목록은 그대로다 — 이번에 더한 것은 앱 크롬 축뿐이고 화면·상태 집합은 늘지 않는다.
 
 - **2026-11-27 (rct_20261107-0001)** — **`codex-task`를 세 화면 목업에 반영하고, 추론 수준 칸을 구현과 같은 컨트롤로 맞춘다 (AC-J1·AC-M4)**: 구현(`web/src/screens/Workspace.tsx`·`web/src/app/workloadKind.ts`·`web/src/app/sessionRoutes.ts`)은 `codex-task`를 codex 계열로 그린다 — 입력 placeholder는 codex-chat과 같은 `send a prompt — runs one Codex turn in the session pod`, 로그인 안내는 타입별로 다른 한 줄(`codex-manager` = `First prompt signs this session in to ChatGPT — …` · `codex-task` = `If this session's login slot is empty, the first prompt signs it in to ChatGPT — …`), 대화 예시는 codex 계열이 같은 갈래를 쓴다. 그런데 목업 `agent-workspace.html`은 이 갈래들이 `codex-manager` 전용이라 `codex-task` 세션이 claude 기본 문장으로 떨어지고 로그인 안내·codex 자격 증명 문구가 빠졌다. `index.html`도 `WS_PAGE`·`typeTag`에 `codex-task`가 없어 그 세션이 `workspace.html`로 링크되고 shell 태그로 보였다. 이번 갱신은 그 세 갈래를 `codex-manager`·`codex-task`가 함께 쓰는 묶음(`CODEX_WORKLOAD_TYPES`)으로 고치고, `codex-task` 예제 세션 1건을 각 화면 목록에 더했다. `new-session.html`의 추론 수준 칸은 목업이 `.seg` 세그먼트 버튼 행인데 구현은 네이티브 `select`(`.field select` — width 100%·40px·radius 10px·13px IBM Plex Mono)에 목업에 없는 힌트 `CLI default leaves the effort to the agent and its model.`를 붙인다 — 목업은 구현과 같은 컨트롤·같은 힌트를 그린다(기존 `.tenant-in` select 와 같은 규칙을 쓴다). mockup 수·매핑 표의 행·패널 구조 상한·여정 커버리지 합계는 변하지 않는다.
 - **2026-11-27** — **codex 세션 전용 `Refresh plugin skills` CTA를 화면 목업에 반영 (AC-J7)**. `web/src/screens/Workspace.tsx`는 `codex-manager`·`codex-task` 세션의 Actions 패널에 `.btn.btn-ghost` 버튼(`Refresh plugin skills` · 대기 중 `Refreshing skills…` · title `Fetch the platform plugin skills again — the conversation is kept`)과 결과 알림 카피 5종을 두고 있는데 화면 목업에는 대응 요소가 없었다(`docs/mockups/*.html` 전체에서 `refresh` 0 hit). `agent-workspace.html`의 Lifecycle 패널 액션 줄(`.lc-actions` — 구현 `.action-stack`의 대응물)에 codex 세션에서만 보이는 버튼을 하나 더 그렸다. 라벨·title·대기 중 라벨·결과 알림 카피 5종(`This session has no plugin marketplace to refresh` · `Plugin skills are already up to date` · `Plugin skills refreshed — N added, M updated, K removed` · `Plugin skills refresh between turns — try again when the reply finishes` · `Could not refresh plugin skills: …`)은 구현과 1:1이고, `?refresh=unconfigured|upToDate|changed|busy|failed`로 각 결과를 골라 볼 수 있다(기본은 마켓플레이스가 없는 SUT의 실제 결과). 동결(snapshot) 화면에는 살아 있는 세션 CTA가 없다는 목업의 관례대로 이 버튼도 동결 화면에서는 숨긴다(구현은 `disabled` 로 비활성 표시한다 — 차이는 「패널 구조 차집합」의 후속 대조 대상). **mockup 수·매핑 표의 행·패널 구조 상한·여정 커버리지 합계는 변하지 않는다.**

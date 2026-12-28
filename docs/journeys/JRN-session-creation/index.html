@@ -124,6 +124,40 @@
   details.step-meta dd{margin:2px 0 0}
 
   footer{margin-top:28px;color:var(--text-faint);font-size:12px}
+
+  /* ── 앱 크롬 (규약 10 「단면 금지」 · 정의 5(i)3) ─────────────────────────────
+     화면은 여정 경로의 단면이 아니라 구현될 모습 전체를 담는다 —
+     헤더·뒤로가기·헤더 액션·탭 바, 그리고 여정 밖 행동(다른 탭·메뉴 항목·보조 버튼).
+     여정 밖 행동은 data-offpath 로 표시한다(여정 밖이므로 전진도 분기도 아니다). */
+  .chrome{
+    margin:0 0 14px;padding:10px 12px;
+    border:1px solid var(--line, #26333D);border-radius:9px;
+    background:var(--surface-2, #18242C);
+  }
+  .chrome-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .chrome-back{font-size:12.5px;color:var(--frozen, #7FCDEA)}
+  .chrome-crumb{font-size:12.5px;color:var(--text-faint, #5E6E79)}
+  .chrome-act{
+    font-size:12px;color:var(--text-dim, #9DACB7);
+    background:var(--surface, #131D24);border:1px solid var(--line-2, #324250);
+    border-radius:999px;padding:3px 10px;
+  }
+  .chrome-me{
+    display:inline-flex;align-items:center;justify-content:center;
+    width:26px;height:26px;border-radius:50%;
+    border:1px solid var(--line-2, #324250);
+    font-size:11px;color:var(--text-dim, #9DACB7);
+  }
+  .chrome-tabs{
+    display:flex;align-items:center;gap:8px;
+    margin-top:10px;padding-top:10px;border-top:1px solid var(--line, #26333D);
+  }
+  .chrome-tab{
+    font-size:12px;color:var(--text-dim, #9DACB7);
+    border:1px solid var(--line-2, #324250);border-radius:999px;padding:3px 10px;
+  }
+  .chrome-tab.is-current{color:var(--active, #FFB43A);border-color:var(--active, #FFB43A)}
+  .chrome-under{font-size:11px;color:var(--text-faint, #5E6E79)}
 </style>
 </head>
 <body>
@@ -141,6 +175,17 @@
   <!-- ────────────────────────── STP-create-request ────────────────────────── -->
   <section class="step" data-step="STP-create-request" id="STP-create-request">
     <div class="card screen" data-screen="new-session">
+      <div class="chrome" data-chrome="new-session" data-chrome-under="modal">
+        <div class="chrome-bar">
+          <span class="chrome-crumb">/ sessions · new session</span>
+          <span class="spacer"></span>
+          <span class="chrome-me" data-offpath="act-account-menu" title="You">JD</span>
+        </div>
+        <nav class="chrome-tabs" aria-label="Primary">
+          <span class="chrome-tab is-current">Sessions</span>
+          <span class="chrome-tab" data-offpath="tab-repo-access">Repo access</span>
+        </nav>
+      </div>
       <h1>New session</h1>
       <p class="sub">전용 pod 하나가 이 세션만을 위해 뜹니다. 이름 말고는 전부 기본값으로 넘어가도 됩니다.</p>
 
@@ -211,6 +256,18 @@
   <!-- ────────────────────────── STP-workspace-entry ───────────────────────── -->
   <section class="step" data-step="STP-workspace-entry" id="STP-workspace-entry" hidden>
     <div class="card screen" data-screen="workspace">
+      <div class="chrome" data-chrome="workspace">
+        <div class="chrome-bar">
+          <span class="chrome-back" data-offpath="back-sessions">← Sessions</span>
+          <span class="chrome-crumb">/ workspace</span>
+          <span class="spacer"></span>
+          <span class="chrome-me" data-offpath="act-account-menu" title="You">JD</span>
+        </div>
+        <nav class="chrome-tabs" aria-label="Primary">
+          <span class="chrome-tab is-current">Sessions</span>
+          <span class="chrome-tab" data-offpath="tab-repo-access">Repo access</span>
+        </nav>
+      </div>
       <h1>Provisioning <span class="mono" id="prov-name">refactor-billing</span></h1>
       <p class="sub">이 세션 전용 워크로드 파드가 정확히 하나 뜹니다.</p>
 
@@ -258,6 +315,18 @@
   <!-- ────────────────────────── STP-isolated-work ─────────────────────────── -->
   <section class="step" data-step="STP-isolated-work" id="STP-isolated-work" hidden>
     <div class="card screen" data-screen="workspace">
+      <div class="chrome" data-chrome="workspace">
+        <div class="chrome-bar">
+          <span class="chrome-back" data-offpath="back-sessions">← Sessions</span>
+          <span class="chrome-crumb">/ workspace</span>
+          <span class="spacer"></span>
+          <span class="chrome-me" data-offpath="act-account-menu" title="You">JD</span>
+        </div>
+        <nav class="chrome-tabs" aria-label="Primary">
+          <span class="chrome-tab is-current">Sessions</span>
+          <span class="chrome-tab" data-offpath="tab-repo-access">Repo access</span>
+        </nav>
+      </div>
       <div class="row" style="margin-bottom:14px">
         <h1 style="margin:0"><span class="mono" id="ws-name">refactor-billing</span></h1>
         <span class="pill on" id="ws-state">active</span>
