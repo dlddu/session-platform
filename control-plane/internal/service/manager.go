@@ -38,6 +38,7 @@ type Service struct {
 	// autoArchives enables AC-B5; autoTargets is the URL each live pod holds.
 	autoArchives AutoArchives
 	autoTargets  autoArchiveTargets
+	rounds       provisioningRounds
 	// log and metrics record what a provisioning round did. Session and pod
 	// identifiers go to log only — see internal/observability on why they are
 	// not label values.
@@ -512,8 +513,11 @@ func (s *Service) Create(ctx context.Context, req session.CreateRequest) (*sessi
 	// nothing. Detached, the session lands in the store once Ready and the
 	// caller finds it with List. The orchestrator's own ready bound still ends
 	// a round that cannot succeed; createRoundTimeout is only a backstop.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), createRoundTimeout)
-	defer cancel()
+	ctx, finish := s.rounds.detach(ctx, createRoundTimeout)
+	defer finish()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
@@ -568,7 +572,7 @@ func (s *Service) Create(ctx context.Context, req session.CreateRequest) (*sessi
 	if err := s.orch.Reach(ctx, pods.Workload); err != nil {
 		// A pod whose workload agent is unreachable must not become active;
 		// reclaim the whole set instead of leaking it (AC-A3 hygiene).
-		_ = s.orch.Stop(ctx, pods.All()...)
+		s.stopPodsBestEffort(pods.All())
 		return nil, err
 	}
 
@@ -590,7 +594,7 @@ func (s *Service) Create(ctx context.Context, req session.CreateRequest) (*sessi
 	sess.SetMemoryTier(memory)
 	if err := s.store.Put(ctx, sess); err != nil {
 		// best-effort rollback of every pod we just started
-		_ = s.orch.Stop(ctx, pods.All()...)
+		s.stopPodsBestEffort(pods.All())
 		return nil, err
 	}
 	created = true
@@ -892,6 +896,44 @@ func (s *Service) InstallGitHubCredentials(ctx context.Context, id string, in se
 	}
 	s.touch(ctx, id)
 	return &session.GitHubCredentialsResult{Session: sess, Path: dispatchPath(branch, "github-credentials"), Credentials: creds}, nil
+}
+
+// attachmentAgent is the agent capability behind a chat message's images
+// (AC-J5).
+type attachmentAgent interface {
+	UploadAttachment(ctx context.Context, pod string, body io.Reader) (session.Attachment, error)
+}
+
+// UploadAttachment streams one image to a session's own pod, where it is
+// validated and stored for a later write to name (AC-J5). Like a write it
+// brings an idle session active and restores a snapshotted one first, so the
+// file is in the tree the next turn reads.
+//
+// The bytes pass through without being held or copied here: the control plane
+// is a conduit, and an image that fails the pod's format or size rules is
+// refused by the pod rather than by a second, drifting copy of those rules.
+func (s *Service) UploadAttachment(ctx context.Context, id string, body io.Reader) (*session.AttachmentResult, error) {
+	current, err := s.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !current.WorkloadType.TakesAttachments() {
+		return nil, fmt.Errorf("%w: %s turns take no attachments", session.ErrAttachmentsUnsupported, current.WorkloadType)
+	}
+	uploader, ok := s.agent.(attachmentAgent)
+	if !ok {
+		return nil, fmt.Errorf("%w: this deployment's agent client cannot take attachments", session.ErrAttachmentsUnsupported)
+	}
+	sess, branch, err := s.activate(ctx, id, session.RestoreOptions{})
+	if err != nil {
+		return nil, err
+	}
+	attachment, err := uploader.UploadAttachment(ctx, sess.Pod, body)
+	if err != nil {
+		return nil, err
+	}
+	s.touch(ctx, id)
+	return &session.AttachmentResult{Session: sess, Path: dispatchPath(branch, "attachments"), Attachment: attachment}, nil
 }
 
 // questionAgent is the agent capability behind a claude-code turn's
@@ -1443,7 +1485,9 @@ func (s *Service) recoverSnapshotLocked(ctx context.Context, sess *session.Sessi
 			}
 			sess, txn = &next, claimedTxn
 		}
-		if err := s.abortSnapshotGeneration(ctx, sess.WorkloadType, txn.SourcePod, txn.Generation); err != nil {
+		if err := s.abortPreparingGeneration(ctx, txn.SourcePod, func() error {
+			return s.abortSnapshotGeneration(ctx, sess.WorkloadType, txn.SourcePod, txn.Generation)
+		}); err != nil {
 			return nil, err
 		}
 		if err := ctx.Err(); err != nil {
@@ -1487,7 +1531,9 @@ func (s *Service) rollbackPreparingSnapshot(ctx context.Context, sess *session.S
 	}
 	rollbackCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	if err := s.abortSnapshotGenerationWithCheckpointer(rollbackCtx, ckpt, txn.SourcePod, txn.Generation); err != nil {
+	if err := s.abortPreparingGeneration(rollbackCtx, txn.SourcePod, func() error {
+		return s.abortSnapshotGenerationWithCheckpointer(rollbackCtx, ckpt, txn.SourcePod, txn.Generation)
+	}); err != nil {
 		return errors.Join(cause, err)
 	}
 	if err := rollbackCtx.Err(); err != nil {
@@ -1502,6 +1548,34 @@ func (s *Service) rollbackPreparingSnapshot(ctx context.Context, sess *session.S
 		return errors.Join(cause, err)
 	}
 	return cause
+}
+
+// abortPreparingGeneration runs a prepare-phase abort, which reopens the source
+// pod's admission barrier so an interrupted prepare leaves nothing fenced.
+//
+// A prepare holds no committed archive, and the barrier it closed lives in the
+// source pod. So when that pod is definitively gone the barrier went with it and
+// there is nothing left to reopen: the abort is vacuously satisfied and the
+// caller may clear the transaction. Only a confirmed absent pod gets this; an
+// abort that failed for any other reason still fails, so a reachable pod — or
+// one whose state nobody could read — is never left fenced behind a transaction
+// the control plane quietly dropped.
+//
+// Without this, a session whose pod was reclaimed mid-prepare wedges
+// permanently: the transaction makes every read, write and idle freeze run the
+// same abort against a pod that will never answer, and each one fails before it
+// can reach the lost-pod handling that would resolve the session (AC-C5).
+func (s *Service) abortPreparingGeneration(ctx context.Context, pod string, abort func() error) error {
+	err := abort()
+	if err == nil {
+		return nil
+	}
+	if !s.podDefinitivelyGone(ctx, pod) {
+		return err
+	}
+	slog.Warn("snapshot prepare abort target pod is gone; clearing the transaction",
+		"pod", pod, "err", err)
+	return nil
 }
 
 func (s *Service) abortSnapshotGeneration(ctx context.Context, workload session.WorkloadType, pod, generation string) error {
@@ -1603,8 +1677,8 @@ func (s *Service) restore(ctx context.Context, id string, opts session.RestoreOp
 	// caller finds it with Get or List; a caller that gives up early is told
 	// nothing it can act on, which is why the K3s MCP offers a restore tool
 	// that answers "pending" instead.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreRoundTimeout)
-	defer cancel()
+	ctx, finish := s.rounds.detach(ctx, restoreRoundTimeout)
+	defer finish()
 	token, err := newID()
 	if err != nil {
 		return nil, err
@@ -1827,8 +1901,17 @@ func (s *Service) Recover(ctx context.Context, id string, opts session.RestoreOp
 	return s.restore(ctx, id, opts)
 }
 
-// reinstate writes the frozen record under the session lock, refusing an id
-// that is still in use.
+// reinstate writes the frozen record under the session lock.
+//
+// An id with no record left is the plain recovery of a deleted session. An id
+// that still has one is reinstated in place only when that record is
+// definitively stranded — its workload pod confirmed gone — and only for the
+// owner it already names. That is what brings back a session stranded by a
+// reclaimed node whose automatic archive could not be adopted: its record is
+// the only copy of its metadata, so deleting it to satisfy the refusal would
+// destroy what the recovery needs (AC-C5, AC-B4). Anything else is still
+// refused as already existing — a session that is still running, a pod whose
+// existence cannot be read, a record another tenant holds (AC-K2).
 func (s *Service) reinstate(ctx context.Context, frozen *session.Session) error {
 	token, err := newID()
 	if err != nil {
@@ -1838,12 +1921,53 @@ func (s *Service) reinstate(ctx context.Context, frozen *session.Session) error 
 		return err
 	}
 	defer s.unlockBestEffort(frozen.ID, token)
-	if _, err := s.store.Get(ctx, frozen.ID); err == nil {
-		return fmt.Errorf("%w: %s", session.ErrAlreadyExists, frozen.ID)
-	} else if !errors.Is(err, session.ErrNotFound) {
+	existing, err := s.store.Get(ctx, frozen.ID)
+	switch {
+	case errors.Is(err, session.ErrNotFound):
+		return s.store.Put(ctx, frozen)
+	case err != nil:
 		return err
 	}
+	if existing.Tenant != frozen.Tenant || !s.strandedByALostPod(ctx, existing) {
+		return fmt.Errorf("%w: %s", session.ErrAlreadyExists, frozen.ID)
+	}
+	// Reclaim what is left of the dead round before the record stops naming it,
+	// so the restore that follows does not leave it behind. The workload pod is
+	// already gone — that is what was just established — so this only clears
+	// pods that outlived it. Leaking one must not fail a recovery, so it is
+	// best effort.
+	var sourcePod string
+	if txn := existing.SnapshotTransaction; txn != nil {
+		sourcePod = txn.SourcePod
+	}
+	s.stopPodsBestEffort(sessionReclaimRefs(existing, sourcePod))
 	return s.store.Put(ctx, frozen)
+}
+
+// strandedByALostPod reports whether a record is left over from a round whose
+// workload pod is definitively gone, so nothing is still being served under it.
+// A record holding no pod is not stranded: a snapshot comes back through
+// restore, and a round still provisioning one may yet produce it.
+func (s *Service) strandedByALostPod(ctx context.Context, sess *session.Session) bool {
+	return sess.Pod != "" && s.podDefinitivelyGone(ctx, sess.Pod)
+}
+
+// podDefinitivelyGone reports whether a pod is certainly no longer there. Only
+// the orchestrator's unambiguous answer counts: a lookup that failed — an RBAC
+// denial, an unreachable API server, a timeout — is not evidence of absence and
+// reports false. The repair paths that key off this keep a session whose state
+// is merely unknown, because reading a transient failure as a dead pod is the
+// expensive mistake, not the other way round (AC-C5).
+func (s *Service) podDefinitivelyGone(ctx context.Context, pod string) bool {
+	if pod == "" {
+		return false
+	}
+	gone, err := s.orch.Gone(ctx, k8s.PodRef{Name: pod})
+	if err != nil {
+		slog.Warn("pod existence unreadable; not treating it as gone", "pod", pod, "err", err)
+		return false
+	}
+	return gone
 }
 
 func (s *Service) getSessionBestEffort(id string) (*session.Session, error) {
@@ -2152,20 +2276,33 @@ type workMonitorAgent interface {
 // asked. The records belong to the slot rather than to the session, so a
 // session with no live pod is unavailable rather than empty — the rows are
 // still on the volume, and claiming "no tasks" would be wrong.
+//
+// Spanned because it reads the session record a second time under the same
+// request — the admission check in the API layer read it first — and a trace
+// that shows two unnamed store reads in a row cannot say whether the second is
+// this gate or a retry of the first.
 func (s *Service) workReadable(ctx context.Context, id string) (*session.Session, workAgent, error) {
+	ctx, span := observability.StartSpan(ctx, "work records readable", observability.SpanKindInternal)
+	defer span.End()
 	sess, err := s.Get(ctx, id)
 	if err != nil {
+		span.Fail(err)
 		return sess, nil, err
 	}
 	if sess.WorkloadType != session.WorkloadTypeCodexManager {
-		return sess, nil, fmt.Errorf("%w: only codex-chat sessions keep work records", session.ErrWorkUnsupported)
+		err := fmt.Errorf("%w: only codex-chat sessions keep work records", session.ErrWorkUnsupported)
+		span.Fail(err)
+		return sess, nil, err
 	}
 	if sess.State == session.StateSnapshot || sess.Pod == "" {
+		span.Fail(session.ErrWorkUnavailable)
 		return sess, nil, session.ErrWorkUnavailable
 	}
 	agentW, ok := s.agent.(workAgent)
 	if !ok {
-		return sess, nil, fmt.Errorf("%w: this deployment's agent offers no work records", session.ErrWorkUnsupported)
+		err := fmt.Errorf("%w: this deployment's agent offers no work records", session.ErrWorkUnsupported)
+		span.Fail(err)
+		return sess, nil, err
 	}
 	return sess, agentW, nil
 }

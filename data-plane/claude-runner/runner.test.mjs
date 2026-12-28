@@ -38,7 +38,7 @@ test("parseArgs reads the agent's argv and keeps the prompt whole", () => {
   assert.deepEqual(
     parseArgs([
       "--model",
-      "claude-opus-5-5",
+      "claude-opus-5-6",
       "--effort",
       "max",
       "--k3s-mcp-url",
@@ -54,7 +54,7 @@ test("parseArgs reads the agent's argv and keeps the prompt whole", () => {
       "--help me",
     ]),
     {
-      model: "claude-opus-5-5",
+      model: "claude-opus-5-6",
       effort: "max",
       k3sMcpUrl: "http://127.0.0.1:8093/mcp",
       githubAgent: "/agent",
