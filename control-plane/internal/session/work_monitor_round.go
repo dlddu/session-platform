@@ -1,16 +1,13 @@
 // The monitor's regular round as its owner sees and switches it (AC-P5).
-//
 // AC-N16 beside this answers where the monitor lane stands *right now* —
 // working or resting, and what its recent turns did. That is a different
 // question from the one people ask, which is whether the monitor is still
 // coming back at all. A lane resting between rounds and a lane with no rounds
 // left look identical from AC-N16, and the reassuring reading is the wrong one.
-//
 // So this is about the schedule rather than the lane: on or off, how often, and
 // when it next runs. Interval and NextRunAt are empty when it is off, because a
 // remembered "every 30 minutes" printed beside an off switch reads as a round
 // that is merely paused.
-//
 // Keep in step with the sidecar's own shape
 // (data-plane/cmd/agent/scheduler_round.go roundView).
 package session

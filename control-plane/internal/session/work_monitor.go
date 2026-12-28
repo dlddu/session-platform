@@ -1,25 +1,20 @@
 // Where the monitor lane stands, as it leaves the control plane (AC-N16).
-//
 // The work records answer about tasks. None of them is about the lane that
 // writes them, so a person whose answer went to a monitor could see the task
 // and not whether anything was looking at it. This read answers that, and the
 // shape keeps three distinctions a simpler one would collapse:
-//
 //   - not paired, versus a resting monitor;
 //   - idle, versus not observed;
 //   - this run's activity, versus the monitor's history.
-//
 // In each the wrong reading is the reassuring one, which is why the fields are
 // pointers and booleans that say "no answer" rather than zero values that would
 // paint an unreachable lane as a resting one. There is no queue of owed
 // notices: a review answer notice is one hop the slot does not record.
-//
 // Keep in step with the slot's own shape
 // (data-plane/cmd/agent/session_work_monitor_view.go).
 package session
 
 // WorkMonitorView is the whole answer.
-//
 // Paired false is not a degraded pair: it is a session running one
 // conversation, which is every session created before the pair. Everything
 // else is then absent rather than empty.
@@ -67,7 +62,6 @@ type WorkMonitorActivity struct {
 
 // WorkMonitorTurn is one prompt of this run of the lane: what became of it, not
 // what it said.
-//
 // There is no output and no final answer here, and that is the same rule the
 // work views keep rather than a size limit — the record is the one copy. What
 // the monitor decided lives in the work records it wrote, and the turn's own

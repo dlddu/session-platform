@@ -1,11 +1,9 @@
 // The monitor's regular round over the REST surface (AC-P5): read it, turn it
 // on, turn it off.
-//
 // It sits under work/monitor because it is the same subject as AC-N16 — the
 // lane that writes the work records — but it answers the other half of it. The
 // monitor view says what the lane is doing now; this says whether it is coming
 // back, which is the thing a person actually decides on.
-//
 // The switch is a PUT rather than two verbs ("enable"/"disable"), because what
 // the caller states is the state it wants and repeating it has to be safe: a
 // screen whose button was pressed twice, or a client retrying a reply it never
@@ -32,7 +30,6 @@ type monitorRoundManager interface {
 
 // readWorkMonitorRound answers whether the session's regular monitoring round
 // is on, how often it runs and when it next runs.
-//
 // It takes no parameters, like the monitor read beside it: the answer is about
 // the one monitoring lane of the session in the path, and the route is scoped by
 // that id, so there is nothing here that could be aimed at another person's
@@ -53,7 +50,6 @@ func (a *API) readWorkMonitorRound(w http.ResponseWriter, r *http.Request, _ ten
 
 // setWorkMonitorRound turns the round on at an interval, or off, and answers
 // with the round as the scheduler holds it afterwards.
-//
 // The answer is the scheduler's own, not an echo of the request. That is what
 // lets a screen show one state rather than two: whatever it displays after a
 // press is what the platform is actually holding, including an interval the

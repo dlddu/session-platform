@@ -1,5 +1,4 @@
 // Reading and switching the monitor's regular round (AC-P5).
-//
 // Both go through workReadable, the same gate the work reads use: the session
 // has to exist, be a session that keeps a monitoring lane, and be holding a pod
 // right now. The last one matters more here than for a read — the schedules
@@ -43,7 +42,6 @@ func (s *Service) WorkMonitorRound(ctx context.Context, id string) (session.Work
 }
 
 // SetWorkMonitorRound turns the round on at an interval, or off.
-//
 // It does not touch the session's conversations: no prompt is written here and
 // no turn is started. What it changes is the schedule, and the first pass of a
 // round just turned on is queued by the scheduler's own tick in the monitoring
