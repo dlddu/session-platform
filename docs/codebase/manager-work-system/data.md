@@ -65,6 +65,12 @@
 
 - 버전 7까지 결과 영역이 쓰던 관측 묶음 일곱 테이블(`sp_work_observed_turn` 등)과 트리거는 버전 8에서 지웠다. 버전 7 이하 슬롯을 처음 열 때 결과 영역의 `collapseWorkObservation`이 옮기고 지운다.
 
+### 세션 정리
+
+| 테이블 | 정의 | 쓰기 | 지우기 | 읽기 | 상세 |
+|---|---|---|---|---|---|
+| `sp_work_session_cleanup` | 세션 정리(`session_work_session_cleanup.go`) | 세션 정리 | — | 세션 정리, 기록(`task_get`) | [세션 정리](../data.md#세션-정리) |
+
 ### 직접 진행
 
 | 테이블 | 정의 | 쓰기 | 지우기 | 읽기 | 상세 |

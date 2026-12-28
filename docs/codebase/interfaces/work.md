@@ -160,10 +160,10 @@
 ## turn_collect
 
 - **방식**: MCP 도구
-- **코드 위치**: `session_work_collect.go` `turnCollectDefinition`, `managerWorkDB.readCollectEvidence`, `collectWorkTurn`, `recordWorkerResult`, `recordParentReply`, `closeStoredResult` · 모니터 레인 배정은 `session_work_lane.go` `lane_answer`가 같은 `recordWorkerResult`로 수거한다
+- **코드 위치**: `session_work_collect.go` `turnCollectDefinition`, `managerWorkDB.readCollectEvidence`, `collectWorkTurn`, `recordWorkerResult`, `recordParentReply`, `closeStoredResult`, `session_work_reply_record.go` `recordNamedReply`, `closeCarriedRequest` · 모니터 레인 배정은 `session_work_lane.go` `lane_answer`가 같은 `recordWorkerResult`로 수거한다
 - **소비**: 모니터 레인과 레인 하나인 매니저, 직접 진행 중이면 부모 레인도 쓴다
-- **입력**: `{task_id, turn_id, close?}` — 결과 값은 받지 않는다. 버전도 받지 않는다
-- **출력**: `{turn, turn_version, collected: accepted|answered|closed|failed|lost|undelivered, ticket}`. `failed`(작업자의 턴이 답 없이 끝남)는 `worker_status`·`worker_ended_at`을 함께 준다. `lost`는 접수됐던 턴의 기록이 작업자에게 없다. `undelivered`는 접수가 없고 작업자도 받은 적이 없다
+- **입력**: `{task_id, turn_id, close?, reply_ticket? | carried_by_turn_id?}` — 결과 값은 받지 않는다. 뒤의 둘은 배정 없는 요청을 사후에 닫는 근거이고 함께 줄 수 없다. 버전도 받지 않는다
+- **출력**: `{turn, turn_version, collected: accepted|answered|closed|failed|lost|undelivered|handed_over, ticket}`. `handed_over`는 `carried_by_turn_id`를 함께 준다. `failed`(작업자의 턴이 답 없이 끝남)는 `worker_status`·`worker_ended_at`을 함께 준다. `lost`는 접수됐던 턴의 기록이 작업자에게 없다. `undelivered`는 접수가 없고 작업자도 받은 적이 없다
 - **실패**: `conflict` — 읽을 작업자 영수증이 없음(작업자가 받지 않았거나 배정한 레인이 재시작함), 배정이 읽은 뒤 바뀜, 이미 다른 접수 번호·seq·final·끝 시각이 적힘, 작업자가 끝나지 않았는데 `close`, 이 version에 묶인 부모 답 없음, 배정도 요청도 아닌 턴
 - **지켜야 할 조건**:
   - 작업자 배정 턴: 접수 번호를 발송 기록에, 수락 seq를 `session_seq`에, 작업자가 끝났으면 final 원문을 `response`에 쓰고 작업자 끝 시각을 발송 기록(`worker_ended_at`)에 남긴다. `close`면 그 끝 시각으로 턴을 닫는다. 닫지 않으면 결과 턴에 검토 질문을 물을 수 있다.
@@ -171,6 +171,8 @@
   - `failed`·`lost`인 턴은 `close`가 `response`를 비운 채 닫는다.
   - `undelivered`인 턴도 `close`가 그렇게 닫는다(`unconfirmedEvidence`, `closeUndeliveredTurn`). 요청이 적힌 턴이면 `explanation`이 있어야 한다. 작업자에게 물을 수 없거나 작업자가 그 턴을 갖고 있으면 `conflict`다.
   - 부모가 답한 요청: final 원문을 `explanation`에 쓰고 그 끝 시각으로 닫는다.
+  - 묶이지 않은 부모 답: 거절이 후보의 접수 번호를 대고, `reply_ticket`으로 다시 부르면 같은 방식으로 닫는다. 다른 `explanation`이 이미 있으면 `conflict`다.
+  - `carried_by_turn_id`: 뒤 턴의 지시가 이 요청의 번호를 대고 결과가 수거·닫혀 있으면 그 끝 시각으로 닫는다. `explanation`이 있어야 하고 바뀌지 않는다. 이렇게 닫힌 요청은 완료 판정의 근거가 되지 못한다(`carrierOf`).
   - 같은 값이면 아무것도 바꾸지 않는다. 턴을 바꾸면 `turn_version`을 올린다.
   - 접수 번호를 적으면 발송 상태를 `dispatched`로 정하고, 그 뒤로 `observed=not_accepted` 재발송은 거절된다.
 - **사용 용어**: [수거](../manager-work-system/glossary.md#수거-collection), [발송 기록](../manager-work-system/glossary.md#발송-기록-dispatch)
@@ -283,7 +285,7 @@
 - **소비**: 부모 레인 또는 레인 하나인 매니저. 사이드카에 부모 에이전트 주소(`SESSION_SCHEDULER_AGENT_URL`)가 있을 때만 목록에 오른다
 - **입력·출력**: `{task_id, turn_id}` → `{task_id, turn_id, task_version}`
 - **지켜야 할 조건**:
-  - 대상은 작업의 마지막 턴이어야 한다. 그 턴은 요청이 있고, 아직 끝나지 않았고, 작업자 배정(`session_seq`·발송 기록)이 없어야 한다.
+  - 대상은 작업의 마지막 턴이 아니어도 된다. 그 턴은 요청이 있고, 아직 끝나지 않았고, 작업자 배정(`session_seq`·발송 기록)이 없어야 한다.
   - 부모가 작업자 없이 직접 답할 때 쓴다. 부모 발화가 끝난 뒤 [turn_collect](#turn_collect)가 그 final을 에이전트의 `/turn`에서 읽어 `turn.explanation`에 원문 그대로 쓰고 그 끝 시각으로 요청을 닫는다.
   - 한 발화에 서로 다른 맥락이 둘이면 모호하므로 연결하지 않는다.
 
