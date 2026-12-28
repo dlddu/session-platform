@@ -125,7 +125,12 @@ func (c *claudeMonitorCLI) ensureHome(homeDir string, _ toolSurface) error {
 	if !sidecar.configured {
 		return nil
 	}
-	mcpURL, err := k3sProxyMCPURL(c.k3sProxyURL)
+	// The lane's own K3s MCP address, not the pod's — this runner is the
+	// monitor lane too, so the approval-gated tools are off its surface for the
+	// same reason they are off Codex's (k3s_mcp_lane.go, AC-J6 monitor
+	// exception). The embedded codexCLI derives it, so the two runners cannot
+	// disagree about what the monitor may call.
+	mcpURL, err := c.laneK3SMCPURL()
 	if err != nil {
 		return err
 	}
