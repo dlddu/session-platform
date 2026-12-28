@@ -75,6 +75,12 @@ type schedule struct {
 	// schedules keep their ids and their next runs. The zero owner is a
 	// session with one conversation, which is the destination it always had.
 	owner workCaller
+	// standing marks the monitor's regular round — the one schedule this pod
+	// keeps on somebody's behalf rather than on a model's (AC-P5,
+	// scheduler_round.go). It changes three things and nothing else: the round
+	// never expires, the model may not cancel it, and it is the schedule the
+	// round route reads and writes. A pod has at most one.
+	standing bool
 }
 
 func (s *schedule) dest() string { return s.owner.lane }
@@ -287,9 +293,13 @@ func (s *scheduler) start(ctx context.Context, lane string, due *schedule) {
 		"kind", string(sched.kind), "run", sched.runs, "ticket", ticket)
 }
 
+// expireLocked drops loops past their expiry that are not running. The
+// monitor's standing round has no expiry to be past: it ends when somebody
+// turns it off, and a lifetime cap would make "on" quietly become "off"
+// (AC-P5).
 func (s *scheduler) expireLocked(now time.Time) {
 	for id, sched := range s.schedules {
-		if sched.kind == scheduleOnce || now.Before(sched.expiresAt) {
+		if sched.standing || sched.kind == scheduleOnce || now.Before(sched.expiresAt) {
 			continue
 		}
 		if run := s.running[sched.dest()]; run != nil && run.id == id {
@@ -336,7 +346,7 @@ func (s *scheduler) finishRunLocked(run *schedulerRun, now time.Time) {
 			sched.nextRun = now.Add(sched.interval)
 		}
 	}
-	if !sched.nextRun.Before(sched.expiresAt) {
+	if !sched.standing && !sched.nextRun.Before(sched.expiresAt) {
 		delete(s.schedules, sched.id)
 		s.logger.Info("scheduler: loop ended at its expiry", "schedule", sched.id)
 	}
@@ -387,9 +397,12 @@ func (s *scheduler) viewLocked(sched *schedule) scheduleView {
 	switch sched.kind {
 	case scheduleFixed:
 		v.Interval = isoDuration(sched.interval)
-		v.ExpiresAt = formatScheduleTime(sched.expiresAt)
 	case scheduleSelfPaced:
 		v.Fallback = isoDuration(sched.interval)
+	}
+	// The standing round has no expiry (AC-P5), and a zero time formatted as
+	// one would read as an expiry in year 1 rather than as none.
+	if !sched.expiresAt.IsZero() && sched.kind != scheduleOnce {
 		v.ExpiresAt = formatScheduleTime(sched.expiresAt)
 	}
 	return v
@@ -602,6 +615,13 @@ func (s *scheduler) cancel(caller workCaller, a scheduleIDArgs) (scheduleView, e
 	sched, err := s.ownedLocked(caller, a.ID)
 	if err != nil {
 		return scheduleView{}, err
+	}
+	// The standing round is not the model's to end (AC-P5). It is on because
+	// somebody turned it on, and a model that could cancel it would leave the
+	// screen that offers the switch showing an "on" nothing is behind.
+	if sched.standing {
+		return scheduleView{}, fmt.Errorf(
+			"%s is this session's regular monitoring round; it is turned on and off by its owner, not from here", a.ID)
 	}
 	view := s.viewLocked(sched)
 	delete(s.schedules, a.ID)
@@ -891,6 +911,11 @@ func withScheduler(next http.Handler, s *scheduler) http.Handler {
 			s.serveMCP(w, r, workCaller{})
 		case schedulerStatePath:
 			s.serveState(w, r)
+		case schedulerRoundPath:
+			// The monitor's regular round, read and switched by its owner
+			// through the control plane (AC-P5, scheduler_round.go). It is not
+			// under the MCP paths: no model reaches it.
+			s.serveRound(w, r)
 		default:
 			next.ServeHTTP(w, r)
 		}

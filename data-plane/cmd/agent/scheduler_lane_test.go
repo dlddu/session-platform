@@ -199,6 +199,7 @@ func TestTheMonitorsRoundSetsItsOwnNextRoundAndEndsIt(t *testing.T) {
 	}
 	loopID <- id
 
+	fixture.sched.tick(ctx)
 	select {
 	case <-fixture.monitorTurns:
 	case <-time.After(20 * time.Second):
