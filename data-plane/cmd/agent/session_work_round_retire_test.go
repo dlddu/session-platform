@@ -186,7 +186,6 @@ func TestARoundTouchesNothingOfTheRetiredRoster(t *testing.T) {
 		t.Fatalf("the reservation did not survive the restart: %v", again)
 	}
 
-	// Nothing a person owns moved: the rows are exactly as they were.
 	disarmRetiredRosterTripwire(t, resumed, "sp_work_round_item", "sp_work_round")
 	if n := workRow(t, resumed, "SELECT count(*) AS n FROM sp_work_round_item")["n"].(int64); n != 2 {
 		t.Fatalf("the retired roster lost rows: %d", n)
@@ -378,7 +377,6 @@ func TestWorkRoundBackupGatesTheDrop(t *testing.T) {
 	if header["monitor"] != "monitor" || header["run"] != "old" || header["prepared"] != "2026-12-01T00:00:00Z" {
 		t.Fatalf("the drop changed the preserved header: %v", header)
 	}
-	// Everything else that matters is still there.
 	if n := workRow(t, s, "SELECT count(*) AS n FROM sp_work_tasks")["n"].(int64); n != 1 {
 		t.Fatalf("the drop took the agreed records with it: %d", n)
 	}

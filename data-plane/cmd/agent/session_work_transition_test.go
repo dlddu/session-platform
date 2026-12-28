@@ -103,8 +103,6 @@ func asWorkError(err error, into *workError) bool {
 	return ok
 }
 
-// mustWorkView reads the work records the way a reader outside the session
-// does.
 func mustWorkView(t *testing.T, s *managerWorkDB, a workArgs) map[string]any {
 	t.Helper()
 	out, err := s.workTasksView(context.Background(), a)

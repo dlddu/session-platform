@@ -303,7 +303,6 @@ func workStatusAsShown(ctx context.Context, tx *sql.Tx, task workTask) (string, 
 	return shown.Status, nil
 }
 
-// checkReviewAnswerChoiceTurn refuses a pick from a screen the task has moved past.
 func checkReviewAnswerChoiceTurn(
 	ctx context.Context, tx *sql.Tx, task workTask, choiceTurn int64, text string,
 ) (int, workChoice, error) {
