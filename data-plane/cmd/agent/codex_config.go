@@ -58,7 +58,6 @@ var codexTaskDisabledFeatures = []string{
 	"sleep_tool", "goals", "hooks", "memories", "tool_suggest", "skill_mcp_dependency_install",
 }
 
-// codexConfig is what varies between pods.
 type codexConfig struct {
 	monitorAuth bool
 	// task renders codex-task's surface (AC-M1) instead of codex-manager's.

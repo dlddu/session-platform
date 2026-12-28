@@ -8,9 +8,6 @@ import (
 	"github.com/dlddu/session-platform/control-plane/internal/session"
 )
 
-// AC-J7: POST /sessions/{id}/plugins/refresh is a codex session's own,
-// answers with the session and what changed, and is scoped like every other
-// session-id route — another tenant's session is not found.
 func TestPluginRefreshEndpoint(t *testing.T) {
 	srv := newTenantServer(t)
 
@@ -67,7 +64,6 @@ func TestPluginRefreshEndpoint(t *testing.T) {
 			t.Errorf("%s: refresh = %d %s, want %d", tc.name, resp.StatusCode, body, tc.want)
 		}
 	}
-	// The operator sees every tenant's sessions, and may refresh them.
 	if resp, body := tenantCall(t, srv, http.MethodPost, "/api/v1/sessions/"+codex.ID+"/plugins/refresh", "", nil); resp.StatusCode != http.StatusOK {
 		t.Errorf("operator refresh = %d %s", resp.StatusCode, body)
 	}
