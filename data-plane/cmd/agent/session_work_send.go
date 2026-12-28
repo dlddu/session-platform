@@ -65,7 +65,6 @@ func turnKeyFor(a workAssignment) string {
 
 func workerOf(target string) string { return strings.TrimPrefix(target, "session/") }
 
-// sentTurn is a dispatch record that went out, or is about to, under a key.
 type sentTurn struct {
 	workAssignment
 	Key    string
@@ -250,7 +249,6 @@ func nullableText(value string) any {
 	return value
 }
 
-// readSentTurn asks the worker what became of the turn sent under its key.
 func (s *managerWorkDB) readSentTurn(ctx context.Context, sent sentTurn) (turnTicketAnswer, error) {
 	var page workerToolPage
 	err := callWorkerTool(ctx, s.workerEndpoint, agentLoopbackCall, "session_read",
