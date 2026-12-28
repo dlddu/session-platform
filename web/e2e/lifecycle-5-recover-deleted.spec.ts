@@ -1,8 +1,6 @@
 // 검증 시나리오: lifecycle.md#시나리오 5
-//
 // docs/prd/lifecycle.md AC-B4, docs/test/lifecycle.md 시나리오 5. 테넌트 범위·롤백 분기는
 // 단위 테스트의 몫이다(시나리오 5 의 「단위 수준 보조 검증」).
-//
 // 배포 SUT 의 아카이브 저장소는 MinIO(실물 S3 구현)라, 매니페스트 쓰기·읽기와 없는 키의 404 가
 // 운영과 같은 SDK 경로를 탄다.
 import { expect, test } from "@playwright/test";

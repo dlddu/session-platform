@@ -21,13 +21,10 @@ const (
 	schedulerStateCall = 3 * time.Second
 )
 
-// schedulerReporter is the agentCLI that has a scheduler beside it.
 type schedulerReporter interface {
 	schedulerStateURL() string
 }
 
-// serveAgentScheduler answers {"active": n}. An agent without a scheduler
-// answers 0, so the reaper applies the ordinary idle rule.
 func serveAgentScheduler(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
 	stateURL := ""
 	if reporter, ok := c.cli.(schedulerReporter); ok {

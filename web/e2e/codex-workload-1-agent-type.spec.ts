@@ -1,5 +1,4 @@
 // 검증 시나리오: codex-workload.md#시나리오 1
-//
 // docs/prd/codex-workload.md AC-J1 (타입 이름 `codex-manager`, 옛 이름 `codex-chat`·`codex` 는 별칭). 프롬프트는 보내지 않는다 — 첫 프롬프트가 ChatGPT 기기 로그인을
 // 열기 때문이고, 이 시나리오가 사는 것은 「고를 수 있고 에이전트 작업 화면으로 열린다」까지다.
 import { expect, test } from "@playwright/test";
