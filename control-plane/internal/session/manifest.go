@@ -41,7 +41,6 @@ func ValidSessionID(id string) bool {
 	return sessionIDPattern.MatchString(id)
 }
 
-// ManifestFor captures sess with the archive it is being frozen into.
 func ManifestFor(sess *Session, cp *Checkpoint) Manifest {
 	m := Manifest{
 		Version:         ManifestVersion,
@@ -122,8 +121,6 @@ func LeftoverArchiveKey(id, pod string) string {
 	return "sessions/" + id + "/leftover/" + pod + ".tar"
 }
 
-// SnapshotWriter names a snapshot's archive by its generation.
 func SnapshotWriter(generation string) string { return "generation:" + generation }
 
-// PodWriter names a pod's automatic archive by the pod.
 func PodWriter(pod string) string { return "pod:" + pod }

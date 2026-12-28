@@ -9,13 +9,11 @@ import (
 // the turn runs (docs/prd/claude-code-workload.md AC-E2, 「턴 중 질문」). The
 // data plane agent holds the questions; the control plane only relays them.
 
-// QuestionOption is one choice the model offered.
 type QuestionOption struct {
 	Label       string `json:"label"`
 	Description string `json:"description"`
 }
 
-// Question is one question of an AskUserQuestion call.
 type Question struct {
 	Question    string           `json:"question"`
 	Header      string           `json:"header"`
