@@ -1,26 +1,33 @@
-# 세션 도메인 슬라이스 — 세션·관리자 계층과 그 주변 (2026-12-10, 2026-12-18 재측정)
+# 세션 도메인 · CI 도구 슬라이스 (2026-12-28 재판정)
 
-이번 패스는 정의 「판정 슬라이스」의 규칙대로 **317줄**을 가져왔다 —
-`control-plane/internal/session/session.go` · `control-plane/internal/session/manager.go` (L 301줄) ·
-`control-plane/internal/session/session.go` (E 4줄) ·
-`control-plane/cmd/control-plane/memory_placement.go` (5줄) ·
-`control-plane/internal/session/memory_test.go` (3줄).
+이번 패스는 정의 「판정 슬라이스」의 규칙대로 **382줄**을 가져왔다 —
+`control-plane/internal/session/session.go` · `control-plane/internal/session/manager.go` (L 303줄) ·
+`control-plane/internal/session/session.go` (E 6줄) ·
+`control-plane/cmd/control-plane/memory_placement.go` (L 5줄) ·
+`control-plane/internal/session/memory_test.go` (L 6줄) ·
+`.github/workflows/test.yml` (L 62줄).
 
-**317줄 판정 — 제거 4 · 유지 313.**
+**382줄 판정 — 제거 6 · 유지 376.** (L 표면 376줄 · E 표면 4줄)
 
 원장 표면은 L 과 E 두 장이다 — L 표의 `control-plane/internal/session/session.go` 행은
 `control-plane/internal/session/manager.go` 와 **한 행**으로 묶여 있고(원장 범위 불변식: 판정 대상
 파일은 정확히 한 행에 속한다), E 표에는 `session.go` 한 행만 있다. 이 묶음은 쪼갤 수 없다 —
 두 파일을 함께 판정했다.
 
-## 걷은 것 — 4줄
+이 패스는 2026-12-10 패스(PR #339 앞선 시도)의 **재판정**이다. 그때는 main `e90a010` 기준
+307줄이었고, 이번에는 main `46f4426` 기준 382줄이다 — main 이 진행하면서
+`control-plane/internal/session/memory_test.go` 의 주석이 3줄에서 6줄로 늘었고, CI 워크플로
+축 한 덩어리(`.github/workflows/test.yml`)를 새로 붙였다.
+
+## 걷은 것 — 6줄
 
 | 자리 | 원래 주석 | 판정 |
 | --- | --- | --- |
-| `session.State.Valid` 의 doc (L) | 「Valid reports whether s is a known state.」 | **선언 재진술** — 시그니처가 말하는 것을 그대로 옮겨 적었을 뿐이다. 정책 「유지 대상」 2번의 「그 1줄이 시그니처를 그대로 옮겨 적기만 하면 관례를 채우는 것이 아니라 선언을 되풀이하는 것이므로 제거 후보다」에 해당한다. 제거 |
-| `session.Session.IdleFor` 의 doc (L) | 「IdleFor returns how long the session has been without a read/write as of now.」 | **선언 재진술** — 기준점(`now` 인자)과 기준값(`LastAccess` — 그 필드의 doc이 「last read/write」 라고 이미 말한다)이 둘 다 시그니처에 있다. 제거 |
+| `session.State.Valid` 의 doc (L) | 「Valid reports whether s is a known state.」 | **선언 재진술** — 시그니처가 말하는 것을 그대로 옮겨 적었을 뿐이다. 정책 「유지 대상」의 「그 1줄이 시그니처를 그대로 옮겨 적기만 하면 관례를 채우는 것이 아니라 선언을 되풀이하는 것이므로 제거 후보다」에 해당한다. 제거 |
+| `session.Session.IdleFor` 의 doc (L) | 「IdleFor returns how long the session has been without a read/write as of now.」 | **선언 재진술** — 기준점(`now` 인자)과 기준값(`LastAccess` — 그 필드의 doc 이 「last read/write」 라고 이미 말한다)이 둘 다 시그니처에 있다. 제거 |
 | `session.Checkpoint` 의 `SizeBytes` 필드 끝 주석 (E) | 「checkpoint image size」 | **선언 재진술** — 필드 이름과 json 태그(`sizeBytes`)가 같은 말을 한다. 제거 |
 | `session.Checkpoint` 의 `CreatedAt` 필드 끝 주석 (E) | 「when the snapshot was taken」 | **선언 재진술** — 필드 이름과 json 태그(`createdAt`)가 같은 말을 한다. 제거 |
+| `control-plane/internal/session/memory_test.go` 의 `TestLegacyDoubleMemoryManifestReadsAsTierTwo` doc (L, 2줄) | 「A manifest written while the tier was the boolean doubleMemory recovers at tier 2.」 | **선언 재진술** — 테스트 이름(`TestLegacyDoubleMemoryManifestReadsAsTierTwo`)이 같은 말을 그대로 한다. 필요성 시험의 답이 「아니오」다. 제거 |
 
 남은 필드 끝 주석 둘은 **제거하지 않았다** — `Ref` 의 「opaque checkpoint identifier」는 「이 식별자는
 파싱하지 마라」는 계약을, `Reclaimed` 의 「human-readable reclaimed resources, e.g. 2 vCPU · 4 GB」는
@@ -130,24 +137,81 @@
 - **`manager.TurnRef` doc** — 읽기가 가리키는 턴 하나를 쓰기가 돌려준 영수증 또는 쓰기가 실어온 키로 부르는 두 방법이 있고 영값은 「어느 턴도 아님」을 뜻한다는 것.
 - **`manager.CheckTurnKey` doc** — 키를 거부하는 판단이 파드를 깨우기 전에 난다는 순서 계약(파드를 깨운 뒤에 거절하면 이미 비용이 지불된다).
 - **`manager.CreateReviewAnswer` doc** — 한 사람의 요청을 태스크의 다음 턴으로 저장하지만 태스크 필드를 쓰지 않고 세션의 턴도 시작하지 않는다는 것(AC-N10) — 부모가 태스크의 열린 턴을 다음에 읽을 때 발견한다.
+
 ### 나머지 파일
 
 - **`control-plane/cmd/control-plane/memory_placement.go`** — `SESSION_HIGH_MEMORY_NODE_SELECTOR` 와
   `SESSION_HIGH_MEMORY_TOLERANCES` 가 읽는 env 형식(쉼표 구분 `key=value`, kubectl 표기의 taint)과 빈 값이
   「무설정」이라는 뜻. 매니페스트과 코드 어디에도 형식이 적혀 있지 않다.
-- **`control-plane/internal/session/memory_test.go`** — boolean `doubleMemory` 시대에 쓴 manifest 가 등급 2 로
-  복원된다는 호환 사실, 그리고 등급 1 이 생략된 기본값으로 저장된다는 계약.
+- **`control-plane/internal/session/memory_test.go`** — `TestValidMemoryMultiplier` 의 doc 은 이 등급
+  목록이 **create·restore 경로 전체의 검증 기준**이라 「이 목록이 그대로 허용값 목록의 전부」라는
+  사실(등급이 여섯 개 사이라면 그 사이도 밖도 거부된다)을 말하고, `TestSetMemoryTier` 의 doc 은
+  **등급 1 이 저장 값 0(생략)으로 접힌다**는 계약을 말한다 — 테스트 이름만으로는 그 매핑이 보이지 않는다.
+
+### `.github/workflows/test.yml` (L 62줄 — 전량 유지)
+
+이 파일은 `.github/workflows/` 축의 한 덩어리다. 주석 16개 묶음에 **필요성 시험**을 걸었다 —
+「이 주석을 지우면, 이 워크플로를 고치러 온 사람이 틀린 판단을 하거나 그 판단에 필요한 사실을
+확인하는 데 상당한 비용을 치르는가?」. 답이 「예」인 묶음만 남겼다.
+
+- **파일 머리말** — 이 워크플로가 **pr.yml 에서만 불린다**(트리거와 단일 필수 체크 `pr-gate` 가 pr.yml 에
+  있다) · **kind e2e 를 e2e.yml 에 떼어 낸 이유**(그 경로를 충실도 스크립트가 스캔하므로 한 파일에
+  합칠 수 없다) · **이 잡이 `image` 를 기다리지 않는 이유**(PR 이 열리자마자 돈다) · **`sha` 입력이 PR
+  head SHA 여야 하는 이유**(기본 체크아웃은 `refs/pull/N/merge` 라 엉뚱한 커밋을 검사한다 — 이미지
+  태그와 같은 커밋을 봐야 한다). 어느 하나도 워크플로 파일에서는 복원되지 않는다.
+- **`static-gates` 잡 머리말** — 도구 없이 도는 게이트를 **한 잡에 모은 이유**(각각 수 초짜리라 잡
+  넷을 띄우는 러너 기동 비용이 작업보다 비싸다)와 **한 게이트가 실패해도 나머지가 판정을 내도록
+  뒤 스텝을 `!cancelled()` 로 두는 이유**.
+- **e2e 충실도 허용목록 스텝** — 게이트가 보는 불변식(모든 seam 이 등재되거나 비-seam·미해소 위반으로
+  회계된다)과 **상한이 줄어들 수만 있다는 방향**(승인되지 않은 web 네트워크 인터셉트는 늘지 않는다).
+- **렌더 충실도 스텝** — 이 게이트가 e2e 충실도와 **다른 무엇을 보는지**(화면이 목업과 맞나)와
+  디자인 시스템 원장이 **어디에 있는지**(`web/src/design/README.md` — 처분까지 같이 적는 자리).
+- **원장 게이트 스텝** — 이 게이트가 없으면 **이미 판정된 범위에 더해진 주석이 영원히 미판정으로
+  남는다**(그게 이 repo 의 원장 문제다).
+- **시나리오 ↔ e2e 1:1 스텝** — **클러스터 없이 수 초**라서 이미지 없이 도는 이 잡에 둘 수 있다는 비용
+  사실, 그리고 시나리오마다 선언 파일이 정확히 하나가 아니라 **등재된 예외·유예 행**도 있다는 규칙.
+- **문서 허브 스텝** — **문서를 더한 PR 이 허브를 고치지 않아 포털에서 사라지는 일을 막는다**는 이유.
+- **PRD 모양 스텝** — **PRD 가 덧붙이는 단락으로 다시 불어나는 것을 막는다**는 이유와 이 게이트가 보는
+  모양(AC 는 설명·가치·구체화 대상만, AC 하나의 길이 상한, 완료 조건·검증 방법은 짝 테스트 문서에).
+- **setup-go 의 `cache-dependency-path`** — 모듈이 레포 루트가 아니라 하위 디렉터리에 있어서 이 키가
+  없으면 setup-go 가 go.sum 을 못 찾아 **모듈·빌드 캐시를 통째로 건너뛴다**(vet 이 매번 수십 초).
+- **`go vet (e2e build tag)` 스텝** — e2e 스위트가 `e2e` 빌드 태그 뒤에 있어 위 vet 이 컴파일하지 못하고
+  **클러스터 e2e 잡만 잡을 수 있는 오류**를 매 PR 에서 잡기 위한 것이다.
+- **`integration` 잡 머리말** — 인프로세스 하네스가 API 핸들러를 **메모리 스텁 어댑터 위에 올린다**(외부
+  인프라가 없다) · 배포된 kind-SUT 판본은 e2e.yml 에 있고 · **셸 아카이브 왕복은
+  `SHELL_ARCHIVE_ENABLED=1` 과 도달 가능한 클러스터가 있어야 돈다**는 조건.
+- **`envtest` 잡 머리말** — 실제 apiserver·etcd 충돌 스위트가 **격리된 중첩 모듈**에 있는 이유(그래서 메인
+  모듈은 런타임 의존을 얻지 않는다)와 바이너리를 **setup-envtest 가 받는 방식**(`make test-envtest`).
+- **`envtest-version` 스텝** — apiserver·etcd 바이너리 버전이 `ENVTEST_K8S_VERSION` 으로 고정되므로
+  **그 값을 캐시 키로 삼는 이유**(히트하면 setup-envtest 가 다운로드 없이 경로만 돌려준다).
+- **여정 프로토타입 잡 머리말** — 구조는 셀 수 있지만 **「버튼이 실제로 다음 단계로 데려가는가」는 DOM 을
+  굴려야만 아는** 이유 · **판정 기준만 있고 집행이 없으면 그 기준은 조용히 썩는다**는 사실 · **공식
+  Playwright 이미지를 쓰는 이유**(러너에서 `playwright install --with-deps` 하면 apt 미러가 느려 10분씩
+  걸린다 — 태그는 pr.yml 의 changes 잡이 읽어 온 버전).
+- **`tools/` 의존성 설치 스텝** — `tools/` 가 **제품 코드가 아니라 문서 게이트 전용 하네스**라서 `web/` 과
+  의존성을 나눈다는 사실.
+- **`node:test` 러너 스텝** — 실패하면 **어느 규칙의 어느 단계인지 메시지에 나온다**는 사실.
+
+**`.github/workflows/test.yml` 의 파일 내용은 바꾸지 않았다.** 이 저장소 설치의 App 토큰에는
+`workflows` 권한이 없어 워크플로 파일을 고치는 push 는 GitHub 가 거부한다(실측 — 토큰 요청이
+`the request fits none of this caller's token scopes` 로 거절되고, 쓸 수 있는 스코프는
+`contents=write, metadata=read, pull_requests=write` 뿐이다). 필요성 시험의 결과가 **16개 묶음
+전부 유지**였기 때문에 워크플로 파일을 건드릴 필요가 없었고, 그래서 이 PR 은 그 파일을 **읽기만**
+한다. 제거할 주석이 있었다면 이 행은 권한 선행 조건((라))이 되어 이번 시도의 범위 밖으로 넘어갔어야
+했다 — 결과는 유지로 떨어졌으므로 그 조건이 성립하지 않는다.
 
 ## 코드 동작은 변하지 않는다
 
-바뀐 줄이 **전부 주석**임을 기계로 확인했다 — `git diff -U0` 의 변경 줄 중 주석이 아닌 것이 0건(`gofmt` 가
-`Checkpoint` 구조체 필드 끝 주석의 정렬 열을 다시 맞춘 공백 1줄만 예외). `gofmt -l control-plane/` 출력
-없음, `go build ./...` · `go vet ./...` 통과, `python3 scripts/check_comment_policy.py` rc=0 (R1~R6 위반 0).
+바뀐 줄이 **전부 주석**임을 기계로 확인했다 — `git diff -U0` 의 변경 줄 중 주석이 아닌 것이 0건
+(`gofmt` 가 `Checkpoint` 구조체 필드 끝 주석의 정렬 열을 다시 맞춘 공백 1줄만 예외). `gofmt -l` 출력
+없음, `go build ./...` · `go vet ./...` 통과, `python3 scripts/check_comment_policy.py` rc=0 (R1~R6
+위반 0).
 
 ## 남는 것
 
-- 이 패스가 가져간 317줄은 원장에서 `완료` 로 올렸다. 판정 범위 전체(원장 L 행 383 미판정 · D 6행 · E 47행 중
-  미판정 잔여)는 여전히 미판정이다 — 정의 「판정 슬라이스」가 정한 400줄 예산이 한 task 의 상한이라 다음 덩어리는
-  감지 단계가 새 task로 잇는다.
-- 이 PR 은 `control-plane/internal/session/session.go` 를 고치므로 대상 레포 수동 승인 정책(`docs/review-policy.md`)
-  MA4(세션 ConfigMap 저장) 대상 경로에 닿는다 — 머지 전에 사람이 `review/manual-approval` status 를 붙여야 한다.
+- 이 패스가 가져간 382줄은 원장에서 `완료` 로 올렸다. 판정 범위 전체(원장 L 미판정 417행 · D 6행 ·
+  E 47행 중 미판정 잔여)는 여전히 미판정이다 — 정의 「판정 슬라이스」가 정한 400줄 예산이 한 task 의
+  상한이라 다음 덩어리는 감지 단계가 새 task로 잇는다.
+- 이 PR 은 `control-plane/internal/session/session.go` 를 고치므로 대상 레포 수동 승인 정책
+  (`docs/review-policy.md`) MA4(세션 ConfigMap 저장) 대상 경로에 닿는다 — 머지 전에 사람이
+  `review/manual-approval` status 를 붙여야 한다.
