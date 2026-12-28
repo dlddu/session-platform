@@ -226,7 +226,6 @@ func TestToolApprovalsNeedARelayingAgent(t *testing.T) {
 	if err := svc.DecideToolApproval(ctx, claude.ID, "ap_1", valid); !errors.Is(err, session.ErrToolApprovalNotFound) {
 		t.Fatalf("decide = %v, want ErrToolApprovalNotFound", err)
 	}
-	// A plain write is untouched by any of this.
 	if _, err := svc.Write(ctx, claude.ID, "do the thing"); err != nil {
 		t.Fatalf("plain write = %v", err)
 	}

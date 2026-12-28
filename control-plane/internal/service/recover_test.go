@@ -309,8 +309,6 @@ func TestRecoverChangesTheMemoryTier(t *testing.T) {
 func TestRecoverKeepsAndChangesTheTopMemoryTiers(t *testing.T) {
 	ctx := context.Background()
 	for _, tier := range []int{16, 32} {
-		// Kept: created at the tier, recovered without naming one. The manifest
-		// is what carries the tier past the delete.
 		f := newRecoverFixture()
 		created, err := f.svc.Create(ctx, session.CreateRequest{Name: "top", MemoryMultiplier: tier})
 		if err != nil {
@@ -340,7 +338,6 @@ func TestRecoverKeepsAndChangesTheTopMemoryTiers(t *testing.T) {
 			t.Errorf("tier %d: manifest memoryMultiplier = %d", tier, man.MemoryMultiplier)
 		}
 
-		// Changed: created at the default, recovered onto the tier.
 		g := newRecoverFixture()
 		grown, err := g.svc.Create(ctx, session.CreateRequest{Name: "grown"})
 		if err != nil {
