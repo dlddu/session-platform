@@ -9,8 +9,8 @@
 | 대상 | 처리 |
 |---|---|
 | 표 `sp_work_task_book` | 퇴역. 다른 이름의 범용 JSON 기장으로 재도입하지 않는다(#260 금지) |
-| 도구 `task_book_get` | 퇴역 안내로 거절 |
-| 도구 `task_book_put` | 퇴역 안내로 거절. **조용히 성공하며 버리지 않는다** |
+| 도구 `task_book_get` | `tools/list` 에서 빠지고, 부르면 퇴역 안내로 거절 |
+| 도구 `task_book_put` | `tools/list` 에서 빠지고, 부르면 퇴역 안내로 거절. **조용히 성공하며 버리지 않는다** |
 | `stage` · `owner` 칸 | 읽는 코드 없음(왕복만) → 퇴역 |
 | `details` 의 플랫폼 미사용 키 | 퇴역 |
 
@@ -24,7 +24,7 @@
 
 - `task_get` 응답의 `turn_version` · `book_version` — **그대로 유지**
 - `turn_dispatch` 의 `expected_turn_version` · `expected_book_version` — **그대로**
-- `monitor_round_intent` 의 `task_version` · `expected_turn_version` · `expected_book_version` — **그대로**
+- `monitor_round_intent` 의 `task_version` · `expected_turn_version` · `expected_book_version` — **그대로** (이 도구는 2026-12-17 에 퇴역했다)
 - `task_review_*` · `task_put` 의 `expected_version` — **그대로**
 
 → 소비자 fixture 에서 CAS 인자 변경 없음.

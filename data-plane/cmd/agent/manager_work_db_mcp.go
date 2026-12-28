@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -71,6 +72,9 @@ const (
 // a directory that was not ready when the sidecar started costs a tool error,
 // not the sidecar (which also carries the K3s MCP).
 type managerWorkDB struct {
+	directChanged    chan struct{}
+	directEndpoint   string
+	workerEndpoint   string
 	reclaimURL       string
 	reclaimTokenFile string
 	path             string
@@ -343,16 +347,15 @@ func rawSQLOffered(rawSQL bool, caller workCaller) bool {
 // five writes a selection unlocks.
 //
 // Those five are listed for the parent even though it may not call them on an
-// unselected task, and that is deliberate. This list is read from no state at
-// all (toolDefinitions below), so it cannot tell which task is selected right
-// now; a list that hid them would hide them from the lane that is *supposed*
+// unselected task, and that is deliberate. This list does not read the
+// selection (toolDefinitions below), so it cannot tell which task is selected
+// right now; a list that hid them would hide them from the lane that is *supposed*
 // to use them the moment a person asks for one task to be carried here. The
 // boundary is where it has always been — the guard — and the refusal says
 // exactly which call takes the selection (session_work_direct.go).
 //
-// What stays out is the part no selection moves: deleting a task, the
-// monitoring rows, the cancellation one-off and the three review calls
-// (isLaneOnlyLedgerWrite).
+// What stays out is the part no selection moves: deleting a task and
+// the cancellation one-off (isLaneOnlyLedgerWrite).
 func laneToolDefinitions(lane string) []map[string]any {
 	all := workToolDefinitions(lane)
 	if lane != laneParent {
@@ -370,20 +373,24 @@ func laneToolDefinitions(lane string) []map[string]any {
 
 // toolDefinitions is what this sidecar's tools/list answers.
 //
-// It used to depend on the database: while a slot could still be mid-move, the
-// transition's own tools were listed only where there was something left to
-// move, so the model was not shown a call whose only possible answer was a
-// refusal. Those tools are gone (session_work_state.go), and with them the one
-// reason this list differed between slots — so it is now the same surface
-// everywhere, read from no state at all. A sidecar whose volume is not ready
-// yet therefore answers the same list as a healthy one instead of a shorter one
-// that looks like a deployment without these tools.
+// One thing about it depends on the database: the generic bookkeeping pair is
+// left out on a slot whose bookkeeping has been retired, where the only answer
+// to either call is a refusal (session_work_book_retired.go). A model shown the
+// pair calls it — the monitor spent a request on nearly every review answer
+// learning it was over. Everything else is the same surface everywhere, and a
+// sidecar whose volume is not ready yet answers the whole list, not a shorter
+// one that looks like a deployment without these tools.
 //
 // The refusals stay in place for a client holding an older list: it is told what
 // to call instead (session_work.go), because a list is a hint and a guard is a
 // guarantee.
 func (s *managerWorkDB) toolDefinitions(ctx context.Context, caller workCaller) []map[string]any {
 	defs := managerWorkDBToolDefinitions(s.rawSQL, caller)
+	if s.bookkeepingRetired(ctx) {
+		defs = slices.DeleteFunc(defs, func(definition map[string]any) bool {
+			return definition["name"] == taskBookGetTool || definition["name"] == taskBookPutTool
+		})
+	}
 	if s.canReclaim(ctx, caller) {
 		defs = append(defs, monitorReclaimDefinition())
 	}
@@ -420,7 +427,7 @@ func (s *managerWorkDB) callTool(ctx context.Context, caller workCaller, params 
 	if caller.lane == laneParent && isLaneOnlyLedgerWrite(call.Name) {
 		return nil, &jsonRPCError{Code: jsonRPCInvalidParams, Message: call.Name +
 			" is the monitor lane's to call, and a selection does not move it: this manager's parent lane reads the work records, " +
-			"writes only the one task a person selected for it (" + directClaimTool + "), and never this call. " +
+			"creates planned tasks, writes the one task a person selected for it (" + directClaimTool + "), and never makes this call. " +
 			"Hand the request to the monitor with " + laneAskTool + " and read what came of it with " + laneAnswerTool}
 	}
 	// Taking and handing back a selection are the parent's own: the monitor is
