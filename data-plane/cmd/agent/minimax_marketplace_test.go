@@ -60,8 +60,6 @@ func decodedFiles(t *testing.T, plugin miniMaxSeedPlugin) map[string]string {
 	return files
 }
 
-// AC-G5: each selected plugin carries its manifest and the files its path
-// fields name — never hooks, never anything outside its source.
 func TestBuildMiniMaxSeedCarriesTheSelectedPlugins(t *testing.T) {
 	clone := t.TempDir()
 	writeTestMarketplace(t, clone)
@@ -156,8 +154,6 @@ func refreshResponse(t *testing.T, s *miniMaxMarketplaceSeeder) (int, miniMaxRef
 	return rec.Code, result
 }
 
-// AC-J7: a refresh clones again and serves what it read; nothing changes
-// until one is asked for.
 func TestMiniMaxSeederRefreshServesTheNewClone(t *testing.T) {
 	s := newTestSeeder(t, func(context.Context) (string, error) { return "ghs_test", nil })
 	if code, result := refreshResponse(t, s); code != http.StatusConflict || result.State != miniMaxSeedStateBootstrapping {
@@ -183,7 +179,6 @@ func TestMiniMaxSeederRefreshServesTheNewClone(t *testing.T) {
 	}
 }
 
-// A refresh that cannot reach the marketplace keeps what the session had.
 func TestMiniMaxSeederFailedRefreshKeepsTheBundle(t *testing.T) {
 	fail := false
 	s := newTestSeeder(t, func(context.Context) (string, error) {
@@ -203,7 +198,6 @@ func TestMiniMaxSeederFailedRefreshKeepsTheBundle(t *testing.T) {
 	}
 }
 
-// A first clone that failed is recovered by a refresh that succeeds.
 func TestMiniMaxSeederRefreshRecoversAFailedBootstrap(t *testing.T) {
 	fail := true
 	s := newTestSeeder(t, func(context.Context) (string, error) {
@@ -274,8 +268,6 @@ func TestMiniMaxSeederReportsAFailedBootstrap(t *testing.T) {
 	}
 }
 
-// The bootstrap's K3s MCP call goes through the proxy's own handler, which is
-// what injects the token; the bootstrap sends none of its own.
 func TestGithubTokenThroughProxy(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
@@ -330,8 +322,6 @@ func TestK3SMCPProxySeedRoute(t *testing.T) {
 		t.Errorf("unconfigured refresh = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// A helper pod with a token for the session MCP's token mint and no
-	// marketplace to stage (no type configures one today; the mode stays sound).
 	t.Setenv(pluginSeedMarketplaceDirEnv, "")
 	tokenOnly, err := newK3SMCPProxyWithTransport("", "k3s-token", "", nil, http.DefaultTransport)
 	if err != nil {
@@ -366,8 +356,6 @@ func TestK3SMCPProxySeedRoute(t *testing.T) {
 	}
 }
 
-// The real clone: scoped header, no credential helper, and a failure message
-// that never echoes the header.
 func TestGitCloneMarketplaceFromALocalRemote(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
@@ -405,8 +393,6 @@ func TestGitCloneMarketplaceFromALocalRemote(t *testing.T) {
 	}
 }
 
-// AC-L1: a session that chose no plugins has nothing to seed — the bundle is
-// ready and empty without asking for a token or cloning the marketplace.
 func TestMiniMaxSeederWithoutPluginsSkipsTheClone(t *testing.T) {
 	t.Setenv(pluginSeedPluginsEnv, "")
 	s := newMiniMaxMarketplaceSeeder(http.NotFoundHandler(), "/mcp", slog.New(slog.NewTextHandler(io.Discard, nil)))

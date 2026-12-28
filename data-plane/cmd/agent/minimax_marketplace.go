@@ -67,10 +67,8 @@ var miniMaxPluginPathFields = []string{"skills", "commands", "agents", "mcpServe
 // miniMaxSeedBundle is the wire shape of miniMaxPluginSeedPath. Files are keyed
 // by their slash-separated path inside the plugin and carried as base64.
 type miniMaxSeedBundle struct {
-	State string `json:"state"`
-	Error string `json:"error,omitempty"`
-	// Revision is the marketplace commit the plugins were read from, when git
-	// could tell.
+	State    string              `json:"state"`
+	Error    string              `json:"error,omitempty"`
 	Revision string              `json:"revision,omitempty"`
 	Plugins  []miniMaxSeedPlugin `json:"plugins"`
 }
@@ -93,20 +91,16 @@ type miniMaxSeedPlugin struct {
 	Files map[string]string `json:"files"`
 }
 
-// miniMaxMarketplaceSeeder runs the bootstrap and holds its result.
 type miniMaxMarketplaceSeeder struct {
 	marketplaceURL string
 	plugins        []string
 	workDir        string
 	logger         *slog.Logger
 
-	// githubToken asks the K3s MCP for a short-lived marketplace read token.
 	githubToken func(context.Context) (string, error)
-	// clone fetches the marketplace into dir with the given auth header.
-	clone func(ctx context.Context, url, authHeader, dir string) error
-	// revision reads the commit a clone checked out.
-	revision func(ctx context.Context, dir string) (string, error)
-	backoff  time.Duration
+	clone       func(ctx context.Context, url, authHeader, dir string) error
+	revision    func(ctx context.Context, dir string) (string, error)
+	backoff     time.Duration
 
 	// refreshing serialises refreshes; one that finds it held is refused.
 	refreshing sync.Mutex
@@ -381,7 +375,6 @@ func parseGitHubTokenResponse(body []byte) (string, error) {
 	return "", errors.New("K3s MCP response omitted GITHUB_TOKEN")
 }
 
-// bufferedResponse is the minimal ResponseWriter for an in-process call.
 type bufferedResponse struct {
 	header http.Header
 	status int
@@ -418,7 +411,6 @@ func gitCloneMarketplace(ctx context.Context, url, authHeader, dir string) error
 	return nil
 }
 
-// gitCloneRevision is the commit a clone checked out.
 func gitCloneRevision(ctx context.Context, dir string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "HEAD")
 	cmd.Env = append(os.Environ(), "HOME="+filepath.Dir(dir))
@@ -521,7 +513,6 @@ func stringOr(v any, fallback string) string {
 	return fallback
 }
 
-// pathList accepts a manifest path field as one string or a list of strings.
 func pathList(v any) ([]string, error) {
 	switch value := v.(type) {
 	case nil:
@@ -605,8 +596,6 @@ func validMiniMaxPluginName(name string) bool {
 	return name != "" && name != "." && name != ".." && !strings.ContainsAny(name, `/\`) && path.Base(name) == name
 }
 
-// writeMiniMaxSeedPlugin writes one bundled plugin under seedDir, refusing any
-// file path that would land outside its own directory.
 func writeMiniMaxSeedPlugin(seedDir string, plugin miniMaxSeedPlugin) error {
 	if !validMiniMaxPluginName(plugin.Name) {
 		return fmt.Errorf("seed plugin name %q is not a single path segment", plugin.Name)
