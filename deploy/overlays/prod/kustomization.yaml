@@ -9,11 +9,30 @@ resources:
   - ../../base
 patches:
   - target:
-      kind: Deployment
-      name: control-plane
+      kind: Role
+      name: control-plane-pods
     patch: |-
       - op: add
-        path: /spec/template/spec/containers/0/env/-
+        path: /rules/-
         value:
-          name: MONITOR_RECLAIM_GRANT_UID
-          value: 9da0b5dd-6399-4eaf-800a-2311b7ff5f69
+          apiGroups: ["apps"]
+          resources: ["deployments"]
+          resourceNames: ["control-plane"]
+          verbs: ["get"]
+  - patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: control-plane
+        annotations:
+          monitor-reclaim.session-platform.io/9da0b5dd-6399-4eaf-800a-2311b7ff5f69: approved
+      spec:
+        template:
+          spec:
+            containers:
+              - name: control-plane
+                env:
+                  - name: MONITOR_RECLAIM_GRANT_SOURCE
+                    value: deployment
+                  - name: LEFTOVER_SWEEP_ENABLED
+                    value: "true"

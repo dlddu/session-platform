@@ -457,6 +457,10 @@ func serveAgentTurn(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
 		_ = json.NewEncoder(w).Encode(receipt)
 		return
 	}
+	if r.URL.Query().Has(parentRepliesParam) {
+		serveParentReplies(w, c, r.URL.Query().Get(parentRepliesParam))
+		return
+	}
 	raw := r.URL.Query().Get("ticket")
 	if r.URL.Query().Has("task_id") {
 		ticket, err := directTicketQuery(r.URL.Query(), c.tickets)

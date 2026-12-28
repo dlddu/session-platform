@@ -40,7 +40,6 @@ export interface WorkloadTypeConfig {
   reasoningEfforts: ReasoningEffort[];
 }
 
-/** AC-K4 */
 export interface TenantConfig {
   name: string;
   workloadTypes: WorkloadType[];
@@ -100,7 +99,6 @@ export interface CreateSessionRequest {
 export interface ReadResult {
   session: Session;
   path: string;
-  /** AC-D3/AC-E3 */
   payload: string;
   nextOffset: number;
 }
