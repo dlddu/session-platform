@@ -26,6 +26,7 @@ import {
   THREAD_FILE,
   TurnTranslator,
   UsageError,
+  agentToolRecord,
   appServerArgs,
   backgroundWaitFromEnv,
   cleanLoginLine,
@@ -45,6 +46,8 @@ import {
   STEER_REJECTED,
   threadFileContent,
   threadParams,
+  userInput,
+  readDocumentTexts,
 } from "./lib.mjs";
 
 // A device code is valid for about fifteen minutes; the wait outlasts it so
@@ -257,6 +260,14 @@ class AppServer {
 class Session {
   #server;
   #mode;
+  // #images are this turn's attachment paths, handed to the runner as argv by
+  // the agent that stored them (AC-J5). The model is not given a tool that
+  // names a path, so this list is the whole of what a turn can show it.
+  #images;
+  // #documents are the files holding this turn's document text, written by the
+  // agent that extracted it. Read here and turned into text items; the model
+  // never gets a path to one (AC-J5).
+  #documents;
   #threadId = null;
   #translator = null;
   #turnDone = null;
@@ -277,6 +288,8 @@ class Session {
 
   constructor(bin, env, args) {
     this.#mode = args.mode;
+    this.#images = args.images ?? [];
+    this.#documents = args.documents ?? [];
     this.#activeTurnReady = new Promise((resolve) => {
       this.#publishTurn = resolve;
     });
@@ -308,6 +321,10 @@ class Session {
         await notice(text);
       }
       this.#agentChanged();
+      const record = agentToolRecord(method, params, this.#threadId);
+      if (record) {
+        await emit(JSON.stringify(record) + "\n");
+      }
     }
     // A turn/completed can overtake the turn/start response that names the
     // turn — both land in one read, and the response's continuation is a
@@ -346,6 +363,19 @@ class Session {
     await emit(JSON.stringify({ type: "thread.started", thread_id: this.#threadId }) + "\n");
   }
 
+  // #documentTexts is this turn's document text, read from the files the agent
+  // wrote. A notice goes to the session output for one that cannot be read, so
+  // a dropped attachment is visible rather than silent.
+  #documentTexts() {
+    return readDocumentTexts(
+      this.#documents,
+      (path) => readFileSync(path, "utf8"),
+      (message) => {
+        void emit(noticeLine(message));
+      },
+    );
+  }
+
   async #turn(text) {
     this.#translator = new TurnTranslator(this.#threadId);
     this.#agents.setMainBusy(true);
@@ -360,7 +390,7 @@ class Session {
     // overtakes its reply can still wait for the turn id (#onNotification).
     this.#turnStart = this.#server.request("turn/start", {
       threadId: this.#threadId,
-      input: [{ type: "text", text, text_elements: [] }],
+      input: userInput(text, this.#images, this.#documentTexts()),
     });
     let response;
     try {

@@ -301,3 +301,64 @@ func TestRecoverChangesTheMemoryTier(t *testing.T) {
 		t.Fatalf("recovered: session %d, pod %d; want 8, 8", got.MemoryTier(), f.orch.SpecFor(created.ID).MemoryMultiplier)
 	}
 }
+
+// The two top tiers on the recover path, both directions. The tiers at and
+// below 8 are pinned by TestRecoverKeepsTheMemoryTier (kept) and
+// TestRecoverChangesTheMemoryTier (changed); 16 and 32 arrived after both were
+// written, so nothing else reaches them through a recover.
+func TestRecoverKeepsAndChangesTheTopMemoryTiers(t *testing.T) {
+	ctx := context.Background()
+	for _, tier := range []int{16, 32} {
+		// Kept: created at the tier, recovered without naming one. The manifest
+		// is what carries the tier past the delete.
+		f := newRecoverFixture()
+		created, err := f.svc.Create(ctx, session.CreateRequest{Name: "top", MemoryMultiplier: tier})
+		if err != nil {
+			t.Fatalf("tier %d create: %v", tier, err)
+		}
+		if _, err := f.svc.Snapshot(ctx, created.ID); err != nil {
+			t.Fatalf("tier %d snapshot: %v", tier, err)
+		}
+		if err := f.svc.Terminate(ctx, created.ID); err != nil {
+			t.Fatalf("tier %d terminate: %v", tier, err)
+		}
+		kept, err := f.svc.Recover(ctx, created.ID, session.RestoreOptions{}, func(*session.Session) error { return nil })
+		if err != nil {
+			t.Fatalf("tier %d recover: %v", tier, err)
+		}
+		if kept.MemoryTier() != tier {
+			t.Errorf("tier %d: recovered session tier = %d", tier, kept.MemoryTier())
+		}
+		if m := f.orch.SpecFor(created.ID).MemoryMultiplier; m != tier {
+			t.Errorf("tier %d: recovery provisioned with MemoryMultiplier = %d", tier, m)
+		}
+		man, err := f.manifests.GetManifest(ctx, created.ID)
+		if err != nil {
+			t.Fatalf("tier %d manifest: %v", tier, err)
+		}
+		if man.MemoryMultiplier != tier {
+			t.Errorf("tier %d: manifest memoryMultiplier = %d", tier, man.MemoryMultiplier)
+		}
+
+		// Changed: created at the default, recovered onto the tier.
+		g := newRecoverFixture()
+		grown, err := g.svc.Create(ctx, session.CreateRequest{Name: "grown"})
+		if err != nil {
+			t.Fatalf("tier %d create (change): %v", tier, err)
+		}
+		if _, err := g.svc.Snapshot(ctx, grown.ID); err != nil {
+			t.Fatalf("tier %d snapshot (change): %v", tier, err)
+		}
+		if err := g.svc.Terminate(ctx, grown.ID); err != nil {
+			t.Fatalf("tier %d terminate (change): %v", tier, err)
+		}
+		want := tier
+		moved, err := g.svc.Recover(ctx, grown.ID, session.RestoreOptions{MemoryMultiplier: &want}, func(*session.Session) error { return nil })
+		if err != nil {
+			t.Fatalf("tier %d recover (change): %v", tier, err)
+		}
+		if moved.MemoryTier() != tier || g.orch.SpecFor(grown.ID).MemoryMultiplier != tier {
+			t.Errorf("tier %d: recovered session %d, pod %d", tier, moved.MemoryTier(), g.orch.SpecFor(grown.ID).MemoryMultiplier)
+		}
+	}
+}
