@@ -25,8 +25,6 @@ func WithAutoArchives(a AutoArchives) Option {
 	return func(s *Service) { s.autoArchives = a }
 }
 
-// autoArchiveRenewBefore is the remaining URL lifetime at or below which a new
-// URL replaces it.
 const autoArchiveRenewBefore = time.Hour
 
 // autoArchiveRepushAfter re-sends a still valid URL, for an agent that lost it
@@ -149,8 +147,6 @@ func (s *Service) disarmAutoArchiveBestEffort(sess *session.Session, pod string)
 	}
 }
 
-// RefreshAutoArchiveTargets keeps every live pod holding a valid URL. The idle
-// reaper calls it on each scan.
 func (s *Service) RefreshAutoArchiveTargets(ctx context.Context, sessions []*session.Session) {
 	live := map[string]bool{}
 	for _, sess := range sessions {
@@ -246,8 +242,6 @@ func (s *Service) handleLostPod(ctx context.Context, sess *session.Session) (los
 	return lostPodTerminated, nil
 }
 
-// ReconcileLostPod applies handleLostPod to one session for the idle reaper,
-// reporting whether the session had lost its pod.
 func (s *Service) ReconcileLostPod(ctx context.Context, sess *session.Session) (bool, error) {
 	outcome, err := s.handleLostPod(ctx, sess)
 	return outcome == lostPodAdopted || outcome == lostPodTerminated, err
