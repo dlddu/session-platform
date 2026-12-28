@@ -141,7 +141,7 @@
 > AC-E2: write = 프롬프트 1회 실행
 
 - **1.** `POST /sessions/{id}/write` 의 `payload` 는 프롬프트이고, 세션 파드 안에서 `claude-runner [--model <모델>] [--effort <수준>] [--resume] -- "<payload>"` 실행 한 번을 일으킨다. payload 는 `--` 뒤의 단일 positional argv 다. 게이트웨이 모드(AC-E7)에서는 `ANTHROPIC_BASE_URL=http://127.0.0.1:8091` 과 비밀이 아닌 placeholder `ANTHROPIC_AUTH_TOKEN` 만 받는다.
-- **2.** `claude-runner`(`data-plane/claude-runner`)는 Claude Agent SDK(`@anthropic-ai/claude-agent-sdk`)의 `query()` 를 한 번 부르고, SDK 는 이미지에 고정 설치된 Claude Code CLI 를 자식 프로세스로 구동한다 — SDK 는 번들 CLI 없이(`--omit=optional`) 설치되고 `pathToClaudeCodeExecutable` 로 그 CLI 를 가리킨다. SDK 와 CLI 는 릴리스를 함께 고정한다(SDK `0.3.N` ↔ CLI `2.1.N`, 지금 `0.3.220` ↔ `2.1.220`). 이미지 빌드는 `claude-runner --check-cli` 로 두 버전이 어긋나면 실패한다.
+- **2.** `claude-runner`(`data-plane/claude-runner`)는 Claude Agent SDK(`@anthropic-ai/claude-agent-sdk`)의 `query()` 를 한 번 부르고, SDK 는 이미지에 고정 설치된 Claude Code CLI 를 자식 프로세스로 구동한다 — SDK 는 번들 CLI 없이(`--omit=optional`) 설치되고 `pathToClaudeCodeExecutable` 로 그 CLI 를 가리킨다. SDK 와 CLI 는 릴리스를 함께 고정한다(SDK `0.3.N` ↔ CLI `2.1.N`, 지금 `0.3.354` ↔ `2.1.354`). 이미지 빌드는 `claude-runner --check-cli` 로 두 버전이 어긋나면 실패한다.
 - **3.** 러너가 SDK 에 고정으로 주는 옵션은 Claude Code 기본 시스템 프롬프트(`systemPrompt: {type: "preset", preset: "claude_code"}`), 모든 설정 원천(`user`·`project`·`local`), `permissionMode: "auto"`, partial message, 도구 권한 콜백 `canUseTool` 이다. argv 플래그가 아니므로 에이전트나 프롬프트가 바꿀 수 없다.
 - **4.** 모든 턴의 권한 모드는 `auto` 다. write 본문에는 `permissionMode` 필드가 없어 실어 보내면 모르는 필드로 400 이고, 러너는 `--permission-mode` argv 를 받지 않는다. `--dangerously-skip-permissions`(SDK `bypassPermissions`)는 쓰지 않는다.
 - **5.** 세션 HOME 의 플랫폼 관리 `.claude/settings.json` 은 `Read`·`Write`·`Edit`·`Glob`·`Grep`·`Bash` 만 허용 규칙으로 두고, 아카이브에 포함되어 복원 뒤에도 같다. 작업 디렉터리의 프로젝트 설정이 둔 허용 규칙은 콜백보다 먼저 적용된다.

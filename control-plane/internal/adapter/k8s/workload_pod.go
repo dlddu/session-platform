@@ -25,9 +25,19 @@ func (o *ClientOrchestrator) ReclaimWorkloadPod(ctx context.Context, id string, 
 		return "", err
 	}
 	labels := pod.Labels
+	// The type label is checked for what it must not be, not for what it must
+	// be. This is the apiserver-side identity fence — UID, resource version,
+	// node, ownership and the session it belongs to — and which workload a
+	// frozen session ran is the service's question, already answered against the
+	// stored record and the durable manifest before the call gets here. Demanding
+	// one type here refused every other type that freezes identically.
+	//
+	// codex-manager is excluded all the same: an unstated type likewise, because
+	// a pod that does not say what it runs is not a pod to delete on a label.
 	if string(pod.UID) != target.UID || pod.ResourceVersion == "" || pod.Spec.NodeName != target.Node ||
 		labels[labelManagedBy] != managedByValue || labels[LabelPodRole] != PodRoleWorkload ||
-		labels[LabelSessionID] != id || labels[LabelWorkloadType] != string(session.WorkloadTypeCodexTask) {
+		labels[LabelSessionID] != id || labels[LabelWorkloadType] == "" ||
+		labels[LabelWorkloadType] == string(session.WorkloadTypeCodexManager) {
 		return "", fmt.Errorf("%w: workload pod identity changed", session.ErrConflict)
 	}
 	if pod.DeletionTimestamp != nil {

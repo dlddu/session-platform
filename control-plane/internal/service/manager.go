@@ -38,6 +38,7 @@ type Service struct {
 	// autoArchives enables AC-B5; autoTargets is the URL each live pod holds.
 	autoArchives AutoArchives
 	autoTargets  autoArchiveTargets
+	rounds       provisioningRounds
 	// log and metrics record what a provisioning round did. Session and pod
 	// identifiers go to log only — see internal/observability on why they are
 	// not label values.
@@ -512,8 +513,11 @@ func (s *Service) Create(ctx context.Context, req session.CreateRequest) (*sessi
 	// nothing. Detached, the session lands in the store once Ready and the
 	// caller finds it with List. The orchestrator's own ready bound still ends
 	// a round that cannot succeed; createRoundTimeout is only a backstop.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), createRoundTimeout)
-	defer cancel()
+	ctx, finish := s.rounds.detach(ctx, createRoundTimeout)
+	defer finish()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
@@ -568,7 +572,7 @@ func (s *Service) Create(ctx context.Context, req session.CreateRequest) (*sessi
 	if err := s.orch.Reach(ctx, pods.Workload); err != nil {
 		// A pod whose workload agent is unreachable must not become active;
 		// reclaim the whole set instead of leaking it (AC-A3 hygiene).
-		_ = s.orch.Stop(ctx, pods.All()...)
+		s.stopPodsBestEffort(pods.All())
 		return nil, err
 	}
 
@@ -590,7 +594,7 @@ func (s *Service) Create(ctx context.Context, req session.CreateRequest) (*sessi
 	sess.SetMemoryTier(memory)
 	if err := s.store.Put(ctx, sess); err != nil {
 		// best-effort rollback of every pod we just started
-		_ = s.orch.Stop(ctx, pods.All()...)
+		s.stopPodsBestEffort(pods.All())
 		return nil, err
 	}
 	created = true
@@ -892,6 +896,44 @@ func (s *Service) InstallGitHubCredentials(ctx context.Context, id string, in se
 	}
 	s.touch(ctx, id)
 	return &session.GitHubCredentialsResult{Session: sess, Path: dispatchPath(branch, "github-credentials"), Credentials: creds}, nil
+}
+
+// attachmentAgent is the agent capability behind a chat message's images
+// (AC-J5).
+type attachmentAgent interface {
+	UploadAttachment(ctx context.Context, pod string, body io.Reader) (session.Attachment, error)
+}
+
+// UploadAttachment streams one image to a session's own pod, where it is
+// validated and stored for a later write to name (AC-J5). Like a write it
+// brings an idle session active and restores a snapshotted one first, so the
+// file is in the tree the next turn reads.
+//
+// The bytes pass through without being held or copied here: the control plane
+// is a conduit, and an image that fails the pod's format or size rules is
+// refused by the pod rather than by a second, drifting copy of those rules.
+func (s *Service) UploadAttachment(ctx context.Context, id string, body io.Reader) (*session.AttachmentResult, error) {
+	current, err := s.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !current.WorkloadType.TakesAttachments() {
+		return nil, fmt.Errorf("%w: %s turns take no attachments", session.ErrAttachmentsUnsupported, current.WorkloadType)
+	}
+	uploader, ok := s.agent.(attachmentAgent)
+	if !ok {
+		return nil, fmt.Errorf("%w: this deployment's agent client cannot take attachments", session.ErrAttachmentsUnsupported)
+	}
+	sess, branch, err := s.activate(ctx, id, session.RestoreOptions{})
+	if err != nil {
+		return nil, err
+	}
+	attachment, err := uploader.UploadAttachment(ctx, sess.Pod, body)
+	if err != nil {
+		return nil, err
+	}
+	s.touch(ctx, id)
+	return &session.AttachmentResult{Session: sess, Path: dispatchPath(branch, "attachments"), Attachment: attachment}, nil
 }
 
 // questionAgent is the agent capability behind a claude-code turn's
@@ -1635,8 +1677,8 @@ func (s *Service) restore(ctx context.Context, id string, opts session.RestoreOp
 	// caller finds it with Get or List; a caller that gives up early is told
 	// nothing it can act on, which is why the K3s MCP offers a restore tool
 	// that answers "pending" instead.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreRoundTimeout)
-	defer cancel()
+	ctx, finish := s.rounds.detach(ctx, restoreRoundTimeout)
+	defer finish()
 	token, err := newID()
 	if err != nil {
 		return nil, err
@@ -2234,20 +2276,33 @@ type workMonitorAgent interface {
 // asked. The records belong to the slot rather than to the session, so a
 // session with no live pod is unavailable rather than empty — the rows are
 // still on the volume, and claiming "no tasks" would be wrong.
+//
+// Spanned because it reads the session record a second time under the same
+// request — the admission check in the API layer read it first — and a trace
+// that shows two unnamed store reads in a row cannot say whether the second is
+// this gate or a retry of the first.
 func (s *Service) workReadable(ctx context.Context, id string) (*session.Session, workAgent, error) {
+	ctx, span := observability.StartSpan(ctx, "work records readable", observability.SpanKindInternal)
+	defer span.End()
 	sess, err := s.Get(ctx, id)
 	if err != nil {
+		span.Fail(err)
 		return sess, nil, err
 	}
 	if sess.WorkloadType != session.WorkloadTypeCodexManager {
-		return sess, nil, fmt.Errorf("%w: only codex-chat sessions keep work records", session.ErrWorkUnsupported)
+		err := fmt.Errorf("%w: only codex-chat sessions keep work records", session.ErrWorkUnsupported)
+		span.Fail(err)
+		return sess, nil, err
 	}
 	if sess.State == session.StateSnapshot || sess.Pod == "" {
+		span.Fail(session.ErrWorkUnavailable)
 		return sess, nil, session.ErrWorkUnavailable
 	}
 	agentW, ok := s.agent.(workAgent)
 	if !ok {
-		return sess, nil, fmt.Errorf("%w: this deployment's agent offers no work records", session.ErrWorkUnsupported)
+		err := fmt.Errorf("%w: this deployment's agent offers no work records", session.ErrWorkUnsupported)
+		span.Fail(err)
+		return sess, nil, err
 	}
 	return sess, agentW, nil
 }

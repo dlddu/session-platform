@@ -41,9 +41,11 @@ const (
 	legacyWorkloadCodexChat = "codex-chat"
 
 	// Keep in sync with control-plane/internal/adapter/k8s (CodexModelEnvVar).
-	codexModelEnv           = "CODEX_MODEL"
-	codexReasoningEffortEnv = "CODEX_REASONING_EFFORT"
-	codexRunnerBinaryEnv    = "CODEX_RUNNER_BIN"
+	codexModelEnv                = "CODEX_MODEL"
+	codexReasoningEffortEnv      = "CODEX_REASONING_EFFORT"
+	codexRunnerBinaryEnv         = "CODEX_RUNNER_BIN"
+	managerMonitorCodexModelEnv  = "MANAGER_MONITOR_CODEX_MODEL"
+	managerMonitorCodexEffortEnv = "MANAGER_MONITOR_CODEX_EFFORT"
 	// codex's telemetry goes straight to Grafana Cloud's OTLP gateway. The
 	// endpoint is the gateway's base URL (…grafana.net/otlp); username is the
 	// stack's numeric instance id and token an access policy token with
@@ -126,8 +128,13 @@ type codexCLI struct {
 	// renders no [otel] table.
 	otelEndpoint string
 	// lane is this workload's manager lane, empty for a single-lane manager or
-	// codex-task; it names the telemetry's environment.
+	// codex-task; it names the telemetry's environment and the lane this
+	// workload reaches the K3s MCP as (AC-N11).
 	lane string
+	// laneIncarnation is this run of that lane. It goes into the lane's K3s MCP
+	// address beside the role, so the sidecar can tell this run from an earlier
+	// one — the same reason the work database and the scheduler carry it.
+	laneIncarnation string
 	// probeSidecar reads what the sidecar offers; a field so tests need no
 	// server. It reports what it learned even when it also returns an error.
 	probeSidecar func(proxyURL string) (codexSidecar, error)
@@ -185,6 +192,37 @@ func (c codexCLI) argv(binary, model, prompt string, resume bool) []string {
 	return append(argv, "--", prompt)
 }
 
+// argvWithAttachments is argv plus this turn's attachments (AC-J5).
+//
+// Each `--image` is a path this agent minted in the session's own attachment
+// directory, so the runner builds `{"type":"localImage","path":…}` input items
+// from paths the model never chose and cannot substitute — the reason this is
+// an input path and not a restored `view_image` tool.
+//
+// Each `--document` is a path to text this agent already extracted, which the
+// runner turns into one more `text` input item. A document takes that route
+// because the model has no way to read a PDF itself and giving it one would be
+// the surface change this whole design avoids (codex_documents.go).
+func (c codexCLI) argvWithAttachments(binary, model, prompt string, resume bool, attachments []resolvedAttachment) []string {
+	argv := c.argv(binary, model, prompt, resume)
+	// The prompt is the single positional after `--`, so the attachments go in
+	// front of it rather than being appended.
+	cut := len(argv) - 2
+	flags := make([]string, 0, len(attachments)*2)
+	for _, a := range attachments {
+		if a.IsDocument() {
+			// A document reaches the model as text, so the runner is handed the
+			// file holding that text rather than the document itself. The agent
+			// wrote it; the runner only reads it and makes it an input item,
+			// which is why this adds no tool to the model's surface.
+			flags = append(flags, "--document", a.TextPath)
+			continue
+		}
+		flags = append(flags, "--image", a.Path)
+	}
+	return append(append(append([]string{}, argv[:cut]...), flags...), argv[cut:]...)
+}
+
 func (c codexCLI) schedulerStateURL() string {
 	return schedulerStateURLFor(c.schedulerURL)
 }
@@ -231,7 +269,7 @@ func (c codexCLI) ensureHome(homeDir string, _ toolSurface) error {
 		}
 	}
 	if sidecar.configured {
-		mcpURL, err := k3sProxyMCPURL(c.k3sProxyURL)
+		mcpURL, err := c.laneK3SMCPURL()
 		if err != nil {
 			return err
 		}
@@ -351,6 +389,7 @@ func codexLaneCLIFromEnv(workload string, logger *slog.Logger, lane managerLane)
 	}
 	cli := newCodexCLI(proxy, logger)
 	cli.lane = lane.role
+	cli.laneIncarnation = lane.incarnation
 	cli.agentURL = loopbackAgentURL(env("DATA_PLANE_AGENT_ADDR", defaultAddr))
 	if cli.schedulerURL, err = schedulerMCPURLFromEnv(os.Getenv); err != nil {
 		return codexCLI{}, err
@@ -421,7 +460,15 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 	if err != nil {
 		return nil, err
 	}
-	effort := os.Getenv(codexReasoningEffortEnv)
+	model := env(codexModelEnv, platformDefaultModel)
+	effortKey := codexReasoningEffortEnv
+	if lane.role == laneMonitor && !cli.task {
+		model = env(managerMonitorCodexModelEnv, model)
+		if os.Getenv(managerMonitorCodexEffortEnv) != "" {
+			effortKey = managerMonitorCodexEffortEnv
+		}
+	}
+	effort := os.Getenv(effortKey)
 	// Both types keep their ChatGPT login in a pool slot (AC-M2, AC-N6). A
 	// manager's two lanes share one slot object: the login is one file, and one
 	// process's lock is what keeps their copies from racing (auth_slot.go).
@@ -434,7 +481,7 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 	}
 	// codex-manager's effort is only ever the ConfigMap default (AC-J1).
 	if effort != "" && !slices.Contains(codexReasoningEfforts, effort) {
-		return nil, fmt.Errorf("%s must be one of %s, got %q", codexReasoningEffortEnv, strings.Join(codexReasoningEfforts, ", "), effort)
+		return nil, fmt.Errorf("%s must be one of %s, got %q", effortKey, strings.Join(codexReasoningEfforts, ", "), effort)
 	}
 	cli.effort = effort
 	otel, err := codexOTelFromEnv()
@@ -461,7 +508,7 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 	}
 	return newClaudeWorkload(claudeConfig{
 		StateDir:    stateDir,
-		Model:       env(codexModelEnv, platformDefaultModel),
+		Model:       model,
 		Binary:      env(codexRunnerBinaryEnv, defaultCodexRunnerBinary),
 		RestoreMode: restoreMode,
 		Runner:      execCommandRunner{},
