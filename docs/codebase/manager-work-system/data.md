@@ -76,6 +76,7 @@
 | 테이블 | 정의 | 쓰기 | 지우기 | 읽기 | 상세 |
 |---|---|---|---|---|---|
 | `sp_work_direct` | 기장 | 기장 | — | 모니터(`roundDirectOwner`) | [직접 진행](../data.md#직접-진행) |
+| `sp_work_parent_check` | 부모 확인(`session_work_parent_check.go`) | 부모 확인 | — | 부모 확인 | [부모 확인 요청](../data.md#부모-확인-요청) |
 
 ### 모니터 회차
 

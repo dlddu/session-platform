@@ -211,6 +211,15 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
   - 행이 없는 것은 「대기」다. 대기는 끝난 작업과 세션 목록에서 읽어 낸다(`workSessionRelationsSQL`).
   - `done` 은 삭제를 요청했고 세션 목록에 없을 때만 쓴다. 목록은 부르는 테넌트의 세션만 보여 준다.
 
+### 부모 확인 요청
+
+- **테이블**: `sp_work_parent_check (id, task_id, turn_id, items, context, basis, state, results, conclusion, next_action, reason, requested_at, answered_at, closed_at, notify_lane, notify_attempt, notify_ignored, notify_receipt, notify_after)`, 기본 키 `id`, 부분 유니크 색인 `sp_work_parent_check_outstanding (task_id) WHERE state IN ('requested','answered')`
+- **스키마 위치**: `session_work_parent_check.go` `workParentCheckDDL`
+- **소유 도메인**: 매니저 작업 체계. 내용은 `parent_check_*` 도구가, `notify_*`는 전달 루프(`parentCheckCycle`)가 쓴다
+- **담는 것**: 모니터가 부모 채팅에 물은 항목, 부모가 돌려준 근거와 한계, 모니터가 내린 판단과 다음 행동
+- **지켜야 할 조건**: 사람의 답이 아니다 — 턴의 출처나 검토를 읽는 코드가 이 표를 보지 않는다. 스키마 버전을 올리지 않고 덧붙인 테이블이다.
+- **보존·삭제**: 지우는 코드가 없다. 작업이 지워지면 끝나지 않은 행은 `withdrawn`이 된다
+
 ### 직접 진행
 
 - **테이블**: `sp_work_direct (task_id, generation, selection_id, holder_lane, holder_incarnation, basis, version, state, opened_at, released_at, release_reason, release_next_action)`, 기본 키 `(task_id, generation)`, 부분 유니크 색인 `sp_work_direct_one_held (state) WHERE state='held'`
@@ -263,6 +272,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 | `sp_work_task_title_original` | [부모 기장](#부모-기장) | task_id | `task_id TEXT`, `title TEXT!`, `recorded_at TEXT!` | — |
 | `sp_work_completion_verdict` | [수거와 완료 판정](#수거와-완료-판정) | task_id | `task_id TEXT`, `result_turn_id INTEGER!`, `criteria TEXT!`, `evidence TEXT!` | — |
 | `sp_work_session_cleanup` | [세션 정리](#세션-정리) | task_id, session_id | `task_id TEXT!`, `session_id TEXT!`, `state TEXT!`, `reason TEXT!`, `recheck_when TEXT!`, `recheck_at TEXT`, `evidence TEXT!`, `failed_attempts INTEGER!`, `last_error TEXT!`, `delete_issued_at TEXT`, `deleted_at TEXT`, `updated_at TEXT!` | — |
+| `sp_work_parent_check` | [부모 확인 요청](#부모-확인-요청) | id | `id INTEGER`, `task_id TEXT!`, `turn_id INTEGER!`, `items TEXT!`, `context TEXT!`, `basis TEXT!`, `state TEXT!`, `results TEXT!`, `conclusion TEXT!`, `next_action TEXT!`, `reason TEXT!`, `requested_at TEXT!`, `answered_at TEXT`, `closed_at TEXT`, `notify_lane TEXT!`, `notify_attempt INTEGER!`, `notify_ignored INTEGER!`, `notify_receipt TEXT!`, `notify_after INTEGER!` | — |
 | `sp_work_direct` | [직접 진행](#직접-진행) | task_id, generation | `task_id TEXT!`, `generation INTEGER!`, `selection_id TEXT!`, `holder_lane TEXT!`, `holder_incarnation TEXT!`, `basis TEXT!`, `version INTEGER!`, `state TEXT!`, `opened_at TEXT!`, `released_at TEXT`, `release_reason TEXT`, `release_next_action TEXT` | — |
 | `sp_work_round_effect` | [모니터 회차](#모니터-회차) | task, turn, action | `task TEXT!`, `turn INTEGER!`, `action TEXT!`, `target TEXT!`, `operation_key TEXT!` | — |
 | `sp_work_round_permit` | [모니터 회차](#모니터-회차) | operation_key | `operation_key TEXT`, `monitor TEXT!`, `generation INTEGER!`, `run TEXT!`, `monitor_version INTEGER!`, `task_version INTEGER!`, `book_version INTEGER!`, `linked_turn INTEGER` | — |
@@ -278,6 +288,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 | `sp_work_turns_task` | `sp_work_turns` | task_id, id | 일반 |
 | `sp_work_turn_origin_source` | `sp_work_turn_origin` | origin, source_id | 유니크 |
 | `sp_work_direct_one_held` | `sp_work_direct` | state | 유니크, `WHERE state='held'` |
+| `sp_work_parent_check_outstanding` | `sp_work_parent_check` | task_id | 유니크, `WHERE state IN ('requested','answered')` |
 | `sp_work_turn_admin_ticket` | `sp_work_turn_admin` | operation_target, ticket | 유니크, `WHERE ticket IS NOT NULL` |
 
 #### 트리거

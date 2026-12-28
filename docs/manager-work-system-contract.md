@@ -1010,6 +1010,27 @@ by default, when it returns to the list. Deleting and keeping are the monitor
 lane's; the parent lane reads the list. Sessions no task names are only reported
 (`include_unlinked`).
 
+### Facts only the parent chat can see (AC-N25)
+
+The monitor asks with `parent_check_request`: a task, the turn that raised the
+question, and items that each say what to verify and what evidence settles it.
+The parent returns `parent_check_answer` with one result per item. The monitor
+takes it with `parent_check_apply`, once, recording its conclusion and next action.
+`sp_work_parent_check` holds all of it. No call writes the task's status, version
+or turns, so a check cannot stand in for a review answer, an approval or a claim.
+
+Delivery reuses the direct events' loop and admission: a lane takes the prompt
+only between turns, under a key made of the check, the lane and the attempt. A
+receipt means the lane took the message, never that it verified anything. A lane
+that lost its queue is told again. One that ended three turns without acting is
+not: an unanswered check goes back to the monitor, and an unapplied answer stays
+in `parent_check_list` for its round.
+
+A check records a digest of the task's description, completion criteria and the
+person's last request. When that changes, or the task ends or is deleted, the
+check is withdrawn and a late answer is refused. While the task is in review or
+held by the parent, nothing is delivered or applied.
+
 ### Reading the work from outside the session
 
 The ledger-shaped views have nowhere to put what the agreed model carries, so a
