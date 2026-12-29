@@ -115,7 +115,7 @@
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [부모 기장·직접 진행](interfaces/parent.md)
 - **코드 이름**: 도구 `task_direct_claim`·`task_direct_release`·`task_direct_get` (`data-plane/cmd/agent/session_work_direct.go`), 테이블 `sp_work_direct`, `directUnlockedWrites`
-- **혼동 주의**: 옮겨 가는 것은 쓰기 여섯 가지(`task_put`, `turn_append`, `turn_patch`, `turn_dispatch`, `turn_collect`, `task_book_put`)뿐이다. 삭제·검토·취소 백필은 여전히 모니터의 몫이다. 이 DB 밖에서는 아무 권한도 주지 않는다. 옛 슬롯에는 같은 뜻이 기장의 `details.direct_execution`으로 남아 있을 수 있다.
+- **혼동 주의**: 옮겨 가는 것은 쓰기 열한 가지(`task_put`, `turn_append`, `turn_patch`, `turn_dispatch`, `turn_send`, `turn_collect`, `task_book_put`, `task_completion_verdict_put`, `task_review_open`, `task_review_resume`, `task_review_complete`)다 — 기장이 퇴역한 슬롯에서는 `task_book_put` 을 뺀 열 가지다. 옮기지 않는 것은 삭제(`task_delete`)와 취소 백필뿐이다 — 인자 앞의 레인 가드가 거절한다. 이 DB 밖에서는 아무 권한도 주지 않는다. 옛 슬롯에는 같은 뜻이 기장의 `details.direct_execution`으로 남아 있을 수 있다.
 
 ### 수거 (Collection)
 
