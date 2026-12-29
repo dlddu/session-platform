@@ -46,6 +46,21 @@ const (
 	ReasonOther          = "other"
 )
 
+// What a workload pod is, judged against the session records (service's
+// LeftoverKind). The vocabulary is repeated here rather than imported because
+// service depends on this package; folding keeps an unrecognised kind from
+// opening a series, and the set is small and closed either way.
+const (
+	LeftoverCurrent     = "current"
+	LeftoverSuperseded  = "superseded"
+	LeftoverReclaimable = "reclaimable"
+	LeftoverUnrecorded  = "unrecorded"
+	LeftoverProtected   = "protected"
+	LeftoverTerminating = "terminating"
+	LeftoverSettling    = "settling"
+	LeftoverOther       = "other"
+)
+
 // How a lease renewal ended, for the attempts that did not simply succeed.
 const (
 	RenewUnconfirmed   = "unconfirmed"
@@ -65,6 +80,8 @@ var (
 	reasons    = closedSet(ReasonOther, ReasonRoundFailed, ReasonOwnershipLost, ReasonCommitRejected)
 	renewKinds = closedSet(RenewOther, RenewUnconfirmed, RenewOwnershipLost, RenewValidityLost)
 	operations = closedSet("other", OpCreate, OpRestore)
+	leftovers  = closedSet(LeftoverOther, LeftoverCurrent, LeftoverSuperseded, LeftoverReclaimable,
+		LeftoverUnrecorded, LeftoverProtected, LeftoverTerminating, LeftoverSettling)
 )
 
 // roundBuckets are seconds. A round spans a node scale-up and an image pull,
@@ -80,6 +97,12 @@ type Metrics struct {
 	roundSeconds  map[string]*histogram
 	leaseRenews   map[[2]string]uint64
 	podsReclaimed map[string]uint64
+	// snapshotFailures counts idle snapshots that did not happen, and
+	// stuckSessions is how many sessions are failing them over and over.
+	snapshotFailures uint64
+	stuckSessions    uint64
+	// leftoverPods is the last sweep's census of workload pods by kind.
+	leftoverPods map[string]uint64
 }
 
 // NewMetrics returns an empty registry. A nil *Metrics is usable and discards
@@ -90,6 +113,7 @@ func NewMetrics() *Metrics {
 		roundSeconds:  map[string]*histogram{},
 		leaseRenews:   map[[2]string]uint64{},
 		podsReclaimed: map[string]uint64{},
+		leftoverPods:  map[string]uint64{},
 	}
 }
 
@@ -134,6 +158,64 @@ func (m *Metrics) PodsReclaimed(reason string, n int) {
 	m.podsReclaimed[r] += uint64(n)
 }
 
+// IdleSnapshotFailed records one idle snapshot that did not happen.
+//
+// Counting these is the point of this pair. A snapshot that fails leaves the
+// session active and its pod running, so the cost of the failure is a node that
+// is never released — and until now the only trace was a WARN line the reaper
+// repeated every scan. One session failed this way every six minutes for
+// fifteen days without anything saying so.
+func (m *Metrics) IdleSnapshotFailed() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.snapshotFailures++
+}
+
+// IdleSnapshotStuckSessions sets how many sessions have failed their snapshot
+// enough times in a row to count as stuck.
+//
+// It is a gauge and not a counter because what matters is how many are stuck
+// right now, not how many ever were: a retry that finally succeeds should take
+// the alert back down on its own. It carries no session label — which sessions
+// they are is in the reaper's log, where an unbounded key belongs.
+func (m *Metrics) IdleSnapshotStuckSessions(n int) {
+	if m == nil || n < 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stuckSessions = uint64(n)
+}
+
+// LeftoverPodCensus replaces the census of workload pods by kind with what the
+// latest sweep saw.
+//
+// It is a gauge set, not a counter: the question is how many leftover pods
+// there are now. Every kind in the closed set is written even when the sweep
+// saw none of it, so a series that falls to zero says zero instead of
+// disappearing — a vanished series reads as "no data", which is what a broken
+// sweep also looks like.
+func (m *Metrics) LeftoverPodCensus(counts map[string]int) {
+	if m == nil {
+		return
+	}
+	census := map[string]uint64{}
+	for kind := range leftovers.members {
+		census[kind] = 0
+	}
+	for kind, n := range counts {
+		if n > 0 {
+			census[leftovers.fold(kind)] += uint64(n)
+		}
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.leftoverPods = census
+}
+
 // WritePrometheus renders the registry in the Prometheus text exposition
 // format. It is the whole exposition surface: this package serves no HTTP and
 // decides nothing about who may read it.
@@ -163,6 +245,17 @@ func (m *Metrics) WritePrometheus(w io.Writer) error {
 		"Session pods a failed round deleted, by reason.")
 	for _, r := range sortedKeys(m.podsReclaimed) {
 		fmt.Fprintf(b, "session_platform_pods_reclaimed_total{reason=%q} %d\n", r, m.podsReclaimed[r])
+	}
+	writeHeader(b, "session_platform_idle_snapshot_failures_total", "counter",
+		"Idle snapshots that did not happen, leaving the session active and its pod running.")
+	fmt.Fprintf(b, "session_platform_idle_snapshot_failures_total %d\n", m.snapshotFailures)
+	writeHeader(b, "session_platform_idle_snapshot_stuck_sessions", "gauge",
+		"Sessions whose idle snapshot has failed enough times in a row to count as stuck.")
+	fmt.Fprintf(b, "session_platform_idle_snapshot_stuck_sessions %d\n", m.stuckSessions)
+	writeHeader(b, "session_platform_leftover_pods", "gauge",
+		"Workload pods the latest sweep saw, by what the session records say they are.")
+	for _, kind := range sortedKeys(m.leftoverPods) {
+		fmt.Fprintf(b, "session_platform_leftover_pods{kind=%q} %d\n", kind, m.leftoverPods[kind])
 	}
 	_, err := io.WriteString(w, b.String())
 	return err
