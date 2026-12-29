@@ -28,7 +28,6 @@ func TestArgumentKeys(t *testing.T) {
 	}
 }
 
-// 도구 호출 로그에는 인자 이름만 남고 값(비밀번호 등)은 남지 않는다.
 func TestCallToolLogsArgumentKeysNotValues(t *testing.T) {
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&buf, nil))
