@@ -1,7 +1,7 @@
-# 주석 필요성 판정 슬라이스 — 컨트롤플레인 테스트 4파일 + 러너·에이전트 4파일 (2026-12-11, 2026-12-19 재계획)
+# 주석 필요성 판정 슬라이스 — L 표 10행 398줄 (2026-12-11, 2026-12-19 재계획, 2026-12-29 재계획)
 
-이번 패스는 정의 「판정 슬라이스」의 규칙대로 **400줄 한도 안에서 323줄**을 가져왔다.
-원장 **L 표 7개 행**(단일 파일 6행 + 2파일 묶음 1행)이고, **제거 19줄 · 유지 304줄**이다.
+이번 패스는 정의 「판정 슬라이스」의 규칙대로 **400줄 한도 안에서 398줄**을 가져왔다.
+원장 **L 표 10개 행**(단일 파일 7행 + 2파일 묶음 3행)이고, **제거 19줄 · 유지 379줄**이다.
 
 가져온 범위:
 
@@ -12,6 +12,9 @@
 - `data-plane/cmd/agent/archive_mtime.go`
 - `data-plane/cmd/agent/auto_archive_test.go`
 - `data-plane/cmd/agent/claude_process_linux_test.go`
+- `control-plane/test/e2e_architecture_2_1_auxiliary_pod_test.go` · `control-plane/test/e2e_state_api_5_wire_validation_test.go`
+- `control-plane/test/e2e_claude_code_3_serial_queue_test.go` · `control-plane/test/e2e_claude_code_4_stream_reconnect_test.go`
+- `control-plane/internal/adapter/configmap/stored_format_test.go`
 
 ## 2026-12-19 재계획 — 범위가 11행에서 7행으로 줄었다
 
@@ -55,6 +58,9 @@
 - `data-plane/cmd/agent/archive_mtime.go` — 복원이 아카이브 시점의 mtime·atime을 보존하는 이유, 심볼릭 링크는 대상을 스탬프하게 되므로 건드리지 않는 이유, 디렉터리는 내용물이 다 만들어진 뒤 스탬프해야 하는 순서.
 - `data-plane/cmd/agent/auto_archive_test.go` — AC-B5 자동 아키이브. `preStop` 이 셸을 아카이브·업로드하고 죽어가는 셸은 입력을 받지 않는다는 계약, 에이전트 워크로드의 아카이브는 진행 중 턴을 기다리지 않는다는 계약, 게이트 헬퍼는 워크로드 목적지로만 전달하고 업로드 통보 전에는 종료하지 않는다는 계약.
 - `data-plane/cmd/agent/claude_process_linux_test.go` — 워커가 러너의 종료 뒤에 조향 파이프를 닫으므로 `Run` 은 파이프가 열려 있는 동안 러너의 종료로 돌아와야 한다.
+- `control-plane/test/e2e_architecture_2_1_auxiliary_pod_test.go` · `control-plane/test/e2e_state_api_5_wire_validation_test.go` — AC-A2 보조 파드 절과 AC-C2~C4 wire validation 절이 배포된 SUT에서 무엇을 단언하고 어느 대조군과 맞는지(그 경계는 `docs/test/e2e.md` 매핑 행이 갖고 이 파일은 그 안의 단언만 담는다), 그리고 DTO 가 표현 못 하는 바이트를 보내야 하는 이유·두 번 연속 같은 읽기가 나야 조용한 셸과 비교가 되는 이유·DTO 가 선언하지 않는 필드를 골라 길이만 달라야 두 응답이 갈리는 이유. 34줄 전부 유지.
+- `control-plane/test/e2e_claude_code_3_serial_queue_test.go` · `control-plane/test/e2e_claude_code_4_stream_reconnect_test.go` — 시나리오 3·4 의 겹침 창을 크기가 아니라 델타 간격으로 만드는 계약, 바이트 수를 서로推导하지 않고 각각 적어 한쪽이 바뀌면 이 파일이 먼저 실패해야 하는 이유, 그리고 종료 개행이 마지막 델타 뒤에 와 정지 대기가 되살아 있는 버퍼를 건네줄 수 있는 이유. 33줄 전부 유지.
+- `control-plane/internal/adapter/configmap/stored_format_test.go` — 제약 C2: 옛 이미지가 쓴 세션 레코드를 이 이미지가 읽는지, 픽스처가 그날 실제로 쓴 바이트여서 필드 이름·타입을 바꾸면 write-then-read 왕복이 못 잡는 대목에서 잡히는 이유, 그리고 픽스처를 재생성·삭제하지 말 것. 8줄 전부 유지.
 
 ## 남기는 형태 — 포인터
 
