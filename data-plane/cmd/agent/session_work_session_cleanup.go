@@ -437,8 +437,6 @@ func requireDeletableSession(ctx context.Context, tx *sql.Tx, taskID, sid string
 	return nil
 }
 
-// upsertSessionCleanup makes sure a pair has a row, so the updates that follow
-// it are plain UPDATEs.
 func upsertSessionCleanup(ctx context.Context, tx *sql.Tx, taskID, sid string, now time.Time) error {
 	_, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO sp_work_session_cleanup (task_id,session_id,state,updated_at) VALUES (?,?,?,?)",
 		taskID, sid, cleanupPending, workNow(now))
@@ -623,7 +621,6 @@ func retainFinishedSession(ctx context.Context, tx *sql.Tx, a workArgs, now time
 	return answer, nil
 }
 
-// readSessionCleanup is what task_get shows of a task's cleanup decisions.
 func readSessionCleanup(ctx context.Context, tx *sql.Tx, taskID string) ([]workSessionCleanup, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT session_id,state,reason,recheck_when,recheck_at,evidence,failed_attempts,last_error,deleted_at
  FROM sp_work_session_cleanup WHERE task_id=? ORDER BY session_id`, taskID)
