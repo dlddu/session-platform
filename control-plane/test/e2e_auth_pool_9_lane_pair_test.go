@@ -548,7 +548,7 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 
 	// ---- the parent registers new work and changes nothing else -----------
 	registration := map[string]any{"session_id": nil, "title": "registered by the parent", "description": "d",
-		"completion_criteria": "c", "status": "planned"}
+		"delivery": map[string]any{"kinds": []string{"document"}}, "completion_criteria": "c", "status": "planned"}
 	h.parent("task_put", map[string]any{"id": "e2e-parent-registered", "request_id": "e2e-parent-register-1",
 		"expected_version": 0, "task": registration})
 	registered := h.monitor("task_get", map[string]any{"id": "e2e-parent-registered"})["task"].(map[string]any)

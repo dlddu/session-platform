@@ -1285,7 +1285,7 @@ func TestWorkLegacyBlockedSurvivesReopeningTheSlot(t *testing.T) {
 	})
 	before := mustWork(t, first, "task_list", map[string]any{"limit": 100})
 	versionBefore := workRow(t, first, "SELECT version AS v FROM sp_work_meta")["v"]
-	if versionBefore != int64(workSchemaVersionNoMonitorRow) {
+	if versionBefore != int64(workSchemaVersionDelivery) {
 		t.Fatalf("after v3 migration: schema %v", versionBefore)
 	}
 	first.Close()
@@ -1378,7 +1378,7 @@ func TestWorkReviewMovesOverTheSidecarWire(t *testing.T) {
 		"id": "task-wire", "request_id": "c1", "expected_version": 0,
 		"task": map[string]any{
 			"session_id": "worker-1", "title": "와이어로 도는 작업", "description": "d",
-			"completion_criteria": criteria, "status": workStatusPlanned,
+			"delivery": fixtureDelivery(), "completion_criteria": criteria, "status": workStatusPlanned,
 		},
 	}); isErr {
 		t.Fatal("task_put over the wire failed")
