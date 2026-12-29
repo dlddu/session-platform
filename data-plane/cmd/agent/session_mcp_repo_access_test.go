@@ -26,7 +26,6 @@ const (
 	testGitHubToken = "ghs_test"
 )
 
-// syncBuffer collects log output written from the server's goroutines.
 type syncBuffer struct {
 	mu  sync.Mutex
 	buf bytes.Buffer
@@ -141,21 +140,19 @@ func newFakeK3SProxy(t *testing.T) *fakeK3SProxy {
 }
 
 type repoAccessMCP struct {
-	server  *httptest.Server
-	gateway *fakeGateway
-	cp      *fakeControlPlane
-	proxy   *fakeK3SProxy
-	logs    *syncBuffer
-	notices *noticeFeed
-	clones  atomic.Int32
-	calls   []cloneCall
-	// cloneErr, when set, is what the clone seam fails with.
+	server   *httptest.Server
+	gateway  *fakeGateway
+	cp       *fakeControlPlane
+	proxy    *fakeK3SProxy
+	logs     *syncBuffer
+	notices  *noticeFeed
+	clones   atomic.Int32
+	calls    []cloneCall
 	cloneErr func(env []string) error
 	// sharedDir is the session's shared volume (git_push reads clones there).
 	sharedDir string
 	pushes    []pushRequest
-	// pushErr, when set, is what the push seam fails with.
-	pushErr func(req pushRequest) error
+	pushErr   func(req pushRequest) error
 }
 
 type repoAccessOptions struct {
