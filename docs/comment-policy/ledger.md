@@ -438,7 +438,7 @@
 | 2026-11-10 | `deploy/overlays/preview/kustomization.yaml` | 3 | `690f2b1f4800` | — | 등록 — 2026-11-10 신규 파일(k3s 부트스트랩 구조 이전 — `k8s/`→`deploy/base/`·`deploy/`→`deploy/overlays/e2e/` 이동, ci.yml → pr·test·image.yml 재편). 필요성 기준 판정 대기. |
 | 2026-11-10 | `deploy/overlays/prod/kustomization.yaml` | 4 | `40346a823861` | — | 등록 — 2026-11-10 신규 파일(k3s 부트스트랩 구조 이전 — `k8s/`→`deploy/base/`·`deploy/`→`deploy/overlays/e2e/` 이동, ci.yml → pr·test·image.yml 재편). 필요성 기준 판정 대기. |
 | 2026-12-20 | `scripts/check-fidelity-allowlist.py` | 24 | `9397e02aaec6` | 완료 | 2026-12-20 패스 — **24줄 판정, 제거 8 · 유지 16**. 제거 근거표와 유지 목록은 패스 파일에 있다. [상세](./passes/2026-12-20-ci-tooling-github-actions-slice.md) |
-| 2026-11-02 | `scripts/check-render-fidelity.py` | 31 | `270652932aa1` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 범위 개정(포함 목록 → 레포 전체 − 제외)으로 판정 범위에 들어온 파일. |
+| 2026-12-29 | `scripts/check-render-fidelity.py` | 23 | `5b1b41d75845` | 완료 | 2026-12-29 패스 — **23줄(L) 판정, 제거 8 · 유지 15**. 제거 근거표와 유지 목록은 패스 파일에 있다. [상세](./passes/2026-12-29-render-fidelity-slice.md) |
 | 2026-12-20 | `scripts/check_comment_policy.py` | 38 | `937d4a6d2102` | 완료 | 2026-12-20 패스 — **38줄 판정, 제거 9 · 유지 29**. 제거 근거표와 유지 목록은 패스 파일에 있다. [상세](./passes/2026-12-20-ci-tooling-github-actions-slice.md) |
 | 2026-11-02 | `scripts/e2e/check-scenario-mapping.sh` | 44 | `6b76c4d8ac53` | 완료 | kind e2e SUT 배포·기동 축 슬라이스(2026-12-11) — **44줄 판정, 제거 31 · 유지 13**. 헤더의 규칙 8항목 목록은 `docs/test/e2e.md` 「시나리오 ↔ e2e 매핑 규칙」 의 사본이라 걷고(31줄), 줄 끝 주석 6줄은 코드가 이미 말하므로 함께 걷었다(E 표면). 남긴 것은 어느 파일이 무엇의 정본인지와 `2-1` 같은 하위 번호를 머리글에서 그대로 복사해야 하는 계약(재번호 금지), 유예 표의 현행 대체 검증과 대조해야 짚는 이유, 빈 표에서 grep 이 1 을 돌려 `set -e` 가 실패 출력 전에 죽으므로 명령 뒤에 OR 조건이 필요한 이유, 판단하지 않은 시나리오가 초록 아래 쌓이는 것을 막는 공백 0 규칙과 그 불변식, 남은 잔여가 유예뿐이라 다음 슬라이스가 무엇을 집어야 하는지 로그로 보이는 이유. [상세](./passes/2026-12-11-kind-e2e-sut-slice.md) |
 | 2026-12-10 | `scripts/e2e/fixtures.sh` | 15 | `9e407c8cb848` | 완료 | kind e2e SUT 배포·기동 축 슬라이스(2026-12-11) — **15줄 판정, 제거 0 · 유지 15**. 고정 이미지는 클러스터 없이 로컬 docker 에만 빌드하고 up.sh 가 kind 에 올리는 이유, 발행 이미지에 IdP 가 없어 PocketAide·oidc-mock 을 한 커밋에서 소스로 빌드해야 하며 POCKET_AIDE_SHA 가 그 의존성의 유일한 핀이라는 이유, drop 발행 이미지가 arm64 뿐이라 amd64 에서 못 돌고 DROP_SHA 가 유일한 핀이며 같은 distroless 패커를 쓰는 이유. [상세](./passes/2026-12-11-kind-e2e-sut-slice.md) |
@@ -491,7 +491,7 @@ as-is 지문과 달랐다 — 포함 목록(`control-plane`·`data-plane`·`web/
 | 2026-12-20 | `scripts/check-docs-hub.py` | 11 | `a97e6ce0387c` | 완료 | 2026-12-20 패스 — **11줄 판정, 제거 0 · 유지 11**. 제거 근거표와 유지 목록은 패스 파일에 있다. [상세](./passes/2026-12-20-ci-tooling-github-actions-slice.md) |
 | 2026-12-20 | `scripts/check-fidelity-allowlist.py` | 45 | `4a6306c8d632` | 완료 | 2026-12-20 패스 — **45줄 판정, 제거 1 · 유지 44**. 제거 근거표와 유지 목록은 패스 파일에 있다. [상세](./passes/2026-12-20-ci-tooling-github-actions-slice.md) |
 | 2026-12-15 | `scripts/check-prd-shape.py` | 11 | `4366ff4d3f30` | — | 등록 — 2026-12-15 신규 파일(정리된 PRD 의 모양 검사, P1~P5). 필요성 기준 판정 대기. *2026-12-15 재측정(검사 대상을 README 정리 현황 표의 PRD 에서 `docs/prd/` 의 모든 PRD 로 — 모듈 docstring 의 대상 문장): 11줄 그대로, 지문 `c36f6c2c8d85`→`4366ff4d3f30`. 판정하지 않았다 — 판정 칸 `—`.* |
-| 2026-11-04 | `scripts/check-render-fidelity.py` | 66 | `5c25eb75e666` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. |
+| 2026-12-29 | `scripts/check-render-fidelity.py` | 57 | `c9d0221cd208` | 완료 | 2026-12-29 패스 — **57줄(D) 판정, 제거 9 · 유지 48**. 제거 근거표와 유지 목록은 패스 파일에 있다. [상세](./passes/2026-12-29-render-fidelity-slice.md) |
 | 2026-12-20 | `scripts/check_comment_policy.py` | 49 | `f01a4198db1f` | 완료 | 2026-12-20 패스 — **49줄 판정, 제거 1 · 유지 48**. 제거 근거표와 유지 목록은 패스 파일에 있다. [상세](./passes/2026-12-20-ci-tooling-github-actions-slice.md) |
 | 2026-12-20 | `scripts/e2e/api_shard.py` | 6 | `7adb765b1534` | 완료 | 2026-12-20 패스 — **6줄 판정, 제거 0 · 유지 6**. 제거 근거표와 유지 목록은 패스 파일에 있다. [상세](./passes/2026-12-20-ci-tooling-github-actions-slice.md) |
 
@@ -550,7 +550,7 @@ as-is 지문과 달랐다 — 포함 목록(`control-plane`·`data-plane`·`web/
 | 2026-12-15 | `data-plane/cmd/agent/session_work_preserved_observation.go` | 2 | `0b648995fb39` | — | 등록 — 범주 표의 줄 끝 주석(각 범주가 무엇에 대한 관측인지 표시). 필요성 판정 대기. |
 | 2026-11-04 | `data-plane/cmd/agent/state_archive.go` | 1 | `0f6c9d39db98` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. |
 | 2026-12-20 | `scripts/check-fidelity-allowlist.py` | 2 | `8e64c2f6cba1` | 완료 | 2026-12-20 패스 — **2줄 판정, 제거 2 · 유지 0**. 제거 근거표와 유지 목록은 패스 파일에 있다. [상세](./passes/2026-12-20-ci-tooling-github-actions-slice.md) |
-| 2026-11-04 | `scripts/check-render-fidelity.py` | 1 | `900b879ce98c` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. |
+| 2026-12-29 | `scripts/check-render-fidelity.py` | 1 | `900b879ce98c` | 완료 | 2026-12-29 패스 — **1줄(E) 판정, 제거 0 · 유지 1**. 제거 근거표와 유지 목록은 패스 파일에 있다. [상세](./passes/2026-12-29-render-fidelity-slice.md) |
 | 2026-12-20 | `scripts/check_comment_policy.py` | 3 | `476dfbf66799` | 완료 | 2026-12-20 패스 — **3줄 판정, 제거 2 · 유지 1**. 제거 근거표와 유지 목록은 패스 파일에 있다. [상세](./passes/2026-12-20-ci-tooling-github-actions-slice.md) |
 | 2026-11-04 | `tools/journey-prototype.test.mjs` | 4 | `df6104375466` | — | 등록 — 필요성 기준(한 문장 필요 사유) 판정 대기. 2026-09-26 지문 표면 개정(L + D·E)으로 판정 범위에 들어온 표면. *2026-11-04 main 반영 재측정(44b1128 #195·07e2b1c #196 반영): `tools/journey-prototype.test.mjs` 3→4줄. 판정하지 않았다 — 판정 칸 `—` 유지.* |
 <!-- /판정-원장-E -->
