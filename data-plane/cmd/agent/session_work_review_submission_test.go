@@ -23,7 +23,6 @@ import (
 	"testing"
 )
 
-// reviewExitFixture is one starting shape and what the writer may do to it.
 type reviewExitFixture struct {
 	id string
 	// shown is the status the read path answers for it, which is what the guard
@@ -32,7 +31,6 @@ type reviewExitFixture struct {
 	build func(t *testing.T, s *managerWorkDB, h http.Handler, id string)
 }
 
-// everyExitFromShownReviewIsRefused is the status set a writer could try. It is
 // the whole write domain, so a status added to the domain is covered here the
 // day it lands; `cancelled` (dlddu/session-platform#274) joins it that way
 // without this file naming it.
@@ -158,7 +156,7 @@ func TestShownReviewMetaUpdatesAreNotRefused(t *testing.T) {
 			"expected_version": before,
 			"task": map[string]any{
 				"session_id": "worker-2", "title": "제목을 고친다", "description": "왜를 고친다",
-				"completion_criteria": "기준을 고친다", "status": status,
+				"completion_criteria": "PR 이 머지되면 끝\n기준을 추가한다", "status": status,
 			},
 		})
 		if code != "" {
@@ -263,7 +261,6 @@ func TestASubmittedReviewAnswerIsTheOneExitFromReview(t *testing.T) {
 	}
 }
 
-// taskOpenRequests counts the turns that carry a person's words on this task.
 func taskOpenRequests(t *testing.T, s *managerWorkDB, id string) int {
 	t.Helper()
 	stored := 0

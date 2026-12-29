@@ -489,7 +489,6 @@ func TestWorkRegistrationSynthesizesNoExecutionGate(t *testing.T) {
 			t.Fatalf("%s has %d rows after one registration, want %d", table, got, want)
 		}
 	}
-	// The row itself says only what the caller wrote.
 	task := mustWork(t, s, "task_get", map[string]any{"id": "task-feature"})["task"].(map[string]any)
 	if task["status"] != workStatusPlanned {
 		t.Fatalf("registered as %v", task["status"])
@@ -593,7 +592,6 @@ func TestWorkCompletedTaskIsNotReopened(t *testing.T) {
 func TestWorkLegacyBlockedResolvesFromEvidenceAndIsNeverLost(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	h := workViewHandler(t, s)
-	// Populate the v3 slot before the first current writer opens it.
 
 	// (1) nothing recorded at all — the ambiguous case
 	seedStoredStatus(t, s, "task-b-silent", legacyBlockedWord)
@@ -1287,7 +1285,7 @@ func TestWorkLegacyBlockedSurvivesReopeningTheSlot(t *testing.T) {
 	})
 	before := mustWork(t, first, "task_list", map[string]any{"limit": 100})
 	versionBefore := workRow(t, first, "SELECT version AS v FROM sp_work_meta")["v"]
-	if versionBefore != int64(workSchemaVersionNoMonitorRow) {
+	if versionBefore != int64(workSchemaVersionDelivery) {
 		t.Fatalf("after v3 migration: schema %v", versionBefore)
 	}
 	first.Close()
@@ -1380,7 +1378,7 @@ func TestWorkReviewMovesOverTheSidecarWire(t *testing.T) {
 		"id": "task-wire", "request_id": "c1", "expected_version": 0,
 		"task": map[string]any{
 			"session_id": "worker-1", "title": "와이어로 도는 작업", "description": "d",
-			"completion_criteria": criteria, "status": workStatusPlanned,
+			"delivery": fixtureDelivery(), "completion_criteria": criteria, "status": workStatusPlanned,
 		},
 	}); isErr {
 		t.Fatal("task_put over the wire failed")
@@ -1878,7 +1876,6 @@ func TestWorkNoWriterLeavesReviewWithoutTheRequest(t *testing.T) {
 			},
 		}, "conflict")
 
-		// Nothing above left review, and nothing above settled the record.
 		if _, open := reviewDetailsOf(t, s, id)[workReviewKey]; id == "task-formal" && !open {
 			t.Fatalf("%s: a refused exit closed the review", id)
 		}
@@ -1921,7 +1918,6 @@ func TestWorkNoWriterLeavesReviewWithoutTheRequest(t *testing.T) {
 	if got := taskStatusOf(t, s, "task-alias"); got != workStatusPlanned {
 		t.Fatalf("free text left the task at %q", got)
 	}
-	// Once only: the same id again replays and does not move the task twice.
 	if got := submitReviewAnswer(t, h, "free-1", "task-alias", "제 말로 적겠습니다", nil); got != http.StatusOK {
 		t.Fatalf("a replayed submission = %d, want 200", got)
 	}

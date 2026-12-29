@@ -117,7 +117,7 @@ CREATE TABLE IF NOT EXISTS sp_work_turn_origin (
 	author TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS sp_work_turn_origin_source ON sp_work_turn_origin (origin, source_id);
-` + workCompletionVerdictDDL + workReviewDecisionDDL + workReviewSubjectDDL + workTaskRestrictionDDL + workPreservedRecordDDL + workPreservedObservationDDL + workPreservedObligationDDL + workSessionHoldDDL + workDirectDDL + directEventDDL
+` + workCompletionVerdictDDL + workReviewDecisionDDL + workReviewSubjectDDL + workTaskRestrictionDDL + workPreservedRecordDDL + workPreservedObservationDDL + workPreservedObligationDDL + workSessionHoldDDL + workSessionCleanupDDL + workDirectDDL + directEventDDL
 
 // The records that existed only to manage the move onto the work records, and
 // that this image removes once a slot is past it: the step logs of the
@@ -519,11 +519,12 @@ type workTurn struct {
 // this as it is" from "set it to nothing" on a patch; task_put is a full
 // replacement and requires all of them.
 type workTaskInput struct {
-	SessionID          *string `json:"session_id,omitempty"`
-	Title              *string `json:"title,omitempty"`
-	Description        *string `json:"description,omitempty"`
-	CompletionCriteria *string `json:"completion_criteria,omitempty"`
-	Status             *string `json:"status,omitempty"`
+	Delivery           *deliveryPlan `json:"delivery,omitempty"`
+	SessionID          *string       `json:"session_id,omitempty"`
+	Title              *string       `json:"title,omitempty"`
+	Description        *string       `json:"description,omitempty"`
+	CompletionCriteria *string       `json:"completion_criteria,omitempty"`
+	Status             *string       `json:"status,omitempty"`
 }
 
 // workTurnInput is a turn as a writer gives it. Every field is optional: the
@@ -547,7 +548,9 @@ type workTurnInput struct {
 }
 
 type workArgs struct {
-	ProofID string `json:"proof_id,omitempty"`
+	TaskVersion int64  `json:"task_version,omitempty"`
+	TurnVersion int64  `json:"turn_version,omitempty"`
+	ProofID     string `json:"proof_id,omitempty"`
 
 	ID              string `json:"id,omitempty"`
 	TaskID          string `json:"task_id,omitempty"`
@@ -612,16 +615,25 @@ type workArgs struct {
 	NextAction            string `json:"next_action,omitempty"`
 	// Close asks turn_collect to end the turn with the end of the result it
 	// collected (session_work_collect.go).
-	Close         *bool `json:"close,omitempty"`
-	ToolApprovals bool  `json:"tool_approvals,omitempty"`
+	Close           *bool  `json:"close,omitempty"`
+	ReplyTicket     string `json:"reply_ticket,omitempty"`
+	CarriedByTurnID *int64 `json:"carried_by_turn_id,omitempty"`
+	ToolApprovals   bool   `json:"tool_approvals,omitempty"`
 	// The completion verdict's own arguments (session_work_completion_record.go).
 	// They are flat because they are the whole call: which collected result was
 	// judged, the task's criteria quoted back, and what it was judged on. The
 	// generic bookkeeping write still carries the same three inside Legacy while
 	// both paths exist.
-	ResultTurnID       *int64 `json:"result_turn_id,omitempty"`
-	CompletionCriteria string `json:"completion_criteria,omitempty"`
-	Evidence           string `json:"evidence,omitempty"`
+	Checks             []deliveryCheck `json:"checks,omitempty"`
+	ResultTurnID       *int64          `json:"result_turn_id,omitempty"`
+	CompletionCriteria string          `json:"completion_criteria,omitempty"`
+	Evidence           string          `json:"evidence,omitempty"`
+
+	AfterSessionID  string `json:"after_session_id,omitempty"`
+	IncludeRetained bool   `json:"include_retained,omitempty"`
+	IncludeUnlinked bool   `json:"include_unlinked,omitempty"`
+	RecheckWhen     string `json:"recheck_when,omitempty"`
+	RecheckAt       string `json:"recheck_at,omitempty"`
 }
 
 func (a workArgs) closes() bool { return a.Close != nil && *a.Close }
@@ -646,6 +658,7 @@ var workTools = []string{
 	// is the easy half — what makes a review real is the question, the route and
 	// the evidence landing with it (session_work_review.go).
 	taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool,
+	sessionCleanupListTool, sessionCleanupDeleteTool, sessionCleanupRetainTool,
 	// The one-off that writes the cancelled status onto tasks whose cancellation
 	// the parent had already recorded in its own bookkeeping, back when there was
 	// no status to write it to (session_work_cancel.go).
@@ -682,7 +695,7 @@ func isWorkLedgerWrite(name string) bool {
 	// The review moves write a task's status and the question on its turn,
 	// which is exactly what a person reads, so they belong to the lane that
 	// owns those rows (session_work_review.go).
-	return isReviewTool(name)
+	return isReviewTool(name) || isSessionCleanupWrite(name)
 }
 
 // isLaneOnlyLedgerWrite is the part of that set no direct hold can move, and
@@ -876,7 +889,7 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionNoMonitorRow)
+		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionDelivery)
 		return err
 	}
 	var version int
@@ -887,7 +900,7 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	// any it still carries, so nothing in this image reads around them. Only a
 	// version this image serves is touched: a newer one is refused below before
 	// anything changes.
-	if version >= workSchemaVersionFinal && version <= workSchemaVersionNoMonitorRow {
+	if version >= workSchemaVersionFinal && version <= workSchemaVersionDelivery {
 		if err := dropWorkTransitionLeftovers(ctx, tx); err != nil {
 			return err
 		}
@@ -911,7 +924,7 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	}
 	// The notice rows are gone under whichever name this slot gave them, and so
 	// is the monitor's row about itself.
-	if version >= workSchemaVersionRetired && version <= workSchemaVersionNoMonitorRow {
+	if version >= workSchemaVersionRetired && version <= workSchemaVersionDelivery {
 		if _, err := tx.ExecContext(ctx, workMonitorRowDrop); err != nil {
 			return err
 		}
@@ -927,14 +940,14 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	// are never in this statement, so the step below cannot be undone by the
 	// next open recreating them as empty ones.
 	switch version {
-	case workSchemaVersionNoMonitorRow:
+	case workSchemaVersionDelivery:
 		_, err := tx.ExecContext(ctx, workSchemaLive)
 		return err
-	case workSchemaVersionReviewSubject:
+	case workSchemaVersionNoMonitorRow, workSchemaVersionReviewSubject:
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionNoMonitorRow)
+		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionDelivery)
 		return err
 	case workSchemaVersionAnswerNotice, workSchemaVersionWriteReplies, workSchemaVersionVerdict:
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
@@ -943,7 +956,7 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 		if err := carryReviewSubjects(ctx, tx); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionNoMonitorRow)
+		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionDelivery)
 		return err
 	case workSchemaVersionCollected:
 		return upgradeToVerdict(ctx, tx)
@@ -1259,6 +1272,8 @@ func (s *managerWorkDB) work(ctx context.Context, caller workCaller, name string
 		result, err = runReviewTool(ctx, tx, name, a, now)
 	case taskCancelBackfillTool:
 		result, err = backfillCancelledTasks(ctx, tx, a, now)
+	case sessionCleanupRetainTool:
+		result, err = retainFinishedSession(ctx, tx, a, now)
 	case directClaimTool, directReleaseTool, directGetTool:
 		result, err = runDirectTool(ctx, tx, caller, name, a, now)
 	default:
@@ -1322,7 +1337,11 @@ func (s *managerWorkDB) callWork(ctx context.Context, caller workCaller, name st
 			ctx, err = s.sendTurn(ctx, caller, a)
 		}
 	}
-	if err == nil {
+	if name == sessionCleanupListTool || name == sessionCleanupDeleteTool {
+		if err = validateWork(name, a); err == nil {
+			result, err = s.runSessionCleanup(ctx, caller, name, a)
+		}
+	} else if err == nil {
 		result, err = s.work(ctx, caller, name, a)
 	}
 	if err != nil {
