@@ -29,7 +29,6 @@ def hub_links() -> set[str]:
 
 
 def md_links(path: Path) -> set[Path]:
-    """`path` 안의 상대 링크가 가리키는 .md 파일들. 디렉터리 링크는 그 안의 .md 전부다."""
     out = set()
     text = path.read_text(encoding="utf-8")
     for target in re.findall(r"\]\(([^)\s]+)", text):

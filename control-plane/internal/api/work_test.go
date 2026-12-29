@@ -28,7 +28,6 @@ func workFixture(stub *agent.StubClient) {
 			TurnsTotal: 0,
 		},
 		{
-			// A migrated task waiting on the person.
 			Task: session.WorkTask{
 				ID: "task-moved", SessionID: str("worker-now"), Title: "옮겨 온 작업",
 				Status: "review", Version: 3,
