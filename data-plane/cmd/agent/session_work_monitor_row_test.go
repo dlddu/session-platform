@@ -42,8 +42,6 @@ func assertNoMonitorRow(t *testing.T, s *managerWorkDB) {
 	}
 }
 
-// Opening a version 12 slot takes the monitor's row away and leaves the work as
-// it was, and opening it again does not put the table back.
 func TestOpeningASlotDropsTheMonitorRowAndKeepsTheWork(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "plan", "make-plan", nil)
@@ -63,8 +61,6 @@ func TestOpeningASlotDropsTheMonitorRowAndKeepsTheWork(t *testing.T) {
 	}
 }
 
-// Every stored file an earlier image wrote carries the row's table, and every
-// one of them is served without it.
 func TestEveryStoredSlotLosesTheMonitorRow(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join("testdata", "formats", "manager-work-*.db"))
 	if err != nil || len(files) == 0 {

@@ -25,10 +25,8 @@ func TestWorkViewsServeDescriptionWithoutTheBook(t *testing.T) {
 		t.Fatalf("task_get description differs before conversion:\n got %q\nwant %q", got, body)
 	}
 
-	// The slot is converted: the table is simply not there.
 	workExec(t, s, "DROP TABLE IF EXISTS sp_work_task_book")
 
-	// List, detail and turns all answer, and the description is unchanged.
 	list := mustWork(t, s, "task_list", map[string]any{"status": workStatusPlanned})
 	var seen string
 	for _, v := range list["tasks"].([]any) {

@@ -30,7 +30,6 @@ const (
 		`"unpushed_commit":"2424242424242424242424242424242424242424"}}`
 )
 
-// Issue the assignment and collect the SID's actual loopback worker receipt.
 func collectHoldWorker(t *testing.T, s *managerWorkDB, id, sid string) {
 	t.Helper()
 	cli := newCodexTestCLI(t, codexSidecar{}, nil)
@@ -269,11 +268,9 @@ func TestNestedExplicitFalsesAreCarriedIndividually(t *testing.T) {
 				t.Fatalf("%s %s is not the explicit false it was: %+v", lane.lane, path, one)
 			}
 		}
-		// A sibling that was never written stays absent.
 		if _, found := byPath["preservation.snapshot_observation.remote_confirmed"]; found {
 			t.Fatalf("%s invented a nested observation", lane.lane)
 		}
-		// The non-boolean siblings in the same container survive too.
 		for _, path := range []string{
 			"preservation.snapshot_observation.at",
 			"preservation.snapshot_observation.evidence",
@@ -292,7 +289,6 @@ func TestACredentialValueIsNeverCopiedAnywhere(t *testing.T) {
 	s := aSlotOnDisk(t, t.TempDir())
 	ctx := context.Background()
 	const id = "h-credential"
-	// A harmless synthetic marker standing where a credential would sit.
 	const marker = "SYNTHETIC-CREDENTIAL-MARKER-DO-NOT-COPY"
 	newWorkTask(t, s, id, "seed-"+id, map[string]any{"status": workStatusCompleted})
 	seedTaskBook(t, s, id, map[string]any{})
@@ -312,7 +308,6 @@ func TestACredentialValueIsNeverCopiedAnywhere(t *testing.T) {
 		t.Fatalf("apply = %d %v", code, applied)
 	}
 
-	// Nowhere in the slot does the marker appear.
 	for _, table := range []string{
 		"sp_work_preserved_observation", "sp_work_preserved_record",
 		"sp_work_task_restriction", "sp_work_tasks", "sp_work_turns",
@@ -327,7 +322,6 @@ func TestACredentialValueIsNeverCopiedAnywhere(t *testing.T) {
 			t.Fatalf("the credential marker reached %d row(s) of %s", got, table)
 		}
 	}
-	// And not into the ordinary read either, on either lane.
 	for _, lane := range []workCaller{{lane: laneParent, incarnation: "p"}, {lane: laneMonitor, incarnation: "m"}} {
 		answer, err := s.work(ctx, lane, "task_get", workArgs{ID: id})
 		if err != nil {
@@ -340,8 +334,6 @@ func TestACredentialValueIsNeverCopiedAnywhere(t *testing.T) {
 			}
 			byPath[one.SourcePath] = one
 		}
-		// The credential subjects carry their observation, and the two states
-		// are told apart.
 		if got := byPath["preservation.credential_cleanup"].Text; got != workCleanupRecorded {
 			t.Fatalf("%s cleanup state = %q, want %q", lane.lane, got, workCleanupRecorded)
 		}
@@ -354,8 +346,6 @@ func TestACredentialValueIsNeverCopiedAnywhere(t *testing.T) {
 		if got := byPath["preservation.merge_handoff.credentials"].Text; strings.Contains(got, marker) {
 			t.Fatalf("%s nested credential leaked: %q", lane.lane, got)
 		}
-		// Non-sensitive siblings in the same containers survive, including the
-		// three zeros and the references.
 		for path, want := range map[string]int64{
 			"preservation.latest.uncommitted":    0,
 			"preservation.latest.unpushed":       0,

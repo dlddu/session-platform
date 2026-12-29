@@ -56,12 +56,9 @@ func collidingFixture() []collidingRow {
 			Action:      "표본 분류",
 			AppliesTo:   fmt.Sprintf("합성 전시물 %d", row+1),
 			Restriction: "전시물의 여백을 보존한다.",
-			// 725's literals: the independent source, and a path the carry
-			// itself writes to.
-			Source:     "typed-source",
-			SourcePath: "approval.표본 분류.limits",
+			Source:      "typed-source",
+			SourcePath:  "approval.표본 분류.limits",
 		}
-		// 26 of the 52 non-blocking rows carry an explicit withdrawal.
 		if row < 52 && row%2 == 0 {
 			one.WithdrawnAt = fmt.Sprintf("2026-12-%02dT00:00:00Z", (row%27)+1)
 		}
@@ -126,7 +123,6 @@ func TestAnIndependentRestrictionAtACollidingPathIsNotDeleted(t *testing.T) {
 			rows := collidingFixture()
 			ids := seedCollidingFixture(t, s, rows, shape.onlyNonBlocking)
 
-			// The v3 upgrade itself: reopen so the columns are added by name.
 			s.Close()
 			upgraded, err := newManagerWorkDB(slotDirOf(s), false, testLogger())
 			if err != nil {
@@ -136,7 +132,6 @@ func TestAnIndependentRestrictionAtACollidingPathIsNotDeleted(t *testing.T) {
 			if _, err := upgraded.work(ctx, workCaller{}, "task_list", workArgs{}); err != nil {
 				t.Fatalf("the upgrade failed: %v", err)
 			}
-			// Nothing was marked as the carry's own on the strength of a path.
 			if n := workRow(t, upgraded,
 				"SELECT count(*) AS n FROM sp_work_task_restriction WHERE derived_from=?",
 				workDerivedFromBook)["n"].(int64); n != 0 {
@@ -196,7 +191,6 @@ func TestAnIndependentRestrictionAtACollidingPathIsNotDeleted(t *testing.T) {
 					t.Fatalf("%s kept %d/%d withdrawals after the conversion", lane, count, wantWithdrawn)
 				}
 			}
-			// The allowance sentences carried at the same time.
 			sentences := countScopeSentences(t, ctx, again, rows, shape.onlyNonBlocking)
 			for lane, count := range sentences {
 				if count != shape.wantSentences {
@@ -294,14 +288,11 @@ func TestAdoptionIsByProofAndRetryAddsNothing(t *testing.T) {
 	seedTaskBook(t, s, id, map[string]any{"approval": map[string]any{
 		"scope": []any{"가상 도록 1권에서 그림 목록을 점검한다."},
 	}})
-	// (a) A row an earlier carry could really have written: identical to what
-	// the reader produces from this record right now.
 	workExec(t, s, `INSERT INTO sp_work_task_restriction
 	 (task_id,seq,action,target,restrictions,source,recorded_at,source_path,applies_to,
 	  explicit_denial,statement_kind,qualifiers)
 	 VALUES (?,1,'','',?,'','2026-12-01T00:00:00Z','approval.scope','',0,'scope','{}')`,
 		id, `["가상 도록 1권에서 그림 목록을 점검한다."]`)
-	// (b) A row at the same colliding path with its own source and sentence.
 	workExec(t, s, `INSERT INTO sp_work_task_restriction
 	 (task_id,seq,action,target,restrictions,source,recorded_at,source_path,applies_to,
 	  explicit_denial,statement_kind,qualifiers)
