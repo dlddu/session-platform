@@ -1414,6 +1414,30 @@ restarted may still send them, and they are ignored. The prompt drops
 `attempt=`. An image that knows 11 recreates an empty notice table and serves
 on, so no bump is needed.
 
+**Version 12 gives the review decision and its settlement their own relations
+(2026-12-15).** A review decision and the settlement that closed it are each
+their own relation (`sp_work_review_subject`, `sp_work_task_settlement`)
+instead of two free keys inside the parent's generic bookkeeping. A slot at 9,
+10 or 11 carries what those two keys hold - the open decision and the
+settlements before it - onto the relations that hold them now, in the caller's
+transaction, and writes 12; a slot at 8 or older reaches 12 through the older
+steps and carries on the way. Each carried settlement keeps its link to the
+decision it closed, so "which question did this settle?" still has an answer
+afterwards. A slot that has already been carried is left alone rather than
+doubled. An image that knows only version 11 would read the carried decision
+from a key that no longer holds it and let a task be written straight past an
+open question, so it is stopped at the schema gate.
+
+**Version 13 leaves the monitor no row about its own loop (2026-12-17).** The
+monitor used to keep a row about itself - a title, a state and a free note -
+and that note was where the monitor had been writing settings of its own
+making and then obeying them. The table is dropped on open
+(`workMonitorRowDrop`) and nothing is carried out of it: the schedule is the
+scheduler's, and the work is the tasks and their turns. A slot at 2 to 12 loses
+`sp_work_monitor` on open, rows and all. An image that knows only version 12
+would recreate the table empty and hand the monitor a loop that looks as if it
+had never been registered, so it is stopped at the schema gate.
+
 ## External operation reconciliation
 
 Before create/write/delete, record operation key/kind/intent and approved scope.
