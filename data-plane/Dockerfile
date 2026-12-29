@@ -3,10 +3,8 @@
 # Agent SDK), or its localhost credential proxy sidecar. Shell and Claude
 # expose lifecycle/I/O endpoints and snapshot through the same filesystem
 # archive, and the proxy isolates auth.
-# See cmd/agent and ./README.md.
 # Build from the repo root:  docker build -f data-plane/Dockerfile -t session-platform/data-plane .
 
-# ---- stage 1: build the agent ----
 FROM golang:1.24-bookworm AS build
 WORKDIR /src
 # Module manifests first so the dependency layer caches across source changes.
@@ -15,7 +13,6 @@ RUN go mod download
 COPY data-plane/ ./
 RUN CGO_ENABLED=0 go build -o /out/agent ./cmd/agent
 
-# ---- stage 2: install the official Claude Code package ----
 # Install from the official package in a Node 22, trixie-based build stage, then
 # copy that immutable installation into the runtime. The ARG remains
 # overridable, while the default is a published exact version rather than the
@@ -78,7 +75,6 @@ RUN node --test \
  && node surface-check.mjs --home /tmp/codex-task-surface --mode task \
  && rm -rf /tmp/codex-surface /tmp/codex-task-surface
 
-# ---- stage 3: install the official GitHub CLI release ----
 # Debian trixie's community gh 2.46 package uses retired GitHub APIs. Download
 # a current pinned upstream release instead, verifying the release checksum.
 FROM debian:trixie AS gh-build
@@ -102,7 +98,6 @@ RUN gh_arch="$(dpkg --print-architecture)" \
  && install -D -m 0755 "${gh_archive%.tar.gz}/bin/gh" /out/gh \
  && /out/gh --version
 
-# ---- stage 4: runtime ----
 # A full glibc distro rather than distroless/alpine: the session workload IS an
 # interactive /bin/bash or the Node-based Claude runner and CLI. The pinned
 # Node/Claude runtime and static agent are added below.
@@ -141,8 +136,6 @@ RUN groupadd --gid 1000 session \
  && useradd --uid 1000 --gid 1000 --no-create-home \
       --home-dir /session/state/home --shell /bin/bash session \
  && test "$(id -u session)" = 1000
-# The same image serves both workload modes. Copy the official Node 22 runtime,
-# npm installation metadata, and the pinned Claude Code package together.
 COPY --from=claude-build /usr/local/ /usr/local/
 ENV DISABLE_AUTOUPDATER=1
 RUN node --version && npm --version && claude --version && mcode --version
