@@ -55,7 +55,7 @@ func workDecisionTail(ctx context.Context, tx *sql.Tx, task workTaskAnswer) (int
 		if asked != nil {
 			return total, asked, nil
 		}
-		stands, err := offerStands(ctx, tx, last, "")
+		stands, err := offerStands(ctx, tx, last, "", 0)
 		if err != nil {
 			return 0, nil, err
 		}
@@ -87,7 +87,11 @@ func openReviewTurn(ctx context.Context, tx *sql.Tx, taskID string) (*workTurn, 
 	if turn.Question == nil || *turn.Question != open["question"] {
 		return nil, nil
 	}
-	stands, err := offerStands(ctx, tx, &turn, open["opened_at"].(string))
+	returned, err := reviewReturnedThrough(ctx, tx, taskID)
+	if err != nil {
+		return nil, err
+	}
+	stands, err := offerStands(ctx, tx, &turn, open["opened_at"].(string), returned)
 	if err != nil || !stands {
 		return nil, err
 	}
@@ -97,8 +101,10 @@ func openReviewTurn(ctx context.Context, tx *sql.Tx, taskID string) (*workTurn, 
 // offerStands says whether a turn's question is one a person can still answer:
 // it offers usable choices, and nobody has answered it. An answer stored before
 // openedAt belongs to an earlier review, however much later its turn id is than
-// the turn this one asks on; an empty openedAt counts every later answer.
-func offerStands(ctx context.Context, tx *sql.Tx, turn *workTurn, openedAt string) (bool, error) {
+// the turn this one asks on; an empty openedAt counts every later answer. An
+// answer up to returned is one the review was shown again after
+// (session_work_review_return.go), so it settled nothing either.
+func offerStands(ctx context.Context, tx *sql.Tx, turn *workTurn, openedAt string, returned int64) (bool, error) {
 	if turn.Question == nil || strings.TrimSpace(*turn.Question) == "" ||
 		isFreeInputPlaceholder(*turn.Question) || validateQuestionOffers(turn.Choices) != nil {
 		return false, nil
@@ -111,9 +117,9 @@ func offerStands(ctx context.Context, tx *sql.Tx, turn *workTurn, openedAt strin
 		seen[offer.RequestText] = true
 	}
 	var answered bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sp_work_review_answer_decision WHERE choice_turn_id=?)
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sp_work_review_answer_decision WHERE choice_turn_id=? AND turn_id>?)
  OR EXISTS(SELECT 1 FROM sp_work_turn_origin o JOIN sp_work_turns r ON r.id=o.turn_id
   WHERE r.task_id=? AND r.id>? AND r.requested_at>=? AND o.origin IN `+workPersonOriginsSQL+`)`,
-		turn.ID, turn.TaskID, turn.ID, openedAt).Scan(&answered)
+		turn.ID, returned, turn.TaskID, max(turn.ID, returned), openedAt).Scan(&answered)
 	return !answered, err
 }

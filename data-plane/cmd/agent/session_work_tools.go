@@ -120,7 +120,7 @@ func workSurfaceTail(lane string) []map[string]any {
 	if lane == laneMonitor {
 		tail = append(tail, roundDefinitions()...)
 	}
-	// The three review calls sit after the records' own calls and before the
+	// The review calls sit after the records' own calls and before the
 	// handover: they are about one task's status, so a reader meets them having
 	// already met the task calls they build on (session_work_review.go). The
 	// surface deliberately offers no call that takes a task out of review —

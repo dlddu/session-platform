@@ -116,7 +116,7 @@ const (
 // a worker inside its own turn is the lane that can prove what came back.
 var directUnlockedWrites = []string{
 	"task_put", "turn_append", "turn_patch", "turn_dispatch", turnSendTool, turnCollectTool, taskBookPutTool,
-	taskCompletionVerdictTool, taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool,
+	taskCompletionVerdictTool, taskReviewOpenTool, taskReviewReturnTool, taskReviewResumeTool, taskReviewCompleteTool,
 }
 
 func isDirectUnlockedWrite(name string) bool { return containsString(directUnlockedWrites, name) }
@@ -360,7 +360,7 @@ func workNamedTask(name string, a workArgs) string {
 		return a.ID
 	case "turn_append", "turn_patch", "turn_dispatch", turnSendTool, turnCollectTool, taskBookPutTool,
 		taskCompletionVerdictTool,
-		taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool,
+		taskReviewOpenTool, taskReviewReturnTool, taskReviewResumeTool, taskReviewCompleteTool,
 		sessionCleanupDeleteTool, sessionCleanupRetainTool:
 		return a.TaskID
 	}

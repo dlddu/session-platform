@@ -564,8 +564,27 @@ cannot orphan an open review. The review calls use the following evidence.
 | Call | Transition | Evidence |
 | --- | --- | --- |
 | `task_review_open` | `→ review` | On the task's latest turn, which must still be open (an earlier or an ended turn is refused with `conflict`), record the target, scope, route, basis, full decision question and at least one sendable choice. A wait on a machine stays running. While a review is still open the same subject answers `already_open` and a different one conflicts. A `completed` or `cancelled` task is refused with `conflict` — a correction is new work. |
+| `task_review_return` | `planned → review` | The person's newest answer only asked something, its explanation is recorded, and the decision is still theirs. Shows the review that is still open — same record, turn, question and choices. Name the inquiry's turn, the turn that explains it when that is a later one, and what is still `undecided`. |
 | `task_review_resume` | `planned → running` | A request stored after the review was opened. Record the applicable decision in `outcome.evidence` and the work left in `outcome.remaining`. |
 | `task_review_complete` | `→ completed` | A task that still carries the open review (after the person's request), or running work whose review was already resumed. A completion verdict must be on record quoting the task's current criteria (AC-N19). Supply what the person's answer told you as `outcome.evidence`, the original completion criteria verbatim and empty remaining work; no request turn may still be open. `outcome.accepted`, `outcome.accepted_turn_id` and `outcome.accepted_request` are optional and recorded on the closed review for a reader; `accepted=false` is refused. Which choice the person picked is not read. |
+
+**An answer that asks something back does not settle the review.** The platform
+does not read a person's words, so every answer takes the task to `planned`,
+"what is #552?" included. `task_review_open` cannot undo that: the record never
+closed, so the same subject answers `already_open` and writes nothing, and it
+now adds `not_shown` when the task is not at `review`. `task_review_return` is
+the way back. Whether the message was a question is the caller's statement; the
+platform refuses (`conflict`, nothing written) on what it can see: the answer
+recorded a decision, a newer request exists (an app answer, or a chat
+instruction a parent wrote as a turn), a turn after the question's has not
+ended, no explanation is written, or the task is not at `planned`. The same
+inquiry sent again answers `already_shown` while the review is showing and is
+refused once the person has answered. Each return is one row in
+`sp_work_review_return`; no turn, review or notice is made. `task_get` answers
+`open_review` with the turn it asks on, `answered_turn_id` and its `returns`, so
+a task an earlier image left at `planned` is found and returned the same way.
+An older image ignores the table: it would show such a task at `review` without
+its question, so do not roll back past this image while a returned review waits.
 
 Reopening the same active target, scope and route returns `already_open`.
 A competing question conflicts. A refused transition rolls back its task,
@@ -620,7 +639,8 @@ is a word in the domain (`planned`, `running`, `review`, `completed`,
 move to make, and what has to have happened first, is the monitor's convention.
 What still holds, because it is not about events:
 
-- **Entering `review` is `task_review_open`.** `task_put` neither creates a task
+- **Entering `review` is `task_review_open`**, or `task_review_return` for the
+  review that is still open. `task_put` neither creates a task
   at `review` nor moves one there (`conflict`): it has no field for the question,
   so the person would be shown a review with nothing to answer. Correcting a task
   already shown as `review` is allowed (AC-N13 14번).

@@ -69,10 +69,10 @@
 
 ### 검토 (Review)
 
-- **정의**: 사람이 판단해야 할 것이 생겨 작업이 멈춘 상태(`review`)와, 그 상태를 여닫는 세 호출. 질문·대상·범위·승인 경로·근거와 보낼 수 있는 선택지를 함께 기록한다. 검토를 끝내는 것은 도구가 아니라 사람이 낸 요청이다.
+- **정의**: 사람이 판단해야 할 것이 생겨 작업이 멈춘 상태(`review`)와, 그 상태를 여닫는 호출들. 질문·대상·범위·승인 경로·근거와 보낼 수 있는 선택지를 함께 기록한다. 검토를 끝내는 것은 도구가 아니라 사람이 낸 요청이다.
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [상태 전이·검토·종단](interfaces/transitions.md)
-- **코드 이름**: `task_review_open`·`task_review_resume`·`task_review_complete` (`data-plane/cmd/agent/session_work_review.go`), `workReviewInput`, 기장 키 `details.review`·`details.review_history`
+- **코드 이름**: `task_review_open`·`task_review_resume`·`task_review_complete` (`data-plane/cmd/agent/session_work_review.go`), `task_review_return` (`session_work_review_return.go`), `workReviewInput`, 기장 키 `details.review`·`details.review_history`
 - **혼동 주의**: 옛 상태 `blocked`는 `review`로 합쳐졌다가(AC-N13) 2026-12-12에 퇴역했다([퇴역 용어](retired-terms.md#blocked-작업-상태)). CI의 사람 승인(`review/manual-approval`, `docs/review-policy.md`)이나 코드 리뷰와는 관계없다.
 
 ### 검토 답변 (Review answer)

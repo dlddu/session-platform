@@ -1,4 +1,4 @@
-// `review` is the one status a person's judgement puts a task in, and the three
+// `review` is the one status a person's judgement puts a task in, and the
 // moves into and out of it (AC-N13).
 //
 // What this replaced: the domain carried two statuses for "not moving" —
@@ -16,7 +16,7 @@
 // like any word outside the domain, and a row an older image stored under it
 // reads as `unknown` with the stored word beside it (projectUnknownWorkStatus).
 //
-// None of the three touches a turn's `request`, `instruction`, `response` or
+// None of them touches a turn's `request`, `instruction`, `response` or
 // `explanation`, and none closes a turn: the exchanges are what happened, and a
 // status move does not rewrite how the task got here. What a review replaces is
 // kept — the previous review, and the status a legacy row carried, go onto
@@ -45,11 +45,12 @@ const (
 	workStatusPlanned   = "planned"
 	workStatusCompleted = "completed"
 
-	// The three review calls. They are named for what they do to the task
+	// The review calls. They are named for what they do to the task
 	// rather than for the status they write, because the status is the easy
-	// half — the checks are the point. Only the first of them moves a task into
-	// review; the other two run after the person has answered, and neither is
-	// the way out of it (that is their submitted request).
+	// half — the checks are the point. The first asks something new; the other
+	// two run after the person has answered, and neither is the way out of
+	// review (that is their submitted request). An answer that settled nothing
+	// goes back through task_review_return (session_work_review_return.go).
 	taskReviewOpenTool     = "task_review_open"
 	taskReviewResumeTool   = "task_review_resume"
 	taskReviewCompleteTool = "task_review_complete"
@@ -114,10 +115,10 @@ type workReviewOutcome struct {
 	CompletionCriteria *string `json:"completion_criteria,omitempty"`
 }
 
-// isReviewTool reports whether a name is one of the three moves.
+// isReviewTool reports whether a name is one of the review moves.
 func isReviewTool(name string) bool {
 	switch name {
-	case taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool:
+	case taskReviewOpenTool, taskReviewReturnTool, taskReviewResumeTool, taskReviewCompleteTool:
 		return true
 	}
 	return false
@@ -149,7 +150,7 @@ func reviewToolDefinitions() []map[string]any {
 			"description": "Moves a task to review because something has come up that only the person can settle, and records it on the turn you are in, which has to be the task's latest and still open: the exact target, how far the decision reaches, the official approval route, the question they can answer and what you saw that made it necessary. " +
 				"One call, one transaction — the question and the status cannot land apart. " +
 				"A finished task (" + workStatusCompleted + " or " + workStatusCancelled + ") is not asked about again: a correction or a follow-up is new work, written as a new task. " +
-				"Asking the same thing again is not a second review: a call naming the same target, scope and route while that review is still open answers already_open and writes nothing, so a retry or a fresh request from the person never stacks approvals. A different decision while one is open is a conflict. " +
+				"Asking the same thing again is not a second review: a call naming the same target, scope and route while that review is still open answers already_open and writes nothing, so a retry or a fresh request from the person never stacks approvals. already_open does not put the task back in front of the person: when their answer was only a question and the decision is still theirs, " + taskReviewReturnTool + " does. A different decision while one is open is a conflict. " +
 				"This is not for a wait on a machine. A CI run in flight or a retry the policy already allows is not a question for anybody, and the task stays running.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 				"task_id": str(), "request_id": str(),
@@ -162,6 +163,7 @@ func reviewToolDefinitions() []map[string]any {
 				"expected_version", "expected_turn_version", "expected_book_version", "review"},
 				"additionalProperties": false},
 		},
+		reviewReturnToolDefinition(),
 		{
 			"name": taskReviewResumeTool,
 			"description": "Moves a task to running once the person you were waiting on has submitted their request and you have read what came back: the decision is actually in force and there is more for the work to do. " +
@@ -226,6 +228,9 @@ func validateReviewTool(name string, a workArgs) error {
 			return bad("expected_turn_version must be the turn_version the task's turns were read at")
 		}
 		return validateReviewInput(a.Review)
+	}
+	if name == taskReviewReturnTool {
+		return validateReviewReturn(a)
 	}
 	if a.Outcome == nil {
 		return bad("outcome required")
@@ -369,6 +374,8 @@ func runReviewTool(ctx context.Context, tx *sql.Tx, name string, a workArgs, now
 	switch name {
 	case taskReviewOpenTool:
 		return openTaskReview(ctx, tx, a, now)
+	case taskReviewReturnTool:
+		return returnTaskReview(ctx, tx, a, now)
 	case taskReviewResumeTool:
 		return closeTaskReview(ctx, tx, a, now, workStatusRunning)
 	case taskReviewCompleteTool:
@@ -416,9 +423,18 @@ func openTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 			if answerErr != nil {
 				return nil, answerErr
 			}
-			return map[string]any{
+			reply := map[string]any{
 				"task": answer, "review": open, "already_open": true, "task_version": task.Version,
-			}, nil
+			}
+			// The record is open but the person is not being shown it. Saying
+			// only already_open let a caller take that for "they are asked".
+			if openShown != workStatusReview {
+				reply["not_shown"] = "the person has answered this review and the task is at " + openShown +
+					", so it is not in front of them. If the answer settles it, use " + taskReviewResumeTool + " or " +
+					taskReviewCompleteTool + "; if it only asked something and the explanation is recorded, " +
+					taskReviewReturnTool + " shows this review again"
+			}
+			return reply, nil
 		}
 		return nil, workFail("conflict", "this task is already in review about "+
 			reviewSubjectLine(open)+" — settle or resume that one before asking something else, "+

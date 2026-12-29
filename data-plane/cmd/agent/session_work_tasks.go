@@ -75,6 +75,13 @@ func readWorkTask(ctx context.Context, tx *sql.Tx, id string) (any, error) {
 		"task": answer, "turns_total": total,
 		"turn_version": turnVersion, "book_version": bookVersion,
 	}
+	review, err := readOpenReviewState(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if review != nil {
+		result["open_review"] = review
+	}
 	// What a past approval still restricts, and what a session relation this
 	// slot could not attribute still holds. Both are read here because this is
 	// the call an authorized lane already makes before it assigns, redispatches,

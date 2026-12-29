@@ -275,8 +275,13 @@ sequenceDiagram
         M->>SC: task_review_complete {completion_criteria, evidence}
         SC->>DB: 완료 판정 확인, status=completed, version+1, 리뷰 닫기
     end
+    opt 답이 되묻기만 했고 설명을 적은 뒤에도 정할 것이 남음
+        M->>SC: task_review_return {inquiry_turn_id, explanation_turn_id?, undecided}
+        SC->>DB: 결정·새 요청·끝나지 않은 턴이 없는지 확인
+        SC->>DB: sp_work_review_return INSERT, status=review, version+1 (열린 검토·질문 턴은 그대로)
+    end
     alt 같은 승인을 다시 묻음
-        SC-->>M: already_open (아무것도 쓰지 않음, 카운터 불변)
+        SC-->>M: already_open (아무것도 쓰지 않음, 카운터 불변. planned면 not_shown)
     else 표시상 review인 작업에 resume·complete·bare task_put
         SC-->>M: conflict — 검토 답변이 먼저
     else task_put으로 작업을 review로 옮김
@@ -703,6 +708,19 @@ erDiagram
 | source_id | TEXT | NOT NULL, UK(origin, source_id) | 호출자가 준 요청 id. 재시도가 두 번째 턴이 되지 않게 한다 |
 | author | TEXT | NOT NULL | 기장일 뿐 권한을 주지 않는다 |
 
+#### sp_work_review_return — 되물은 답 뒤에 다시 보인 검토 (추가, 스키마 버전 그대로)
+
+사람의 답이 결정이 아니라 물음이어서 같은 검토를 다시 보인 일 하나가 한 행이다. 열린 검토의 질문은 가장 최근 `inquiry_turn_id` 뒤의 답만 답으로 센다.
+
+| 컬럼 | 타입 | 제약 | 설명 |
+|---|---|---|---|
+| task_id | TEXT | PK | |
+| review_seq | INTEGER | NOT NULL | 다시 보인 `sp_work_review_subject` 행 |
+| inquiry_turn_id | INTEGER | PK | 물음이 적힌 검토 답변 턴 |
+| explanation_turn_id | INTEGER | NOT NULL | 설명이 적힌 턴(물음의 턴과 같을 수 있다) |
+| undecided | TEXT | NOT NULL | 아직 정할 것 |
+| returned_at | TEXT | NOT NULL | |
+
 #### sp_work_review_answer_decision — 고른 결정 (기존, 버전 7에서 `sp_work_request_decision`의 이름을 바꿈)
 
 사람이 고른 선택지가 뜻하는 결정. `action`이 선언된 선택지를 골랐을 때만 생긴다.
@@ -820,6 +838,7 @@ erDiagram
 
 | 버전 | 날짜 | 내용 |
 |---|---|---|
+| v0.24 | 2026-12-29 | 사용자 요청 반영(AC-N13 15번) — 되묻기만 한 답 뒤에 `task_review_return` 으로 열린 검토를 다시 보인다. 표 `sp_work_review_return` 추가, 스키마 버전 그대로 |
 | v0.23 | 2026-12-25 | 사용자 결정 반영(AC-N24) — 끝난 작업의 세션 정리를 작업 상태와 따로 둔다. 표 `sp_work_session_cleanup` 과 도구 `session_cleanup_list`·`session_cleanup_delete`·`session_cleanup_retain`, 스키마 버전은 그대로 |
 | v0.22 | 2026-12-25 | 사용자 요청 반영(AC-N18 16~18번) — 묶지 않은 부모 답을 상태에 남겨 `reply_ticket` 으로 수거하고, 뒤 턴이 이어받은 요청은 `carried_by_turn_id` 로 닫는다(`handed_over`) |
 | v0.21 | 2026-12-23 | 사용자 결정 반영(AC-N18 15번) — `turn_send` 가 닿지 못했고 작업자에게도 기록이 없는 턴을 보내지 않고 닫는다(`undelivered`) |
