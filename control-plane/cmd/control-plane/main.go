@@ -274,7 +274,6 @@ func main() {
 		ReadTimeout:       30 * time.Second,
 	}
 
-	// graceful shutdown
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -446,7 +445,6 @@ func (c config) anyArchiveEnabled() bool {
 		c.codexTask.archiveEnabled
 }
 
-// buildCheckpointStore builds the checkpoint archive backend.
 func buildCheckpointStore(cfg config) (archive.CheckpointStore, error) {
 	if cfg.checkpointS3Bucket == "" {
 		return nil, errors.New("snapshot strategy needs a checkpoint store: set CHECKPOINT_S3_BUCKET")
@@ -461,7 +459,6 @@ func buildCheckpointStore(cfg config) (archive.CheckpointStore, error) {
 	})
 }
 
-// checkpointStoreDesc renders the selected backend for the startup log.
 func (c config) checkpointStoreDesc() string {
 	desc := "s3:" + c.checkpointS3Bucket
 	if c.checkpointS3Endpoint != "" {
