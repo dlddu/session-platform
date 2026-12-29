@@ -37,8 +37,8 @@ func assertNoMonitorRow(t *testing.T, s *managerWorkDB) {
 	if n := workRow(t, s, "SELECT count(*) AS n FROM sqlite_master WHERE name='sp_work_monitor'")["n"]; n != int64(0) {
 		t.Error("the monitor's row is still in the slot")
 	}
-	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"]; v != int64(workSchemaVersionNoMonitorRow) {
-		t.Errorf("schema version = %v, want %d", v, workSchemaVersionNoMonitorRow)
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"]; v != int64(workSchemaVersionDelivery) {
+		t.Errorf("schema version = %v, want %d", v, workSchemaVersionDelivery)
 	}
 }
 
@@ -135,7 +135,7 @@ func TestTheMonitorRowCallsAreAnsweredWithWhereThingsAre(t *testing.T) {
 func TestALaterSlotIsRefusedUntouched(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "plan", "make-plan", nil)
-	workExec(t, s, "UPDATE sp_work_meta SET version=?", workSchemaVersionNoMonitorRow+1)
+	workExec(t, s, "UPDATE sp_work_meta SET version=?", workSchemaVersionDelivery+1)
 	workExec(t, s, "CREATE TABLE sp_work_monitor (id TEXT)")
 	if _, err := s.work(context.Background(), workCaller{}, "task_list", workArgs{}); err == nil || !strings.Contains(err.Error(), "unsupported work schema") {
 		t.Fatalf("a later slot was served: %v", err)

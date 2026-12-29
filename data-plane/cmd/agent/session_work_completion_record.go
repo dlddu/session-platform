@@ -45,8 +45,8 @@ func taskCompletionVerdictDefinition() map[string]any {
 			"task_id": str(), "request_id": str(),
 			"expected_book_version": map[string]any{"type": "integer", "minimum": 1},
 			"result_turn_id":        map[string]any{"type": "integer", "minimum": 1},
-			"completion_criteria":   str(), "evidence": str(),
-		}, "required": []string{"task_id", "request_id", "expected_book_version", "result_turn_id", "completion_criteria", "evidence"},
+			"completion_criteria":   str(), "evidence": str(), "checks": deliveryChecksSchema(),
+		}, "required": []string{"task_id", "request_id", "expected_book_version", "result_turn_id", "completion_criteria", "evidence", "checks"},
 			"additionalProperties": false},
 	}
 }
@@ -66,11 +66,14 @@ func putCompletionVerdict(ctx context.Context, tx *sql.Tx, a workArgs) (any, err
 		return nil, err
 	}
 	verdict := workCompletionVerdict{
-		ResultTurnID: *a.ResultTurnID,
-		Criteria:     a.CompletionCriteria,
-		Evidence:     a.Evidence,
+		Checks: a.Checks, ResultTurnID: *a.ResultTurnID,
+		Criteria: a.CompletionCriteria,
+		Evidence: a.Evidence,
 	}
 	if err := requireJudgeableResult(ctx, tx, a.TaskID, verdict); err != nil {
+		return nil, err
+	}
+	if err := recordDelivery(ctx, tx, a.TaskID, verdict); err != nil {
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx,

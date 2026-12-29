@@ -60,6 +60,10 @@ func readWorkTask(ctx context.Context, tx *sql.Tx, id string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	delivery, err := readDelivery(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
 	total, latest, err := workDecisionTail(ctx, tx, answer)
 	if err != nil {
 		return nil, err
@@ -72,7 +76,7 @@ func readWorkTask(ctx context.Context, tx *sql.Tx, id string) (any, error) {
 	// can write: they are the compare-and-swap values for turns and for the
 	// parent's bookkeeping (session_work_guard.go).
 	result := map[string]any{
-		"task": answer, "turns_total": total,
+		"delivery": delivery, "task": answer, "turns_total": total,
 		"turn_version": turnVersion, "book_version": bookVersion,
 	}
 	// What a past approval still restricts, and what a session relation this
@@ -329,6 +333,9 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 		if err := refuseToEnterReviewWithoutTheQuestion("", status); err != nil {
 			return nil, err
 		}
+		if err := planDelivery(ctx, tx, a, workTask{}); err != nil {
+			return nil, err
+		}
 		task := workTask{
 			ID: a.ID, SessionID: a.Task.SessionID, Title: *a.Task.Title,
 			Description: a.Task.Description, CompletionCriteria: a.Task.CompletionCriteria,
@@ -363,6 +370,9 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 		return nil, err
 	}
 	if err := refuseToEnterReviewWithoutTheQuestion(shown, status); err != nil {
+		return nil, err
+	}
+	if err := planDelivery(ctx, tx, a, current); err != nil {
 		return nil, err
 	}
 	keepsStoredByte := status == shown && current.Status != shown
@@ -564,6 +574,9 @@ func deleteWorkTask(ctx context.Context, tx *sql.Tx, a workArgs) (any, error) {
 		return nil, workFail("conflict", "expected_version does not match")
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM sp_work_turns WHERE task_id=?", a.ID); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM sp_work_delivery WHERE task_id=?", a.ID); err != nil {
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM sp_work_completion_verdict WHERE task_id=?", a.ID); err != nil {

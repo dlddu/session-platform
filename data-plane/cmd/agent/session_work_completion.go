@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"reflect"
 )
 
 // The monitor's latest completion verdict on a task, one row per task: which
@@ -20,9 +21,10 @@ CREATE TABLE IF NOT EXISTS sp_work_completion_verdict (
 // monitor says one collected result meets the task's completion criteria.
 // Completing the task requires it (requireCompletionVerdict).
 type workCompletionVerdict struct {
-	ResultTurnID int64  `json:"result_turn_id"`
-	Criteria     string `json:"completion_criteria"`
-	Evidence     string `json:"evidence"`
+	Checks       []deliveryCheck `json:"checks,omitempty"`
+	ResultTurnID int64           `json:"result_turn_id"`
+	Criteria     string          `json:"completion_criteria"`
+	Evidence     string          `json:"evidence"`
 }
 
 func noRemainingWork(details map[string]any) bool {
@@ -35,7 +37,7 @@ func noRemainingWork(details map[string]any) bool {
 // name images before workSchemaVersionVerdict read, and a monitor running an
 // older skill still sends it, so it is taken when the new name is absent.
 func bookVerdict(input *workLegacyInput) (*workCompletionVerdict, error) {
-	if input.CompletionVerdict != nil && input.CompletionCheck != nil && *input.CompletionVerdict != *input.CompletionCheck {
+	if input.CompletionVerdict != nil && input.CompletionCheck != nil && !reflect.DeepEqual(input.CompletionVerdict, input.CompletionCheck) {
 		return nil, workFail("invalid_argument", "send the verdict once, as completion_verdict")
 	}
 	if input.CompletionVerdict != nil {
@@ -84,6 +86,9 @@ func recordCompletionVerdict(ctx context.Context, tx *sql.Tx, a workArgs) error 
 	if !criteria.Valid || criteria.String != verdict.Criteria {
 		return workFail("conflict", "completion_criteria must quote this task's completion criteria verbatim — read the task again")
 	}
+	if err = recordDelivery(ctx, tx, a.TaskID, *verdict); err != nil {
+		return err
+	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO sp_work_completion_verdict(task_id,result_turn_id,criteria,evidence) VALUES (?,?,?,?)
 	 ON CONFLICT(task_id) DO UPDATE SET result_turn_id=excluded.result_turn_id,criteria=excluded.criteria,evidence=excluded.evidence`,
 		a.TaskID, verdict.ResultTurnID, verdict.Criteria, verdict.Evidence)
@@ -108,5 +113,5 @@ func requireCompletionVerdict(ctx context.Context, tx *sql.Tx, taskID string, cr
 	if criteria == nil || *criteria != quoted {
 		return workFail("conflict", "the completion verdict quotes criteria this task will not carry — judge the result against the task's criteria as they are and record the verdict again")
 	}
-	return nil
+	return requireDelivery(ctx, tx, taskID)
 }
