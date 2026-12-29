@@ -13,6 +13,8 @@ import (
 
 // Separate from task and turn rows so old records and their receipts stay intact.
 // A v13 verdict is history, never a certificate for a new transition.
+const workSchemaVersionDelivery = 14
+
 const deliveryDDL = `
 CREATE TABLE IF NOT EXISTS sp_work_delivery (
  task_id TEXT PRIMARY KEY, plan TEXT NOT NULL, original_request TEXT NOT NULL,
@@ -195,6 +197,28 @@ func checkDelivery(ctx context.Context, tx *sql.Tx, id string, r *deliveryRecord
 	if newer != 0 {
 		return bad()
 	}
+	result, err := loadWorkTurn(ctx, tx, id, v.ResultTurnID)
+	if err != nil {
+		return false, err
+	}
+	body := result.Response
+	if body == nil {
+		body = result.Explanation
+	}
+	if body == nil {
+		return bad()
+	}
+	lines := map[string]bool{}
+	for _, line := range strings.Split(*body, "\n") {
+		lines[strings.TrimSuffix(line, "\r")] = true
+	}
+	var request workTurn
+	if latest != 0 {
+		request, err = loadWorkTurn(ctx, tx, id, latest)
+		if err != nil {
+			return false, err
+		}
+	}
 	seen := map[string]bool{}
 	complete := true
 	met := 0
@@ -220,19 +244,18 @@ func checkDelivery(ctx context.Context, tx *sql.Tx, id string, r *deliveryRecord
 		if !required && c.Item != "artifact" {
 			return bad()
 		}
+		if len(c.Reference)+len(c.Observation) > 4096 {
+			return bad()
+		}
 		if c.State == "unmet" {
 			complete = false
 			continue
 		}
-		if c.TurnID <= 0 || strings.TrimSpace(c.Reference) == "" || strings.TrimSpace(c.Observation) == "" || strings.ContainsAny(c.Reference+c.Observation, "\r\n|") || len(c.Reference)+len(c.Observation) > 4096 {
+		if c.TurnID <= 0 || strings.TrimSpace(c.Reference) == "" || strings.TrimSpace(c.Observation) == "" || strings.ContainsAny(c.Reference+c.Observation, "\r\n|") {
 			return bad()
 		}
-		turn, err := loadWorkTurn(ctx, tx, id, c.TurnID)
-		if err != nil {
-			return false, err
-		}
 		if c.State == "excluded" || c.Item == "acceptance" {
-			if c.TurnID != latest || turn.Request == nil || *turn.Request != c.Observation || c.Reference != "user_request" || turn.EndedAt == nil {
+			if c.TurnID != latest || request.Request == nil || *request.Request != c.Observation || c.Reference != "user_request" || request.EndedAt == nil {
 				return bad()
 			}
 			if c.State == "excluded" {
@@ -257,14 +280,7 @@ func checkDelivery(ctx context.Context, tx *sql.Tx, id string, r *deliveryRecord
 			if c.State != "met" || c.TurnID != v.ResultTurnID {
 				return bad()
 			}
-			if err := requireCollectedResult(ctx, tx, id, c.TurnID, true); err != nil {
-				return false, err
-			}
-			body := turn.Response
-			if body == nil {
-				body = turn.Explanation
-			}
-			if body == nil || !slices.Contains(strings.Split(*body, "\n"), c.Item+" | "+c.Reference+" | "+c.Observation) {
+			if !lines[c.Item+" | "+c.Reference+" | "+c.Observation] {
 				return bad()
 			}
 		}
@@ -293,12 +309,15 @@ func isDeploymentItem(i string) bool {
 	return slices.Contains([]string{"runtime_revision", "production_behavior", "released_build", "feature", "published", "symptom_resolved"}, i) || strings.HasPrefix(i, "installed.") || strings.HasPrefix(i, "executed.")
 }
 
-func recordDelivery(ctx context.Context, tx *sql.Tx, id string, v workCompletionVerdict) error {
+func recordDelivery(ctx context.Context, tx *sql.Tx, id string, v workCompletionVerdict, positiveOnly bool) error {
+	if err := requireJudgeableResult(ctx, tx, id, v); err != nil {
+		return err
+	}
 	r, err := readDelivery(ctx, tx, id)
 	if err != nil {
 		return err
 	}
-	_, err = checkDelivery(ctx, tx, id, r, v)
+	complete, err := checkDelivery(ctx, tx, id, r, v)
 	if err != nil {
 		return err
 	}
@@ -313,11 +332,24 @@ func recordDelivery(ctx context.Context, tx *sql.Tx, id string, v workCompletion
 	if task.Version != v.TaskVersion || turn != v.TurnVersion || task.Status == workStatusCompleted || task.Status == workStatusCancelled {
 		return workFail("conflict", "read the current active task and turn versions before judging")
 	}
+	if !complete && positiveOnly {
+		return workFail("conflict", "criteria_met cannot coexist with unmet items")
+	}
 	raw, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE sp_work_delivery SET assessment=?,task_version=(SELECT version FROM sp_work_tasks WHERE id=?),turn_version=?,book_version=? WHERE task_id=?`, string(raw), id, turn, book, id)
+	_, err = tx.ExecContext(ctx, `UPDATE sp_work_delivery SET assessment=?,task_version=?,turn_version=?,book_version=? WHERE task_id=?`, string(raw), task.Version, turn, book, id)
+	if err != nil {
+		return err
+	}
+	if !complete {
+		_, err = tx.ExecContext(ctx, "DELETE FROM sp_work_completion_verdict WHERE task_id=?", id)
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO sp_work_completion_verdict(task_id,result_turn_id,criteria,evidence) VALUES (?,?,?,?)
+ ON CONFLICT(task_id) DO UPDATE SET result_turn_id=excluded.result_turn_id,criteria=excluded.criteria,evidence=excluded.evidence`,
+		id, v.ResultTurnID, v.Criteria, v.Evidence)
 	return err
 }
 

@@ -142,3 +142,17 @@ func TestDeliveryAuthorityComesFromSubmission(t *testing.T) {
 		mustWork(t, s, "task_put", terminalTaskPut(t, s, id, "done", workStatusCompleted))
 	}
 }
+
+func TestDeliveryRejectsStaleSnapshotAndVerdict(t *testing.T) {
+	s, _ := newTestManagerWorkDB(t)
+	const id = "versions"
+	turn := collectedWork(t, s, id, "start")
+	args := resultVerdictArgs(t, s, id, turn, "check")
+	putWorkTaskStatus(t, s, id, "change", workStatusRunning)
+	wantWorkCode(t, s, taskCompletionVerdictTool, args, "conflict")
+	args = resultVerdictArgs(t, s, id, turn, "fresh")
+	mustWork(t, s, taskCompletionVerdictTool, args)
+	putWorkTaskStatus(t, s, id, "change-again", workStatusRunning)
+	mustWork(t, s, taskCompletionVerdictTool, args)
+	wantWorkCode(t, s, "task_put", terminalTaskPut(t, s, id, "finish", workStatusCompleted), "conflict")
+}

@@ -279,7 +279,7 @@ const (
 	// written straight past an open question, so it is stopped at the schema
 	// gate on its first call instead.
 	workSchemaVersionReviewSubject = 12
-	// workSchemaVersionNoMonitorRow retired the monitor row.
+	// workSchemaVersionNoMonitorRow is the version this image writes and reads:
 	// the monitor keeps no row about its own loop (2026-12-17). The row was a
 	// title, a state and a free note, and the note is where the monitor had
 	// been writing settings of its own making and then obeying them — one of
@@ -293,8 +293,6 @@ const (
 	// had never been registered, so it is stopped at the schema gate on its
 	// first call instead.
 	workSchemaVersionNoMonitorRow = 13
-	// Older writers must not approve a free-text verdict after upgrade.
-	workSchemaVersionDelivery = 14
 )
 
 // workMonitorRowDrop removes the monitor's own row. The rows are its notes

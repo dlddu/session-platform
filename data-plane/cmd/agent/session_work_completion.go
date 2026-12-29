@@ -63,38 +63,7 @@ func recordCompletionVerdict(ctx context.Context, tx *sql.Tx, a workArgs) error 
 	if !noRemainingWork(a.Legacy.Details) {
 		return workFail("conflict", "record criteria_met=true and remaining=[] beside the verdict, or send it with "+taskCompletionVerdictTool)
 	}
-	if err := requireJudgeableResult(ctx, tx, a.TaskID, *verdict); err != nil {
-		return err
-	}
-	// Which collected result meets the criteria is the monitor's judgement,
-	// made from everything it read — a review answer included. The platform
-	// does not narrow it by what the person picked (2026-12-12); it only
-	// refuses a verdict while somebody's request is still unanswered.
-	latest, err := currentResultTurn(ctx, tx, a.TaskID, 0)
-	if err != nil {
-		return err
-	}
-	receipt, _, found, err := latestRequestTurnOf(ctx, tx, a.TaskID)
-	if err != nil {
-		return err
-	}
-	if found && receipt > latest {
-		return workFail("conflict", "finish the latest submitted request before judging")
-	}
-	var criteria sql.NullString
-	if err := tx.QueryRowContext(ctx, "SELECT completion_criteria FROM sp_work_tasks WHERE id=?", a.TaskID).Scan(&criteria); err != nil {
-		return err
-	}
-	if !criteria.Valid || criteria.String != verdict.Criteria {
-		return workFail("conflict", "completion_criteria must quote this task's completion criteria verbatim — read the task again")
-	}
-	if err = recordDelivery(ctx, tx, a.TaskID, *verdict); err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO sp_work_completion_verdict(task_id,result_turn_id,criteria,evidence) VALUES (?,?,?,?)
-	 ON CONFLICT(task_id) DO UPDATE SET result_turn_id=excluded.result_turn_id,criteria=excluded.criteria,evidence=excluded.evidence`,
-		a.TaskID, verdict.ResultTurnID, verdict.Criteria, verdict.Evidence)
-	return err
+	return recordDelivery(ctx, tx, a.TaskID, *verdict, true)
 }
 
 // requireCompletionVerdict is the one condition every way into `completed`

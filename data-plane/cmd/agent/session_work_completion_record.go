@@ -34,7 +34,7 @@ func taskCompletionVerdictDefinition() map[string]any {
 	str := func() map[string]any { return map[string]any{"type": "string"} }
 	return map[string]any{
 		"name": taskCompletionVerdictTool,
-		"description": "Your completion verdict on one task: after reading a collected, closed result — and anything a person answered in review about it — record that this result meets the task's completion criteria. " +
+		"description": "Your completion verdict on one task: after reading a collected, closed result — and anything a person answered in review about it — record the item checks for the current task_version and turn_version from task_get. An unmet check records progress and withdraws any prior positive verdict. " +
 			"Completing the task (task_put with completed, or " + taskReviewCompleteTool + ") requires this on record first, and refuses a verdict that does not quote the task's current criteria. " +
 			"result_turn_id must name a turn whose result was collected and ended; a verdict is refused while a person's submitted request is still unanswered, and it is dropped by the platform if a newer result lands on that turn. " +
 			"completion_criteria must repeat the task's own completion_criteria verbatim — a mismatch is refused rather than taken as an update, because a verdict against criteria somebody edited since is a verdict about different work. " +
@@ -70,17 +70,7 @@ func putCompletionVerdict(ctx context.Context, tx *sql.Tx, a workArgs) (any, err
 		Criteria: a.CompletionCriteria,
 		Evidence: a.Evidence,
 	}
-	if err := requireJudgeableResult(ctx, tx, a.TaskID, verdict); err != nil {
-		return nil, err
-	}
-	if err := recordDelivery(ctx, tx, a.TaskID, verdict); err != nil {
-		return nil, err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO sp_work_completion_verdict(task_id,result_turn_id,criteria,evidence) VALUES (?,?,?,?)
-		 ON CONFLICT(task_id) DO UPDATE SET
-		   result_turn_id=excluded.result_turn_id,criteria=excluded.criteria,evidence=excluded.evidence`,
-		a.TaskID, verdict.ResultTurnID, verdict.Criteria, verdict.Evidence); err != nil {
+	if err := recordDelivery(ctx, tx, a.TaskID, verdict, false); err != nil {
 		return nil, err
 	}
 	return map[string]any{
