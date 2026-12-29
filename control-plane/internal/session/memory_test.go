@@ -8,8 +8,6 @@ import (
 	"time"
 )
 
-// A manifest written while the tier was the boolean doubleMemory recovers at
-// tier 2.
 func TestLegacyDoubleMemoryManifestReadsAsTierTwo(t *testing.T) {
 	wire := []byte(`{"version":1,"id":"0123456789abcdef0123456789abcdef","name":"n","workloadType":"shell","doubleMemory":true,"createdAt":"2026-11-16T00:00:00Z","checkpoint":{"ref":"r"}}`)
 	m, err := DecodeManifest(wire)
