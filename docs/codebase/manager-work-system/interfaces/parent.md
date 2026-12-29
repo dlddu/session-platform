@@ -13,12 +13,12 @@
     - 상태 전이: `readTaskBook`
     - 모니터 회차: `readWorkLegacy`, `workTableExists`
     - 작업·턴 기록: `taskBookPutTool` 이름
-- **입력**: `task_book_put`은 `expected_book_version`과 기장 전체(stage·owner·sessions·details, 선택 `completion_verdict`)를 받는다. 부분 갱신은 없다.
+- **입력**: `task_book_put`은 `expected_book_version`과 기장 전체(stage·owner·sessions·details, 선택 `completion_verdict`)를 받는다. 부분 갱신은 없다. 전환된 슬롯에서는 두 호출이 모두 퇴역 안내로 거절된다 — 판정을 남기는 길은 전용 호출 `task_completion_verdict_put` 다.
 - **출력**: `workLegacyRecord` — 기장, `book_version`, 그 작업에 걸린 회차 실행 의도(`action_intents`, [roundEffects](monitor.md#roundeffects))
 - **지켜야 할 조건**:
     - 기장 쓰기는 `book_version`만 올리고 작업 `version`은 그대로 둔다.
     - 기장을 통째로 바꿔도 열린 검토는 지켜진다([preserveOpenDecision](transitions.md#검토-기록-읽기)).
-    - `completion_verdict`가 있으면 같은 트랜잭션에서 [완료 판정](transitions.md#완료-판정)을 기록한다.
+    - `completion_verdict`가 있으면 같은 트랜잭션에서 [완료 판정](transitions.md#완료-판정)을 기록한다 — 미전환 슬롯의 옛 길이며, 전환된 슬롯에서는 전용 호출 `task_completion_verdict_put`만 그 기록을 남긴다.
     - `readTaskBook`은 기장 테이블(`sp_work_task_book`)만 읽는다. 작업을 지워도 기장은 남고, 그 기장은 읽히지만 더 쓰이지 않는다(`task_book_put`은 conflict).
 - **사용 용어**: [부모 기장](../glossary.md#부모-기장-task-book)
 

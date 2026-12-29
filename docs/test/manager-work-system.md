@@ -106,7 +106,7 @@
   작업에 앱 경로로 요청을 제출하고, `task_review_open` 을 불러 본다 → (g) `db` 의 raw SQL 로 기존 작업의 `status` 를 `UPDATE` 한다
 - **기대 결과**: (a) 그 한 호출로 버전이 **6** 이 되고 트리거 둘과 의도 테이블이 **없다**. 두 작업의 상태는 그대로 읽힌다 → (b) `running` 까지는
   모두 성공하고 version 이 하나씩 오른다 — 서버는 상태가 영역 안의 낱말인지만 본다. 판정 없는 `completed` 는 `conflict` 이고 거절문이
-  `completion_verdict` 를 이름으로 대며, 판정을 남긴 뒤에는 성공한다(AC-N19 4번) → (c) 성공한다 — 끝난 작업을 `task_put` 이 막지 않는다
+  `task_completion_verdict_put` 을 이름으로 대며, 판정을 남긴 뒤에는 성공한다(AC-N19 4번) → (c) 성공한다 — 끝난 작업을 `task_put` 이 막지 않는다
   → (d) 요청 전에는 셋 다 `conflict` 이고 거절문이 「`review` 를 떠나는 길은 사람의 요청」을 말한다. 제출하면 `planned` 가 되지만 열린 검토
   기록이 남아 있으므로 `running` 쓰기는 `conflict` 이고 거절문이 `task_review_resume`·`task_review_complete` 를 이름으로 댄다 → (e) resume 이
   `running` 으로 옮기고 검토를 이력으로 닫는다. 그 뒤 판정 없는 `completed` 는 `conflict` 이고, 판정을 남기면 성공한다 → (f) 요청은 409(`task_closed`)이고 턴이
@@ -115,7 +115,7 @@
   테스트 `TestOpeningAFencedSlotDropsTheTransitionFence`·`TestANewSlotIsBornPastTheMove`·`TestCompletionNeedsTheMonitorsVerdict`·
   `TestWorkStatusWriteWillNotOrphanAnOpenReview`·`TestTerminalCompletedResultIsNotReopened`·`TestTerminalCancelAndMetadataAmend` 이다.
 - **📌 보완 (2026-12-11) — 사람에게 묻는 것은 검토뿐이고, 끝난 작업은 다시 열리지 않는다**: (가) `running` 작업에 `turn_append`·`turn_patch` 로 질문이나 선택지를 적으면 `invalid_argument` 이고 턴 카운터가 오르지 않는다. 같은 턴에서 질문·선택지를 `null` 로 비우는 패치는 받는다. (나) `review` 가 아닌 작업의 `task_get`·작업 보기는 최신 턴을 질문·선택지 없이 내놓고, 턴 목록은 옛 이미지가 남긴 질문을 이력으로 그대로 싣는다. (다) `completed`·`cancelled` 작업에 요청을 저장하면 409(`task_closed`)이고 턴이 남지 않는다. 끝나기 전에 저장한 같은 id 재전송은 200 이다. (라) `completed` 작업에 `task_review_open` 은 `conflict` 이고 상태·version·턴이 그대로다. 데이터 플레인 단위 테스트(`TestReviewTurnQuestions`, `TestWorkViewsCarryTheAgreedModelOutOfTheSession`, `TestWorkCompletedTaskIsNotReopened`, `TestTerminalCompletedResultIsNotReopened`, `TestTerminalCancelAndMetadataAmend`)가 확인한다. 실파드 e2e 는 아직 이 경계를 밟지 않는다.
-- **📌 보완 (2026-12-12) — 완료는 모니터의 완료 판정을 요구하고, 검토 답변은 판정의 근거일 뿐이다(AC-N19)**: (b)·(e) 의 완료 쓰기 기대를 그에 맞춰 고쳤다. 더해서 (마) 검토에 자유 입력으로 답한 작업을 모니터가 답한 뒤 판정을 남기고 `task_review_complete` 를 `outcome.accepted` 없이 부르면 `completed` 가 된다. (바) 판정 뒤 기장에 남은 일을 적으면 판정이 지워지고 검토 완료가 `conflict` 이다. (사) 버전 8 슬롯을 열면 `sp_work_completion_check` 가 행째 `sp_work_completion_verdict` 로 바뀌고 버전이 9 가 된다. 데이터 플레인 단위 테스트(`TestCompletionNeedsTheMonitorsVerdict`, `TestACompletionCheckIsReadAsTheVerdict`, `TestWorkReviewCompletesOnTheMonitorsVerdictWhateverTheAnswer`, `TestWorkReviewCompletionNeedsTheVerdict`, `TestAVersionEightSlotRenamesItsCompletionChecks`)가 확인한다.
+- **📌 보완 (2026-12-12) — 완료는 모니터의 완료 판정을 요구하고, 검토 답변은 판정의 근거일 뿐이다(AC-N19)**: (b)·(e) 의 완료 쓰기 기대를 그에 맞춰 고쳤다. 더해서 (마) 검토에 자유 입력으로 답한 작업을 모니터가 답한 뒤 판정을 남기고 `task_review_complete` 를 `outcome.accepted` 없이 부르면 `completed` 가 된다. (바) 판정한 결과 턴이 다시 열리거나 반납되면 판정이 지워지고 검토 완료가 `conflict` 이다. (사) 버전 8 슬롯을 열면 `sp_work_completion_check` 가 행째 `sp_work_completion_verdict` 로 바뀌고 버전이 9 가 된다. 데이터 플레인 단위 테스트(`TestCompletionNeedsTheMonitorsVerdict`, `TestACompletionCheckIsReadAsTheVerdict`, `TestWorkReviewCompletesOnTheMonitorsVerdictWhateverTheAnswer`, `TestWorkReviewCompletionNeedsTheVerdict`, `TestAVersionEightSlotRenamesItsCompletionChecks`)가 확인한다.
 - **검증 AC**: AC-N13(9번), AC-N19
 
 ### 시나리오 14: 분리된 모니터가 지금 무엇을 하고 있는지 세션 밖에서 읽힌다 — 한가함과 닿지 않음, 기다림과 유실을 가른다
@@ -229,7 +229,7 @@
 - **7.** **기술 대기는 running 에 머문다.** CI 가 진행 중이거나 정책상 자동 재시도가 허용된 대기는 **아무에게도 질문이 아니다** — 그것을 review 에 두면 없는 결정을 사람 앞에 만든다. 실패한 검사를 다시 돌릴지는 미리 적어 둔 진술이 아니라 **모니터가 관측한 실행을 보고** 판단하며, 플랫폼은 대기의 근거를 따로 읽지 않는다(옛 기장의 `details.technical_wait` 는 읽지 않고, 남은 키는 지우지 않는다). 기장 레인(`task_book_put`)은 작업 version 을 움직이지 않으므로 기장을 적는 것이 화면을 무효화하지 않는다. `task_review_open` 은 `route` 와 `question` 을 요구하므로 기술 대기로는 모양 자체가 통과하지 않는다.
 - **8.** **보존.** 과거 `blocked` 의 원인·근거, 이력·턴·선택, 승인 대기, owner/CAS, cursor 와 dispatch receipt 는 전부 그대로다. 어느 호출도 턴의 `request`·`instruction`·`response`·`explanation` 과 `ended_at` 을 바꾸지 않는다(원천 이력 비변경). 덮어쓰는 승인 기록은 `details.review_history` 로 **누적**되고, 레거시 행을 resume/complete 할 때는 **저장된 낱말과 그것을 읽은 근거**가 그 항목에 들어간다 — 그러지 않으면 왜 붙잡혀 있었는지의 유일한 기록이 지워진다. 읽을 수 없는 JSON 기장은 **덮지 않는다**(유일한 사본일 수 있다).
 - **9.** **상태 값에 전이 제약을 두지 않는다.** 작업 레코드는 **전체 교체 + version CAS** 로 쓰이고, `task_put` 은 영역 안의 상태를 주어진 대로 쓴다. 거절하는 이동은 `review` 로 들어가는 것(14번)과 떠나는 것(12번), 있는 작업을 완료 판정 없이 `completed` 로 옮기는 것(AC-N19)이다. 새 작업은 `review` 말고는 어느 상태로든 만들 수 있고, 끝난 작업도 `task_put` 으로는 다시 움직일 수 있으며, `unknown` 도 영역 안의 낱말이다. 읽은 상태를 그대로 다시 쓰는 갱신은 디스크의 옛 바이트(이 이미지가 모르는 값)를 덮어쓰지 않는다. 버전 4·5 슬롯에 있던 전이 울타리(전이 의도 테이블 `sp_work_transition_intent` 와 `sp_work_tasks` 의 트리거 둘)는 처음 열릴 때 호출자의 트랜잭션 안에서 행째 걷히고 버전이 6 이 된다 — 절반만 걷힌 DB 는 남지 않는다. 전이의 규율은 모니터의 몫이다(운영 구성). 정정이나 후속은 새 작업이다.
-- **10.** **등록은 아무것도 합성하지 않는다.** `task_put` 한 번이 쓰는 것은 **작업 행과 그 쓰기 응답 둘뿐**이다 — 기장·카운터·출처·턴·claim·dispatch는 전부 0건이고, 실행을 금지하는 플래그 같은 레코드는 **존재하지도 합성되지도 않는다**(합의한 컬럼만 있는 테이블이므로 들어갈 자리가 없다). `planned → running` 과 `running → completed` 는 `task_put` 하나로 되고 추가 착수 승인·토큰을 요구하지 않는다 — 다만 `completed` 는 그 전에 기장 쓰기로 남긴 모니터의 완료 판정을 요구한다(AC-N19 4번). 일반 기능 추가에 `execution_authorized:false` 류의 값을 만들지 않는다는 뜻이고, 도구 표면에도 그런 인자가 없다.
+- **10.** **등록은 아무것도 합성하지 않는다.** `task_put` 한 번이 쓰는 것은 **작업 행과 그 쓰기 응답 둘뿐**이다 — 기장·카운터·출처·턴·claim·dispatch는 전부 0건이고, 실행을 금지하는 플래그 같은 레코드는 **존재하지도 합성되지도 않는다**(합의한 컬럼만 있는 테이블이므로 들어갈 자리가 없다). `planned → running` 과 `running → completed` 는 `task_put` 하나로 되고 추가 착수 승인·토큰을 요구하지 않는다 — 다만 `completed` 는 그 전에 전용 호출 `task_completion_verdict_put` 로 남긴 모니터의 완료 판정을 요구한다(AC-N19 4번). 일반 기능 추가에 `execution_authorized:false` 류의 값을 만들지 않는다는 뜻이고, 도구 표면에도 그런 인자가 없다.
 - **11.** **리뷰를 떠나는 판정은 상태 낱말이 아니라 열린 기록이다.** 검토 답변이 저장되면 검토를 기다리던 작업은 같은 트랜잭션에서 `planned` 로 접수된다(AC-N7 4번) — 사람이 문장을 보낸 것으로 결정이 정리되지는 않으므로 **기록된 리뷰는 열린 채** 남고 상태 바이트만 움직인다. 그래서 `task_review_resume`·`task_review_complete` 는 **열린 리뷰를 든, 그러나 표시상 `review` 가 아닌** 작업에서 돈다 — 접수된 그 상태다. 표시상 `review` 는 이 조건이 아니다 — 12번대로 거절된다. `planned` 에 대한 규칙이 아니다 — 표시상 `review` 가 아닌 어떤 상태든 열린 기록이 있으면 닫을 수 있고, 기록이 없으면 닫을 수 없다. 이미 재개되어 열린 리뷰가 없는 `running` 작업의 `task_review_complete` 는 닫을 리뷰 없이 완료만 한다(4번). 이력 항목의 `from_status` 가 큐에서 닫혔다는 사실을 남긴다. 반대로 **열린 리뷰를 버려두고 지나갈 수는 없다**: 열린 리뷰가 있는 작업에 `task_put` 으로 `running`·`completed` 를 쓰면 거절된다(「도는 중」으로 읽히는데 사람이 기다린다는 기록은 읽기 경로에 없는 곳에만 남는다). 9번의 「전이 제약 없음」과 다른 것이다 — 「어느 상태에서 어디로」가 아니라 「이 쓰기가 **버려두고 갈 기록**이 있는가」를 묻는 정합성 검사이고, 그래서 기록이 없는 작업은 전과 같이 어디로든 가며, 지나갈 길이 둘 있다(근거를 실은 두 호출로 닫기, 또는 `task_book_put` 으로 기장 교체). **완료는 그 리뷰를 닫는다** — `outcome.evidence` 가 사람의 답에서 모니터가 무엇을 읽었는지 말하고 닫힌 검토 이력에 남으며(AC-N19 6번), 답하지 않은 요청 턴이 남아 있으면 여전히 거절된다.
 - **12.** **`review` 를 떠나는 길은 검토 답변의 저장 하나다 — 이 두 호출도 그 길이 아니다.** AC-N7 7번이 계약이고, 이 AC 의 두 출구가 맞출 쪽이다. 표시상 `review` 인 작업에서는 **일반 `task_put` 과 `task_review_resume`·`task_review_complete` 가 모두 거절**된다 — 일반 writer 는 `planned`·`unknown` 을 포함해 `review` 를 벗어나는 **어떤 목적 상태도** 쓸 수 없고(답 없이 옮긴 `planned` 는 비어 있는 큐 자리를 답으로 만든다), 열린 정식 리뷰 기록·질문의 유무와 **무관**하다. 과거 신청·보내지 않은 선택 초안·다른 곳의 승인·누군가의 결과 수락·답 도착 전에 읽은 version 은 그 답을 대신하지 않는다 — 질문 옆에 적을 **근거**다(`task_book_put`·`turn_patch`). 판정은 persisted row 에서 계산한 **표시상** 상태와 **목적** 상태를 비교한다. 사람이 **선택지 중 하나를 고르거나 자기 말로 써서 제출**하면 그 답이 저장되는 같은 트랜잭션에서 작업이 `planned` 로 접수되고(AC-N7 4번), **그때부터** 모니터가 기존 권한과 실제 잔여 업무로 판단해 resume·complete 한다. 판정은 접수·일반 writer 와 **같은 읽기 경로**(`workStatusAsShown`)에 묻는다 — 세 writer 가 「어느 작업이 검토 중인가」를 두고 어긋날 수 없다. 접수 뒤의 출구는 **답이 실제로 저장돼 있을 것**을 적극적으로 확인한다(열린 리뷰의 턴 이후에 출처가 `review_answer`·`app_request`·`user_request` 인 턴이 있을 것 — AC-N7 「사람이 답했는지」) — 상태만 `review` 를 벗어난 다른 쓰기로는 열리지 않는다. **묻는 질문은 보낼 문장을 적어도 하나 올린다**: 이탈이 그 사람의 제출에 달렸으므로 아무것도 올리지 않은 질문은 자유 입력만 남긴다. 자유 입력은 선택지 유무와 무관하게 늘 열려 있다.
 - **13.** **고아 방지는 허용목록으로 쓴다.** 열린 리뷰가 있는 작업에 bare `task_put` 이 쓸 수 있는 것은 **질문이 아직 열려 있을 수 있는 세 상태**(`planned`·`review`·`unknown`)뿐이다. `review` 는 이미 `review` 로 보이는 작업을 고칠 때만이다(14번). 거절 목록이 아니라 허용목록으로 적은 이유는, 「끝났다」의 둘째 이름이 더해지는 날 그 구멍이 저절로 막히게 하려는 것이다 — `cancelled`(AC-N12)가 정확히 그 모양이었다.
@@ -309,7 +309,7 @@
    묶인 부모 답이 없음은 각각 문장으로 거절된다.
 - **7.** **영수증은 「안 나갔다」를 막는다.** 발송 기록에 수거된 영수증이 있으면 `turn_dispatch` 의 `observed=not_accepted` 로 다른 key 를
    세우는 것이 거절된다 — 영수증이 곧 나갔다는 증거다.
-- **8.** **완료 판정은 작업의 지금 기준과 대조한다.** `task_book_put.record.completion_verdict` 는 수거되고 닫힌 결과 턴을 가리키고
+- **8.** **완료 판정은 작업의 지금 기준과 대조한다.** 전용 호출 `task_completion_verdict_put` 은 수거되고 닫힌 결과 턴을 가리키고
    그 작업의 완료 기준을 **지금 적힌 그대로** 인용해야 한다. 수거 시점의 기준을 복사해 두던 트리거는 없어졌으므로, 결과를 받은 뒤
    기준을 고쳤다면 고친 기준으로 판정한다. 작업마다 마지막 판정 하나를 남기고(`sp_work_completion_verdict`), 완료 전이가 그것을
    요구한다(AC-N19 — 옛 이름 「완료 확인」, `completion_check`).
@@ -368,31 +368,31 @@
 
 > AC-N19: 「완료」는 약속한 기준을 채웠다는 뜻이고, 그 근거가 남는다
 
-- **1.** **판정은 기장 쓰기에 남는다.** `task_book_put.record.completion_verdict {result_turn_id, completion_criteria, evidence}` 를
-   `details.criteria_met: true`·`details.remaining: []` 와 같은 쓰기에 싣는다. 작업마다 마지막 판정 하나가 남고 새 판정이 덮어쓴다
-   (`sp_work_completion_verdict`). 담는 것은 **만족한다는 판정뿐**이다 — 미달은 기장의 `remaining` 에 적는 남은 일이다.
+- **1.** **판정은 전용 호출에 남는다.** `task_completion_verdict_put {task_id, request_id, expected_book_version, result_turn_id, completion_criteria, evidence}` 로
+   남긴다. 작업마다 마지막 판정 하나가 남고 새 판정이 덮어쓴다
+   (`sp_work_completion_verdict`). 담는 것은 **만족한다는 판정뿐**이다 — 미달은 남은 일로 따로 적어 남긴다.
 - **2.** **어느 결과를 판정할지는 모니터가 고른다.** 판정할 결과 턴은 이 작업의 수거되고 닫힌 결과여야 하고, 사람의 요청이 마지막 결과보다
    나중에 와서 아직 답해지지 않았으면 거절된다. 그 밖에 플랫폼은 결과를 좁히지 않는다 — 사람이 검토에서 고른 선택지(`accept` 결정)가
    가리키는 결과로만 판정을 받던 검사는 없어졌다.
 - **3.** **기준은 지금 그대로 인용한다**(AC-N18 8번 그대로). 결과를 받은 뒤 기준을 고쳤다면 고친 기준으로 판정한다.
 - **4.** **완료는 판정을 요구한다.** 작업을 `completed` 로 들이는 쓰기 — `task_put` 과 `task_review_complete` — 는 완료 판정이 있고 그 판정이
-   **그 쓰기 뒤 작업에 남을 기준**을 인용할 때만 통과한다. 없거나 다른 기준을 인용하면 `conflict` 이고 거절문이 `task_book_put` 의
-   `completion_verdict` 를 이름으로 댄다. 이미 `completed` 인 작업의 제목 고침처럼 들어가지 않는 쓰기는 묻지 않는다. 사건 표를 되살린
+   **그 쓰기 뒤 작업에 남을 기준**을 인용할 때만 통과한다. 없거나 다른 기준을 인용하면 `conflict` 이고 거절문이
+   `task_completion_verdict_put` 을 이름으로 댄다. 이미 `completed` 인 작업의 제목 고침처럼 들어가지 않는 쓰기는 묻지 않는다. 사건 표를 되살린
    것이 아니다 — `review` 를 떠나는 문(AC-N7 7번)처럼 **들어가는 문 하나에 조건 하나**다.
-- **5.** **판정이 물러나면 완료의 길도 닫힌다.** 기장이 남은 일을 말하거나(`criteria_met`·빈 `remaining` 을 잃음) 판정한 결과 턴이 다시
+- **5.** **판정이 물러나면 완료의 길도 닫힌다.** 판정한 결과 턴이 다시
    열리거나 반납되면 판정이 지워지고, 다시 판정할 때까지 완료 쓰기는 거절된다.
 - **6.** **검토 요청과 검토 답변은 플랫폼의 판정에 들어가지 않는다.** 사람의 답은 모니터가 읽고 판정의 근거로 삼는다. 그래서
    `task_review_complete` 는 `outcome.accepted` 를 요구하지 않고(있으면 이력에 적고, `false` 면 판정과 어긋나므로 거절), 사람이 고른
    선택이 `accept` 인지 읽지 않는다. `outcome.evidence` 는 사람의 답에서 모니터가 읽은 것이고 닫힌 검토 이력에 남는다. 자유 입력으로
    답했어도 모니터가 판정을 남기면 완료된다.
-- **7.** **이름.** 도구 필드는 `completion_verdict` 이다. 옛 스킬이 보내는 `completion_check` 도 입력으로 받고, 둘이 함께 와서 다르면
-   `invalid_argument` 다. 읽기(`task_book_get`)는 `completion_verdict` 로만 답한다.
+- **7.** **이름.** 판정을 남기는 도구 이름은 `task_completion_verdict_put` 이고, 그 인자는 `result_turn_id`·`completion_criteria`·`evidence` 다.
+   옛 스킬이 보내는 `completion_check` 는 전용 호출이 받지 않는다 — 미전환 슬롯의 기장 쓰기(`task_book_put`)만 입력으로 받는다.
 - **8.** **스키마 버전 9 가 이 모양이다.** 버전 8 슬롯은 처음 열릴 때 호출자의 트랜잭션 안에서 `sp_work_completion_check` 를 행째
    `sp_work_completion_verdict` 로 바꾼다. 두 표가 함께 있으면 아무것도 바꾸지 않고 거절한다. 버전 7 이하 슬롯은 옮길 때 판정을 바로 새
    표에 쓴다. 9 를 모르는 이미지는 스키마 게이트에서 첫 호출에 거절된다 — 판정 없이 완료하는 옛 이미지가 슬롯을 쓰지 못한다.
 
 - **검증 방법**: 데이터 플레인 단위 테스트가 실제 매니저 작업 DB·실제 사이드카 MCP 로 확인한다 — 판정 없는 `task_put(completed)` 가
-  `conflict` 이고, 남은 일이 있는 판정이 거절되며, 판정 뒤 기준을 바꾸며 완료하는 쓰기가 거절되고, 판정이 있으면 완료되고 끝난 작업의
+  `conflict` 이고, 남은 일이 있는 판정은 거절되며(미전환 슬롯의 기장 쓰기 경로), 판정 뒤 기준을 바꾸며 완료하는 쓰기가 거절되고, 판정이 있으면 완료되고 끝난 작업의
   제목 고침은 막히지 않는 것(`TestCompletionNeedsTheMonitorsVerdict`), 옛 이름 `completion_check` 로 보낸 판정이 같은 판정으로 읽히고
   두 이름이 어긋나면 거절되는 것(`TestACompletionCheckIsReadAsTheVerdict`), 자유 입력으로 답한 검토가 `outcome.accepted` 없이 모니터의
   판정만으로 완료되는 것(`TestWorkReviewCompletesOnTheMonitorsVerdictWhateverTheAnswer`), 판정이 물러난 뒤 검토 완료가 거절되는 것

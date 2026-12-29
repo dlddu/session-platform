@@ -219,8 +219,8 @@ sequenceDiagram
     SC->>DB: final 원문 → response, 작업자 끝 시각 → worker_ended_at
     M->>SC: turn_collect {task_id, turn_id, close: true}
     SC->>DB: worker_ended_at → ended_at
-    M->>SC: task_book_put {completion_verdict, criteria_met: true, remaining: []}
-    SC->>DB: 기장 갱신, 완료 판정 UPSERT (sp_work_completion_verdict)
+    M->>SC: task_completion_verdict_put {result_turn_id, completion_criteria, evidence}
+    SC->>DB: 완료 판정 UPSERT (sp_work_completion_verdict)
     M->>SC: task_put {status: completed}
     SC->>DB: 완료 판정 확인(지금 기준 인용), status=completed, version+1
     alt version이 그 사이 움직임
@@ -235,7 +235,7 @@ sequenceDiagram
 수거는 값을 받지 않는다. 키로 보낸 턴은 그 키로 작업자에게 묻는다. 직접 보낸 턴은 사이드카가 배정(작업·턴·claim·발송 키·대상·지시)으로 색인된 작업자 영수증을 에이전트의 `/turn`에서 읽고, 트랜잭션 안에서 배정이 그대로인지 다시 확인한 뒤 접수 번호를 발송 기록에, 수락 seq를 턴에 쓴다. 영수증이 있다는 것은 일이 나갔다는 증거라 발송 상태도 `dispatched`로 정한다. `turn_patch`로 `session_seq`를 쓰는 것은 거절된다.
 10~11. `running` 쓰기는 version만 맞으면 된다. 배정 증거(지시·claim·발송·영수증·접수 seq)는 턴 부기에 남지만 상태 쓰기가 그것을 요구하지는 않는다.
 12~16. 작업자의 턴이 끝나면 사이드카가 그 `final_answer`를 원문 그대로 `response`에 쓰고, 작업자의 끝 시각을 영수증 옆(`worker_ended_at`)에 남긴다. 답 없이 끝났으면 끝 시각만 남는다. 작업자가 받은 적 없는 턴은 작업자에게 확인한 뒤 결과 없이 닫을 수 있다(`undelivered`). 배정 없는 요청은 부모의 답으로 닫는다 — 답할 때 묶지 않았으면 남은 답의 접수 번호를 대고, 뒤 턴이 이어받았으면 그 턴을 댄다(`handed_over`). `close: true`면 그 끝 시각으로 턴을 닫는다. `close`가 없으면 턴은 열린 채로 남아 결과에 대한 검토 질문을 같은 턴에 물을 수 있고(2.5), 나중에 닫을 때는 레인에 다시 묻지 않고 기록의 끝 시각을 쓴다. 끝난 턴의 원문 넷(`request`·`instruction`·`response`·`explanation`)은 그 뒤로 고치지 않는다.
-17~18. 완료 판정은 모니터가 결과 턴·그 작업의 **지금** 완료 기준·근거를 기장에 쓰는 것이다. 쓸 때 이 작업의 수거되고 닫힌 결과 턴인지, 기준이 작업에 지금 적힌 그대로인지, 마지막 결과 뒤에 답하지 않은 사람의 요청이 없는지 검증된다. 어느 결과를 판정할지는 모니터가 고른다 — 사람이 고른 선택지로 좁히지 않는다. 작업마다 마지막 판정 하나가 남는다. 기장 쓰기는 작업 `version`을 움직이지 않는다.
+17~18. 완료 판정은 모니터가 결과 턴·그 작업의 **지금** 완료 기준·근거를 전용 호출 `task_completion_verdict_put` 로 남기는 것이다. 쓸 때 이 작업의 수거되고 닫힌 결과 턴인지, 기준이 작업에 지금 적힌 그대로인지, 마지막 결과 뒤에 답하지 않은 사람의 요청이 없는지 검증된다. 어느 결과를 판정할지는 모니터가 고른다 — 사람이 고른 선택지로 좁히지 않는다. 작업마다 마지막 판정 하나가 남는다. 이 호출은 기장 카운터(`book_version`)만 바꾸고 작업 `version`은 움직이지 않는다.
 19~20. 완료 쓰기는 완료 판정을 요구한다(AC-N19). 판정이 없거나 이 쓰기 뒤 작업에 남을 기준과 다른 기준을 인용하면 conflict다. 이미 `completed`인 작업의 제목 고침처럼 들어가지 않는 쓰기는 묻지 않는다.
 
 **예외 처리**: version이 맞지 않으면 conflict이고 작업·턴·기장 변경과 쓰기 응답이 모두 되돌려진다. 상태 변경을 막는 트리거는 없다 — 버전 4·5 슬롯에 있던 전이 트리거는 버전 6으로 올릴 때 지운다. 수거의 거절은 이유를 문장으로 말한다 — 영수증이 아직 없음(작업자가 받지 않았거나 배정한 레인이 재시작함), 배정이 바뀜, 작업자가 끝나지 않아 닫을 끝 시각이 없음. 이미 적힌 것과 다른 영수증·seq·final·끝 시각은 덮어쓰지 않고 conflict다. 같은 값이면 아무것도 바꾸지 않고 `collected`로 답한다.
@@ -271,7 +271,7 @@ sequenceDiagram
     SC->>DB: 이전 검토를 details.review_history로 옮김 (from_status 기록)
     end
     opt 모니터가 결과를 판정함 (검토 답변은 판정의 근거)
-        M->>SC: task_book_put {completion_verdict, criteria_met: true, remaining: []}
+        M->>SC: task_completion_verdict_put {result_turn_id, completion_criteria, evidence}
         M->>SC: task_review_complete {completion_criteria, evidence}
         SC->>DB: 완료 판정 확인, status=completed, version+1, 리뷰 닫기
     end
@@ -747,7 +747,7 @@ erDiagram
 | criteria | TEXT | NOT NULL | 쓸 때 작업의 `completion_criteria`와 글자 그대로 같아야 한다 |
 | evidence | TEXT | NOT NULL | 판정 근거 |
 
-남은 일이 생겨 기장이 `criteria_met`·빈 `remaining`을 잃으면 지워지고, 판정한 턴이 다시 열리거나 반납되면 함께 지워진다. 버전 7 이하 슬롯은 옛 `sp_work_result_check`에서 증거가 있는 마지막 판정을 옮겨 온다.
+판정한 턴이 다시 열리거나 반납되면 지워진다. 버전 7 이하 슬롯은 옛 `sp_work_result_check`에서 증거가 있는 마지막 판정을 옮겨 온다.
 
 #### sp_work_session_cleanup — 세션 정리 (2026-12-25)
 
@@ -820,6 +820,7 @@ erDiagram
 
 | 버전 | 날짜 | 내용 |
 |---|---|---|
+| v0.24 | 2026-12-26 | 완료 판정을 전용 호출로 옮긴 것 반영 — `task_completion_verdict_put`({result_turn_id, completion_criteria, evidence})이 판정을 남기고, 범용 기장 쓰기(`task_book_put`)의 `record.completion_verdict` 는 그 자리를 쓰지 않는다. 전환된 슬롯에서 범용 기장 읽기·쓰기는 퇴역 안내로 거절된다. 판정 조건(수거되고 닫힌 결과 턴·기준 글자 일치·미답 요청 우선)은 그대로다 |
 | v0.23 | 2026-12-25 | 사용자 결정 반영(AC-N24) — 끝난 작업의 세션 정리를 작업 상태와 따로 둔다. 표 `sp_work_session_cleanup` 과 도구 `session_cleanup_list`·`session_cleanup_delete`·`session_cleanup_retain`, 스키마 버전은 그대로 |
 | v0.22 | 2026-12-25 | 사용자 요청 반영(AC-N18 16~18번) — 묶지 않은 부모 답을 상태에 남겨 `reply_ticket` 으로 수거하고, 뒤 턴이 이어받은 요청은 `carried_by_turn_id` 로 닫는다(`handed_over`) |
 | v0.21 | 2026-12-23 | 사용자 결정 반영(AC-N18 15번) — `turn_send` 가 닿지 못했고 작업자에게도 기록이 없는 턴을 보내지 않고 닫는다(`undelivered`) |
