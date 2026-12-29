@@ -72,7 +72,7 @@ func workOpenTurnsOf(ctx context.Context, tx *sql.Tx, taskID string) (workOpenTu
 // into the queue.
 //
 // choiceTurn, when given, is the turn whose choices the person picked from. The
-// rule is the turn records' own — only the latest turn's choices are current —
+// rule is the reader's own — only the choices the open review offers are current —
 // so a screen left open while the task moved on is refused rather than acted
 // on, and the words the person typed are theirs to keep.
 func storeReviewAnswerAsTurn(
@@ -341,11 +341,10 @@ func checkReviewAnswerChoiceTurn(
 // knows the ledger still holds history and parent bookkeeping about it — a task
 // created after the cutover has neither and is not shown as if it did.
 type workTaskView struct {
-	Observation *roundTaskView `json:"monitor_observation,omitempty"`
-	Task        workTaskAnswer `json:"task"`
-	TurnsTotal  int64          `json:"turns_total"`
-	LatestTurn  *workTurnView  `json:"latest_turn,omitempty"`
-	Migrated    bool           `json:"migrated,omitempty"`
+	Task       workTaskAnswer `json:"task"`
+	TurnsTotal int64          `json:"turns_total"`
+	LatestTurn *workTurnView  `json:"latest_turn,omitempty"`
+	Migrated   bool           `json:"migrated,omitempty"`
 }
 
 // workTurnView is one turn with where it came from. Origin is empty for a turn
@@ -435,8 +434,7 @@ func workTaskViewOf(ctx context.Context, tx *sql.Tx, task workTaskAnswer) (workT
 		return workTaskView{}, err
 	}
 	view.Migrated = migrated
-	view.Observation, err = latestRoundObservation(ctx, tx, task.ID)
-	return view, err
+	return view, nil
 }
 
 // workTurnsView answers one page of one task's turns. The task has to exist:

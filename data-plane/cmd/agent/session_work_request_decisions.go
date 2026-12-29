@@ -30,12 +30,8 @@ const workStatusCancelled = "cancelled"
 // choice they took is the fact that matters and the target is context for a
 // reader. Nothing downstream treats an empty target as permission.
 func openReviewTarget(ctx context.Context, tx *sql.Tx, taskID string) any {
-	details, err := readReviewDetails(ctx, tx, taskID)
-	if err != nil {
-		return nil
-	}
-	open, has := openReviewOf(details)
-	if !has {
+	open, has, err := readOpenReviewSubject(ctx, tx, taskID)
+	if err != nil || !has {
 		return nil
 	}
 	target, _ := open["target"].(string)

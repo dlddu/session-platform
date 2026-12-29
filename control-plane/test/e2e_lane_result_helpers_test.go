@@ -26,7 +26,7 @@ func (h resultLanes) task(id string) map[string]any {
 }
 
 func (h resultLanes) putArgs(id, key, status string, version any) map[string]any {
-	return map[string]any{"id": id, "request_id": key, "expected_version": version, "task": map[string]any{"session_id": h.session, "title": "handover report", "description": "verify monitor delivery", "completion_criteria": reportCriteria, "status": status}}
+	return map[string]any{"id": id, "request_id": key, "expected_version": version, "task": map[string]any{"session_id": h.session, "title": "handover report", "description": "verify monitor delivery", "delivery": map[string]any{"kinds": []string{"document"}}, "completion_criteria": reportCriteria, "status": status}}
 }
 
 func (h resultLanes) write(id, key, name string, fields map[string]any) map[string]any {
@@ -85,7 +85,7 @@ func (h resultLanes) collect(ctx context.Context, a resultAssignment, issued map
 			case <-time.After(time.Second):
 			}
 		case "done":
-			if answer["ticket"] != ticket || answer["seq"] != seq || answer["status"] != "ok" || answer["final_answer"] != "Observed monitor instruction: "+a.prompt {
+			if answer["ticket"] != ticket || answer["seq"] != seq || answer["status"] != "ok" || answer["final_answer"] != "Observed monitor instruction: "+a.prompt+"\npublished_document | report | returned instruction\nread_document | report | verified instruction" {
 				h.t.Fatalf("wrong final for %v: %v", issued, answer)
 			}
 			end, _ := answer["ended_at"].(string)
@@ -108,15 +108,10 @@ func (h resultLanes) collect(ctx context.Context, a resultAssignment, issued map
 }
 
 func (h resultLanes) close(a resultAssignment, answer map[string]any) {
-	book := h.monitor("task_book_get", map[string]any{"task_id": a.id})
-	sessions := []any{}
-	for _, v := range book["sessions"].([]any) {
-		if v.(map[string]any)["id"] != h.target {
-			sessions = append(sessions, v)
-		}
-	}
-	sessions = append(sessions, map[string]any{"id": h.target, "seq": answer["seq"], "end_seq": answer["seq"]})
-	h.monitor("task_book_put", map[string]any{"task_id": a.id, "request_id": a.key + "-cursor", "expected_book_version": book["book_version"], "record": map[string]any{"owner": book["owner"], "stage": book["stage"], "details": book["details"], "sessions": sessions}})
+	// The session cursor this used to append is one of the facts the retirement
+	// drops: the worker's seq and end are on the dispatch record, which is what
+	// every reader asks.
+	//
 	// The platform closes the turn with the worker's own end; nothing is typed.
 	collected := h.monitor("turn_collect", map[string]any{"task_id": a.id, "turn_id": a.turn, "close": true})
 	closed := collected["turn"].(map[string]any)
@@ -129,13 +124,15 @@ func (h resultLanes) verify(a resultAssignment, final map[string]any) {
 	h.t.Helper()
 	state := h.task(a.id)
 	criteria := state["task"].(map[string]any)["completion_criteria"]
-	if criteria != reportCriteria || final["final_answer"] != "Observed monitor instruction: "+a.prompt {
+	if criteria != reportCriteria || final["final_answer"] != "Observed monitor instruction: "+a.prompt+"\npublished_document | report | returned instruction\nread_document | report | verified instruction" {
 		h.t.Fatalf("result for %v did not meet %v: %v", a.turn, criteria, final)
 	}
-	book := h.monitor("task_book_get", map[string]any{"task_id": a.id})
-	details := book["details"].(map[string]any)
-	details["criteria_met"], details["remaining"] = true, []string{}
-	h.monitor("task_book_put", map[string]any{"task_id": a.id, "request_id": a.key + "-verify", "expected_book_version": book["book_version"],
-		"record": map[string]any{"stage": book["stage"], "owner": book["owner"], "sessions": book["sessions"], "details": details,
-			"completion_verdict": map[string]any{"result_turn_id": a.turn, "completion_criteria": criteria, "evidence": fmt.Sprintf("Ticket %s returned the exact assigned instruction: %s", final["ticket"], a.prompt)}}})
+	// The verdict is its own call now, and the counter it swaps on is answered
+	// beside the task — no retired read is needed to learn it.
+	h.monitor("task_completion_verdict_put", map[string]any{
+		"task_id": a.id, "request_id": a.key + "-verify",
+		"expected_book_version": state["book_version"],
+		"task_version":          state["task"].(map[string]any)["version"], "turn_version": state["turn_version"], "checks": []map[string]any{{"item": "published_document", "state": "met", "turn_id": a.turn, "reference": "report", "observation": "returned instruction"}, {"item": "read_document", "state": "met", "turn_id": a.turn, "reference": "report", "observation": "verified instruction"}}, "result_turn_id": a.turn, "completion_criteria": criteria,
+		"evidence": fmt.Sprintf("Ticket %s returned the exact assigned instruction: %s", final["ticket"], a.prompt),
+	})
 }

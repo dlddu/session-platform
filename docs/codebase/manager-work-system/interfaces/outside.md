@@ -21,7 +21,6 @@
 - **부르는 다른 하위 영역**:
     - 작업·턴 기록: `listWorkTasks`, `readWorkTask`, `listWorkTurns`, `loadWorkTask`, `insertWorkTurn`
     - 부모 기장: 작업 보기의 `migrated`(`taskCameFromLedger`), 턴의 `origin`(`turnOriginOf`)
-    - 모니터 회차: 작업 보기의 `monitor_observation`(`latestRoundObservation`, `roundTaskView`)
 - **지켜야 할 조건**:
     - 루프백과 메서드만 받는다(`workViewPreamble`).
     - 읽기는 db MCP 도구와 **같은** 함수를 부른다. 세션 안과 밖이 다른 답을 내지 않기 위해서다.
@@ -80,6 +79,6 @@
 ## control plane 타입
 
 - **방식**: Go 타입 (control plane 패키지 `session`)
-- **코드 위치**: `control-plane/internal/session/work.go` `WorkTask`, `WorkTurn`, `WorkChoice`, `WorkTaskPage`, `WorkTurnPage`, `ReviewAnswerInput`, `ReviewAnswerStored`, `WorkMonitorObservation`, `IsWorkStatus` · `work_monitor.go` `WorkMonitorView` 외 · `lane.go` `Lane`, `LaneView`, `LaneInventory`
+- **코드 위치**: `control-plane/internal/session/work.go` `WorkTask`, `WorkTurn`, `WorkChoice`, `WorkTaskPage`, `WorkTurnPage`, `ReviewAnswerInput`, `ReviewAnswerStored`, `IsWorkStatus` · `work_monitor.go` `WorkMonitorView` 외 · `lane.go` `Lane`, `LaneView`, `LaneInventory`
 - **소비**: 세션 수명주기(`internal/service/manager.go` `WorkTasks`·`WorkTurns`·`WorkMonitor`·`CreateReviewAnswer`, `internal/adapter/agent/work.go`), 진입점(`internal/api/work.go`, `lane.go`)
 - **지켜야 할 조건**: data plane의 `workTaskView`·`workTurnView`·`monitorLaneView`와 JSON 모양이 같아야 한다. 두 쪽을 묶는 공유 코드는 없다(**추정**: 레포의 e2e 테스트가 모양을 대조한다 — 확인 필요).

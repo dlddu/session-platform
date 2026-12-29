@@ -140,13 +140,19 @@ func TestRecoverSessionRouteRechecksTheTypeGrant(t *testing.T) {
 	}
 }
 
-// recover takes the same optional memoryMultiplier as switch.
+// recover takes the same optional memoryMultiplier as switch — every tier the
+// domain offers, and nothing between or beyond them.
 func TestRecoverSessionRouteMemoryMultiplier(t *testing.T) {
 	srv := newRecoverServers(t, recoverTenants)[0]
 	gone := freezeAndDelete(t, srv, "alpha", map[string]any{"name": "a1"})
 	path := "/api/v1/sessions/" + gone.ID + "/recover"
 
-	for _, body := range []map[string]any{{"memoryMultiplier": 3}, {"memoryMultiplier": "4"}, {"doubleMemory": true}} {
+	for _, body := range []map[string]any{
+		{"memoryMultiplier": 3}, {"memoryMultiplier": "4"}, {"doubleMemory": true},
+		// Neither neighbour of the top tier is a tier, and a tier spelled as a
+		// string stays a wire-contract violation however valid the number is.
+		{"memoryMultiplier": 24}, {"memoryMultiplier": 64}, {"memoryMultiplier": "16"},
+	} {
 		if resp, raw := tenantCall(t, srv, http.MethodPost, path, "alpha", body); resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("%v: %d %s, want 400", body, resp.StatusCode, raw)
 		}
@@ -159,5 +165,21 @@ func TestRecoverSessionRouteMemoryMultiplier(t *testing.T) {
 	_ = json.Unmarshal(raw, &got)
 	if got.MemoryMultiplier != 4 {
 		t.Fatalf("recovered memoryMultiplier = %d, want 4", got.MemoryMultiplier)
+	}
+
+	// The two top tiers, each on its own gone session — one recover per id, a
+	// second call on the same id is a 409 rather than another tier change.
+	for _, tier := range []int{16, 32} {
+		g := freezeAndDelete(t, srv, "alpha", map[string]any{"name": "top"})
+		resp, raw := tenantCall(t, srv, http.MethodPost, "/api/v1/sessions/"+g.ID+"/recover", "alpha",
+			map[string]any{"memoryMultiplier": tier})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("tier %d recover: %d %s", tier, resp.StatusCode, raw)
+		}
+		var s session.Session
+		_ = json.Unmarshal(raw, &s)
+		if s.MemoryMultiplier != tier {
+			t.Fatalf("tier %d: recovered memoryMultiplier = %d", tier, s.MemoryMultiplier)
+		}
 	}
 }

@@ -1,24 +1,11 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"strings"
 )
-
-// A lifecycle-only book can identify an offer only on its latest turn.
-// Closed worker output and a consumed user decision are independent facts.
-const legacyDecisionPredicate = `
- json_type(b.details,'$.review') IS NULL
- AND json_extract(b.details,'$.lifecycle.resume_condition.kind')='user_response'
- AND json_extract(b.details,'$.lifecycle.resume_condition.turn_id')=t.id
- AND json_extract(b.details,'$.lifecycle.next_action.condition')=t.question
- AND t.id=(SELECT max(id) FROM sp_work_turns WHERE task_id=t.task_id)
- AND NOT EXISTS (SELECT 1 FROM json_each(b.details,'$.review_history') h
-   WHERE json_extract(CASE WHEN h.type='object' THEN h.value END,'$.turn_id')=t.id)`
 
 // A slot whose triggers an older image created keeps those bodies, which also
 // treat a `blocked` row as review. No row is written under that word any more.
@@ -32,12 +19,10 @@ CREATE TRIGGER IF NOT EXISTS sp_work_review_preserves_offer
 BEFORE UPDATE OF question,choices ON sp_work_turns
 WHEN (NEW.question IS NOT OLD.question OR NEW.choices IS NOT OLD.choices)
  AND EXISTS (SELECT 1 FROM sp_work_tasks w
- JOIN sp_work_task_book b ON b.task_id=w.id
  JOIN sp_work_turns t ON t.task_id=w.id
- WHERE w.status='review' AND t.id=OLD.id AND json_valid(b.details)
- AND ((json_extract(b.details,'$.review.turn_id')=t.id
- AND json_extract(b.details,'$.review.question')=t.question
- AND json_type(b.details,'$.review.applied') IS NOT 'true') OR (` + legacyDecisionPredicate + `))
+ WHERE w.status='review' AND t.id=OLD.id
+ AND t.question IS NOT NULL
+ AND t.id=(SELECT max(id) FROM sp_work_turns WHERE task_id=t.task_id)
  AND NOT EXISTS (SELECT 1 FROM sp_work_review_answer_decision WHERE choice_turn_id=t.id)
  AND NOT EXISTS (SELECT 1 FROM sp_work_turn_origin o JOIN sp_work_turns r ON r.id=o.turn_id
  WHERE r.task_id=t.task_id AND r.id>t.id AND o.origin IN ` + workPersonOriginsSQL + `))
@@ -46,7 +31,14 @@ BEGIN SELECT RAISE(ABORT,'preserve the outstanding review question and choices')
 
 // History stays ordered by physical turn id. On a review card the app submits
 // latest_turn.id, so its projection and the submit transaction must choose
-// the same outstanding offer, even on slots written before the append guard.
+// the same outstanding offer.
+//
+// The offer is the one on the turn the open review names. That is not always
+// the physically latest turn: a review an earlier image opened may sit on an
+// older one, and reading only the latest would show the person a review that
+// asks nothing. A task at review with no open review to follow — a row a plain
+// status write moved there — is read from its latest turn.
+//
 // Outside review nothing is on offer: a question and choices an older image let
 // a plain turn write put on a running or finished task stay in the turn list as
 // history, and the latest turn is projected without them.
@@ -55,129 +47,73 @@ func workDecisionTail(ctx context.Context, tx *sql.Tx, task workTaskAnswer) (int
 	if err != nil || last == nil {
 		return total, last, err
 	}
-	if task.Status != workStatusReview {
-		withoutOffer := *last
-		withoutOffer.Question = nil
-		withoutOffer.Choices = []workChoice{}
-		return total, &withoutOffer, nil
+	if task.Status == workStatusReview {
+		asked, err := openReviewTurn(ctx, tx, task.ID)
+		if err != nil {
+			return 0, nil, err
+		}
+		if asked != nil {
+			return total, asked, nil
+		}
+		stands, err := offerStands(ctx, tx, last, "")
+		if err != nil {
+			return 0, nil, err
+		}
+		if stands {
+			return total, last, nil
+		}
 	}
-	details, err := readReviewDetails(ctx, tx, task.ID)
-	if err != nil && !errors.Is(err, errUnparseableBook) {
-		return 0, nil, err
-	}
-	// Without an identifiable offer the user can still submit their own words.
 	withoutOffer := *last
 	withoutOffer.Question = nil
 	withoutOffer.Choices = []workChoice{}
-	candidate := last
-	if open, live := openReviewOf(details); live {
-		id, ok := open["turn_id"].(float64)
-		if !ok || id < 1 || float64(int64(id)) != id {
-			return total, &withoutOffer, nil
-		}
-		if int64(id) != last.ID {
-			turn, err := loadWorkTurn(ctx, tx, task.ID, int64(id))
-			if err != nil {
-				var failure workError
-				if errors.As(err, &failure) && failure.Code == "not_found" {
-					return total, &withoutOffer, nil
-				}
-				return 0, nil, err
-			}
-			candidate = &turn
-		}
-		if candidate.Question == nil || open["question"] != *candidate.Question {
-			return total, &withoutOffer, nil
-		}
-	} else {
-		var bound bool
-		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sp_work_turns t JOIN sp_work_task_book b ON b.task_id=t.task_id
- WHERE t.id=? AND json_valid(b.details) AND `+legacyDecisionPredicate+`)`, last.ID).Scan(&bound)
-		if err != nil || !bound || last.Question == nil {
-			return total, &withoutOffer, err
-		}
+	return total, &withoutOffer, nil
+}
+
+// openReviewTurn answers the turn the task's open review asks on, or nil when
+// there is none whose offer still stands.
+func openReviewTurn(ctx context.Context, tx *sql.Tx, taskID string) (*workTurn, error) {
+	open, found, err := readOpenReviewSubject(ctx, tx, taskID)
+	if err != nil || !found {
+		return nil, err
 	}
-	if strings.TrimSpace(*candidate.Question) == "" || isFreeInputPlaceholder(*candidate.Question) || validateQuestionOffers(candidate.Choices) != nil {
-		return total, &withoutOffer, nil
+	turn, err := loadWorkTurn(ctx, tx, taskID, open["turn_id"].(int64))
+	if err != nil {
+		var known workError
+		if errors.As(err, &known) && known.Code == "not_found" {
+			return nil, nil
+		}
+		return nil, err
 	}
-	seen := make(map[string]bool, len(candidate.Choices))
-	for _, offer := range candidate.Choices {
+	if turn.Question == nil || *turn.Question != open["question"] {
+		return nil, nil
+	}
+	stands, err := offerStands(ctx, tx, &turn, open["opened_at"].(string))
+	if err != nil || !stands {
+		return nil, err
+	}
+	return &turn, nil
+}
+
+// offerStands says whether a turn's question is one a person can still answer:
+// it offers usable choices, and nobody has answered it. An answer stored before
+// openedAt belongs to an earlier review, however much later its turn id is than
+// the turn this one asks on; an empty openedAt counts every later answer.
+func offerStands(ctx context.Context, tx *sql.Tx, turn *workTurn, openedAt string) (bool, error) {
+	if turn.Question == nil || strings.TrimSpace(*turn.Question) == "" ||
+		isFreeInputPlaceholder(*turn.Question) || validateQuestionOffers(turn.Choices) != nil {
+		return false, nil
+	}
+	seen := make(map[string]bool, len(turn.Choices))
+	for _, offer := range turn.Choices {
 		if seen[offer.RequestText] {
-			return total, &withoutOffer, nil
+			return false, nil
 		}
 		seen[offer.RequestText] = true
 	}
-	var consumed bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sp_work_review_answer_decision WHERE choice_turn_id=?)
- OR EXISTS(SELECT 1 FROM sp_work_turn_origin o JOIN sp_work_turns t ON t.id=o.turn_id
- WHERE t.task_id=? AND t.id>? AND o.origin IN `+workPersonOriginsSQL+`)`, candidate.ID, task.ID, candidate.ID).Scan(&consumed)
-	if err != nil {
-		return 0, nil, err
-	}
-	if consumed {
-		return total, &withoutOffer, nil
-	}
-	return total, candidate, nil
-}
-
-func preserveOpenDecision(ctx context.Context, tx *sql.Tx, id string, next *map[string]any) error {
-	task, err := loadWorkTask(ctx, tx, id)
-	if err != nil {
-		return err
-	}
-	shown, err := resolveWorkTaskAnswer(ctx, tx, task)
-	if err != nil || shown.Status != workStatusReview {
-		return err
-	}
-	previous, err := readReviewDetails(ctx, tx, id)
-	if err != nil {
-		return err
-	}
-	if _, explicit := previous[workReviewKey]; !explicit && previous["lifecycle"] != nil {
-		_, offer, err := workDecisionTail(ctx, tx, shown)
-		if err != nil {
-			return err
-		}
-		if offer != nil && offer.Question != nil {
-			incoming, supplied := (*next)["lifecycle"]
-			if !supplied {
-				if *next == nil {
-					*next = make(map[string]any)
-				}
-				(*next)["lifecycle"] = previous["lifecycle"]
-			} else {
-				lifecycle, _ := incoming.(map[string]any)
-				resume, _ := lifecycle["resume_condition"].(map[string]any)
-				action, _ := lifecycle["next_action"].(map[string]any)
-				if resume["kind"] != "user_response" || resume["turn_id"] != float64(offer.ID) || action["condition"] != *offer.Question {
-					return workFail("conflict", "preserve the outstanding lifecycle question until submission")
-				}
-			}
-		}
-	}
-	for _, key := range []string{workReviewKey, workReviewHistoryKey} {
-		original, existing := previous[key]
-		incoming, specified := (*next)[key]
-		if !specified {
-			if existing {
-				if *next == nil {
-					*next = make(map[string]any)
-				}
-				(*next)[key] = original
-			}
-			continue
-		}
-		oldJSON, err := json.Marshal(original)
-		if err != nil {
-			return err
-		}
-		newJSON, err := json.Marshal(incoming)
-		if err != nil {
-			return err
-		}
-		if !existing || !bytes.Equal(oldJSON, newJSON) {
-			return workFail("conflict", "preserve the open review and its history in bookkeeping")
-		}
-	}
-	return nil
+	var answered bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sp_work_review_answer_decision WHERE choice_turn_id=?)
+ OR EXISTS(SELECT 1 FROM sp_work_turn_origin o JOIN sp_work_turns r ON r.id=o.turn_id
+  WHERE r.task_id=? AND r.id>? AND r.requested_at>=? AND o.origin IN `+workPersonOriginsSQL+`)`,
+		turn.ID, turn.TaskID, turn.ID, openedAt).Scan(&answered)
+	return !answered, err
 }

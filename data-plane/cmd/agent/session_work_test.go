@@ -149,7 +149,7 @@ func newWorkTask(t *testing.T, s *managerWorkDB, id, requestID string, fields ma
 	t.Helper()
 	task := map[string]any{
 		"session_id": "worker-1", "title": "작업 '하나'", "description": "목적과 요구",
-		"completion_criteria": "PR 이 머지되면 끝", "status": "planned",
+		"delivery": fixtureDelivery(), "completion_criteria": "PR 이 머지되면 끝", "status": "planned",
 	}
 	for key, value := range fields {
 		task[key] = value
@@ -185,7 +185,7 @@ func dispatchFixtureTurn(t *testing.T, slot *managerWorkDB, call func(string, ma
 func dispatchFixtureTurnWithRetry(t *testing.T, slot *managerWorkDB, call func(string, map[string]any) map[string]any, id, tag string, turnID int64, instruction string, beforeDispatch func(string)) fixtureWorkerAnswer {
 	t.Helper()
 	runner := newFakeClaudeRunner()
-	final := "검증 결과: " + instruction + "\n" + mergedPRObservation(t)
+	final := "검증 결과: " + instruction + "\n" + mergedPRObservation(t) + fixtureLines + deliveryObservations
 	runner.output = func(_ int, opts runnerOptions) {
 		if err := json.NewEncoder(opts.Stdout).Encode(map[string]any{"type": "item.completed", "item": map[string]string{"type": "agent_message", "phase": "final_answer", "text": final}}); err != nil {
 			t.Error(err)
@@ -257,13 +257,13 @@ func dispatchFixtureTurnWithRetry(t *testing.T, slot *managerWorkDB, call func(s
 			t.Fatalf("closing %s/%d: %s %v", id, turnID, code, closed)
 		}
 	}
-	return fixtureWorkerAnswer{acceptedAt, answer, func() {
-		book := call(taskBookGetTool, map[string]any{"task_id": id})
-		sessions := book["sessions"].([]any)
-		sessions = append(sessions, map[string]any{"id": target, "seq": answer.Seq, "end_seq": answer.Seq})
-		call(taskBookPutTool, map[string]any{"task_id": id, "expected_book_version": book["book_version"], "request_id": tag + "-end-cursor",
-			"record": map[string]any{"stage": book["stage"], "owner": book["owner"], "details": book["details"], "sessions": sessions}})
-	}, closeTurn}
+	// recordEnd used to append this worker's seq/end_seq to the retired
+	// record's session array. That cursor is one of the facts the retirement
+	// drops: which worker a task is tied to is the task's own session_id and
+	// its turns' dispatch targets, and the worker's receipt and end are on the
+	// dispatch record — which is what verifyWorkerResults reads. A fixture that
+	// still wrote the cursor would be rehearsing a contract no reader has.
+	return fixtureWorkerAnswer{acceptedAt, answer, func() {}, closeTurn}
 }
 
 func takeTaskTurn(t *testing.T, s *managerWorkDB, id, tag string, turnID int64, instruction string) fixtureWorkerAnswer {
@@ -365,7 +365,7 @@ func TestWorkTaskCRUDVersionAndRetire(t *testing.T) {
 	again := mustWork(t, s, "task_put", map[string]any{
 		"id": "task-a", "request_id": "c1", "expected_version": 0, "task": map[string]any{
 			"session_id": "worker-1", "title": "작업 '하나'", "description": "목적과 요구",
-			"completion_criteria": "PR 이 머지되면 끝", "status": "planned",
+			"delivery": fixtureDelivery(), "completion_criteria": "PR 이 머지되면 끝", "status": "planned",
 		},
 	})["task"].(map[string]any)
 	if again["version"].(float64) != 1 {
@@ -380,10 +380,10 @@ func TestWorkTaskCRUDVersionAndRetire(t *testing.T) {
 	}, "conflict")
 	// An unassigned task is null, not an empty string.
 	takeWorkTurn(t, s, "task-a", "assign")
-	running := mustWork(t, s, "task_put", map[string]any{"id": "task-a", "request_id": "start", "expected_version": created["version"], "task": map[string]any{"session_id": "worker-1", "title": "작업 '하나'", "description": "", "completion_criteria": "", "status": "running"}})["task"].(map[string]any)
+	running := mustWork(t, s, "task_put", map[string]any{"id": "task-a", "request_id": "start", "expected_version": created["version"], "task": map[string]any{"session_id": "worker-1", "title": "작업 '하나'", "description": "", "completion_criteria": "PR 이 머지되면 끝", "status": "running"}})["task"].(map[string]any)
 	unassigned := mustWork(t, s, "task_put", map[string]any{
 		"id": "task-a", "request_id": "u1", "expected_version": running["version"], "task": map[string]any{
-			"session_id": nil, "title": "작업 '하나'", "description": "", "completion_criteria": "", "status": "running",
+			"session_id": nil, "title": "작업 '하나'", "description": "", "completion_criteria": "PR 이 머지되면 끝", "status": "running",
 		},
 	})["task"].(map[string]any)
 	if unassigned["session_id"] != nil || unassigned["version"].(float64) != running["version"].(float64)+1 || unassigned["status"] != "running" {

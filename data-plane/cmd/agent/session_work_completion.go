@@ -4,7 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"strings"
+	"reflect"
 )
 
 // The monitor's latest completion verdict on a task, one row per task: which
@@ -12,7 +12,7 @@ import (
 // what it judged on. The criteria are compared with the task's own when the
 // verdict is written and again when the task is completed; nothing keeps an
 // older copy of them.
-const workCompletionVerdictDDL = `
+const workCompletionVerdictDDL = deliveryDDL + `
 CREATE TABLE IF NOT EXISTS sp_work_completion_verdict (
  task_id TEXT PRIMARY KEY, result_turn_id INTEGER NOT NULL, criteria TEXT NOT NULL, evidence TEXT NOT NULL
 );`
@@ -21,9 +21,12 @@ CREATE TABLE IF NOT EXISTS sp_work_completion_verdict (
 // monitor says one collected result meets the task's completion criteria.
 // Completing the task requires it (requireCompletionVerdict).
 type workCompletionVerdict struct {
-	ResultTurnID int64  `json:"result_turn_id"`
-	Criteria     string `json:"completion_criteria"`
-	Evidence     string `json:"evidence"`
+	TaskVersion  int64           `json:"task_version,omitempty"`
+	TurnVersion  int64           `json:"turn_version,omitempty"`
+	Checks       []deliveryCheck `json:"checks,omitempty"`
+	ResultTurnID int64           `json:"result_turn_id"`
+	Criteria     string          `json:"completion_criteria"`
+	Evidence     string          `json:"evidence"`
 }
 
 func noRemainingWork(details map[string]any) bool {
@@ -36,7 +39,7 @@ func noRemainingWork(details map[string]any) bool {
 // name images before workSchemaVersionVerdict read, and a monitor running an
 // older skill still sends it, so it is taken when the new name is absent.
 func bookVerdict(input *workLegacyInput) (*workCompletionVerdict, error) {
-	if input.CompletionVerdict != nil && input.CompletionCheck != nil && *input.CompletionVerdict != *input.CompletionCheck {
+	if input.CompletionVerdict != nil && input.CompletionCheck != nil && !reflect.DeepEqual(input.CompletionVerdict, input.CompletionCheck) {
 		return nil, workFail("invalid_argument", "send the verdict once, as completion_verdict")
 	}
 	if input.CompletionVerdict != nil {
@@ -57,38 +60,10 @@ func recordCompletionVerdict(ctx context.Context, tx *sql.Tx, a workArgs) error 
 		}
 		return nil
 	}
-	if verdict.ResultTurnID < 1 || strings.TrimSpace(verdict.Criteria) == "" || strings.TrimSpace(verdict.Evidence) == "" || len(verdict.Evidence) > workReviewTextMax || !noRemainingWork(a.Legacy.Details) {
-		return workFail("conflict", "record the result turn, the task's completion criteria, what you judged on, criteria_met=true and remaining=[]")
+	if !noRemainingWork(a.Legacy.Details) {
+		return workFail("conflict", "record criteria_met=true and remaining=[] beside the verdict, or send it with "+taskCompletionVerdictTool)
 	}
-	if err := requireCollectedResult(ctx, tx, a.TaskID, verdict.ResultTurnID, true); err != nil {
-		return err
-	}
-	// Which collected result meets the criteria is the monitor's judgement,
-	// made from everything it read — a review answer included. The platform
-	// does not narrow it by what the person picked (2026-12-12); it only
-	// refuses a verdict while somebody's request is still unanswered.
-	latest, err := currentResultTurn(ctx, tx, a.TaskID, 0)
-	if err != nil {
-		return err
-	}
-	receipt, _, found, err := latestRequestTurnOf(ctx, tx, a.TaskID)
-	if err != nil {
-		return err
-	}
-	if found && receipt > latest {
-		return workFail("conflict", "finish the latest submitted request before judging")
-	}
-	var criteria sql.NullString
-	if err := tx.QueryRowContext(ctx, "SELECT completion_criteria FROM sp_work_tasks WHERE id=?", a.TaskID).Scan(&criteria); err != nil {
-		return err
-	}
-	if !criteria.Valid || criteria.String != verdict.Criteria {
-		return workFail("conflict", "completion_criteria must quote this task's completion criteria verbatim — read the task again")
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO sp_work_completion_verdict(task_id,result_turn_id,criteria,evidence) VALUES (?,?,?,?)
-	 ON CONFLICT(task_id) DO UPDATE SET result_turn_id=excluded.result_turn_id,criteria=excluded.criteria,evidence=excluded.evidence`,
-		a.TaskID, verdict.ResultTurnID, verdict.Criteria, verdict.Evidence)
-	return err
+	return recordDelivery(ctx, tx, a.TaskID, *verdict, true)
 }
 
 // requireCompletionVerdict is the one condition every way into `completed`
@@ -101,7 +76,7 @@ func requireCompletionVerdict(ctx context.Context, tx *sql.Tx, taskID string, cr
 	err := tx.QueryRowContext(ctx, "SELECT criteria FROM sp_work_completion_verdict WHERE task_id=?", taskID).Scan(&quoted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return workFail("conflict", "this task has no completion verdict — judge a collected, closed result against the task's completion criteria and record it with "+
-			taskBookPutTool+" (record.completion_verdict, details.criteria_met=true, details.remaining=[]) before completing it")
+			taskCompletionVerdictTool+" before completing it")
 	}
 	if err != nil {
 		return err
@@ -109,5 +84,5 @@ func requireCompletionVerdict(ctx context.Context, tx *sql.Tx, taskID string, cr
 	if criteria == nil || *criteria != quoted {
 		return workFail("conflict", "the completion verdict quotes criteria this task will not carry — judge the result against the task's criteria as they are and record the verdict again")
 	}
-	return nil
+	return requireDelivery(ctx, tx, taskID)
 }

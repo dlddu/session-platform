@@ -19,8 +19,8 @@ func TestAVersionNineSlotSplitsItsReceipts(t *testing.T) {
 
 	mustWork(t, s, "task_list", map[string]any{})
 
-	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionAnswerNotice {
-		t.Fatalf("version = %d, want %d", v, workSchemaVersionAnswerNotice)
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionDelivery {
+		t.Fatalf("version = %d, want %d", v, workSchemaVersionDelivery)
 	}
 	if workTableIsThere(t, s, "sp_work_receipts") {
 		t.Fatal("the old table survived the step")
@@ -39,7 +39,7 @@ func TestAVersionNineSlotSplitsItsReceipts(t *testing.T) {
 	replayed := mustWork(t, s, "task_put", map[string]any{
 		"id": id, "request_id": "nine-put", "expected_version": 0, "task": map[string]any{
 			"session_id": "worker-1", "title": "작업 '하나'", "description": "목적과 요구",
-			"completion_criteria": "PR 이 머지되면 끝", "status": workStatusPlanned,
+			"delivery": fixtureDelivery(), "completion_criteria": "PR 이 머지되면 끝", "status": workStatusPlanned,
 		},
 	})["task"].(map[string]any)
 	if replayed["version"] != created["version"] {

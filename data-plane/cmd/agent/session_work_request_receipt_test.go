@@ -123,6 +123,9 @@ func taskTurnCount(t *testing.T, s *managerWorkDB, taskID string) int64 {
 // to be picked up rather than anything having been approved or started.
 func TestReviewAnswerOnAReviewTaskIsReceivedAsPlanned(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	newWorkTask(t, s, "task-review", "c1", map[string]any{"status": "review"})
 	version, turnVersion := turnCursor(t, s, "task-review")
 	book := int64(mustWork(t, s, taskBookGetTool,

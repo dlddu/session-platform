@@ -251,6 +251,9 @@ func TestTheWriterInThisImageRefusesTheBlockedWord(t *testing.T) {
 // submitted request. The two rules compose into one route, and this walks it.
 func TestCancellingATaskAPersonIsWaitingOnGoesThroughTheirRequest(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
+	// An existing slot still carries the retired bookkeeping until its
+	// owner converts it; the live schema does not build it any more.
+	unmigratedSlot(t, s)
 	h := workViewHandler(t, s)
 	newWorkTask(t, s, "asked", "seed-asked", map[string]any{"status": "running"})
 	openOneReview(t, s, "asked", "asked", repoApproval())
@@ -344,8 +347,8 @@ func TestCancellingATaskAPersonIsWaitingOnGoesThroughTheirRequest(t *testing.T) 
 	if answer := mustWork(t, s, "task_get", map[string]any{"id": "asked"}); answer["turns_total"].(float64) < 2 {
 		t.Fatalf("turns after the cancel = %v, want the question and the answer kept", answer["turns_total"])
 	}
-	if history := taskBookDetails(t, s, "asked")["review_history"]; history == nil {
-		t.Fatalf("the review history was dropped: %v", taskBookDetails(t, s, "asked"))
+	if history := reviewDetailsOf(t, s, "asked")["review_history"]; history == nil {
+		t.Fatalf("the review history was dropped: %v", reviewDetailsOf(t, s, "asked"))
 	}
 	// One request, one receipt. Re-sending it does not take a second turn.
 	if code := submitReviewAnswer(t, h, "req-1", "asked", "그만하고 취소해 주세요", nil); code != http.StatusOK {
