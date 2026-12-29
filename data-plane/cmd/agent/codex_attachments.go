@@ -78,7 +78,7 @@ var (
 	// including one that belongs to a different session, since a store only
 	// ever holds its own pod's files.
 	errAttachmentUnknown = errors.New("attachment is not stored for this session")
-	errAttachmentDigest = errors.New("attachment digest is malformed")
+	errAttachmentDigest  = errors.New("attachment digest is malformed")
 	// errAttachmentsTooMany is a write naming more attachments than one message
 	// may carry.
 	errAttachmentsTooMany = errors.New("message names too many attachments")
