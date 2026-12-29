@@ -132,7 +132,7 @@ func (h resultLanes) verify(a resultAssignment, final map[string]any) {
 	h.monitor("task_completion_verdict_put", map[string]any{
 		"task_id": a.id, "request_id": a.key + "-verify",
 		"expected_book_version": state["book_version"],
-		"checks":                []map[string]any{{"item": "published_document", "state": "met", "turn_id": a.turn, "reference": "report", "observation": "returned instruction"}, {"item": "read_document", "state": "met", "turn_id": a.turn, "reference": "report", "observation": "verified instruction"}}, "result_turn_id": a.turn, "completion_criteria": criteria,
+		"task_version":          state["task"].(map[string]any)["version"], "turn_version": state["turn_version"], "checks": []map[string]any{{"item": "published_document", "state": "met", "turn_id": a.turn, "reference": "report", "observation": "returned instruction"}, {"item": "read_document", "state": "met", "turn_id": a.turn, "reference": "report", "observation": "verified instruction"}}, "result_turn_id": a.turn, "completion_criteria": criteria,
 		"evidence": fmt.Sprintf("Ticket %s returned the exact assigned instruction: %s", final["ticket"], a.prompt),
 	})
 }

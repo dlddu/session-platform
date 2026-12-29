@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -175,7 +176,7 @@ func checkDelivery(ctx context.Context, tx *sql.Tx, id string, r *deliveryRecord
 		return false, err
 	}
 	var newer int
-	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM sp_work_turns t WHERE task_id=? AND id>? AND EXISTS(SELECT 1 FROM sp_work_turn_admin a WHERE a.turn_id=t.id)`, id, v.ResultTurnID).Scan(&newer); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM sp_work_turns t WHERE task_id=? AND id>? AND NOT EXISTS(SELECT 1 FROM sp_work_turn_origin o WHERE o.turn_id=t.id AND o.origin IN `+workPersonOriginsSQL+`) AND EXISTS(SELECT 1 FROM sp_work_turn_admin a WHERE a.turn_id=t.id)`, id, v.ResultTurnID).Scan(&newer); err != nil {
 		return false, err
 	}
 	if newer != 0 {
@@ -185,6 +186,8 @@ func checkDelivery(ctx context.Context, tx *sql.Tx, id string, r *deliveryRecord
 	complete := true
 	met := 0
 	limited := false
+	prOnly := false
+	artifact := ""
 	for _, c := range v.Checks {
 		if seen[c.Item] {
 			return bad()
@@ -224,6 +227,7 @@ func checkDelivery(ctx context.Context, tx *sql.Tx, id string, r *deliveryRecord
 					return bad()
 				}
 				limited = true
+				prOnly = c.Observation == "PR까지만"
 				if c.Observation != "exclude "+id+" "+c.Item && c.Observation != "PR까지만" && !(c.Observation == "배포 금지" && isDeploymentItem(c.Item)) {
 					return bad()
 				}
@@ -233,7 +237,7 @@ func checkDelivery(ctx context.Context, tx *sql.Tx, id string, r *deliveryRecord
 			if err != nil {
 				return false, err
 			}
-			if c.State != "met" || !found || decision.Action != workDecisionAccept {
+			if c.State != "met" || !found || decision.Action != workDecisionAccept || decision.ChoiceTurnID != v.ResultTurnID || decision.Target != workResultTarget(id, v.ResultTurnID) {
 				return bad()
 			}
 		} else {
@@ -251,6 +255,9 @@ func checkDelivery(ctx context.Context, tx *sql.Tx, id string, r *deliveryRecord
 				return bad()
 			}
 		}
+		if c.Item == "artifact" {
+			artifact = c.Reference
+		}
 		met++
 	}
 	for _, item := range r.Required {
@@ -258,11 +265,16 @@ func checkDelivery(ctx context.Context, tx *sql.Tx, id string, r *deliveryRecord
 			return bad()
 		}
 	}
+	if prOnly && complete && !deliveryPR.MatchString(artifact) {
+		return bad()
+	}
 	if limited != seen["artifact"] {
 		return bad()
 	}
 	return complete && met > 0, nil
 }
+
+var deliveryPR = regexp.MustCompile(`^https://github[.]com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*$`)
 
 func isDeploymentItem(i string) bool {
 	return slices.Contains([]string{"runtime_revision", "production_behavior", "released_build", "feature", "published", "symptom_resolved"}, i) || strings.HasPrefix(i, "installed.") || strings.HasPrefix(i, "executed.")
@@ -280,6 +292,13 @@ func recordDelivery(ctx context.Context, tx *sql.Tx, id string, v workCompletion
 	turn, book, err := workGuards(ctx, tx, id)
 	if err != nil {
 		return err
+	}
+	task, err := loadWorkTask(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if task.Version != v.TaskVersion || turn != v.TurnVersion || task.Status == workStatusCompleted || task.Status == workStatusCancelled {
+		return workFail("conflict", "read the current active task and turn versions before judging")
 	}
 	raw, err := json.Marshal(v)
 	if err != nil {
@@ -301,6 +320,13 @@ func requireDelivery(ctx context.Context, tx *sql.Tx, id string) error {
 	turn, book, err := workGuards(ctx, tx, id)
 	if err != nil {
 		return err
+	}
+	open, err := taskOpenRequestCount(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if open != 0 {
+		return workFail("conflict", "close outstanding requests before completion")
 	}
 	if r == nil || r.Assessment == nil || r.TaskVersion != task.Version || r.TurnVersion != turn || r.BookVersion != book {
 		return workFail("conflict", "missing or stale completion verdict: register delivery and judge again")

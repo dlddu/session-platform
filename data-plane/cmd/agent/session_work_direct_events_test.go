@@ -331,7 +331,7 @@ func TestDirectWorkerResumption(t *testing.T) {
 					t.Fatal(got)
 				}
 				snap = mustDirectWork(t, restored, parent, "task_get", map[string]any{"id": "task"})
-				verdict := mustDirectWork(t, restored, parent, taskCompletionVerdictTool, map[string]any{"task_id": "task", "request_id": "verdict", "checks": fixtureChecks(turn), "result_turn_id": turn, "expected_book_version": snap["book_version"], "completion_criteria": "Result", "evidence": "Accepted the collected result"})
+				verdict := mustDirectWork(t, restored, parent, taskCompletionVerdictTool, map[string]any{"task_id": "task", "request_id": "verdict", "task_version": snap["task"].(map[string]any)["version"], "turn_version": snap["turn_version"], "checks": fixtureChecks(int64(turn.(float64))), "result_turn_id": turn, "expected_book_version": snap["book_version"], "completion_criteria": "Result", "evidence": "Accepted the collected result"})
 				complete := map[string]any{"task_id": "task", "request_id": "complete", "expected_book_version": verdict["book_version"], "expected_version": snap["task"].(map[string]any)["version"], "outcome": map[string]any{"evidence": "Accepted the collected result", "completion_criteria": "Result", "remaining": ""}}
 				for i := 0; i < 2; i++ {
 					done := mustDirectWork(t, restored, parent, taskReviewCompleteTool, complete)

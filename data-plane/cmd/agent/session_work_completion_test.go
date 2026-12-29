@@ -54,11 +54,12 @@ func recordFixtureCompletion(t *testing.T, call func(string, map[string]any) map
 	}
 	// The counter the verdict swaps on is answered beside the task, so this
 	// fixture needs no retired call to record one.
-	bookVersion := call("task_get", map[string]any{"id": id})["book_version"]
+	snapshot := call("task_get", map[string]any{"id": id})
+	bookVersion := snapshot["book_version"]
 	evidence := fmt.Sprintf("Turn %d ticket %s reported %s. All assignments and requests closed.", resultID, answer.Ticket, observation)
 	call(taskCompletionVerdictTool, map[string]any{
 		"task_id": id, "request_id": key, "expected_book_version": bookVersion,
-		"checks": fixtureChecks(resultID), "result_turn_id": resultID, "completion_criteria": criterion, "evidence": evidence,
+		"task_version": task["version"], "turn_version": snapshot["turn_version"], "checks": fixtureChecks(resultID), "result_turn_id": resultID, "completion_criteria": criterion, "evidence": evidence,
 	})
 }
 
@@ -79,7 +80,7 @@ func legacyVerdictRecordArgs(t *testing.T, s *managerWorkDB, id string, turn int
 	details["criteria_met"], details["remaining"] = true, []any{}
 	return map[string]any{"task_id": id, "expected_book_version": book["book_version"], "request_id": key,
 		"record": map[string]any{"stage": book["stage"], "owner": book["owner"], "sessions": book["sessions"], "details": details,
-			"completion_verdict": map[string]any{"checks": fixtureChecks(turn), "result_turn_id": turn, "completion_criteria": task["completion_criteria"], "evidence": "Compared the collected result to the recorded criterion."}}}
+			"completion_verdict": map[string]any{"task_version": task["version"], "turn_version": turnVersionOfTask(t, s, id), "checks": fixtureChecks(turn), "result_turn_id": turn, "completion_criteria": task["completion_criteria"], "evidence": "Compared the collected result to the recorded criterion."}}}
 }
 
 func resultVerdictArgs(t *testing.T, s *managerWorkDB, id string, turn int64, key string) map[string]any {
@@ -88,7 +89,7 @@ func resultVerdictArgs(t *testing.T, s *managerWorkDB, id string, turn int64, ke
 	task := answer["task"].(map[string]any)
 	return map[string]any{"task_id": id, "request_id": key,
 		"expected_book_version": answer["book_version"],
-		"checks":                fixtureChecks(turn), "result_turn_id": turn, "completion_criteria": task["completion_criteria"],
+		"task_version":          task["version"], "turn_version": answer["turn_version"], "checks": fixtureChecks(turn), "result_turn_id": turn, "completion_criteria": task["completion_criteria"],
 		"evidence": "Compared the collected result to the recorded criterion."}
 }
 

@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS sp_work_completion_verdict (
 // monitor says one collected result meets the task's completion criteria.
 // Completing the task requires it (requireCompletionVerdict).
 type workCompletionVerdict struct {
+	TaskVersion  int64           `json:"task_version,omitempty"`
+	TurnVersion  int64           `json:"turn_version,omitempty"`
 	Checks       []deliveryCheck `json:"checks,omitempty"`
 	ResultTurnID int64           `json:"result_turn_id"`
 	Criteria     string          `json:"completion_criteria"`

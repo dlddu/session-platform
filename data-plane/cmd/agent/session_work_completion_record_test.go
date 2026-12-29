@@ -62,7 +62,7 @@ func verdictArgs(t *testing.T, s *managerWorkDB, id, requestID string, turnID in
 	return map[string]any{
 		"task_id": id, "request_id": requestID,
 		"expected_book_version": bookVersionFromTaskGet(t, s, id),
-		"checks":                fixtureChecks(turnID), "result_turn_id": turnID,
+		"task_version":          taskVersionOf(t, s, id), "turn_version": turnVersionOfTask(t, s, id), "checks": fixtureChecks(turnID), "result_turn_id": turnID,
 		"completion_criteria": criteria, "evidence": evidence,
 	}
 }

@@ -45,8 +45,8 @@ func taskCompletionVerdictDefinition() map[string]any {
 			"task_id": str(), "request_id": str(),
 			"expected_book_version": map[string]any{"type": "integer", "minimum": 1},
 			"result_turn_id":        map[string]any{"type": "integer", "minimum": 1},
-			"completion_criteria":   str(), "evidence": str(), "checks": deliveryChecksSchema(),
-		}, "required": []string{"task_id", "request_id", "expected_book_version", "result_turn_id", "completion_criteria", "evidence", "checks"},
+			"completion_criteria":   str(), "evidence": str(), "checks": deliveryChecksSchema(), "task_version": map[string]any{"type": "integer", "minimum": 1}, "turn_version": map[string]any{"type": "integer", "minimum": 1},
+		}, "required": []string{"task_id", "request_id", "expected_book_version", "result_turn_id", "completion_criteria", "evidence", "checks", "task_version", "turn_version"},
 			"additionalProperties": false},
 	}
 }
@@ -65,7 +65,7 @@ func putCompletionVerdict(ctx context.Context, tx *sql.Tx, a workArgs) (any, err
 	if err != nil {
 		return nil, err
 	}
-	verdict := workCompletionVerdict{
+	verdict := workCompletionVerdict{TaskVersion: a.TaskVersion, TurnVersion: a.TurnVersion,
 		Checks: a.Checks, ResultTurnID: *a.ResultTurnID,
 		Criteria: a.CompletionCriteria,
 		Evidence: a.Evidence,

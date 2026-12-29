@@ -550,7 +550,9 @@ type workTurnInput struct {
 }
 
 type workArgs struct {
-	ProofID string `json:"proof_id,omitempty"`
+	TaskVersion int64  `json:"task_version,omitempty"`
+	TurnVersion int64  `json:"turn_version,omitempty"`
+	ProofID     string `json:"proof_id,omitempty"`
 
 	ID              string `json:"id,omitempty"`
 	TaskID          string `json:"task_id,omitempty"`
