@@ -102,6 +102,10 @@ func readDelivery(ctx context.Context, tx *sql.Tx, id string) (*deliveryRecord, 
 	return &r, err
 }
 
+func equalDeliveryField(a, b *string) bool {
+	return a == b || (a != nil && b != nil && *a == *b)
+}
+
 func planDelivery(ctx context.Context, tx *sql.Tx, a workArgs, old workTask) error {
 	p := a.Task.Delivery
 	creating := old.ID == ""
@@ -115,6 +119,15 @@ func planDelivery(ctx context.Context, tx *sql.Tx, a workArgs, old workTask) err
 		}
 	}
 	if p == nil && !creating {
+		if old.Description != nil && *old.Description != *a.Task.Description && old.Status != workStatusCompleted && old.Status != workStatusCancelled {
+			r, err := readDelivery(ctx, tx, a.ID)
+			if err != nil {
+				return err
+			}
+			if r == nil {
+				return workFail("conflict", "register delivery before changing a legacy request")
+			}
+		}
 		return nil
 	}
 	if p == nil || strings.TrimSpace(*a.Task.CompletionCriteria) == "" {

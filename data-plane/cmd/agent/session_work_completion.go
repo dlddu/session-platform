@@ -12,7 +12,7 @@ import (
 // what it judged on. The criteria are compared with the task's own when the
 // verdict is written and again when the task is completed; nothing keeps an
 // older copy of them.
-const workCompletionVerdictDDL = `
+const workCompletionVerdictDDL = deliveryDDL + `
 CREATE TABLE IF NOT EXISTS sp_work_completion_verdict (
  task_id TEXT PRIMARY KEY, result_turn_id INTEGER NOT NULL, criteria TEXT NOT NULL, evidence TEXT NOT NULL
 );`

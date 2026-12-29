@@ -185,7 +185,7 @@ func dispatchFixtureTurn(t *testing.T, slot *managerWorkDB, call func(string, ma
 func dispatchFixtureTurnWithRetry(t *testing.T, slot *managerWorkDB, call func(string, map[string]any) map[string]any, id, tag string, turnID int64, instruction string, beforeDispatch func(string)) fixtureWorkerAnswer {
 	t.Helper()
 	runner := newFakeClaudeRunner()
-	final := "검증 결과: " + instruction + "\n" + mergedPRObservation(t) + fixtureLines
+	final := "검증 결과: " + instruction + "\n" + mergedPRObservation(t) + fixtureLines + deliveryObservations
 	runner.output = func(_ int, opts runnerOptions) {
 		if err := json.NewEncoder(opts.Stdout).Encode(map[string]any{"type": "item.completed", "item": map[string]string{"type": "agent_message", "phase": "final_answer", "text": final}}); err != nil {
 			t.Error(err)

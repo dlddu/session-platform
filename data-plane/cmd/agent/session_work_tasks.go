@@ -385,6 +385,9 @@ func putWorkTask(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (an
 		if err := requireCompletionVerdict(ctx, tx, a.ID, a.Task.CompletionCriteria); err != nil {
 			return nil, err
 		}
+		if current.Title != *a.Task.Title || !equalDeliveryField(current.Description, a.Task.Description) || !equalDeliveryField(current.SessionID, a.Task.SessionID) {
+			return nil, workFail("conflict", "complete the judged task without replacing its scope or assignment")
+		}
 	}
 	task := workTask{
 		ID: a.ID, SessionID: a.Task.SessionID, Title: *a.Task.Title,

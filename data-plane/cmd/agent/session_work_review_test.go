@@ -1378,7 +1378,7 @@ func TestWorkReviewMovesOverTheSidecarWire(t *testing.T) {
 		"id": "task-wire", "request_id": "c1", "expected_version": 0,
 		"task": map[string]any{
 			"session_id": "worker-1", "title": "와이어로 도는 작업", "description": "d",
-			"completion_criteria": criteria, "status": workStatusPlanned,
+			"delivery": fixtureDelivery(), "completion_criteria": criteria, "status": workStatusPlanned,
 		},
 	}); isErr {
 		t.Fatal("task_put over the wire failed")
