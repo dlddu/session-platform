@@ -117,6 +117,13 @@ func readWorkTask(ctx context.Context, tx *sql.Tx, id string) (any, error) {
 	if len(holds) > 0 {
 		result["session_holds"] = holds
 	}
+	cleanup, err := readSessionCleanup(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if len(cleanup) > 0 {
+		result["session_cleanup"] = cleanup
+	}
 	effects, err := roundEffects(ctx, tx, id)
 	if err != nil {
 		return nil, err
