@@ -60,8 +60,7 @@ type workRoundBackupReport struct {
 	Integrity string           `json:"integrity_check"`
 	Rows      map[string]int64 `json:"rows"`
 	Bytes     int64            `json:"bytes"`
-	// SchemaVersion is the slot's schema version at the time of the copy. The
-	// drop refuses if the live slot has moved to a version this image does not
+	// The drop refuses if the live slot has moved to a version this image does not
 	// serve, because that means another image is in charge of it now.
 	SchemaVersion int64 `json:"schema_version"`
 }
@@ -96,10 +95,9 @@ func (r workRoundBackupReport) verified(source string) error {
 	return nil
 }
 
-// workRoundBackup writes a consistent copy of one slot to dest and verifies it
-// before returning a report. dest must not exist: overwriting a copy is how an
-// operator ends up with one file that is neither the old nor the new slot, and
-// is also how a retry would destroy the evidence the previous attempt left.
+// dest must not exist: overwriting a copy is how an operator ends up with one
+// file that is neither the old nor the new slot, and is also how a retry would
+// destroy the evidence the previous attempt left.
 //
 // The verification opens the copy as its own database, asks it for its own
 // integrity check, and compares the row counts of every core table and of the
@@ -177,8 +175,7 @@ func workSlotCopy(ctx context.Context, db *sql.DB, source, dest string, now time
 	return report, nil
 }
 
-// workRoundDropRetired takes the roster table and its own indexes out of one
-// slot. It runs only against a report that verified a copy of that same slot,
+// It runs only against a report that verified a copy of that same slot,
 // and it re-checks the evidence against the slot as it is *now* immediately
 // before deleting anything, inside the same transaction as the delete.
 //
@@ -314,9 +311,8 @@ func workRoundDroppedIndexNames(ctx context.Context, tx *sql.Tx) ([]string, erro
 	return out, nil
 }
 
-// workTableRowCount answers how many rows a table holds, and whether the
-// database has it at all. A missing table is not an error here: the same check
-// runs against slots of different ages.
+// A missing table is not an error here: the same check runs against slots of
+// different ages.
 func workTableRowCount(ctx context.Context, db *sql.DB, table string) (int64, bool, error) {
 	var present int
 	if err := db.QueryRowContext(ctx,

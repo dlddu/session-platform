@@ -37,21 +37,18 @@ import (
 )
 
 const (
-	// managerWorkDBMaintenancePath is the prefix the operator calls under. The
-	// shape is <prefix>/round-item/<verb>, with runs/<id> for reading one back.
+	// The shape is <prefix>/round-item/<verb>, with runs/<id> for reading one back.
 	managerWorkDBMaintenancePath = "/manager-work-db/maintenance/round-item"
 	// workRoundMaintenanceDir is where runs live, under the slot's database
 	// directory. One directory per run holds the copy and the record.
 	workRoundMaintenanceDir = "maintenance/round-item"
-	// workRoundRunRecordName is the record an operator reads back.
-	workRoundRunRecordName = "run.json"
-	// workRoundBackupName is the copy itself.
-	workRoundBackupName = "slot-backup.db"
+	workRoundRunRecordName  = "run.json"
+	workRoundBackupName     = "slot-backup.db"
 )
 
-// Run phases. A run is created at phaseCopying, reaches phaseVerified when its
-// copy passed, and phaseApplied once the roster is gone. phaseFailed carries
-// the reason; a failed run is kept so the operator can read why.
+// A run is created at phaseCopying, reaches phaseVerified when its copy
+// passed, and phaseApplied once the roster is gone. phaseFailed carries the
+// reason; a failed run is kept so the operator can read why.
 const (
 	workRoundPhaseCopying  = "copying"
 	workRoundPhaseVerified = "verified"
