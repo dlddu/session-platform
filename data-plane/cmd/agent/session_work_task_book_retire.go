@@ -104,8 +104,6 @@ func workBookPreflight(ctx context.Context, db *sql.DB) (map[string]any, error) 
 	return workBookPreflightOn(ctx, db, false)
 }
 
-// workBookQuerier is a handle or a transaction: the preflight reads the same
-// way on either.
 type workBookQuerier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)

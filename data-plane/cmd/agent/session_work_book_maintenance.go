@@ -39,7 +39,6 @@ import (
 )
 
 const (
-	// managerWorkDBBookMaintenancePath is the prefix the owner calls under.
 	managerWorkDBBookMaintenancePath = "/manager-work-db/maintenance/task-book"
 	// workBookMaintenanceDir is where this target's runs live, beside but never
 	// inside the roster's: one target's run must not be readable as the other's.
@@ -56,7 +55,6 @@ var errBookNotReady = errors.New("this slot is not ready to convert")
 
 var errBookBackupUnverified = errors.New("task-book conversion requires a verified backup of this slot")
 
-// workBookMaintenance owns one slot's conversion runs.
 type workBookMaintenance struct {
 	db *managerWorkDB
 	mu sync.Mutex
