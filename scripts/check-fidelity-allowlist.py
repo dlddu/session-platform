@@ -57,7 +57,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DOC = ROOT / "docs" / "test" / "e2e.md"
 
-# --- 모델 as-is 버전 스크립트와 동기화되는 스캔 정의 -------------------------------
 
 SCOPE_PATHSPECS = [
     "control-plane/cmd",
@@ -145,7 +144,6 @@ def fail(rule: str, msg: str) -> None:
     failures.append(f"[{rule}] {msg}")
 
 
-# --- 코드 스캔 ------------------------------------------------------------------
 
 
 def scoped_files() -> list[str]:
@@ -185,7 +183,6 @@ def tracked_files() -> set[str]:
 
 
 def scan() -> tuple[set[tuple[str, str]], dict[str, set[str]]]:
-    """(파일, 토큰) 쌍 집합과 CODE -> 마커가 있는 파일 집합을 돌려준다."""
     pairs: set[tuple[str, str]] = set()
     markers: dict[str, set[str]] = {}
     for f in scoped_files():
@@ -198,7 +195,6 @@ def scan() -> tuple[set[tuple[str, str]], dict[str, set[str]]]:
     return pairs, markers
 
 
-# --- 문서 파싱 ------------------------------------------------------------------
 
 
 def fidelity_section(lines: list[str]) -> list[str] | None:
@@ -234,9 +230,9 @@ def table_rows(lines: list[str]) -> list[list[str]]:
             continue
         cells = [c.strip() for c in s.strip("|").split("|")]
         if all(set(c) <= {"-", ":", " "} and c for c in cells):
-            continue  # 구분선
+            continue
         rows.append(cells)
-    return rows[1:] if rows else []  # 첫 행은 헤더
+    return rows[1:] if rows else []
 
 
 def table_header(lines: list[str]) -> list[str] | None:
@@ -293,7 +289,6 @@ def main() -> int:
     ):
         return report()
 
-    # --- 등재 표 (registry): CODE | 카테고리 | 구동 구간 | 잔여 -------------------
     registry: dict[str, str] = {}
     for cells in table_rows(reg_block):
         if len(cells) < 4:
@@ -310,7 +305,6 @@ def main() -> int:
             fail("R2", f"{code}: '검증되지 않는 잔여' 칸이 비어 있다 — 무엇이 검증되지 않는지 반드시 적는다")
         registry[code] = cat
 
-    # --- 미해소 위반 (violations): 파일 | 토큰 | 무엇을 위조하는가 | 제거 경로 ------
     # 승인된 예외가 아니다. 여기 등재하는 목적은 정당화가 아니라 회계이며, 상한이 걸려
     # 있어 줄어드는 방향으로만 움직인다.
     violations: set[tuple[str, str]] = set()
@@ -433,7 +427,6 @@ def main() -> int:
         if prereq == NO_CATEGORY and owner == "이 모델":
             actionable += 1
 
-    # --- 회계 표 (ledger): 파일 | 토큰 | CODE | 사유 -----------------------------
     ledger: set[tuple[str, str]] = set()
     ledger_files: dict[str, set[str]] = {}
     ledger_violations: set[tuple[str, str]] = set()
@@ -472,7 +465,6 @@ def main() -> int:
         if code not in ledger_files:
             fail("R4", f"고아 등재: {code} 는 회계 표에 행이 하나도 없다 — 코드에서 사라졌으면 등재도 지운다")
 
-    # --- 코드 스캔과 대조 --------------------------------------------------------
     pairs, markers = scan()
     scanned = {(f, t) for (f, t) in pairs if t != MARKER_TOKEN}
     marker_pairs = {(f, t) for (f, t) in pairs if t == MARKER_TOKEN}
@@ -522,7 +514,6 @@ def main() -> int:
     for f, tok in sorted(violations - set(intercepts)):
         fail("R9", f"고아 위반 행: {f} · {tok} — 코드에 그 인터셉트가 없다 (해소됐으면 지울 것)")
 
-    # --- 집계 --------------------------------------------------------------------
     marker_sites = sum(
         len(MARKER_RE.findall((ROOT / f).read_text(encoding="utf-8", errors="replace")))
         for f in sorted({f for fs in markers.values() for f in fs})

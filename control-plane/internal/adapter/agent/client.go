@@ -23,6 +23,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/dlddu/session-platform/control-plane/internal/adapter/k8s"
+	"github.com/dlddu/session-platform/control-plane/internal/observability"
 	"github.com/dlddu/session-platform/control-plane/internal/session"
 )
 
@@ -173,12 +174,21 @@ func (c *HTTPClient) Restore(ctx context.Context, pod string, archive io.Reader)
 // internal inconsistency for an activated session (activate proved the shell
 // reachable), so it surfaces as a plain error — not a domain not-found.
 func (c *HTTPClient) resolve(ctx context.Context, pod string) (string, error) {
+	// Spanned apart from the call it precedes: every hop onto a session pod
+	// pays this apiserver read first, and folded into the hop it looks like the
+	// session pod was slow to answer when the wait was for the pod's address.
+	_, span := observability.StartSpan(ctx, "pod.resolve", observability.SpanKindClient)
+	defer span.End()
+	span.SetAttr("k8s.pod.name", pod)
 	p, err := c.client.CoreV1().Pods(c.namespace).Get(ctx, pod, metav1.GetOptions{})
 	if err != nil {
+		span.Fail(err)
 		return "", fmt.Errorf("resolve session pod %s/%s: %w", c.namespace, pod, err)
 	}
 	if p.Status.Phase != corev1.PodRunning || p.Status.PodIP == "" {
-		return "", fmt.Errorf("session pod %s/%s is not running with an IP (phase=%s)", c.namespace, pod, p.Status.Phase)
+		err := fmt.Errorf("session pod %s/%s is not running with an IP (phase=%s)", c.namespace, pod, p.Status.Phase)
+		span.Fail(err)
+		return "", err
 	}
 	return p.Status.PodIP, nil
 }

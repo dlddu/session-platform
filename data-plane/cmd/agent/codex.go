@@ -41,9 +41,11 @@ const (
 	legacyWorkloadCodexChat = "codex-chat"
 
 	// Keep in sync with control-plane/internal/adapter/k8s (CodexModelEnvVar).
-	codexModelEnv           = "CODEX_MODEL"
-	codexReasoningEffortEnv = "CODEX_REASONING_EFFORT"
-	codexRunnerBinaryEnv    = "CODEX_RUNNER_BIN"
+	codexModelEnv                = "CODEX_MODEL"
+	codexReasoningEffortEnv      = "CODEX_REASONING_EFFORT"
+	codexRunnerBinaryEnv         = "CODEX_RUNNER_BIN"
+	managerMonitorCodexModelEnv  = "MANAGER_MONITOR_CODEX_MODEL"
+	managerMonitorCodexEffortEnv = "MANAGER_MONITOR_CODEX_EFFORT"
 	// codex's telemetry goes straight to Grafana Cloud's OTLP gateway. The
 	// endpoint is the gateway's base URL (…grafana.net/otlp); username is the
 	// stack's numeric instance id and token an access policy token with
@@ -458,7 +460,15 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 	if err != nil {
 		return nil, err
 	}
-	effort := os.Getenv(codexReasoningEffortEnv)
+	model := env(codexModelEnv, platformDefaultModel)
+	effortKey := codexReasoningEffortEnv
+	if lane.role == laneMonitor && !cli.task {
+		model = env(managerMonitorCodexModelEnv, model)
+		if os.Getenv(managerMonitorCodexEffortEnv) != "" {
+			effortKey = managerMonitorCodexEffortEnv
+		}
+	}
+	effort := os.Getenv(effortKey)
 	// Both types keep their ChatGPT login in a pool slot (AC-M2, AC-N6). A
 	// manager's two lanes share one slot object: the login is one file, and one
 	// process's lock is what keeps their copies from racing (auth_slot.go).
@@ -471,7 +481,7 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 	}
 	// codex-manager's effort is only ever the ConfigMap default (AC-J1).
 	if effort != "" && !slices.Contains(codexReasoningEfforts, effort) {
-		return nil, fmt.Errorf("%s must be one of %s, got %q", codexReasoningEffortEnv, strings.Join(codexReasoningEfforts, ", "), effort)
+		return nil, fmt.Errorf("%s must be one of %s, got %q", effortKey, strings.Join(codexReasoningEfforts, ", "), effort)
 	}
 	cli.effort = effort
 	otel, err := codexOTelFromEnv()
@@ -498,7 +508,7 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 	}
 	return newClaudeWorkload(claudeConfig{
 		StateDir:    stateDir,
-		Model:       env(codexModelEnv, platformDefaultModel),
+		Model:       model,
 		Binary:      env(codexRunnerBinaryEnv, defaultCodexRunnerBinary),
 		RestoreMode: restoreMode,
 		Runner:      execCommandRunner{},

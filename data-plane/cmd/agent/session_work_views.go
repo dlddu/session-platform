@@ -72,7 +72,7 @@ func workOpenTurnsOf(ctx context.Context, tx *sql.Tx, taskID string) (workOpenTu
 // into the queue.
 //
 // choiceTurn, when given, is the turn whose choices the person picked from. The
-// rule is the turn records' own — only the latest turn's choices are current —
+// rule is the reader's own — only the choices the open review offers are current —
 // so a screen left open while the task moved on is refused rather than acted
 // on, and the words the person typed are theirs to keep.
 func storeReviewAnswerAsTurn(

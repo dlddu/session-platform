@@ -71,7 +71,7 @@ const (
 func taskBookToolDefinitions() []map[string]any {
 	str := func() map[string]any { return map[string]any{"type": "string"} }
 	verdict := func(description string) map[string]any {
-		return map[string]any{"type": "object", "description": description, "properties": map[string]any{"result_turn_id": map[string]any{"type": "integer", "minimum": 1}, "completion_criteria": str(), "evidence": str()}, "required": []string{"result_turn_id", "completion_criteria", "evidence"}, "additionalProperties": false}
+		return map[string]any{"type": "object", "description": description, "properties": map[string]any{"result_turn_id": map[string]any{"type": "integer", "minimum": 1}, "completion_criteria": str(), "evidence": str(), "checks": deliveryChecksSchema(), "task_version": map[string]any{"type": "integer", "minimum": 1}, "turn_version": map[string]any{"type": "integer", "minimum": 1}}, "required": []string{"result_turn_id", "completion_criteria", "evidence", "checks", "task_version", "turn_version"}, "additionalProperties": false}
 	}
 	record := map[string]any{
 		"type": "object",
@@ -132,6 +132,14 @@ func readWorkLegacy(ctx context.Context, tx *sql.Tx, taskID string) (any, error)
 		var verdict workCompletionVerdict
 		err = tx.QueryRowContext(ctx, "SELECT result_turn_id,criteria,evidence FROM sp_work_completion_verdict WHERE task_id=?", taskID).Scan(&verdict.ResultTurnID, &verdict.Criteria, &verdict.Evidence)
 		if err == nil {
+			delivery, err := readDelivery(ctx, tx, taskID)
+			if err != nil {
+				return nil, err
+			}
+			if delivery != nil && delivery.Assessment != nil {
+				verdict.Checks = delivery.Assessment.Checks
+				verdict.TaskVersion, verdict.TurnVersion = delivery.TaskVersion, delivery.TurnVersion
+			}
 			record.CompletionVerdict = &verdict
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return nil, err
