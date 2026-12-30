@@ -188,8 +188,6 @@ func (e *OTLPExporter) log(message string, err error, spans int) {
 	e.logger.Warn(message, "err", err, "spans", spans, "endpoint", e.endpoint)
 }
 
-// ---- OTLP/HTTP JSON encoding ----
-
 type otlpPayload struct {
 	ResourceSpans []otlpResourceSpans `json:"resourceSpans"`
 }
