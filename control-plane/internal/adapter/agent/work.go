@@ -38,7 +38,6 @@ import (
 	"github.com/dlddu/session-platform/control-plane/internal/session"
 )
 
-// WorkTasks reads one keyset page of the slot's work tasks.
 func (c *HTTPClient) WorkTasks(
 	ctx context.Context, pod string, limit int, afterID, status, sessionID string,
 ) (session.WorkTaskPage, error) {
@@ -63,12 +62,6 @@ func (c *HTTPClient) WorkTasks(
 	return page, nil
 }
 
-// WorkMonitor reads where the session's monitor lane stands (AC-N16): whether
-// it is working, what is still owed to it, and what became of each request.
-//
-// It takes no parameters beyond the pod. The answer is about that pod's one
-// monitor lane, so there is nothing to page through and nothing to point
-// elsewhere — and a read that cannot be aimed is a read that cannot be aimed at
 // somebody else's session.
 func (c *HTTPClient) WorkMonitor(ctx context.Context, pod string) (session.WorkMonitorView, error) {
 	var view session.WorkMonitorView
@@ -78,8 +71,6 @@ func (c *HTTPClient) WorkMonitor(ctx context.Context, pod string) (session.WorkM
 	return view, nil
 }
 
-// WorkTurns reads one keyset page of one task's turns, from whichever end
-// cursor names. openOnly narrows it to the turns that still need the parent.
 func (c *HTTPClient) WorkTurns(
 	ctx context.Context, pod, taskID string, cursor session.WorkTurnCursor, limit int, openOnly bool,
 ) (session.WorkTurnPage, error) {

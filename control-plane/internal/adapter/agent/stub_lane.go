@@ -31,7 +31,6 @@ func (c *StubClient) LaneUnreachable(unreachable bool) {
 	c.laneUnreachable = unreachable
 }
 
-// LaneWrites is what WriteLane was given for one lane of pod, in order.
 func (c *StubClient) LaneWrites(pod string, lane session.Lane) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -96,7 +95,6 @@ func (c *StubClient) StreamLane(ctx context.Context, pod string, lane session.La
 	return c.streamBytes(buf, offset)
 }
 
-// Lanes answers which conversations this stub's pod runs.
 func (c *StubClient) Lanes(_ context.Context, pod string) (session.LaneInventory, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

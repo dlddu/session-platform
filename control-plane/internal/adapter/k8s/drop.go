@@ -31,7 +31,6 @@ func WithDropURL(url string) Option {
 
 func (o *ClientOrchestrator) dropEnabled() bool { return o.dropURL != "" }
 
-// addDrop 은 세션 MCP 컨테이너에만 drop 주소와 audience drop 의 projected 토큰을 준다.
 func (o *ClientOrchestrator) addDrop(mcp *corev1.Container, volumes []corev1.Volume) []corev1.Volume {
 	if !o.dropEnabled() {
 		return volumes

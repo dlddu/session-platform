@@ -12,7 +12,6 @@ import (
 	"testing"
 )
 
-// sessionRoutePrefix is the shape of a route that names one session.
 const sessionRoutePrefix = "/api/v1/sessions/{id}"
 
 // unguardedSessionRoutes are the session-id routes registered outside

@@ -8,10 +8,6 @@ import (
 	"github.com/dlddu/session-platform/control-plane/internal/session"
 )
 
-// A refused review answer is classified by the slot's own code. task_closed is
-// an answer to a finished task and not_in_review one to a task nobody asked
-// anything of (AC-N7): the task is right as it is, so both are a conflict to
-// report, not a stale screen to re-read.
 func TestWorkWriteErrorClassifiesByCode(t *testing.T) {
 	for code, want := range map[string]error{
 		"stale_choice":     session.ErrWorkChoiceStale,
