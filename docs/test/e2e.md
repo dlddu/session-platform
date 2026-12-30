@@ -579,6 +579,7 @@ e2e 자동 검증이 곤란해 전용 파일을 두지 않는 시나리오. 등�
 | `claude-code-workload.md#시나리오 12` | **전용 spec 미저작 — 두 번째 행위자가 필요하다.** 기대 결과가 「턴이 올린 호출을 **소유자가** 결정한다」라서, 턴이 호출을 올려 둔 동안 다른 신원으로 control plane 을 부르는 단계가 하네스에 있어야 한다. 모델이 자기 호출을 승인하지 못하는 것이 이 기능의 요점이므로 한 행위자만으로는 밟을 수 없다. | 없음 | 이 모델 | 하네스에 「턴을 띄운 채 다른 토큰으로 결정한다」 단계가 서면 `web/e2e/` 최상위 전용 spec 을 둔다. 그때 이 행을 같은 PR 에서 제거한다. | AC-E2 (2026-11-16 신설). 현재 검증은 매칭 공간 밖의 단위 테스트다 — 데스크·경로·출력은 `data-plane/cmd/agent/claude_approvals_test.go` 의 `TestClaudeToolApprovalRoundTrip`·`TestClaudeToolApprovalDenial`, control plane 경로는 `control-plane/internal/service/tool_approvals_test.go`·`control-plane/internal/api/tool_approvals_test.go`. |
 | `claude-code-workload.md#시나리오 13` | **전용 spec 미저작 — 시나리오 12 와 같은 선행.** 결정의 결속(인자·실행)을 밟으려면 먼저 소유자 결정 단계가 하네스에 서야 하고, 창 만료는 운영 기준(30분)으로 스위트 시간 안에 밟을 수 없다. | 없음 | 이 모델 | 시나리오 12 의 단계와 창을 줄인 SUT 가 서면 전용 spec 을 둔다. | AC-E2 (2026-11-16 신설). 현재 검증은 단위 테스트 `data-plane/cmd/agent/claude_approvals_test.go` 의 `TestClaudeToolApprovalBindsToTheArguments`·`TestClaudeToolApprovalBindsToTheRun`·`TestClaudeToolApprovalExpires` 와 `control-plane/internal/service/tool_approvals_test.go` 의 `TestToolApprovalDecisionIsBound`. |
 | `claude-code-workload.md#시나리오 14` | **전용 spec 미저작 — 파드 안 관측 의존.** 「모델이 자기 호출을 승인하지 못한다」는 세션 파드 안에서 loopback·파드 IP 로 결정 경로를 부르는 단계(exec)가 필요해 브라우저로도 control-plane HTTP API 로도 닿지 않는다. 규칙 4 의 **예외 전환 후보**다. | 없음 | 이 모델 | 세션 파드 exec 단계가 하네스에 서면 전용 spec 착지 **또는** 규칙 4 예외로 전환. 어느 쪽이든 이 행을 같은 PR 에서 제거한다. | AC-E2 (2026-11-16 신설). 현재 검증은 단위 테스트 `data-plane/cmd/agent/claude_approvals_test.go` 의 `TestClaudeToolApprovalPermissionBoundary` 와 `TestClaudeTurnWithoutApprovalsHasNoRelay`. |
+| `session-scheduler.md#시나리오 5` | **전용 spec 미저작 — 회차 표면이 파드 안 관측에 묶여 있다.** 이 시나리오의 기대 결과는 **모니터 레인의 대화**(회차가 사람 채팅이 아닌 그 자리에서 도는 것)와 **주기·다음 실행**의 실 값이다 — 브라우저도 control-plane HTTP API 도 파드 안 레인의 대화를 보지 못한다. | `data-plane/cmd/agent` 의 `go test`(`scheduler_round_test.go` — 11개 시험이 회차의 의미(꺼짐이 기본값·켜면 모니터 레인 등록·모니터 대화에서만 회차·끄면 종료·양방향 멱등·모델 루프처럼 만료되지 않음·모델 거절·단일 대화 409·간격 한계·405·모델 표면에 없음)를 단언한다) | 이 모델 | **실파드**에서 켠 회차가 모니터 레인에서 돌고 사람 채팅 입력이 0 인 것을 관측할 수 있으면 `web/e2e/` 최상위 전용 spec 을 저작하고 이 행을 같은 PR 에서 제거한다 | AC-P5 (2026-12-18 신설 · #505). 구현은 실재한다 — `data-plane/cmd/agent/scheduler_round.go`·`scheduler_round_relay.go`·`control-plane/internal/api/work_monitor_round.go`·`control-plane/internal/session/work_monitor_round.go`·`control-plane/internal/service/monitor_round.go`. |
 <!-- scenario-deferred:end -->
 
 > **이 표가 비는 날 완전 1:1이다.** 현재 잔여는 두 갈래다 — 이관 26(매칭 공간 축소가 만든 부채, 검증은
@@ -618,9 +619,9 @@ e2e 자동 검증이 곤란해 전용 파일을 두지 않는 시나리오. 등�
 ## 집계
 
 <!-- scenario-summary:begin -->
-- 시나리오 총계: 94
+- 시나리오 총계: 95
 - 예외: 13
-- 유예: 75
+- 유예: 76
 - 시나리오 매칭 파일: 6
 - 공백: 0
 <!-- scenario-summary:end -->
