@@ -244,12 +244,10 @@ func putWorkLegacy(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 	return readWorkLegacy(ctx, tx, a.TaskID)
 }
 
-// taskBook is one task's bookkeeping as the storage holds it.
 type taskBook struct {
 	stage, owner, sessions, details string
 }
 
-// readTaskBook answers one task's bookkeeping.
 func readTaskBook(ctx context.Context, tx *sql.Tx, taskID string) (taskBook, bool, error) {
 	var book taskBook
 	err := tx.QueryRowContext(ctx,
@@ -344,7 +342,6 @@ func turnOriginOf(ctx context.Context, tx *sql.Tx, turnID int64) (turnOrigin, bo
 	return found, true, nil
 }
 
-// turnOfOriginSource finds the turn one outside id already became.
 func turnOfOriginSource(ctx context.Context, tx *sql.Tx, origin, sourceID string) (int64, bool, error) {
 	var turnID int64
 	err := tx.QueryRowContext(ctx,
@@ -366,8 +363,6 @@ func recordTurnOrigin(ctx context.Context, tx *sql.Tx, turnID int64, origin, sou
 	return err
 }
 
-// workTaskVersionOf reports a task's current version and whether the work
-// records own it at all.
 func workTaskVersionOf(ctx context.Context, tx *sql.Tx, taskID string) (int64, bool, error) {
 	var version int64
 	err := tx.QueryRowContext(ctx, "SELECT version FROM sp_work_tasks WHERE id=?", taskID).Scan(&version)

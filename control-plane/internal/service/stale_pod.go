@@ -20,7 +20,6 @@ import (
 type LeftoverKind string
 
 const (
-	// KindCurrent: a record names this pod. Nothing to do.
 	KindCurrent LeftoverKind = "current"
 	// KindSuperseded: the record exists and names *other* pods, so this one is
 	// what a provisioning round left behind — typically a restore that brought
@@ -37,8 +36,7 @@ const (
 	KindUnrecorded LeftoverKind = "unrecorded"
 	// KindProtected: a pod the sweep must not judge — the manager lane, or a
 	// pod whose workload type the cluster does not state.
-	KindProtected LeftoverKind = "protected"
-	// KindTerminating: the apiserver already accepted a delete for this pod.
+	KindProtected   LeftoverKind = "protected"
 	KindTerminating LeftoverKind = "terminating"
 	// KindSettling: the records and the cluster disagree, but not for long
 	// enough to call it leftover. A fresh pod whose record has not been written
@@ -49,10 +47,8 @@ const (
 // Leftover is one classified pod together with the record it was judged
 // against, so a report can say *why* without a second lookup.
 type Leftover struct {
-	Pod  k8s.ObservedWorkloadPod
-	Kind LeftoverKind
-	// RecordState is the stored session's state, or empty when no record
-	// exists. RecordPods is what the record names as the session's pods.
+	Pod         k8s.ObservedWorkloadPod
+	Kind        LeftoverKind
 	RecordState session.State
 	RecordPods  []string
 }
@@ -66,7 +62,6 @@ func (k LeftoverKind) Swept() bool {
 	return k == KindSuperseded || k == KindReclaimable
 }
 
-// workloadPodLister is the slice of the orchestrator a sweep needs.
 type workloadPodLister interface {
 	ListWorkloadPods(context.Context) ([]k8s.ObservedWorkloadPod, error)
 }
@@ -90,7 +85,6 @@ type LeftoverPodScanner struct {
 }
 
 // WithCensusMetrics attaches the registry each scan reports its census to. It
-// returns the scanner so a caller can wire it inline.
 func (s *LeftoverPodScanner) WithCensusMetrics(m *observability.Metrics) *LeftoverPodScanner {
 	s.metrics = m
 	return s
