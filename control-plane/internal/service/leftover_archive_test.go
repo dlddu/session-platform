@@ -56,7 +56,6 @@ func TestQuarantineLeftoverPodProvesTheObject(t *testing.T) {
 		if cp.Writer != session.PodWriter(pod) {
 			t.Errorf("writer = %q, want %q", cp.Writer, session.PodWriter(pod))
 		}
-		// The session's own archive key must not be what the quarantine wrote.
 		sessionRef, _ := f.archives.ArchiveRef(id)
 		if cp.Ref == sessionRef {
 			t.Fatalf("quarantine wrote the session's archive key %q — a stale pod would overwrite the session's archive", sessionRef)
@@ -66,7 +65,6 @@ func TestQuarantineLeftoverPodProvesTheObject(t *testing.T) {
 	t.Run("refuses when the object is absent", func(t *testing.T) {
 		f := newAutoFixture()
 		id, pod := leftoverSession(t, f, "upload-never-landed")
-		// Nothing seeded: the strategy reported a ref the store has no object for.
 
 		_, err := f.svc.QuarantineLeftoverPod(ctx, id, pod)
 		if !errors.Is(err, session.ErrConflict) {

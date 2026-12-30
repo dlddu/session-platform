@@ -57,7 +57,6 @@ type pushOutcome struct {
 	commit string
 }
 
-// errPushRejected marks a push the remote refused as not a fast-forward.
 var errPushRejected = errors.New("rejected by the remote")
 
 func (c sessionMCPConfig) callGitPush(ctx context.Context, logger *slog.Logger, arguments json.RawMessage) (any, *jsonRPCError) {
