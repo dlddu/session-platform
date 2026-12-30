@@ -11,8 +11,7 @@ import (
 	"time"
 )
 
-// A steered message reaches the runner as one JSON line, and the runner's
-// reply comes back through the projector as the request's outcome (AC-J9).
+// AC-J9.
 func TestSteerDesk_AppliedRoundTrip(t *testing.T) {
 	var desk steerDesk
 	out := &steerBuffer{}
@@ -36,8 +35,6 @@ func TestSteerDesk_AppliedRoundTrip(t *testing.T) {
 	if sent.Type != "steer" || sent.Text != "focus on the newer paper" || sent.ID == "" {
 		t.Fatalf("line = %+v", sent)
 	}
-	// The runner's reply goes through the stream projector, which must route
-	// it to the desk and keep it out of the session output.
 	reply := `{"type":"session_platform.steer","id":"` + sent.ID + `","status":"applied","turn_id":"t1","reason":null}` + "\n"
 	if _, err := projector.Write([]byte(reply)); err != nil {
 		t.Fatal(err)
@@ -50,8 +47,6 @@ func TestSteerDesk_AppliedRoundTrip(t *testing.T) {
 	}
 }
 
-// codex refusing the steer (its expectedTurnId precondition) is reported as
-// a rejection with the reason, not as a success.
 func TestSteerDesk_RejectedKeepsTheReason(t *testing.T) {
 	var desk steerDesk
 	out := &steerBuffer{}
@@ -80,8 +75,6 @@ func TestSteerDesk_RejectedKeepsTheReason(t *testing.T) {
 	}
 }
 
-// With no turn running there is nothing to steer into, and an oversized or
-// empty message never reaches the runner.
 func TestSteerDesk_RefusesWithoutATurnOrWithBadText(t *testing.T) {
 	var desk steerDesk
 	if _, err := desk.steer(context.Background(), "hello"); !errors.Is(err, errSteerNoTurn) {
@@ -96,8 +89,6 @@ func TestSteerDesk_RefusesWithoutATurnOrWithBadText(t *testing.T) {
 	}
 }
 
-// The turn ending releases whoever waits: a reply that will never come is a
-// rejection, not a hang.
 func TestSteerDesk_CloseReleasesWaiters(t *testing.T) {
 	var desk steerDesk
 	desk.open(&steerBuffer{})
@@ -118,7 +109,6 @@ func TestSteerDesk_CloseReleasesWaiters(t *testing.T) {
 	}
 }
 
-// Two messages in flight cannot be crossed: each reply goes to its own id.
 func TestSteerDesk_RepliesAreRoutedPerMessage(t *testing.T) {
 	var desk steerDesk
 	out := &steerBuffer{}
@@ -146,8 +136,6 @@ func TestSteerDesk_RepliesAreRoutedPerMessage(t *testing.T) {
 	}
 }
 
-// The reply line is a protocol line: the projector must not write it into
-// the session output a person reads.
 func TestCodexProjector_SteerReplyStaysOutOfTheOutput(t *testing.T) {
 	var desk steerDesk
 	desk.open(&steerBuffer{})
@@ -171,8 +159,6 @@ func idOf(t *testing.T, line string) string {
 	return sent.ID
 }
 
-// waitForLine returns the next whole line the desk wrote. A nil buffer just
-// yields the scheduler.
 func waitForLine(t *testing.T, out *steerBuffer) string {
 	t.Helper()
 	if out == nil {
