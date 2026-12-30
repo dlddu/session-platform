@@ -559,7 +559,7 @@ cannot orphan an open review. The review calls use the following evidence.
 | --- | --- | --- |
 | `task_review_open` | `→ review` | On the task's latest turn, which must still be open (an earlier or an ended turn is refused with `conflict`), record the target, scope, route, basis, full decision question and at least one sendable choice. A wait on a machine stays running. While a review is still open the same subject answers `already_open` and a different one conflicts. A `completed` or `cancelled` task is refused with `conflict` — a correction is new work. |
 | `task_review_resume` | `planned → running` | A request stored after the review was opened. Record the applicable decision in `outcome.evidence` and the work left in `outcome.remaining`. |
-| `task_review_complete` | `→ completed` | A task that still carries the open review (after the person's request), or running work whose review was already resumed. A completion verdict must be on record quoting the task's current criteria (AC-N19). Supply what the person's answer told you as `outcome.evidence`, the original completion criteria verbatim and empty remaining work; no request turn may still be open. `outcome.accepted`, `outcome.accepted_turn_id` and `outcome.accepted_request` are optional and recorded on the closed review for a reader; `accepted=false` is refused. Which choice the person picked is not read. |
+| `task_review_complete` | `→ completed` | A task that still carries the open review (after the person's request), or running work whose review was already resumed. A completion verdict must be on record quoting the task's current criteria (AC-N19). Supply what the person's answer told you as `outcome.evidence`, the original completion criteria verbatim and empty remaining work; no request turn may still be open. `outcome.accepted`, `outcome.accepted_turn_id` and `outcome.accepted_request` are optional and recorded on the closed review for a reader; `accepted=false` is refused. Which choice the person picked is read only where the registered delivery scope asks for it: a scope carrying `investigation` or `design` has an `acceptance` item, and that item is met only by the accept the person actually submitted against the result being judged — the same request turn, the same result turn, the same target. A scope that asks for no such item is judged without reading the pick. |
 
 Reopening the same active target, scope and route returns `already_open`.
 A competing question conflicts. A refused transition rolls back its task,
@@ -876,6 +876,43 @@ cannot lose a record. Forward, the table appears on existing slots the next time
 they open. Nothing is backfilled: a direct hold records what happened from here
 on.
 
+### What a task delivers, and how it is judged
+
+A task says what it is for; the delivery scope says what the work has to bring
+back. `task_put` takes it as `delivery`: `kinds` names every kind of work the
+task delivers, and `targets` lists the installation targets when a kind is
+`skill`. The scope is required on create and before a legacy task is judged,
+only additions are allowed, and the kinds are fixed: `service`, `platform` and
+`infrastructure` ask for a `runtime_revision` and a `production_behavior`,
+`app` for a `released_build` and a `feature`, `skill` for a `published`,
+`defect` for a `reproduction`, a `regression` and a `symptom_resolved`,
+`investigation` and `design` for a `result` and an `acceptance`, `document`
+for a `published_document` and a `read_document`. A `skill` scope without a
+target is refused, a task created completed is refused, and the completion
+criteria have to be there too. A scope can grow but never shrink, and the
+original request the scope was registered against is kept beside it.
+
+**The verdict is item by item.** `task_completion_verdict_put` carries
+`checks`: one for every item the scope requires, each with `item`, `state`,
+`turn_id`, `reference` and `observation`. The state is `met`, `unmet`,
+`excluded` or `not_applicable`. An item that is neither met nor excluded has
+to quote a line of the judged result exactly — `item | reference | observation`
+— as it stands in that turn's response. An `unmet` item is recorded and
+keeps the task from being completed. An `excluded` item needs the person's own
+words on the latest request (`exclude <task id> <item>`, `PR곰4맔이기`, or `밴구 금지` for a
+deployment item), and the artifact it leaves has to be the PR it names. An
+`acceptance` item — the one `investigation` and `design` require — is met only by the
+accept the person actually submitted against the result being judged: the
+latest request turn, that result turn, that target. An item the scope does not
+require may be `not_applicable`, and then it has to name the kinds it did not
+apply to.
+
+The scope, the request it was registered with, the verdict and the versions it
+was judged at are kept in `sp_work_delivery` (`task_id`, `plan`,
+`original_request`, `assessment`, `task_version`, `turn_version`,
+`book_version`) — schema version 14, which an image that does not know is
+refused at the gate. `task_get` answers the scope, the items it requires and
+the latest assessment.
 ### API
 
 `task_get`, `task_list`, `task_put`, `task_delete`, `turn_append`, `turn_patch`,
