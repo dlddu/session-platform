@@ -24,7 +24,9 @@ type IdleReaper struct {
 	// failures counts consecutive snapshot failures per session. A session id
 	// is an unbounded key, which is why it lives in a map here and in the log
 	// line, never in a metric label.
-	failures   map[string]int
+	failures map[string]int
+	// retryAt is when a stuck session's snapshot is attempted next.
+	retryAt    map[string]time.Time
 	stuckAfter int
 	metrics    *observability.Metrics
 }
@@ -39,6 +41,22 @@ type IdleReaper struct {
 // and a session that exceeded it kept its pod, and its node, for fifteen days
 // while the reaper retried every six minutes.
 const DefaultStuckSnapshotRounds = 3
+
+// A stuck snapshot is retried ever more rarely, up to stuckRetryMax apart. Each
+// attempt holds the session's Lease until the agent gives up, so retrying on
+// every scan leaves almost no moment in which the session can be read.
+const (
+	stuckRetryMin = 15 * time.Minute
+	stuckRetryMax = 6 * time.Hour
+)
+
+func stuckRetryDelay(failuresPastThreshold int) time.Duration {
+	delay := stuckRetryMin
+	for ; failuresPastThreshold > 0 && delay < stuckRetryMax; failuresPastThreshold-- {
+		delay *= 2
+	}
+	return min(delay, stuckRetryMax)
+}
 
 type idleSnapshotManager interface {
 	SnapshotIfIdle(context.Context, string, time.Time) (*session.Session, bool, error)
@@ -66,7 +84,7 @@ func NewIdleReaper(mgr session.Manager, maxIdle, interval time.Duration, now fun
 	}
 	return &IdleReaper{
 		mgr: mgr, maxIdle: maxIdle, interval: interval, now: now, log: log,
-		failures: map[string]int{}, stuckAfter: DefaultStuckSnapshotRounds,
+		failures: map[string]int{}, retryAt: map[string]time.Time{}, stuckAfter: DefaultStuckSnapshotRounds,
 	}
 }
 
@@ -118,6 +136,7 @@ func (r *IdleReaper) ScanOnce(ctx context.Context) (int, error) {
 		seen[sess.ID] = struct{}{}
 		if sess.State == session.StateSnapshot {
 			delete(r.failures, sess.ID) // frozen: whatever failed before is settled
+			delete(r.retryAt, sess.ID)
 			continue
 		}
 		if lost != nil {
@@ -133,7 +152,12 @@ func (r *IdleReaper) ScanOnce(ctx context.Context) (int, error) {
 		}
 		idle := sess.IdleFor(now)
 		if idle < r.maxIdle {
+			// Used since it failed, so what failed may have changed.
+			delete(r.retryAt, sess.ID)
 			continue // still within the idle budget (e.g. the 59-minute boundary)
+		}
+		if now.Before(r.retryAt[sess.ID]) {
+			continue
 		}
 		didSnapshot := true
 		var snapshotErr error
@@ -153,8 +177,11 @@ func (r *IdleReaper) ScanOnce(ctx context.Context) (int, error) {
 			// cause that cannot change by retrying produces an unbroken run of
 			// identical WARNs, and a run of WARNs is what nobody reads.
 			if n := r.failures[sess.ID]; n >= r.stuckAfter {
+				// Counted from now, not from the scan's start: an attempt can take minutes.
+				retry := r.now().Add(stuckRetryDelay(n - r.stuckAfter))
+				r.retryAt[sess.ID] = retry
 				r.log.Error("idle reaper: snapshot keeps failing, the pod and its node stay held",
-					"session", sess.ID, "pod", sess.Pod, "idle", idle.String(), "consecutive", n, "err", snapshotErr)
+					"session", sess.ID, "pod", sess.Pod, "idle", idle.String(), "consecutive", n, "retry_at", retry, "err", snapshotErr)
 			} else {
 				r.log.Warn("idle reaper: snapshot failed", "session", sess.ID, "idle", idle.String(), "err", snapshotErr)
 			}
@@ -164,6 +191,7 @@ func (r *IdleReaper) ScanOnce(ctx context.Context) (int, error) {
 		// scan that decided not to snapshot: the counter measures consecutive
 		// failures, and that was not one.
 		delete(r.failures, sess.ID)
+		delete(r.retryAt, sess.ID)
 		if !didSnapshot {
 			continue
 		}
@@ -175,6 +203,11 @@ func (r *IdleReaper) ScanOnce(ctx context.Context) (int, error) {
 	for id := range r.failures {
 		if _, ok := seen[id]; !ok {
 			delete(r.failures, id)
+		}
+	}
+	for id := range r.retryAt {
+		if _, ok := seen[id]; !ok {
+			delete(r.retryAt, id)
 		}
 	}
 	r.metrics.IdleSnapshotStuckSessions(r.stuckCount())

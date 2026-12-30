@@ -1,18 +1,21 @@
-# 남은 미담당 6행 주석 필요성 판정 (2026-12-20)
+# 남은 미담당 4행 주석 필요성 판정 (2026-12-30)
 
-definition 「판정 슬라이스」가 정한 크기 규칙대로 가져온 한 덩어리다. 원장 **6행 · 77줄**(L 77줄)을
-필요성 시험으로 닫았다 — **제거 20줄 · 유지 57줄**.
+definition 「판정 슬라이스」가 정한 크기 규칙대로 가져온 한 덩어리다. 원장 **4행 · 52줄**(L 52줄)을
+필요성 시험으로 닫았다 — **제거 20줄 · 유지 32줄**.
 
-범위는 **열린 PR 이 하나도 손대지 않아 남은 미담당 행 전부**다 — `control-plane/internal/session/attachments.go` ·
 `control-plane/test/auth_pool_orchestrator_test.go` · `data-plane/claude-runner/monitor.test.mjs` ·
-`data-plane/cmd/agent/claude_subscription_test.go` · `data-plane/cmd/agent/codex_steer_test.go` ·
 `data-plane/cmd/agent/manager_monitor_claude_test.go` 6파일.
 
 미담당을 정할 때 두 기준을 함께 썼다. ① 열린 PR 의 head 원장에서 `완료` 행으로 덮이지 않는 미판정 행.
 ② definition 「판정 슬라이스」 「좁히는 사유가 아닌 것」 — **파일이 실제로 겹치는 열린 PR이 있을 때만** 그 덩어리를 뺀다.
-두 기준을 모두 통과한 행이 위 6행이고, 그래서 400줄 예산보다 작게 끝난다 — 남은 미담당 L 40행·1,136줄과
-E 13행·48줄은 **열린 PR이 손대는 파일** 위에 있어 이 패스가 덮으면 열린 PR과 같은 원장 행을 두 사람이 고치게 된다.
+두 기준을 모두 통과한 행이 위 4행이고, 그래서 400줄 예산보다 작게 끝난다 — 남은 미담당 L 389행·17,525줄과
+D 2행·77줄 · E 40행·101줄은 **열린 형제 task 가 이미 맡았거나 열린 PR이 손대는 파일** 위에 있어 이 패스가 덮으면
+열린 PR과 같은 원장 행을 두 사람이 고치게 된다.
 이유는 definition 「판정 슬라이스」 「예산보다 작게 끝내려면 그 사유(남은 대상이 없음, 파일이 겹치는 열린 PR 등)를 계획에 적는다」다.
+
+`control-plane/internal/session/attachments.go`(L 24줄)와 `data-plane/cmd/agent/claude_subscription_test.go`(L 1줄)는
+열린 형제 task `rct_20261119-0001`(PR #602) 과 `rct_20261218-0001`(PR #519) 가 그 원장 행을 `완료` 로 올리고
+있으므로 이 패스가 아니라 그 형제가 맡는다.
 
 ## 제거 20줄 — 「이미 말하는 곳」이 있는 주석
 
@@ -32,14 +35,13 @@ E 13행·48줄은 **열린 PR이 손대는 파일** 위에 있어 이 패스가 
 | 같은 파일 `waitForLine` doc (2→0줄) | 「waitForLine returns the next whole line the desk wrote. A nil buffer just yields the scheduler」 | ① 헬퍼 이름과 본문의 `out == nil` 분기(짧게 잔 뒤 빈 문자열을 돌려준다) |
 | `data-plane/cmd/agent/manager_monitor_claude_test.go` `TestClaudeMonitorLeavesTheWorkerReceipt` 인라인 (1→0줄) | 「A write the gateway refused leaves none」 | ① 바로 아래 단언(`a refused write left %+v`) |
 
-## 유지 57줄 — 묶음마다 필요 사유 한 문장
+## 유지 32줄 — 묶음마다 필요 사유 한 문장
 
 아래는 같은 사유를 공유하는 묶음별로 남긴 이유다. 전부 「지우면 틀린 판단을 하거나 필요한 사실을
 확인하는 데 비용이 든다」에 걸린 주석이다 — 코드가 보여 주지 못하는 계약·제약·관측 사실이 여기에 있다.
 
 | 위치 | 왜 남나 |
 | --- | --- |
-| `control-plane/internal/session/attachments.go` `Attachment` doc | 첨부가 **메타데이터만**이라 바이트가 세션 파드로 간 뒤 돌아오지 않는 이유 — API 응답과 클라이언트 로그를 타고 돌아다니면 안 되는 것이라 구조체 필드만으로는 안 보인다 |
 | 같은 파일 `Digest` 필드 doc | 다이제스트가 곧 세션 안의 파일 이름이라 **호출자가 보낼 수 있는 값이 경로를 고르지 않는다**는 계약 |
 | 같은 파일 `Kind` 필드 doc | 포맷을 **바이트에서** 읽는 이유 — 선언된 content type 은 송신자가 틀릴 수 있다 |
 | 같은 파일 `Stored` 필드 doc | 같은 바이트를 다시 붙여도 두 번째 첨부가 되지 않는다는 재시도 계약 |
@@ -53,7 +55,6 @@ E 13행·48줄은 **열린 PR이 손대는 파일** 위에 있어 이 패스가 
 | 같은 파일 `TestClaudeCode_SubscriptionPlatformDefaultReadsSubscriptionKey` doc | 구독 키와 gateway 의 model id 를 가른 이유 — 구독은 gateway 의 model id 를 거부한다 · AC-E7 포인터 |
 | `data-plane/claude-runner/monitor.test.mjs` 증명·토큰 인라인 | 증명과 토큰을 환경변수에 남기는 이유 — SDK 가 이 설정을 CLI 명령줄에 놓으므로 리터럴로 두면 프로세스 목록에 새어 나온다 |
 | 같은 파일 결과 이벤트 인라인 | 모델이 이미 쓰던 중에도 결과 이벤트가 올 수 있고 그것은 턴을 닫지 않는다는 순서 계약 — 지우면 「결과가 오면 닫는다」로 오독한다 |
-| `data-plane/cmd/agent/claude_subscription_test.go` `TestClaudeAuthFromEnv` doc | AC-E7/E8 의 시작 규칙을 가리키는 포인터 |
 | `data-plane/cmd/agent/codex_steer_test.go` `TestSteerDesk_AppliedRoundTrip` doc | AC-J9 포인터 |
 | 같은 파일 `TestSteerDesk_RepliesAreRoutedPerMessage` 인라인 | **두 번째 답을 먼저 쓴다** — 순서를 뒤집지 않으면 라우팅이 도착 순서가 아니라 id 기준임을 증명하지 못한다 |
 | `data-plane/cmd/agent/manager_monitor_claude_test.go` `TestClaudeMonitorTurnIsTheLanesOwn` doc | AC-N11 포인터와 「모니터 레인이 Codex 모니터와 같은 서버·같은 레인 주소를 쓴다」는 계약 — argv 의 URL 만으로는 레인 주소 규칙이 잘리지 않는다 |
@@ -87,7 +88,7 @@ E 13행·48줄은 **열린 PR이 손대는 파일** 위에 있어 이 패스가 
 
 ## 남는 것
 
-**이 슬라이스 밖이다.** 미담당 L 40행·1,136줄과 E 13행·48줄은 열린 PR이 손대는 파일 위에 있어 definition
-「판정 슬라이스」의 「파일이 실제로 겹치는 열린 PR이 있을 때만 그 덩어리를 뺀다」에 따라 이 패스에서 뺐다.
+**이 슬라이스 밖이다.** 미담당 L 389행·17,525줄 · D 2행·77줄 · E 40행·101줄은 열린 형제 task 의 원장 행(`완료` 로
+올리는 대상)이거나 열린 PR이 손대는 파일 위에 있어 definition 「판정 슬라이스」의
+「파일이 실제로 겹치는 열린 PR이 있을 때만 그 덩어리를 뺀다」에 따라 이 패스에서 뺐다.
 열린 PR 이 머지되거나 닫히면 그 행들은 다시 미담당이 되고 다음 판정 슬라이스가 가져간다.
-D 표면 6행·190줄은 열린 PR head 원장에서 `완료` 행으로 올라가 있어 열린 형제 task 가 맡고 있다.
