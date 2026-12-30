@@ -193,7 +193,6 @@ func sessionLanes(t *testing.T, id string) lanePage {
 	return page
 }
 
-// lanePage is GET /sessions/{id}/lanes on the wire.
 type lanePage struct {
 	Pod    string `json:"pod"`
 	Paired bool   `json:"paired"`
@@ -270,7 +269,6 @@ done
 printf 'BOTH %s\nMONITOR_IDLE %s\nPARENT_IDLE %s\n' "$both" "$mi" "$pi"
 `
 
-// probeField reads one `KEY value` line a probe printed.
 func probeField(t *testing.T, probe, key string) string {
 	t.Helper()
 	for _, line := range strings.Split(probe, "\n") {
@@ -550,7 +548,7 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 
 	// ---- the parent registers new work and changes nothing else -----------
 	registration := map[string]any{"session_id": nil, "title": "registered by the parent", "description": "d",
-		"completion_criteria": "c", "status": "planned"}
+		"delivery": map[string]any{"kinds": []string{"document"}}, "completion_criteria": "c", "status": "planned"}
 	h.parent("task_put", map[string]any{"id": "e2e-parent-registered", "request_id": "e2e-parent-register-1",
 		"expected_version": 0, "task": registration})
 	registered := h.monitor("task_get", map[string]any{"id": "e2e-parent-registered"})["task"].(map[string]any)

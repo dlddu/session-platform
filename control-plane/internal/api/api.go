@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/dlddu/session-platform/control-plane/internal/observability"
 	"github.com/dlddu/session-platform/control-plane/internal/session"
 	"github.com/dlddu/session-platform/control-plane/internal/tenancy"
 )
@@ -876,6 +877,11 @@ func (a *API) caller(w http.ResponseWriter, r *http.Request) (tenancy.Caller, bo
 // runs only for a caller that sees the session, and gets that caller.
 func (a *API) sessionRoute(mux *http.ServeMux, pattern string, h func(http.ResponseWriter, *http.Request, tenancy.Caller)) {
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		// The server span opened upstream could only name itself by raw path,
+		// which carries the session and record ids. The pattern is the same
+		// route for every caller, so renaming here is what makes one route's
+		// spans aggregate instead of splitting one per session.
+		observability.SetName(r.Context(), pattern)
 		caller, ok := a.authorizedCaller(w, r)
 		if !ok {
 			return
@@ -896,11 +902,18 @@ func (a *API) authorizedCaller(w http.ResponseWriter, r *http.Request) (tenancy.
 	if caller.Operator {
 		return caller, true
 	}
-	sess, err := a.mgr.Get(r.Context(), r.PathValue("id"))
+	// Spanned apart from the handler's own read of the same session: both end
+	// up as store reads under one request, and a trace that shows them as two
+	// unnamed siblings cannot say that the second is the admission check rather
+	// than a retry.
+	ctx, span := observability.StartSpan(r.Context(), "authorize session caller", observability.SpanKindInternal)
+	defer span.End()
+	sess, err := a.mgr.Get(ctx, r.PathValue("id"))
 	if err == nil && !caller.Sees(sess.Tenant) {
 		err = session.ErrNotFound
 	}
 	if err != nil {
+		span.Fail(err)
 		writeErr(w, err)
 		return tenancy.Caller{}, false
 	}
@@ -1015,6 +1028,19 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// writePage answers a read with a record page, under a span of its own.
+//
+// Only the paged reads use it, not writeJSON: the encode is worth a span where
+// the body grows with the record — a turns page is serialised straight onto the
+// socket, so a large page and a slow reader are both paid for here rather than
+// in the store read or the pod hop the handler already spans — and is noise on
+// a fixed-size body like a session record or an error.
+func writePage(ctx context.Context, w http.ResponseWriter, page any) {
+	_, span := observability.StartSpan(ctx, "encode page", observability.SpanKindInternal)
+	defer span.End()
+	writeJSON(w, http.StatusOK, page)
 }
 
 func writeErr(w http.ResponseWriter, err error) {
