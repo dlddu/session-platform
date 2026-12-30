@@ -16,7 +16,6 @@ import (
 //go:embed all:dist
 var embedded embed.FS
 
-// Handler returns an http.Handler that serves the SPA.
 func Handler() http.Handler {
 	sub, err := fs.Sub(embedded, "dist")
 	if err != nil {

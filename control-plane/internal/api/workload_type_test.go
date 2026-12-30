@@ -100,7 +100,6 @@ func TestCreateSessionWorkloadType(t *testing.T) {
 		if s.WorkloadType != session.WorkloadTypeMiniMaxCode {
 			t.Errorf("workloadType = %q, want %q", s.WorkloadType, session.WorkloadTypeMiniMaxCode)
 		}
-		// AC-G1: the model contract is AC-E6's, unchanged.
 		if s.Model != session.PlatformDefaultModel {
 			t.Errorf("model = %q, want %q", s.Model, session.PlatformDefaultModel)
 		}

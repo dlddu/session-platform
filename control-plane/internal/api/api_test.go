@@ -140,7 +140,6 @@ func TestHappyPath(t *testing.T) {
 		t.Fatalf("list len = %d, want 1", len(listed.Sessions))
 	}
 
-	// switch (active -> active no-op)
 	resp, err = http.Post(srv.URL+"/api/v1/sessions/"+created.ID+"/switch", "application/json", nil)
 	if err != nil {
 		t.Fatalf("switch: %v", err)

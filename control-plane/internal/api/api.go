@@ -136,8 +136,6 @@ func (a *API) Routes(mux *http.ServeMux) {
 	a.sessionRoute(mux, "PUT /api/v1/sessions/{id}/work/monitor/round", a.setWorkMonitorRound)
 }
 
-// ---- request/response DTOs ----
-
 // restoreReq is the optional body of switch and recover: what the restore
 // from snapshot should change. Absent keeps the session as it was.
 type restoreReq struct {
@@ -156,13 +154,12 @@ type createReq struct {
 	// WorkloadType stays raw so omitted can differ from explicit empty/null.
 	WorkloadType json.RawMessage `json:"workloadType"`
 
-	// Model is raw for the same reason; its contract is AC-E6.
 	Model json.RawMessage `json:"model"`
 
 	// Plugins is raw so an omitted list (the type's default plugins) differs
 	// from an explicit null; its contract is AC-L1.
 	Plugins json.RawMessage `json:"plugins"`
-	// ReasoningEffort is raw for the same reason; its contract is AC-E8.
+
 	ReasoningEffort json.RawMessage `json:"reasoningEffort"`
 
 	// MemoryMultiplier is a pointer only so an explicit 0 is refused rather
@@ -265,8 +262,6 @@ type claudeCodeConfigResp struct {
 type errResp struct {
 	Error string `json:"error"`
 }
-
-// ---- handlers ----
 
 func (a *API) health(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
@@ -856,8 +851,6 @@ type answerQuestionResp struct {
 	Status string `json:"status"`
 }
 
-// ---- tenancy ----
-
 // caller resolves the request's caller, answering the request itself when it
 // cannot (AC-K1).
 func (a *API) caller(w http.ResponseWriter, r *http.Request) (tenancy.Caller, bool) {
@@ -962,8 +955,6 @@ func (a *API) createTenant(caller tenancy.Caller, raw json.RawMessage, requested
 	}
 	return owner.Name, nil
 }
-
-// ---- helpers ----
 
 func valueOr[T any](p *T, fallback T) T {
 	if p == nil {
