@@ -579,6 +579,7 @@ e2e 자동 검증이 곤란해 전용 파일을 두지 않는 시나리오. 등�
 | `claude-code-workload.md#시나리오 12` | **전용 spec 미저작 — 두 번째 행위자가 필요하다.** 기대 결과가 「턴이 올린 호출을 **소유자가** 결정한다」라서, 턴이 호출을 올려 둔 동안 다른 신원으로 control plane 을 부르는 단계가 하네스에 있어야 한다. 모델이 자기 호출을 승인하지 못하는 것이 이 기능의 요점이므로 한 행위자만으로는 밟을 수 없다. | 없음 | 이 모델 | 하네스에 「턴을 띄운 채 다른 토큰으로 결정한다」 단계가 서면 `web/e2e/` 최상위 전용 spec 을 둔다. 그때 이 행을 같은 PR 에서 제거한다. | AC-E2 (2026-11-16 신설). 현재 검증은 매칭 공간 밖의 단위 테스트다 — 데스크·경로·출력은 `data-plane/cmd/agent/claude_approvals_test.go` 의 `TestClaudeToolApprovalRoundTrip`·`TestClaudeToolApprovalDenial`, control plane 경로는 `control-plane/internal/service/tool_approvals_test.go`·`control-plane/internal/api/tool_approvals_test.go`. |
 | `claude-code-workload.md#시나리오 13` | **전용 spec 미저작 — 시나리오 12 와 같은 선행.** 결정의 결속(인자·실행)을 밟으려면 먼저 소유자 결정 단계가 하네스에 서야 하고, 창 만료는 운영 기준(30분)으로 스위트 시간 안에 밟을 수 없다. | 없음 | 이 모델 | 시나리오 12 의 단계와 창을 줄인 SUT 가 서면 전용 spec 을 둔다. | AC-E2 (2026-11-16 신설). 현재 검증은 단위 테스트 `data-plane/cmd/agent/claude_approvals_test.go` 의 `TestClaudeToolApprovalBindsToTheArguments`·`TestClaudeToolApprovalBindsToTheRun`·`TestClaudeToolApprovalExpires` 와 `control-plane/internal/service/tool_approvals_test.go` 의 `TestToolApprovalDecisionIsBound`. |
 | `claude-code-workload.md#시나리오 14` | **전용 spec 미저작 — 파드 안 관측 의존.** 「모델이 자기 호출을 승인하지 못한다」는 세션 파드 안에서 loopback·파드 IP 로 결정 경로를 부르는 단계(exec)가 필요해 브라우저로도 control-plane HTTP API 로도 닿지 않는다. 규칙 4 의 **예외 전환 후보**다. | 없음 | 이 모델 | 세션 파드 exec 단계가 하네스에 서면 전용 spec 착지 **또는** 규칙 4 예외로 전환. 어느 쪽이든 이 행을 같은 PR 에서 제거한다. | AC-E2 (2026-11-16 신설). 현재 검증은 단위 테스트 `data-plane/cmd/agent/claude_approvals_test.go` 의 `TestClaudeToolApprovalPermissionBoundary` 와 `TestClaudeTurnWithoutApprovalsHasNoRelay`. |
+| `manager-work-system.md#시나리오 17` | **전용 spec 미저작 — 판단과 삭제가 파드 안의 매니저 작업 DB 에 있다.** 이 시나리오의 기대 결과는 **끝난 작업과 세션의 묶임**·**지우기 전 검사(거절 조건)**·**목록이 확인해야 끝난다**는 정리가 파드 안의 매니저 작업 DB 를 직접 읽고 거기에 세션을 지우는 동작이라 브라우저도 control-plane HTTP API 도 그 표면을 보지 못한다 — 목록·삭제·유지는 모니터 레인의 도구(`session_cleanup_list`·`session_cleanup_delete`·`session_cleanup_retain`)로만 닿는다. | `data-plane/cmd/agent` 의 `go test`(`session_work_session_cleanup_test.go` — 목록·페이지·묶이지 않은 세션·삭제 확인과 재호출·복구된 세션·실패 횟수와 응답 유실·목록을 읽지 못한 삭제·거절 조건·유지·레인 권한을 단언한다) | 이 모델 | **실파드**에서 끝난 작업의 세션 정리를 관측할 수 있으면 `web/e2e/` 최상위 전용 spec 을 저작하고 이 행을 같은 PR 에서 제거한다 | AC-N24 (2026-12-25 신설 · #574). 구현은 실재한다 — `data-plane/cmd/agent/session_work_session_cleanup.go`·표 `sp_work_session_cleanup`·도구 `session_cleanup_list`·`session_cleanup_delete`·`session_cleanup_retain`. |
 <!-- scenario-deferred:end -->
 
 > **이 표가 비는 날 완전 1:1이다.** 현재 잔여는 두 갈래다 — 이관 26(매칭 공간 축소가 만든 부채, 검증은
@@ -618,9 +619,9 @@ e2e 자동 검증이 곤란해 전용 파일을 두지 않는 시나리오. 등�
 ## 집계
 
 <!-- scenario-summary:begin -->
-- 시나리오 총계: 94
+- 시나리오 총계: 95
 - 예외: 13
-- 유예: 75
+- 유예: 76
 - 시나리오 매칭 파일: 6
 - 공백: 0
 <!-- scenario-summary:end -->
