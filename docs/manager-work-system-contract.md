@@ -165,9 +165,15 @@ and `GET /api/v1/sessions/{id}/work/tasks/{taskID}/turns`. See
 for what a task row and a turn row carry and which answers a reader has to
 distinguish.
 
-The ledger itself stays: it is where the parent's own bookkeeping and a
-migrated row's history keep living, and the four `ledger_*` tools the `db` MCP
-offers are unchanged. What was removed is only the HTTP door onto it.
+The ledger itself is gone too: its four `ledger_*` tools are not in the `db`
+MCP's `tools/list` any more, and a call to one of them is answered with the
+name of the call that does the job — `task_get`, `task_list` and `turn_list`
+for a read, `task_put` and `task_delete` for a write. What stands beside a
+task now is the agreed records and the parent's own bookkeeping
+(`task_book_get`/`task_book_put`), and a task's history is its turns
+(`turn_list`). See
+[The ledger, and the move that is over](#the-ledger-and-the-move-that-is-over)
+for what the move removed and what each retired name is answered with.
 
 Reads are still **passive**, like `Questions` and `ToolApprovals`: they are not
 an access and they do not restore a snapshot, so opening a task panel never
