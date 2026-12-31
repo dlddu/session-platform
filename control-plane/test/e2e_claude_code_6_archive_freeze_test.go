@@ -1,7 +1,6 @@
 //go:build e2e
 
 // 검증 시나리오: claude-code-workload.md#시나리오 6
-//
 package e2e_test
 
 import (

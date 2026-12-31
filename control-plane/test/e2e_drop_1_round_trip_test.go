@@ -1,7 +1,6 @@
 //go:build e2e
 
 // 검증 시나리오: drop-file-share.md#시나리오 1
-//
 package e2e_test
 
 import (

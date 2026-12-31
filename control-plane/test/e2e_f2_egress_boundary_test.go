@@ -1,7 +1,6 @@
 //go:build e2e
 
 // 검증 시나리오: approval-gate.md#시나리오 2
-//
 package e2e_test
 
 import (

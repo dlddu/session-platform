@@ -2,7 +2,7 @@
 
 - 판정일: 2026-12-31
 - 범위: 원장 L 표 29행 + E 표 12행 (총 398줄 — L 377줄 · E 21줄) · 주석이 0줄이 된 3행(leftover_sweep_test.go L · e2e_architecture_2_1_auxiliary_pod_test.go E · state_archive.go E)은 원장에서 행을 뺀다
-- 결과: **제거 21줄 · 유지 377줄** (유지 묶음 115개 · 판정 완료 41행)
+- 결과: **제거 25줄 · 유지 373줄** (유지 묶음 115개 · 판정 완료 41행)
 - 기준: 이 모델의 필요성 시험 — "이 주석을 지우면, 이 코드를 고치러 온 사람이 틀린 판단을 하거나 그 판단에 필요한 사실을 확인하는 데 상당한 비용을 치르는가?"
 - 구조: 이 파일은 제거 근거표·유지 목록만 담는다(정책 본문은 `docs/comment-policy/README.md`, 원장은 `docs/comment-policy/ledger.md`).
 
@@ -17,7 +17,7 @@
 | `control-plane/test/e2e_architecture_2_1_auxiliary_pod_test.go` | E | 1 | `pod name -> what claims it` 라벨 — 맵 이름과 키 이름이 같은 말을 한다. |
 | `control-plane/test/e2e_claude_code_6_archive_freeze_test.go` | L | 2 | `docs/test/e2e.md` 의 매핑 행이 이미 말하는 "무엇을 사고 무엇을 사지 않는지" 의 재진술. |
 | `control-plane/test/e2e_drop_1_round_trip_test.go` | L | 3 | `docs/prd/drop-file-share.md` AC-I1~I3 의 재진술 — 검증 시나리오 표식과 `docs/test/e2e.md` 매핑 행이 소유한다. |
-| `control-plane/test/e2e_f2_egress_boundary_test.go` | L | 5 | `docs/prd/approval-gate.md` AC-F2 의 재진술 — 같은 취지. |
+| `control-plane/test/e2e_f2_egress_boundary_test.go` | L | 8 | `docs/prd/approval-gate.md` AC-F2 의 재진술 — 같은 취지. |
 | `control-plane/test/e2e_a2_dedicated_pod_test.go` | E | 1 | `pod name -> session id` 라벨 — 맵과 키 이름이 말한다. |
 | `data-plane/cmd/agent/state_archive.go` | E | 1 | `scrollback` 라벨 — 변수 이름이 말한다. |
 
@@ -26,6 +26,11 @@
 ## 유지 목록
 
 같은 사유를 공유하는 주석 묶음마다 필요 사유를 한 문장으로 적는다.
+
+| `control-plane/test/e2e_architecture_2_1_auxiliary_pod_test.go` | L | 1 | 제거한 뒤 줄 끝에 남은 빈 주석 줄(`//`) — gofmt 이 정리하는 형태라 남기면 `gofmt -l` 이 이 파일을 찍는다. |
+| `control-plane/test/e2e_claude_code_6_archive_freeze_test.go` | L | 1 | 제거한 뒤 줄 끝에 남은 빈 주석 줄(`//`) — gofmt 이 정리하는 형태라 남기면 `gofmt -l` 이 이 파일을 찍는다. |
+| `control-plane/test/e2e_drop_1_round_trip_test.go` | L | 1 | 제거한 뒤 줄 끝에 남은 빈 주석 줄(`//`) — gofmt 이 정리하는 형태라 남기면 `gofmt -l` 이 이 파일을 찍는다. |
+| `control-plane/test/e2e_f2_egress_boundary_test.go` | L | 1 | 제거한 뒤 줄 끝에 남은 빈 주석 줄(`//`) — gofmt 이 정리하는 형태라 남기면 `gofmt -l` 이 이 파일을 찍는다. |
 
 ### `control-plane/internal/adapter/agent/auto_archive.go` (7줄 · 3묶음)
 
@@ -181,7 +186,7 @@
 - 파일 머리 — drop 파일 전달이 켜졌을 때의 헬퍼 파드 모양이 어느 요구(AC-I2)에서 왔는지.
 - 경계 — drop 은 헬퍼 파드가 나가는 곳이라 워크로드 파드의 경계가 그대로여야 한다.
 
-### `control-plane/test/e2e_architecture_2_1_auxiliary_pod_test.go` (31줄 · 5묶음)
+### `control-plane/test/e2e_architecture_2_1_auxiliary_pod_test.go` (31줄 · 5묶음7줄 · 5묶음)
 
 - `PodRoleWorkload` — 배포된 파드 스펙이 쓰는 표기이며, 가져오지 않는 이유는 다른 셋과 같다.
 - `helperPodsFor` 는 못 쓴다 — 항상 헬퍼 역할로 좁아지고, 이 파일이 비교하는 것은 같은 라벨 쿼리를 두 폭으로 보는 것이다.
@@ -192,7 +197,7 @@
 - 파일 머리 — 슬롯이 고갈된 상태의 요구(시나리오 2).
 - 거절된 생성이 남긴 것 — 이 종류의 모든 세션이 이 시험이나 다른 스위트가 만든 것이고 각자 슬롯을 쥔다.
 
-### `control-plane/test/e2e_claude_code_6_archive_freeze_test.go` (12줄 · 4묶음)
+### `control-plane/test/e2e_claude_code_6_archive_freeze_test.go` (11줄 · 4묶음11줄 · 4묶음)
 
 - 파일 머리 — 상태 루트와 그 안의 워크스페이스, 볼륨은 상태 루트의 부모에 붙는다.
 - exec 로 넣는다 — 대역 제공자는 도구를 실행할 수 없어 이 파일의 검사 경계가 그 벽이다.
@@ -206,7 +211,7 @@
 - `execInAgent` — 코드엑스 파드는 사이드카가 있어 API 서버가 기본값을 고르지 않는다.
 - 살아 있는 HOME — 빌드가 돌린 사본이 아니라 파드가 부팅한 HOME 를 보지 않으면, 시작 때 파드가 다시 쓴 관리 설정을 놓친다.
 
-### `control-plane/test/e2e_drop_1_round_trip_test.go` (6줄 · 3묶음)
+### `control-plane/test/e2e_drop_1_round_trip_test.go` (5줄 · 3묶음5줄 · 3묶음)
 
 - 파일 머리 — 드롭 파일 공유 요구.
 - 첫 호출 — 승인 대기가 없어 f3 보다 짧아도 되지만 첫 CLI 기동은 러너마다 길다.
@@ -214,7 +219,7 @@
 - 보관함 — 받는 사람이 쓰는 것과 같은 받기 API 로, 세션 MCP 를 거치지 않는다.
 - AC-I3 — 승인을 기다린 적이 없고 두 호출 모두 대기 마커 없이 끝났다.
 
-### `control-plane/test/e2e_f2_egress_boundary_test.go` (5줄 · 3묶음)
+### `control-plane/test/e2e_f2_egress_boundary_test.go` (4줄 · 3묶음4줄 · 3묶음)
 
 - 파일 머리 — 승인 게이트의 네트워크 경계가 배포된 SUT 에서 실제로 지켜지는지.
 - `/dev/tcp` — 프로토콜을 말하지 않고 연결만 보므로 판정은 연결 그 자체다.
