@@ -95,7 +95,7 @@ func collectAssignedTurn(t *testing.T, s *managerWorkDB, id string, turnID int64
 	runner := newFakeClaudeRunner()
 	runner.output = func(_ int, opts runnerOptions) {
 		fmt.Fprintln(opts.Stdout, `{"type":"item.completed","item":{"type":"agent_message","phase":"commentary","text":"collecting evidence"}}`)
-		fmt.Fprintf(opts.Stdout, `{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":%q}}`+"\n", "actual result: "+tag)
+		fmt.Fprintf(opts.Stdout, `{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":%q}}`+"\n", "actual result: "+tag+fixtureLines)
 	}
 	cli := newCodexTestCLI(t, codexSidecar{}, nil)
 	cli.task = true

@@ -13,6 +13,7 @@
 - AC-N19: 「완료」는 약속한 기준을 채웠다는 뜻이고, 그 근거가 남는다 (PRD: 매니저 작업 체계)
 - AC-N22: 직접 맡은 일도 판단할 것이 있을 때만 움직인다 (PRD: 매니저 작업 체계)
 - AC-N23: 직접 맡은 일은 정한 데까지만 하고, 끝나면 내려놓는다 (PRD: 매니저 작업 체계)
+- AC-N24: 끝난 작업이 쓰던 세션은 정리되거나, 남은 이유가 있다 (PRD: 매니저 작업 체계)
 
 > 📌 **분리 (2026-12-10)**: 이 문서의 시나리오는 `agent-auth-pool.md` 에서 PRD 분리와 함께 옮겨 왔다. 시나리오 식별자가 e2e 등재표와
 > Go 테스트 머리 주석에 이미 쓰이므로 **번호(6~14)를 그대로 둔다** — 그래서 이 문서는 시나리오 6 에서 시작한다. 레인 짝과 매니저 작업 DB 가 있는
@@ -149,10 +150,18 @@
 - **5.** **물어본 것은 보존된다.** 질문과 그 옆 선택지, 질문이 적힌 턴, 작업의 「무엇을·왜」와 완료 기준, 부모의 기장은 손대지 않는다. 사람이 문장을 보낸 것만으로 결정이 정리되지는 않는다.
 - **6.** **처리는 모니터 레인이 한다.** 저장이 커밋된 뒤 그 작업의 모니터 레인에 두 id(`task_id`·`turn_id`)를 한 번 보낸다(AC-N14). 모니터가 답의 내용과 그 사람이 실제로 가진 권한을 대조하고, **실제 후속 배정이 있을 때만** `running` 을 쓴다 — 수락·보류·설명·적용되지 않은 승인은 그 자체로 아무 상태도 옮기지 않는다. 작업을 닫는 것은 모니터의 완료 판정이고, 검토 답변은 그 근거일 뿐이다(AC-N19). 부모 레인은 기록을 쓰지 않으며(AC-N11 3번), 레인이 하나인 매니저는 알릴 상대 없이 자기 회차에서 같은 턴을 찾는다.
 - **7.** **`review` 를 떠나는 길은 검토 답변의 저장 하나다.** 표시상 `review` 인 작업은 일반 `task_put` 으로도, `task_review_resume`·`task_review_complete` 로도 다른 상태로 옮겨지지 않는다(conflict) — 그 쓰기는 사람의 질문에 사람 대신 답하는 일이고, 저장된 답 없는 `planned` 는 답이 아니라 빈 큐 자리다. 먼저 받은 승인, 그려 놓고 보내지 않은 선택, 다른 곳에서 준 승인, 누군가 수락한 결과는 어느 것도 그 답이 아니다. 질문을 열어 둔 채 작업을 고치는 것은 된다 — 상태를 `review` 로 두고 쓴다. 두 검토 호출이 맞출 쪽은 AC-N13 12번이 정한다.
+- **8.** **부모 채팅에서 한 답도 같은 저장이다.** 부모 레인의 `task_review_answer`(`{task_id, review_turn_id, question, message, choice?, context?}`)가 1·3·4·5번의 저장을 그대로 부른다 — 같은 트랜잭션, 같은 거절, 같은 한 번의 전달이다. `review` 인 작업이면 직접 진행(AC-N17)으로 쥐지 않아도 된다.
+   - **본문은 부모가 옮긴 글이 아니다.** 에이전트가 받은 메시지(`/write`, 도는 턴에 넣은 `/steer`)를 사람의 말로 입증된 것과 아닌 것 각각 최근 64개까지 메모리에 두고, 사이드카가 루프백 `GET /person-messages` 로 읽어 `message` 와 **전체가 같은** 것을 찾아 그 원문을 저장한다. 일부만 같거나 아직 큐에 있어 모델이 읽지 않은 것이면 `message_not_found` 다. 에이전트가 재시작하면 앞의 메시지는 확인할 수 없어 거절한다.
+   - **사람이 앱 채팅에 친 말로 입증돼야 한다.** control plane 은 토큰으로 증명된 ServiceAccount(AC-K1)가 `PERSON_CHAT_SERVICE_ACCOUNTS` 에 있을 때만 에이전트에 `X-Session-Person-Message` 를 붙인다. 앱 채팅 백엔드의 전용 계정만 넣는다. 다른 세션(K3s MCP 의 계정), 앱의 세션 탭 계정, 토큰 없는 호출(운영자 화면 포함), 파드 안에서 쓴 예약·이벤트는 같은 문장이어도 `sender_not_proven` 이고, 부모는 앱의 검토 화면에서 답하도록 안내한다. 설정이나 헤더가 없으면 아무 메시지도 입증되지 않는다.
+   - **지금 열린 질문에 대한 답이어야 한다.** `review_turn_id`·`question` 이 지금 검토와 다르거나 메시지가 검토를 열기 전에 온 것이면 `stale_review` 다.
+   - **선택지를 고쳐 말한 답은 결정이 아니다.** 메시지가 `choice` 하나를 가리키는 말뿐일 때만(「2번」, 선택지의 이름이나 문장 그대로) 앱에서 고른 것과 같이 결정으로 기록한다. 말이 더 붙으면 원문이 답이고, 가리킨 선택지는 `sp_work_chat_answer` 에 참고로만 남는다(`decided: false`).
+   - **맥락은 원문과 따로 남는다.** 질문·가리킨 선택지·부모가 적은 `context` 는 `task_get`·`turn_list` 의 `chat_answers` 로 읽는다. 턴의 `request` 에는 사람의 말만 있다.
+   - **전달은 한 번이고 어디로 갔는지 답한다**(`handoff`). 직접 진행 중이면 `parent_direct`(부모에게 직접 진행 이벤트), 아니면 `monitor_notified` 또는 통지를 못 받은 `monitor_next_round` 다. 같은 메시지·같은 검토로 다시 부르면 첫 턴을 `replayed` 로 답하고 다시 알리지 않는다.
+   - 머지·도구 호출·commit status 의 승인은 이 답으로 대신하지 않는다. 입증하는 것은 앱의 채팅 계정까지다. 그 채팅에 로그인한 사람을 가려 주는 것은 앱이고 이름은 넘어오지 않으므로 `author` 는 `parent-chat` 이다. **한계**: 세션 파드의 포트에 직접 접속하는 클러스터 안의 다른 파드는 이 헤더를 꾸밀 수 있다. 앱의 답을 중계하는 에이전트 `/work/review-answers` 와 같은 경계이고, 클러스터 내부 파드를 신뢰하는 이 경계를 유지하기로 했다(2026-12-28 소유자 결정, 상태 추적 2026-12 판 「수용된 위험」).
 - **사람이 답했는지**를 묻는 판정은 출처 `review_answer`·`app_request`(이름 바뀌기 전 같은 경로)·`user_request`(원장에서 옮겨 온 요청)를 모두 센다. 이미 저장된 `app_request` 에는 `planned`·`running` 에 덧붙인 말도 섞여 있어 고쳐 쓰지 않는다.
 - **앱은** 검토 중인 작업에만 입력 칸과 「답변 보내기」를 보이고, 끝난 작업과 검토 중이 아닌 작업에는 입력 칸을 숨긴다.
 
-- **검증 방법**: 데이터 플레인 단위 테스트가 `review` 작업에 저장된 답이 턴과 `planned` 를 한 커밋에 남기는 것, 그 밖의 상태가 움직이지 않는 것, 모니터가 가져간 뒤의 재전송이 `running` 을 유지하는 것, 거절이 작업을 `review` 에 두는 것, 트랜잭션 중간 실패의 롤백, 다른 작업에 번지지 않는 것, 물어본 것의 보존, 경합에서 턴 1개·전이 1회, 실제 제출 라우트(루프백 `POST /manager-work-db/work/review-answers`)의 201/200/409, 세션 밖 뷰의 가시성을 확인한다(`data-plane/cmd/agent/session_work_request_receipt_test.go`). 7번은 답이 저장되지 않은 `review` 작업을 어떤 writer 도 옮기지 못하는 것으로 확인한다(`session_work_review_test.go` `TestWorkNoWriterLeavesReviewWithoutTheRequest`). 이름 바뀌기 전 id 의 재전송과 스키마 버전 6→7 이름 이행은 `session_work_review_answer_test.go`, 답변 통지는 `session_work_answer_notice_test.go` 가 확인한다. control plane 경로는 다음 턴이 되는 것·재전송·낡은 선택 거절·거절 분류·검토 중이 아닌 작업의 거절·옛 라우트 이름의 부재를 확인한다(`control-plane/internal/api/work_request_test.go`).
+- **검증 방법**: 데이터 플레인 단위 테스트가 `review` 작업에 저장된 답이 턴과 `planned` 를 한 커밋에 남기는 것, 그 밖의 상태가 움직이지 않는 것, 모니터가 가져간 뒤의 재전송이 `running` 을 유지하는 것, 거절이 작업을 `review` 에 두는 것, 트랜잭션 중간 실패의 롤백, 다른 작업에 번지지 않는 것, 물어본 것의 보존, 경합에서 턴 1개·전이 1회, 실제 제출 라우트(루프백 `POST /manager-work-db/work/review-answers`)의 201/200/409, 세션 밖 뷰의 가시성을 확인한다(`data-plane/cmd/agent/session_work_request_receipt_test.go`). 7번은 답이 저장되지 않은 `review` 작업을 어떤 writer 도 옮기지 못하는 것으로 확인한다(`session_work_review_test.go` `TestWorkNoWriterLeavesReviewWithoutTheRequest`). 이름 바뀌기 전 id 의 재전송과 스키마 버전 6→7 이름 이행은 `session_work_review_answer_test.go`, 답변 통지는 `session_work_answer_notice_test.go` 가 확인한다. 8번은 부모 레인의 MCP 주소와 에이전트의 `/write`·`/steer` 를 실제로 거쳐 `session_work_chat_answer_test.go` 가 확인한다 — 고쳐 말한 선택지의 원문 보존, 말만으로 고른 선택지, 거절되는 답, 직접 진행 작업의 한 번 전달, 앱과의 경합, 저장 실패의 롤백, 다른 세션·예약·꾸민 헤더의 거절. 어느 계정의 쓰기에 헤더가 붙는지는 `control-plane/internal/api/person_message_test.go` 가 TokenReview 부터 파드에 닿은 요청까지 확인한다. control plane 경로는 다음 턴이 되는 것·재전송·낡은 선택 거절·거절 분류·검토 중이 아닌 작업의 거절·옛 라우트 이름의 부재를 확인한다(`control-plane/internal/api/work_request_test.go`).
 
 ### AC-N8 완료 조건
 
@@ -196,7 +205,7 @@
 - **10.** **짝이 한 파드에 있다는 것을 밖에서 확인할 수 있다.** `GET /api/v1/sessions/{id}/lanes`가 이 세션의 파드가 **실제로 돌리는** 대화와 그 각각이 있는 파드를 답한다. 목록은 **파드 자신의 답**(`GET /lanes`)에서 오고 control plane이 설정에서 조립하지 않는다 — 설정으로 만든 답은 두 번째 레인 시작에 실패한 파드를 「짝」이라고 말할 수 있다. 파드는 한 번에 자기 것만 답하므로, control plane이 돌려받은 모든 레인에 **세션의 파드를 찍는 것**이 주장이 아니라 사실이 된다. 이 읽기는 작업 읽기처럼 **수동적이다** — 스냅샷을 복원하지 않고 접근으로 세지 않으므로, 짝의 모양을 확인하는 독자가 파드를 깨우는 일이 없다(동결된 세션은 422).
 - **11.** **모니터는 회차마다 새 대화다 — `--resume` 은 부모 레인의 것이다.** 7번은 재시작을 건너 대화를 버렸지만, 한 런 **안에서는** 모니터도 AC-E4 를 따라 첫 성공 뒤 모든 턴을 이어 붙였다. 그래서 같은 대화가 회차마다 앞 회차의 프롬프트(부모가 넘긴 인계문·정기 회차 문구)와 답을 모두 싣고 커졌고, 그 비용은 매 회차가 다시 냈다. 모니터가 어디까지 했는지는 처음부터 **작업 기록**의 것이고(9번) 매 회차가 그것을 다시 읽으므로, 이어 붙인 대화가 더하는 것은 **기록과 어긋날 수 있는 둘째 기억**뿐이다. 이제 모니터 레인의 러너 호출에는 **`--resume` 이 붙지 않는다** — 회차마다 새 스레드다. 바뀌지 않는 것: 부모 레인은 그대로 AC-E4 를 따르고(사람의 대화는 이어져야 한다), 레인 하나인 매니저와 `codex-task` 도 그대로다. 접수 번호·스크롤백·커서·공개 이벤트는 **런 범위**이고 대화와 무관하므로(6·8번·AC-N16) 그대로 동작하며, 회차를 넘어 이어져야 할 것은 작업 기록의 작업·턴·기장에 적는다 — 「다음 회차에 이어서」는 대화가 아니라 기록의 일이다.
 - **12.** **새 작업은 부모가 바로 등록한다.** 사람이 채팅에서 맡긴 새 작업을 `lane_ask` 로 넘기면, 기록이 생기기 전에 모니터 레인이 재시작할 때 그 요청이 큐와 함께 사라진다(6번). 그래서 부모 레인의 `task_put` 은 `expected_version: 0`·`status: "planned"` 일 때 지목 없이도 받는다 — 커밋된 답이 오면 작업은 슬롯에 남아 있고, 모니터는 다음 회차의 `planned` 순회에서 찾는다. **권리는 만드는 것까지다**: `planned` 가 아닌 상태로 만들면 `invalid_argument` 이고, 이미 있거나 지워진 id 는 `conflict` 이며, 등록한 작업이라도 고치려면 지목(AC-N17)이나 모니터가 필요하다. `expected_version: 0` 은 있는 작업과 맞을 수 없으므로 이 길로는 모니터가 움직이는 작업을 바꿀 수 없다. 다른 작업을 직접 진행하는 중에도 등록할 수 있다.
-- **13.** **모니터 레인의 CLI 는 배포가 고른다.** ConfigMap `codex-config` 의 `manager-monitor-runner`(워크로드 컨테이너 env `MANAGER_MONITOR_RUNNER`)가 없거나 `codex` 면 Codex, `claude` 면 Claude Code 다. 다른 값, 그리고 토큰 없는 `claude` 는 **파드 시작 실패**다(2번과 같은 이유). 부모 레인은 어느 값에서도 Codex 다. Claude 모니터의 모델과 추론 강도는 `manager-monitor-claude-model`·`manager-monitor-claude-effort`(`low`·`medium`·`high`·`xhigh`·`max`)이고, 없으면 CLI 기본값이다 — `model`·`reasoning-effort` 는 부모의 것이다. 로그인은 Secret `claude-code-credentials` 의 `oauth-token` 이며 이 레인은 슬롯의 Codex 로그인을 쓰지 않는다. 이 레인의 CLI 는 `claude-code` 세션의 것과 따로 고정된다(`data-plane/claude-monitor-runner/`) — 모니터의 모델이 요구하는 판이 작업 세션의 CLI 를 바꾸지 않는다.
+- **13.** **모니터 레인의 CLI 는 배포가 고른다.** ConfigMap `codex-config` 의 `manager-monitor-runner`(워크로드 컨테이너 env `MANAGER_MONITOR_RUNNER`)가 없거나 `codex` 면 Codex, `claude` 면 Claude Code 다. 다른 값, 그리고 토큰 없는 `claude` 는 **파드 시작 실패**다(2번과 같은 이유). 부모 레인은 어느 값에서도 Codex 다. Codex 모니터는 `manager-monitor-codex-model`·`manager-monitor-codex-effort`를 각각 `MANAGER_MONITOR_CODEX_MODEL`·`MANAGER_MONITOR_CODEX_EFFORT`로 받는다. 비어 있거나 생략된 항목만 부모의 해당 값을 물려받는다. 추론 강도는 AC-J1 7번과 같은 목록을 따르며 잘못된 값이면 시작을 거부한다. Claude 모니터의 모델과 추론 강도는 `manager-monitor-claude-model`·`manager-monitor-claude-effort`(`low`·`medium`·`high`·`xhigh`·`max`)이고, 없으면 CLI 기본값이다. Claude 모니터에는 Codex 설정을 적용하지 않는다. 로그인은 Secret `claude-code-credentials` 의 `oauth-token` 이며 이 레인은 슬롯의 Codex 로그인을 쓰지 않는다. 이 레인의 CLI 는 `claude-code` 세션의 것과 따로 고정된다(`data-plane/claude-monitor-runner/`) — 모니터의 모델이 요구하는 판이 작업 세션의 CLI 를 바꾸지 않는다.
   - **도구 표면은 Codex 모니터와 같다**: 세션이 고른 플러그인의 스킬(같은 이름), K3s MCP, 레인 주소로 부르는 매니저 작업 DB 와 스케줄러. 셸·파일 쓰기·웹·하위 에이전트는 없다. 내장 도구는 `Skill`·`Read`·`ToolSearch` 셋이고 `Read` 는 설치된 스킬과 CLI 가 길어서 파일로 남긴 도구 결과만 연다 — 실제 경로로 판정하므로 `..` 나 링크로 벗어날 수 없다.
   - **토큰은 이 레인의 러너에만 닿는다**: 에이전트가 시작할 때 자기 환경에서 지우고 모니터 러너의 환경에만 넣는다. 부모 레인의 러너는 물려받지 않고, 출력에서는 redaction 된다.
   - **나머지 계약은 러너와 무관하게 성립한다**: 회차마다 새 대화(11번), 턴 중간 전달(AC-J9), 플러그인 새로고침이 두 레인에 닿는 것(AC-J7), 공개 이벤트(AC-N16), 작업자 접수 기록과 수거(AC-N18).
@@ -335,6 +344,21 @@
    대해 관측됐지만 턴에 아직 옮겨지지 않은 seq·final 을 턴으로(열린 턴은 열린 채), 작업마다 증거가 있는 마지막 판정을 새 표로.
    이미지가 바뀌면 파드가 다시 떠 영수증 색인이 비므로, 옮기지 않으면 그 턴들은 닫을 수 없다. 8 을 모르는 이미지는 스키마
    게이트에서 첫 호출에 거절된다. (지금의 버전은 그 뒤 AC-N19 의 9 와 쓰기 멱등성 표를 나눈 10 이다.)
+- **15.** **작업자가 받은 적 없는 턴도 닫힌다.** `turn_send` 가 닿지 못해 접수가 없는 턴은 수거가 키로 작업자에게 묻는다. 작업자에게 그
+   턴의 기록이 없거나 실행 전에 버려졌으면 `close: true` 가 `collected: undelivered` 로 닫는다 — `response` 와 접수 번호는 비어 있고, 그 뒤로는
+   보낼 수 없다. `close` 없이 부르면 다시 보내거나 닫으라고 답한다. 사람의 요청이 적힌 턴은 왜 보내지 않았고 어느 턴이 그 일을 했는지가
+   `explanation` 에 있어야 닫힌다. 작업자에게 물을 수 없거나(보관된 세션 포함) 작업자가 그 턴을 갖고 있으면 닫지 않는다 — 응답만 잃은 전송은
+   발송 기록만으로는 닿지 못한 전송과 구별되지 않는다.
+- **16.** **부모의 답은 묶지 않아도 남는다.** 부모 발화가 성공으로 끝나면 플랫폼이 그 답 원문·끝 시각·접수 번호와, 그 발화의 작업 기록 호출이
+   이름을 댄 작업을 세션 상태에 남긴다. 부모가 `task_direct_reply_context` 를 부르지 않았거나, 묶은 뒤 작업 버전이 움직였거나, 매니저가
+   재시작했어도 찾을 수 있다. 작업을 읽은 것이 요청에 답한 것은 아니므로 이것만으로 요청을 닫지 않는다 — 수거가 거절하면서 후보의
+   접수 번호·끝 시각·첫머리를 말한다. `task_direct_reply_context` 는 작업의 마지막 턴이 아니어도 배정 없는 열린 요청이면 묶는다.
+- **17.** **지난 답은 접수 번호로 수거한다.** `turn_collect` 에 `reply_ticket` 을 주면 그 발화의 원문과 끝 시각으로 3번처럼 닫는다. 값은 여전히
+   플랫폼이 읽는다. 요청보다 먼저 끝난 답, 다른 요청에 묶인 답, 그 작업을 다루지 않은 발화는 거절한다. 이미 다른 `explanation` 이 있으면
+   덮어쓰지 않고 거절한다.
+- **18.** **다른 턴이 이어받은 요청은 그 턴의 결과로 닫는다.** `carried_by_turn_id` 는 같은 작업의 뒤 턴이고, 나간 지시가 이 요청의 턴 번호를
+   대고 있고, 결과가 수거되어 닫혀 있어야 한다. 요청은 그 턴의 끝 시각으로 닫히고 `collected: handed_over` 다. 무엇이 어떻게 됐는지가
+   `explanation` 에 있어야 하고 그대로 남는다. 이 요청에는 결과가 없으므로 완료 판정의 근거가 되지 못하고, 거절이 이어받은 턴을 댄다.
 
 - **검증 방법**: 데이터 플레인 단위 테스트가 **실제 매니저 작업 DB·실제 사이드카 MCP·실제 작업자/레인 런너**로 확인한다 —
   작업자 세션에 배정한 턴에서 `turn_patch` 로 쓴 seq·final·끝 시각이 모두 `invalid_argument` 로 거절되고 기록이 그대로인 것,
@@ -346,29 +370,21 @@
   **버전 7 슬롯이 열릴 때 관측 행이 발송 기록·턴·판정 표로 옮겨지고 일곱 테이블과 트리거가 사라지며, 열린 턴이 레인 없이 기록만으로
   닫히는 것**(`session_work_collect_test.go`), 회수 검사가 열린 결과 턴을 보존된 것으로 세고 작업자가 끝나지 않은 턴을 거절하는 것
   (`monitor_reclaim_test.go`). 실파드에서는 시나리오 9 의 결과 도우미(`control-plane/test/e2e_lane_result_helpers_test.go`)가
-  `lane_answer` 수거와 `turn_collect` 닫기를 밟는다. **운영 적용과 실세션 확인은 머지·배포 뒤 검증이다.** 11~14번은 `session_work_send_test.go` 가 실제 작업자 서버와 사이드카 프록시를 세워 확인한다 — 응답을 잃은 전송 뒤에도 접수가 남고 지시가 한 번만 도는 것, 매니저와 작업자가 모두 재시작한 뒤 결과가 적히는 것, 오류로 끝난 턴·실행 전에 버려진 턴·작업자가 잃은 턴, 키를 모르는 작업자.
+  `lane_answer` 수거와 `turn_collect` 닫기를 밟는다. **운영 적용과 실세션 확인은 머지·배포 뒤 검증이다.** 11~14번은 `session_work_send_test.go` 가 실제 작업자 서버와 사이드카 프록시를 세워 확인한다 — 응답을 잃은 전송 뒤에도 접수가 남고 지시가 한 번만 도는 것, 매니저와 작업자가 모두 재시작한 뒤 결과가 적히는 것, 오류로 끝난 턴·실행 전에 버려진 턴·작업자가 잃은 턴, 키를 모르는 작업자. 15번도 같은 파일이 확인한다 — 닿지 못한 요청이 설명을 적은 뒤에만 닫히고 다시 보내지지 않으며 한 번도 돌지 않는 것(`TestATurnTheWorkerNeverTookIsClosedAsUndelivered`), 작업자에게 물을 수 없거나 작업자가 받은 턴은 열린 채로 남는 것(`TestAnUnconfirmedTurnStaysOpenUntilTheWorkerSaysItHasNone`). 16~18번은 `session_work_reply_record_test.go` 가 확인한다 — 묶지 않은 부모 답이 재시작 뒤에 후보로 나오고 접수 번호로 원문 그대로 닫히는 것, 버전이 움직인 묶인 답과 마지막 턴이 아닌 요청, 앞선 답·다른 요청에 묶인 답의 거절, 지시가 요청 번호를 대지 않거나 닫히지 않은 턴의 거절, 인계로 닫힌 요청에 대한 완료 판정의 거절.
 
 ### AC-N19 완료 조건
 
+버전 14 회귀는 `data-plane/cmd/agent/session_work_delivery_test.go`에서 임시 슬롯의 실제 도구를 호출한다. 구 슬롯의 판정만으로는 새 완료가 거절되어야 한다. 실서비스의 리비전과 동작은 배포 후 별도로 대조한다.
+
 > AC-N19: 「완료」는 약속한 기준을 채웠다는 뜻이고, 그 근거가 남는다
 
-- **1.** **판정은 기장 쓰기에 남는다.** `task_book_put.record.completion_verdict {result_turn_id, completion_criteria, evidence}` 를
-   `details.criteria_met: true`·`details.remaining: []` 와 같은 쓰기에 싣는다. 작업마다 마지막 판정 하나가 남고 새 판정이 덮어쓴다
-   (`sp_work_completion_verdict`). 담는 것은 **만족한다는 판정뿐**이다 — 미달은 기장의 `remaining` 에 적는 남은 일이다.
-- **2.** **어느 결과를 판정할지는 모니터가 고른다.** 판정할 결과 턴은 이 작업의 수거되고 닫힌 결과여야 하고, 사람의 요청이 마지막 결과보다
-   나중에 와서 아직 답해지지 않았으면 거절된다. 그 밖에 플랫폼은 결과를 좁히지 않는다 — 사람이 검토에서 고른 선택지(`accept` 결정)가
-   가리키는 결과로만 판정을 받던 검사는 없어졌다.
-- **3.** **기준은 지금 그대로 인용한다**(AC-N18 8번 그대로). 결과를 받은 뒤 기준을 고쳤다면 고친 기준으로 판정한다.
-- **4.** **완료는 판정을 요구한다.** 작업을 `completed` 로 들이는 쓰기 — `task_put` 과 `task_review_complete` — 는 완료 판정이 있고 그 판정이
-   **그 쓰기 뒤 작업에 남을 기준**을 인용할 때만 통과한다. 없거나 다른 기준을 인용하면 `conflict` 이고 거절문이 `task_book_put` 의
-   `completion_verdict` 를 이름으로 댄다. 이미 `completed` 인 작업의 제목 고침처럼 들어가지 않는 쓰기는 묻지 않는다. 사건 표를 되살린
-   것이 아니다 — `review` 를 떠나는 문(AC-N7 7번)처럼 **들어가는 문 하나에 조건 하나**다.
+- **1.** 일반 등록과 신규 직접 선택 모두 원 요청, 기준, 모든 유형과 필요한 설치 대상을 기록한다. 신규 completed, 빈 유형, 스킬 대상 누락을 거절한다.
+- **2.** `task_completion_verdict_put`은 같은 작업의 닫힌 결과와 기준 원문, 항목별 증거를 요구한다. 중복·누락·다른 작업의 턴·근거 없는 제외는 거절한다. unmet은 저장하되 완료를 막는다.
+- **3.** 기존 기준·유형·대상을 줄일 수 없다. 변경 전 작업·턴·기장 버전으로 판정할 수 없다.
+- **4.** `task_put`과 `task_review_complete` 양쪽에서 판정과 현재 버전·기준·증거를 확인한다. 완료와 동시에 배정이나 범위를 바꿀 수 없다.
 - **5.** **판정이 물러나면 완료의 길도 닫힌다.** 기장이 남은 일을 말하거나(`criteria_met`·빈 `remaining` 을 잃음) 판정한 결과 턴이 다시
    열리거나 반납되면 판정이 지워지고, 다시 판정할 때까지 완료 쓰기는 거절된다.
-- **6.** **검토 요청과 검토 답변은 플랫폼의 판정에 들어가지 않는다.** 사람의 답은 모니터가 읽고 판정의 근거로 삼는다. 그래서
-   `task_review_complete` 는 `outcome.accepted` 를 요구하지 않고(있으면 이력에 적고, `false` 면 판정과 어긋나므로 거절), 사람이 고른
-   선택이 `accept` 인지 읽지 않는다. `outcome.evidence` 는 사람의 답에서 모니터가 읽은 것이고 닫힌 검토 이력에 남는다. 자유 입력으로
-   답했어도 모니터가 판정을 남기면 완료된다.
+- **6.** 조사·설계의 수락은 해당 결과에 대한 실제 accept 제출에, 사용자 제외는 최신 사용자 요청 원문에 연결한다. PR 한정은 실제 PR 근거도 확인한다. 요청 없는 면제를 거절한다.
 - **7.** **이름.** 도구 필드는 `completion_verdict` 이다. 옛 스킬이 보내는 `completion_check` 도 입력으로 받고, 둘이 함께 와서 다르면
    `invalid_argument` 다. 읽기(`task_book_get`)는 `completion_verdict` 로만 답한다.
 - **8.** **스키마 버전 9 가 이 모양이다.** 버전 8 슬롯은 처음 열릴 때 호출자의 트랜잭션 안에서 `sp_work_completion_check` 를 행째
@@ -383,6 +399,34 @@
   (`TestWorkReviewCompletionNeedsTheVerdict`), 버전 8 슬롯의 표 이름이 바뀌고 두 표가 함께 있으면 거절되는 것
   (`TestAVersionEightSlotRenamesItsCompletionChecks`). 실파드에서는 시나리오 9 의 결과 도우미가 판정을 남기고 완료한다.
   **운영 적용과 실세션 확인은 머지·배포 뒤 검증이다.**
+
+### AC-N24 완료 조건
+
+> AC-N24: 끝난 작업이 쓰던 세션은 정리되거나, 남은 이유가 있다
+
+- **1.** **작업의 끝과 세션의 정리는 따로다.** 정리 도구는 작업 상태와 `version` 을 움직이지 않고, 상태 쓰기는 정리를 기다리지 않는다.
+- **2.** **끝난 작업의 세션은 저절로 정리 대기다.** `session_cleanup_list` 는 `completed`·`cancelled` 작업에 묶인 세션 가운데 세션 목록에
+   아직 있는 것을 답한다. 묶임은 작업의 `session_id`, 턴의 발송 대상, 옛 보존 기록에서 읽는다. 등록하는 단계가 없으므로 이 도구가 생기기
+   전에 끝난 작업도 들어온다. 결정 단위는 작업과 세션의 쌍이다.
+- **3.** **지우기 전에 기록이 말하는 것을 모두 본다.** `session_cleanup_delete` 는 끝나지 않은 작업이 그 세션을 쓰거나, 다른 작업이
+   유지하거나, 보낸 턴이 끝나지 않았거나, 보존 의무·옛 유지 표시가 있거나, 매니저 자신의 세션이면 `conflict` 로 거절한다. 목록의
+   `blocked_by` 가 같은 검사의 답이다. 결과가 세션 밖에 보존됐는지는 플랫폼이 알 수 없으므로 부르는 쪽이 `evidence` 로 말한다.
+- **4.** **일하는 중인 세션은 지우지 않는다.** `snapshot` 이 아니면 `session_read` 로 도는 턴을 확인하고, 확인할 수 없으면 거절한다. 셸은
+   바쁜지 말하지 않으므로 `snapshot` 이 된 뒤에만 지운다.
+- **5.** **지웠다는 것은 목록이 확인한다.** 삭제를 요청했고 세션 목록에 없을 때만 `done` 이다. 목록은 부르는 테넌트의 세션만 보여 주므로,
+   요청한 적 없이 목록에 없는 것은 `done` 이 아니다. 목록을 읽지 못하면 `pending` 으로 남고 다음 `session_cleanup_list` 가 정한다.
+- **6.** **실패는 남고 세어진다.** 삭제하지 못하면 대기로 남고 `failed_attempts`(연속 횟수)·`last_error` 가 목록에 나온다.
+- **7.** **유지는 이유와 다시 볼 때가 있다.** `session_cleanup_retain` 은 `reason` 을 요구하고, `recheck_at` 이 없으면 7일 뒤다. 그때까지
+   목록에서 빠지고 때가 되면 돌아온다. 끝나지 않은 작업의 세션은 유지 대상이 아니다.
+- **8.** **쓰기는 모니터 레인의 것이다.** 부모 레인은 목록만 읽고, 부모가 직접 맡은 작업의 세션은 모니터도 지우지 못한다.
+- **9.** **작업에 묶이지 않은 세션은 보고만 한다.** `include_unlinked` 로 볼 수 있고, 이 도구로는 지울 수 없다.
+- **10.** **스키마 버전은 그대로다.** `sp_work_session_cleanup` 은 덧붙인 테이블이고, 이것을 모르는 이미지는 건드리지 않고 돈다.
+
+- **검증 방법**: 데이터 플레인 단위 테스트가 실제 매니저 작업 DB 와 가짜 제어면으로 확인한다 — 목록·페이지·묶이지 않은 세션
+  (`TestAFinishedTasksSessionsWaitForCleanup`), 삭제 확인과 재호출·복구된 세션(`TestDeletingAFinishedSessionIsConfirmedByTheList`), 실패
+  횟수와 응답 유실(`TestAFailedDeletionStaysPendingAndIsCounted`), 목록을 읽지 못한 삭제(`TestAnUnconfirmedDeletionIsSettledByTheNextList`),
+  거절 조건(`TestASessionStillNeededIsNotDeleted`·`TestARunningSessionIsNotDeleted`), 유지(`TestAKeptSessionComesBackToTheList`), 레인
+  권한(`TestSessionCleanupBelongsToTheMonitor`). **실제 세션 삭제는 배포 뒤 검증이다.**
 
 ### AC-N22 완료 조건
 

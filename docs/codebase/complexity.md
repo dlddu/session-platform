@@ -80,7 +80,7 @@
 - **왜 복잡한가**:
   - 작업자 결과는 사슬로 이어져야 한다 — 지시, claim 토큰, 발송 키·대상, 작업자의 접수 번호와 seq, 같은 seq의 성공한 `final_answer`, 끝 시각.
   - 이 값은 모델이 넘긴 인자에서 오지 않는다. `turn_collect`가 들어오면 사이드카가 같은 파드 에이전트의 `/turn`에 물어 가져와 턴에 직접 쓴다. 에이전트는 매니저 러너의 도구 이벤트(`session_write`·`session_read` 결과)를 `codex_stream.go`에서 분류해 메모리 색인에 남겨 둔다. 색인은 재시작하면 사라지므로 작업자 끝 시각은 발송 기록에 따로 남긴다.
-  - 부모가 작업자 없이 직접 답한 경우는 `task_direct_reply_context` → 부모 발화의 final → `turn.explanation`이라는 다른 사슬이다. 모니터 레인에 넘긴 배정은 `lane_answer`가 같은 쓰기로 수거한다.
+  - 부모가 작업자 없이 직접 답한 경우는 `task_direct_reply_context` → 부모 발화의 final → `turn.explanation`이라는 다른 사슬이다. 묶지 않은 답은 상태 디렉터리에 남은 기록을 `reply_ticket`으로 대고, 뒤 턴이 이어받은 요청은 `carried_by_turn_id`로 그 턴의 결과를 댄다. 모니터 레인에 넘긴 배정은 `lane_answer`가 같은 쓰기로 수거한다.
   - 같은 사슬을 잔류 파드 회수 전 확인(`verifyTaskWorkerTurns`)이 SQL 한 문장으로 다시 검사한다.
 - **종류**: 본질적 — "작업자가 실제로 그렇게 답했다"를 모델의 말이 아니라 플랫폼이 읽은 값으로 세운다. 2026-12-12(AC-N18) 전에는 모델이 같은 값을 옮겨 적고 서버가 따로 남긴 관측 행과 대조하는 우연적 복잡성이 더 있었다
 - **이해하려면**: [수거](manager-work-system/glossary.md#수거-collection), [완료 판정](manager-work-system/glossary.md#완료-판정-completion-verdict), [발송 기록](manager-work-system/glossary.md#발송-기록-dispatch), [수거와 완료 판정](data.md#수거와-완료-판정), [turn_collect](interfaces/work.md#turn_collect), [턴](glossary.md#턴-turn)

@@ -9,16 +9,19 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/dlddu/session-platform/control-plane/internal/observability"
 	"github.com/dlddu/session-platform/control-plane/internal/session"
 	"github.com/dlddu/session-platform/control-plane/internal/tenancy"
 )
 
 type API struct {
-	mgr          session.Manager
-	modelConfigs map[session.WorkloadType]modelConfig
+	personChatAccounts []string
+	mgr                session.Manager
+	modelConfigs       map[session.WorkloadType]modelConfig
 	// nil offers every known type; an empty map offers none.
 	offered map[session.WorkloadType]bool
 	callers tenancy.Resolver
@@ -64,6 +67,19 @@ func WithTenancy(callers tenancy.Resolver, tenants *tenancy.Config) Option {
 		a.callers = callers
 		a.tenants = tenants
 	}
+}
+
+// WithPersonChatAccounts names the ServiceAccounts that write to a chat only
+// what the person in it typed. Without any, no message is a person's (AC-N7).
+func WithPersonChatAccounts(accounts ...string) Option {
+	return func(a *API) { a.personChatAccounts = accounts }
+}
+
+// speaksForPerson is decided from the account the token proved, never from the
+// request: the operator is whoever reached this API without a token, and other
+// sessions write through an account of their own.
+func (a *API) speaksForPerson(caller tenancy.Caller) bool {
+	return caller.ServiceAccount != "" && slices.Contains(a.personChatAccounts, caller.ServiceAccount)
 }
 
 func New(mgr session.Manager, opts ...Option) *API {
@@ -546,7 +562,7 @@ func (a *API) readSession(w http.ResponseWriter, r *http.Request, _ tenancy.Call
 	writeJSON(w, http.StatusOK, readResp{Session: res.Session, Path: res.Path, Payload: res.Payload, NextOffset: res.NextOffset, Turn: res.Turn, Turns: res.Turns})
 }
 
-func (a *API) writeSession(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
+func (a *API) writeSession(w http.ResponseWriter, r *http.Request, caller tenancy.Caller) {
 	var req writeReq
 	if err := decodeRequestBody(r.Body, &req, false); err != nil {
 		writeErr(w, err)
@@ -558,7 +574,8 @@ func (a *API) writeSession(w http.ResponseWriter, r *http.Request, _ tenancy.Cal
 		return
 	}
 	res, err := a.mgr.WriteTurn(r.Context(), r.PathValue("id"), req.Payload,
-		session.WriteOptions{ToolApprovals: req.ToolApprovals, Lane: lane, TurnKey: req.TurnKey, Attachments: req.Attachments})
+		session.WriteOptions{ToolApprovals: req.ToolApprovals, Lane: lane, TurnKey: req.TurnKey, Attachments: req.Attachments,
+			FromPerson: a.speaksForPerson(caller)})
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -755,7 +772,7 @@ func (a *API) answerQuestion(w http.ResponseWriter, r *http.Request, _ tenancy.C
 // steerSession hands a message to the running turn rather than the queue
 // behind it (AC-J9). The answer tells applied from rejected: a caller that
 // wanted the running turn to see it must not treat a rejection as delivery.
-func (a *API) steerSession(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
+func (a *API) steerSession(w http.ResponseWriter, r *http.Request, caller tenancy.Caller) {
 	var req steerReq
 	if err := decodeRequestBody(r.Body, &req, true); err != nil {
 		writeErr(w, err)
@@ -767,10 +784,11 @@ func (a *API) steerSession(w http.ResponseWriter, r *http.Request, _ tenancy.Cal
 		return
 	}
 	steered, err := a.mgr.Steer(r.Context(), r.PathValue("id"), session.SteerRequest{
-		Text:   strings.TrimSpace(req.Text),
-		Ticket: strings.TrimSpace(req.Ticket),
-		Seq:    req.Seq,
-		Lane:   lane,
+		Text:       strings.TrimSpace(req.Text),
+		Ticket:     strings.TrimSpace(req.Ticket),
+		Seq:        req.Seq,
+		Lane:       lane,
+		FromPerson: a.speaksForPerson(caller),
 	})
 	if err != nil {
 		writeErr(w, err)
@@ -876,6 +894,11 @@ func (a *API) caller(w http.ResponseWriter, r *http.Request) (tenancy.Caller, bo
 // runs only for a caller that sees the session, and gets that caller.
 func (a *API) sessionRoute(mux *http.ServeMux, pattern string, h func(http.ResponseWriter, *http.Request, tenancy.Caller)) {
 	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		// The server span opened upstream could only name itself by raw path,
+		// which carries the session and record ids. The pattern is the same
+		// route for every caller, so renaming here is what makes one route's
+		// spans aggregate instead of splitting one per session.
+		observability.SetName(r.Context(), pattern)
 		caller, ok := a.authorizedCaller(w, r)
 		if !ok {
 			return
@@ -896,11 +919,18 @@ func (a *API) authorizedCaller(w http.ResponseWriter, r *http.Request) (tenancy.
 	if caller.Operator {
 		return caller, true
 	}
-	sess, err := a.mgr.Get(r.Context(), r.PathValue("id"))
+	// Spanned apart from the handler's own read of the same session: both end
+	// up as store reads under one request, and a trace that shows them as two
+	// unnamed siblings cannot say that the second is the admission check rather
+	// than a retry.
+	ctx, span := observability.StartSpan(r.Context(), "authorize session caller", observability.SpanKindInternal)
+	defer span.End()
+	sess, err := a.mgr.Get(ctx, r.PathValue("id"))
 	if err == nil && !caller.Sees(sess.Tenant) {
 		err = session.ErrNotFound
 	}
 	if err != nil {
+		span.Fail(err)
 		writeErr(w, err)
 		return tenancy.Caller{}, false
 	}
@@ -1015,6 +1045,19 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// writePage answers a read with a record page, under a span of its own.
+//
+// Only the paged reads use it, not writeJSON: the encode is worth a span where
+// the body grows with the record — a turns page is serialised straight onto the
+// socket, so a large page and a slow reader are both paid for here rather than
+// in the store read or the pod hop the handler already spans — and is noise on
+// a fixed-size body like a session record or an error.
+func writePage(ctx context.Context, w http.ResponseWriter, page any) {
+	_, span := observability.StartSpan(ctx, "encode page", observability.SpanKindInternal)
+	defer span.End()
+	writeJSON(w, http.StatusOK, page)
 }
 
 func writeErr(w http.ResponseWriter, err error) {

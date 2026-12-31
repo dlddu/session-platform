@@ -52,7 +52,7 @@ func rotationGate(t *testing.T, grantOwner, callerOwner, leaseHolder string) (*h
 		&coord.Lease{ObjectMeta: metav1.ObjectMeta{Name: "codex-chat-auth-0", Namespace: "ns"},
 			Spec: coord.LeaseSpec{HolderIdentity: &leaseHolder}})
 	mgr := &rotationRecorder{}
-	h := monitorReclaim{cs, "ns", mgr, func(*http.Request) (*corev1.Pod, error) { return pod, nil }, "verified-object"}
+	h := monitorReclaim{cs, "ns", mgr, func(*http.Request) (*corev1.Pod, error) { return pod, nil }, "verified-object", ""}
 	req := httptest.NewRequest("POST", "/", strings.NewReader(`{"name":"sess-worker","uid":"expected","node":"node"}`))
 	req.SetPathValue("id", "worker")
 	w := httptest.NewRecorder()
