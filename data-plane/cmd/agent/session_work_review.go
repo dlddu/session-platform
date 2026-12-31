@@ -135,7 +135,7 @@ func reviewToolDefinitions() []map[string]any {
 			"scope":    map[string]any{"type": "string", "description": "How far the decision reaches, so granting it is not open-ended."},
 			"route":    map[string]any{"type": "string", "description": "The official way this is approved, so the person is not left to find the door."},
 			"question": map[string]any{"type": "string", "description": "What the person is asked, in your own words. Stored verbatim — it is not rewritten or dressed up."},
-			"basis":    map[string]any{"type": "string", "description": "What was observed that made this decision necessary. It is what a reader checks the question against."},
+			"basis":    map[string]any{"type": "string", "description": "What was observed that made this decision necessary. It is what a reader checks the question against. PR URLs here do not populate turn.artifacts."},
 			"choices":  workChoicesSchema(),
 		},
 		"required": []string{"target", "scope", "route", "question", "basis", "choices"}, "additionalProperties": false,
@@ -147,7 +147,7 @@ func reviewToolDefinitions() []map[string]any {
 		{
 			"name": taskReviewOpenTool,
 			"description": "Moves a task to review because something has come up that only the person can settle, and records it on the turn you are in, which has to be the task's latest and still open: the exact target, how far the decision reaches, the official approval route, the question they can answer and what you saw that made it necessary. " +
-				"One call, one transaction — the question and the status cannot land apart. " +
+				"Returns an optional non-blocking warning for unregistered GitHub PR links in the reviewed response, explanation or decision. References may be ignored. No link is registered automatically. One call, one transaction — the question and the status cannot land apart. " +
 				"A finished task (" + workStatusCompleted + " or " + workStatusCancelled + ") is not asked about again: a correction or a follow-up is new work, written as a new task. " +
 				"Asking the same thing again is not a second review: a call naming the same target, scope and route while that review is still open answers already_open and writes nothing, so a retry or a fresh request from the person never stacks approvals. A different decision while one is open is a conflict. " +
 				"This is not for a wait on a machine. A CI run in flight or a retry the policy already allows is not a question for anybody, and the task stays running.",
@@ -416,9 +416,18 @@ func openTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 			if answerErr != nil {
 				return nil, answerErr
 			}
-			return map[string]any{
+			result := map[string]any{
 				"task": answer, "review": open, "already_open": true, "task_version": task.Version,
-			}, nil
+			}
+			// Use the original decision, never the text or turn of a retry.
+			if reviewed, readErr := loadWorkTurn(ctx, tx, a.TaskID, open["turn_id"].(int64)); readErr == nil {
+				if warning := reviewPRWarning(ctx, tx, reviewed, open); warning != "" {
+					result["warning"] = warning
+				}
+			} else {
+				result["warning"] = reviewPRUnchecked
+			}
+			return result, nil
 		}
 		return nil, workFail("conflict", "this task is already in review about "+
 			reviewSubjectLine(open)+" — settle or resume that one before asking something else, "+
@@ -480,10 +489,14 @@ func openTaskReview(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) 
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{
+	result := map[string]any{
 		"task": workTaskAnswer{workTask: moved}, "review": record, "already_open": false,
 		"task_version": moved.Version,
-	}, nil
+	}
+	if warning := reviewPRWarning(ctx, tx, turn, record); warning != "" {
+		result["warning"] = warning
+	}
+	return result, nil
 }
 
 // closeTaskReview settles a review that the person has **already answered** —

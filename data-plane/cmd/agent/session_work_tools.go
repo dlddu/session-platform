@@ -29,7 +29,7 @@ func workToolDefinitions(lane string) []map[string]any {
 		"explanation":  map[string]any{"type": "string", "description": "The parent's own account of the result for the person."},
 		"question":     map[string]any{"type": "string", "description": "Only null, to clear an old question. A person is asked only through task_review_open."},
 		"choices":      workChoicesSchemaDescribed("Only null or [], to clear old choices. Choices are offered only through task_review_open."),
-		"artifacts":    map[string]any{"type": "array", "maxItems": workArtifactMax, "items": str()},
+		"artifacts":    map[string]any{"type": "array", "description": "Replaces the entire artifact list. Preserve existing items and include each confirmed PR for this task as a separate https://github.com/owner/repo/pull/123 URL. Body links alone are invisible to review materials and manual approval. Exclude references and preservation-only links. Re-read with turn_list.", "maxItems": workArtifactMax, "items": str()},
 		"requested_at": str(),
 		"started_at":   str(),
 		"ended_at":     map[string]any{"type": "string", "description": "When the turn ended. A dispatched turn and a request the parent answered are ended by " + turnCollectTool + "; clearing it reopens a request."},
