@@ -37,7 +37,7 @@ func workToolDefinitions(lane string) []map[string]any {
 	return append([]map[string]any{
 		{
 			"name":        "task_get",
-			"description": "One task: session_id (null when unassigned), title, description, completion_criteria, status, version, created_at/updated_at (null means never recorded). The reply also carries turns_total and the task's latest turn, so a parent sees at a glance whether a request is waiting. Reading changes nothing.",
+			"description": "Also returns delivery (null on legacy tasks), its required items and latest assessment. One task: session_id (null when unassigned), title, description, completion_criteria, status, version, created_at/updated_at (null means never recorded). The reply also carries turns_total and the task's latest turn, so a parent sees at a glance whether a request is waiting. Reading changes nothing.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"id": str()},
 				"required": []string{"id"}, "additionalProperties": false},
 		},
@@ -50,7 +50,7 @@ func workToolDefinitions(lane string) []map[string]any {
 		},
 		{
 			"name":        "task_put",
-			"description": "Creates (expected_version 0) or fully replaces (expected_version = the task's current version) one task. Full replacement: every field is required and unnamed fields are not preserved. The version increments on success; a stale version is a conflict. request_id replays the original committed answer. A deleted task id is retired and cannot be reused. A manager's parent lane registers a person's new work here itself — expected_version 0, status planned — and the monitor's next round picks it up; any other write to a task it has not selected is refused. It does not move a task to " + workStatusReview + ": " + taskReviewOpenTool + " does, with the question.",
+			"description": "Creates (expected_version 0) or fully replaces (expected_version = the task's current version) one task. Delivery is required at creation and preserved on omission during updates. Supply every core field. Unnamed fields are not preserved. The version increments on success; a stale version is a conflict. request_id replays the original committed answer. A deleted task id is retired and cannot be reused. A manager's parent lane registers a person's new work here itself — expected_version 0, status planned — and the monitor's next round picks it up; any other write to a task it has not selected is refused. It does not move a task to " + workStatusReview + ": " + taskReviewOpenTool + " does, with the question.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 				"id": str(), "request_id": str(), "expected_version": integer(0),
 				"task": directNewTaskSchema(),
@@ -127,6 +127,7 @@ func workSurfaceTail(lane string) []map[string]any {
 	// that is the person's own submitted request, which arrives on the request
 	// route rather than through a tool.
 	tail = append(tail, reviewToolDefinitions()...)
+	tail = append(tail, sessionCleanupDefinitions()...)
 	// The cancellation one-off comes after them: it is a migration over work
 	// that already exists rather than a move anybody makes on a live task
 	// (session_work_cancel.go).
@@ -164,6 +165,9 @@ func validateWork(name string, a workArgs) error {
 	if (name == turnCollectTool || name == turnSendTool) && (a.TurnID == nil || *a.TurnID < 1) {
 		return bad("turn_id is required")
 	}
+	if a.ReplyTicket != "" && a.CarriedByTurnID != nil {
+		return bad("name one of reply_ticket and carried_by_turn_id: a request is closed with one piece of evidence")
+	}
 	if name == turnSendTool && !workID.MatchString(a.ClaimToken) {
 		return bad("claim_token must be the token turn_patch returned when this turn was taken")
 	}
@@ -175,6 +179,9 @@ func validateWork(name string, a workArgs) error {
 	}
 	if isReviewTool(name) {
 		return validateReviewTool(name, a)
+	}
+	if isSessionCleanupTool(name) {
+		return validateSessionCleanup(name, a)
 	}
 	if name == "task_list" {
 		if a.Limit < 0 || a.Limit > workListLimitMax {
@@ -402,8 +409,8 @@ func validateWorkDispatch(a workArgs) error {
 func directNewTaskSchema() map[string]any {
 	str := func() map[string]any { return map[string]any{"type": "string"} }
 	return map[string]any{"type": "object", "properties": map[string]any{
-		"session_id":          map[string]any{"type": "string", "description": "The session that has this task. null means unassigned."},
-		"title":               str(),
+		"session_id": map[string]any{"type": "string", "description": "The session that has this task. null means unassigned."},
+		"delivery":   deliveryPlanSchema(), "title": str(),
 		"description":         map[string]any{"type": "string", "description": "What the task is for and what it requires."},
 		"completion_criteria": map[string]any{"type": "string", "description": "How this task will be known to be done."},
 		"status":              map[string]any{"type": "string", "description": "planned, running, review, completed, cancelled or unknown. completed means the completion criteria were met, and writing it needs your completion verdict on record (" + taskCompletionVerdictTool + ") quoting the criteria this write leaves on the task; cancelled means the task was called off and will not be finished. Both are terminal, and they are not interchangeable — a reader that cannot tell them apart counts abandoned work as delivered. review is the one status a person's judgement puts a task in. Writing it here lands, but it is a task whose decision nobody recorded — " + taskReviewOpenTool + " is what moves a task there with the question, the route and the basis in the same transaction. Taking a task *off* review is what this call will not do: every other status is refused while a task is shown as review, planned and unknown included, because the one thing that leaves review is the person it is waiting on submitting their review answer, which receives the task as planned in the transaction that stores their words. " + taskReviewResumeTool + "/" + taskReviewCompleteTool + " then run on the task from there; they are not an exit either. A task that is off review but still carries an open review record is also not moved to running or completed here, so the record is not left behind. cancelled is reached the same way as any other status once they have answered, and the backfill never writes it over live work."},

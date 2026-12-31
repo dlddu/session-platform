@@ -26,6 +26,7 @@ import {
   THREAD_FILE,
   TurnTranslator,
   UsageError,
+  agentToolRecord,
   appServerArgs,
   backgroundWaitFromEnv,
   cleanLoginLine,
@@ -320,6 +321,10 @@ class Session {
         await notice(text);
       }
       this.#agentChanged();
+      const record = agentToolRecord(method, params, this.#threadId);
+      if (record) {
+        await emit(JSON.stringify(record) + "\n");
+      }
     }
     // A turn/completed can overtake the turn/start response that names the
     // turn — both land in one read, and the response's continuation is a
