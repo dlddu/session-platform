@@ -991,6 +991,9 @@ by default, when it returns to the list. Deleting and keeping are the monitor
 lane's; the parent lane reads the list. Sessions no task names are only reported
 (`include_unlinked`).
 
+The monitor lane is not offered the K3s MCP's own `session_delete`, which deletes
+without these checks. `session_cleanup_delete` calls it at the plain address.
+
 ### Reading GitHub
 
 `github_pull_request_get` and `github_commit_get` (AC-N25) sit on this MCP because
