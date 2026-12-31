@@ -20,6 +20,7 @@
 - **코드 위치**: `data-plane/cmd/agent/k3s_mcp_proxy.go`, 도구 차단 `k3s_mcp_tool_deny.go`(`K3S_MCP_TOOL_POLICY`), GitHub App 토큰 발급 `minimax_marketplace.go` `githubTokenThroughProxy`(`github_app_installation_token` 도구)
 - **소비 도메인**:
   - 워크로드 실행 — 에이전트가 K3s MCP를 이 사이드카 주소로 등록해 쓴다 (`claude_plugins.go`, `codex.go`가 `K3S_MCP_PROXY_URL`을 읽는다)
+  - 매니저 작업 체계 — `github_pull_request_get`·`github_commit_get`이 레포 하나·읽기 전용 토큰을 이 프록시로 받아 GitHub API를 읽는다 (`session_work_github.go`, AC-N25)
   - 승인 게이트·세션 MCP — `git_clone`이 레포 하나로 한정된 토큰을 이 프록시로 받는다 (`main.go`의 세션 MCP 분기, `session_mcp_repo_access.go`)
 - **지켜야 할 조건**: `K3S_MCP_TOKEN`은 이 사이드카만 갖는다. 승인 게이트를 거치지 않는다 — K3s MCP가 자기 쓰기를 스스로 막으므로 두 번 묻지 않기 위해서다(`k3s_mcp_proxy.go` 주석). 토큰이 없으면 세션은 K3s MCP 도구도 플러그인도 없이 돈다(README).
 - **사용 용어**: [K3s MCP](../glossary.md#k3s-mcp)

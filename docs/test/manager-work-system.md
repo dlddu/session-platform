@@ -14,6 +14,7 @@
 - AC-N22: 직접 맡은 일도 판단할 것이 있을 때만 움직인다 (PRD: 매니저 작업 체계)
 - AC-N23: 직접 맡은 일은 정한 데까지만 하고, 끝나면 내려놓는다 (PRD: 매니저 작업 체계)
 - AC-N24: 끝난 작업이 쓰던 세션은 정리되거나, 남은 이유가 있다 (PRD: 매니저 작업 체계)
+- AC-N25: PR 과 커밋의 상태는 짐작이 아니라 지금 GitHub 에서 확인한 것이다 (PRD: 매니저 작업 체계)
 
 > 📌 **분리 (2026-12-10)**: 이 문서의 시나리오는 `agent-auth-pool.md` 에서 PRD 분리와 함께 옮겨 왔다. 시나리오 식별자가 e2e 등재표와
 > Go 테스트 머리 주석에 이미 쓰이므로 **번호(6~14)를 그대로 둔다** — 그래서 이 문서는 시나리오 6 에서 시작한다. 레인 짝과 매니저 작업 DB 가 있는
@@ -427,6 +428,30 @@
   횟수와 응답 유실(`TestAFailedDeletionStaysPendingAndIsCounted`), 목록을 읽지 못한 삭제(`TestAnUnconfirmedDeletionIsSettledByTheNextList`),
   거절 조건(`TestASessionStillNeededIsNotDeleted`·`TestARunningSessionIsNotDeleted`), 유지(`TestAKeptSessionComesBackToTheList`), 레인
   권한(`TestSessionCleanupBelongsToTheMonitor`). **실제 세션 삭제는 배포 뒤 검증이다.**
+
+### AC-N25 완료 조건
+
+> AC-N25: PR 과 커밋의 상태는 짐작이 아니라 지금 GitHub 에서 확인한 것이다
+
+- **1.** **두 레인이 같은 도구로 읽는다.** 매니저 작업 DB MCP 가 `github_pull_request_get`(레포·번호)과 `github_commit_get`(레포·SHA)을
+   모든 레인에 준다. 승인을 기다리지 않고, GitHub 로 가는 요청은 전부 GET 이다.
+- **2.** **PR 은 셋 중 하나다.** `state` 는 `open`·`merged`·`closed_unmerged` 다. `merge_commit_sha` 는 머지된 것에만 있다 — 머지되지 않은
+   PR 에 GitHub 가 주는 값은 시험 머지라 어느 브랜치에도 없다. `checks` 는 head 커밋의 check run 과 status 를 함께 요약하고, 어느
+   검사가 필수인지는 말하지 않는다.
+- **3.** **커밋은 무엇이 붙들고 있는지로 답한다.** `kept_by` 는 `default_branch`·`pull_request`·`branch` 의 목록이다. GitHub 는 아무도
+   가리키지 않는 커밋에도 한동안 답하므로 `found` 만으로는 보존이 아니다. 머지 없이 닫힌 PR 의 커밋도 `pull_request` 다 — GitHub 의
+   커밋별 PR 목록은 그것을 빼므로 검색으로 찾고, 본문이 SHA 를 인용했을 뿐인 PR 은 커밋 목록을 읽어 거른다.
+- **4.** **없음과 모름이 다르다.** `found=false` 는 레포를 읽었고 그 번호·커밋이 없을 때만이다. 레포를 읽지 못했거나 그 밖의 실패는
+   도구 에러다. 일부만 읽지 못하면 그 항목이 `unverified` 에 나오고, 검사 결과라면 `unknown` 이다.
+- **5.** **토큰은 좁고 보이지 않는다.** 사이드카가 K3s MCP 에서 그 레포 하나·읽기 권한만 담은 토큰을 호출마다 받아 쓴다. 결과·에러·로그에
+   토큰이 없다. K3s MCP 토큰이 없는 파드에서는 도구 에러다.
+- **6.** **잘못된 인자는 밖으로 나가지 않는다.** 레포 모양·번호·SHA(7~40자 16진수)를 먼저 검사한다. 브랜치·태그는 받지 않는다.
+
+- **검증 방법**: 데이터 플레인 단위 테스트가 가짜 K3s MCP 와 가짜 GitHub 로 확인한다 — PR 상태(`TestAPullRequestIsReadAsItIsNow`), 검사
+  요약(`TestTheChecksOfTheHeadAreSummarised`), 붙드는 것(`TestACommitSaysWhatKeepsItOnGitHub`), 없음과 모름
+  (`TestAbsentOnGitHubIsNotTheSameAsUnread`·`TestACommitNamesWhatCouldNotBeRead`), 토큰
+  (`TestGitHubIsReadWithANarrowTokenTheModelNeverSees`), 레인과 인자
+  (`TestGitHubReadsAreOfferedToEveryLaneAndCheckTheirArguments`). **운영 파드에서의 발급과 조회는 배포 뒤 검증이다.**
 
 ### AC-N22 완료 조건
 

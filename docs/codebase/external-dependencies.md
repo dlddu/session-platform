@@ -49,8 +49,8 @@
 ### GitHub
 
 - **종류**: 외부 SaaS
-- **사용 도메인**: 자격 증명·플러그인 사이드카 (비공개 `dlddu/plugin-marketplace` 클론), 승인 게이트·세션 MCP (`git_clone`·`git_push`), 워크로드 실행 (설치된 단명 토큰으로 git·gh)
-- **연결 코드**: `data-plane/cmd/agent/minimax_marketplace.go`, `claude_plugins.go`, `codex_skills.go`, `session_mcp_git.go`, `session_mcp_git_push.go`
+- **사용 도메인**: 자격 증명·플러그인 사이드카 (비공개 `dlddu/plugin-marketplace` 클론), 승인 게이트·세션 MCP (`git_clone`·`git_push`), 워크로드 실행 (설치된 단명 토큰으로 git·gh), 매니저 작업 체계 (PR·커밋 상태를 REST API로 읽기만 한다)
+- **연결 코드**: `data-plane/cmd/agent/minimax_marketplace.go`, `claude_plugins.go`, `codex_skills.go`, `session_mcp_git.go`, `session_mcp_git_push.go`, `session_work_github.go`
 - **설정**: `PLUGIN_SEED_MARKETPLACE_URL`. 토큰은 K3s MCP가 레포 하나 범위로 발급한다
 - **실패 시 동작**: `git_clone`은 허용 목록에 없는 레포를 거절한다(AC-H5)
 

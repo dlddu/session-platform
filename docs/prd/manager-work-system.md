@@ -89,6 +89,11 @@
 - **달성 가치**: V9
 - **구체화 대상**: AC-N19(완료)·AC-N12(취소)·AC-N11(일을 돌보는 모니터)
 
+### AC-N25: PR 과 커밋의 상태는 짐작이 아니라 지금 GitHub 에서 확인한 것이다
+- **설명**: 맡긴 일의 PR 이 머지됐는지, 작업한 커밋이 GitHub 에 남아 있는지를 매니저가 직접 확인하고 판단한다. 작업자가 적어 두지 않았다는 이유로 판단을 미루거나 사람에게 묻지 않는다. 확인하지 못한 것은 「없다」가 아니라 「모른다」로 말하므로, 모르는 것을 근거로 세션이나 결과를 지우지 않는다. 확인하는 일에는 사람의 승인이 필요 없고, 확인만 할 뿐 GitHub 의 무엇도 바꾸지 않는다.
+- **달성 가치**: V9
+- **구체화 대상**: AC-N19(완료)·AC-N24(세션 정리)
+
 ## 관련 문서
 - 사용자 여정(앱): Pocket Aide [`JRN-chat-task-request`](https://github.com/dlddu/pocket-aide/blob/main/docs/user-journeys/JRN-chat-task-request.md) — 작업 패널에서 검토에 답하는 흐름
 - [설계 문서](../design/manager-work-system.md) — 레인·작업 기록·상태 전이의 시퀀스와 ERD
