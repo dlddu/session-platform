@@ -75,8 +75,9 @@ func managerWorkDBLaneHandler(db *managerWorkDB, caller workCaller) http.Handler
 	})
 }
 
-// workToolNames is the whole surface, and now the same one for every slot this
-// image serves (AC-N10). Nothing the transition needed is in this image: the
+// workToolNames is the whole surface of a slot this image created (AC-N10). A
+// slot from before still carries bookkeeping or reservations, and is offered
+// the calls that read them until they are gone (toolDefinitions). Nothing the transition needed is in this image: the
 // ledger tools, the migration, the rollback export, the retirement, its
 // snapshot pair and the state report they were read through are all gone, and
 // none is re-offered under another name. A call to one of those names is
@@ -85,15 +86,12 @@ func managerWorkDBLaneHandler(db *managerWorkDB, caller workCaller) http.Handler
 // The order says what each group is: the agreed records first, then the
 // parent's own bookkeeping beside a task, then the
 // three review calls for the one status a person's judgement owns
-// (session_work_review.go, AC-N13), and last the one-off that writes the
-// cancelled status onto tasks whose cancellation only that bookkeeping
-// recorded (session_work_cancel.go, AC-N12).
+// (session_work_review.go, AC-N13), and last the finished tasks' sessions.
 const workToolNames = "task_get,task_list,task_put,task_delete," +
 	"turn_append,turn_patch,turn_list,turn_dispatch,turn_send,turn_collect," +
 	"task_completion_verdict_put," +
 	"task_review_open,task_review_resume,task_review_complete," +
-	"session_cleanup_list,session_cleanup_delete,session_cleanup_retain," +
-	"task_cancel_backfill"
+	"session_cleanup_list,session_cleanup_delete,session_cleanup_retain"
 
 // managerWorkDBToolNames is what the model is offered by one sidecar.
 func managerWorkDBToolNames(t *testing.T, h http.Handler) []string {

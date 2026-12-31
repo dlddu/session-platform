@@ -373,24 +373,32 @@ func laneToolDefinitions(lane string) []map[string]any {
 
 // toolDefinitions is what this sidecar's tools/list answers.
 //
-// One thing about it depends on the database: the generic bookkeeping pair is
-// left out on a slot whose bookkeeping has been retired, where the only answer
-// to either call is a refusal (session_work_book_retired.go). A model shown the
-// pair calls it — the monitor spent a request on nearly every review answer
-// learning it was over. Everything else is the same surface everywhere, and a
-// sidecar whose volume is not ready yet answers the whole list, not a shorter
-// one that looks like a deployment without these tools.
+// What depends on the database is the calls a slot has outlived. The generic
+// bookkeeping pair is left out once that bookkeeping has been retired, where
+// the only answer to either call is a refusal (session_work_book_retired.go). A
+// model shown the pair calls it — the monitor spent a request on nearly every
+// review answer learning it was over. The cancellation one-off goes with it,
+// because the bookkeeping is the only thing it reads, and the reservation
+// ledger's read is left out where that ledger is empty, because nothing adds to
+// it any more (session_work_round.go). Everything else is the same surface
+// everywhere, and a sidecar whose volume is not ready yet answers the whole
+// list, not a shorter one that looks like a deployment without these tools.
 //
 // The refusals stay in place for a client holding an older list: it is told what
 // to call instead (session_work.go), because a list is a hint and a guard is a
 // guarantee.
 func (s *managerWorkDB) toolDefinitions(ctx context.Context, caller workCaller) []map[string]any {
 	defs := managerWorkDBToolDefinitions(s.rawSQL, caller)
+	var outlived []any
 	if s.bookkeepingRetired(ctx) {
-		defs = slices.DeleteFunc(defs, func(definition map[string]any) bool {
-			return definition["name"] == taskBookGetTool || definition["name"] == taskBookPutTool
-		})
+		outlived = append(outlived, taskBookGetTool, taskBookPutTool, taskCancelBackfillTool)
 	}
+	if caller.lane == laneMonitor && s.roundLedgerEmpty(ctx) {
+		outlived = append(outlived, roundInspect)
+	}
+	defs = slices.DeleteFunc(defs, func(definition map[string]any) bool {
+		return slices.Contains(outlived, definition["name"])
+	})
 	if s.canReclaim(ctx, caller) {
 		defs = append(defs, monitorReclaimDefinition())
 	}

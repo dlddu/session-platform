@@ -58,6 +58,9 @@ func TestBothLanesWorkOnAConvertedSlotWithTheOldNameArmed(t *testing.T) {
 		if !containsString(offered, taskBookGetTool) || !containsString(offered, taskBookPutTool) {
 			t.Fatalf("the %s lane of an unconverted slot is not offered its bookkeeping: %v", lane, offered)
 		}
+		if containsString(offered, taskCancelBackfillTool) != (lane == "monitor") {
+			t.Fatalf("%s belongs to the monitor lane of an unconverted slot; the %s lane is offered %v", taskCancelBackfillTool, lane, offered)
+		}
 	}
 	const id = "task-lanes"
 	const body = "무엇을: 전환된 슬롯에서 양 레인을 돌린다\n\n왜: 사람이 읽는 본문이 그대로인지는 추론이 아니라 측정이다"
@@ -87,6 +90,9 @@ func TestBothLanesWorkOnAConvertedSlotWithTheOldNameArmed(t *testing.T) {
 		}
 		if containsString(offered, taskBookGetTool) || containsString(offered, taskBookPutTool) {
 			t.Fatalf("the %s lane is still offered the retired pair: %v", lane, offered)
+		}
+		if containsString(offered, taskCancelBackfillTool) {
+			t.Fatalf("the %s lane is still offered %s, which reads nothing but the retired bookkeeping: %v", lane, taskCancelBackfillTool, offered)
 		}
 	}
 

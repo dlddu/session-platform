@@ -400,7 +400,8 @@ filter reads, and the task went on counting as delivered.
 `task_cancel_backfill({request_id, after_id?, limit?, dry_run?})` writes the
 status onto those tasks. It names no task and holds no task version — it is not
 a parent changing a task it read — and it finds its own candidates from what the
-bookkeeping already says.
+bookkeeping already says. A slot whose bookkeeping has been retired has nothing
+for it to read, so the call is left out of `tools/list` there.
 
 **Only a task that had already stopped is written.** The rows this exists for
 are the ones sitting at `completed` while a status filter counted them as
