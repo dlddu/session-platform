@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -18,8 +19,9 @@ import (
 )
 
 type API struct {
-	mgr          session.Manager
-	modelConfigs map[session.WorkloadType]modelConfig
+	personChatAccounts []string
+	mgr                session.Manager
+	modelConfigs       map[session.WorkloadType]modelConfig
 	// nil offers every known type; an empty map offers none.
 	offered map[session.WorkloadType]bool
 	callers tenancy.Resolver
@@ -65,6 +67,19 @@ func WithTenancy(callers tenancy.Resolver, tenants *tenancy.Config) Option {
 		a.callers = callers
 		a.tenants = tenants
 	}
+}
+
+// WithPersonChatAccounts names the ServiceAccounts that write to a chat only
+// what the person in it typed. Without any, no message is a person's (AC-N7).
+func WithPersonChatAccounts(accounts ...string) Option {
+	return func(a *API) { a.personChatAccounts = accounts }
+}
+
+// speaksForPerson is decided from the account the token proved, never from the
+// request: the operator is whoever reached this API without a token, and other
+// sessions write through an account of their own.
+func (a *API) speaksForPerson(caller tenancy.Caller) bool {
+	return caller.ServiceAccount != "" && slices.Contains(a.personChatAccounts, caller.ServiceAccount)
 }
 
 func New(mgr session.Manager, opts ...Option) *API {
@@ -547,7 +562,7 @@ func (a *API) readSession(w http.ResponseWriter, r *http.Request, _ tenancy.Call
 	writeJSON(w, http.StatusOK, readResp{Session: res.Session, Path: res.Path, Payload: res.Payload, NextOffset: res.NextOffset, Turn: res.Turn, Turns: res.Turns})
 }
 
-func (a *API) writeSession(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
+func (a *API) writeSession(w http.ResponseWriter, r *http.Request, caller tenancy.Caller) {
 	var req writeReq
 	if err := decodeRequestBody(r.Body, &req, false); err != nil {
 		writeErr(w, err)
@@ -559,7 +574,8 @@ func (a *API) writeSession(w http.ResponseWriter, r *http.Request, _ tenancy.Cal
 		return
 	}
 	res, err := a.mgr.WriteTurn(r.Context(), r.PathValue("id"), req.Payload,
-		session.WriteOptions{ToolApprovals: req.ToolApprovals, Lane: lane, TurnKey: req.TurnKey, Attachments: req.Attachments})
+		session.WriteOptions{ToolApprovals: req.ToolApprovals, Lane: lane, TurnKey: req.TurnKey, Attachments: req.Attachments,
+			FromPerson: a.speaksForPerson(caller)})
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -756,7 +772,7 @@ func (a *API) answerQuestion(w http.ResponseWriter, r *http.Request, _ tenancy.C
 // steerSession hands a message to the running turn rather than the queue
 // behind it (AC-J9). The answer tells applied from rejected: a caller that
 // wanted the running turn to see it must not treat a rejection as delivery.
-func (a *API) steerSession(w http.ResponseWriter, r *http.Request, _ tenancy.Caller) {
+func (a *API) steerSession(w http.ResponseWriter, r *http.Request, caller tenancy.Caller) {
 	var req steerReq
 	if err := decodeRequestBody(r.Body, &req, true); err != nil {
 		writeErr(w, err)
@@ -768,10 +784,11 @@ func (a *API) steerSession(w http.ResponseWriter, r *http.Request, _ tenancy.Cal
 		return
 	}
 	steered, err := a.mgr.Steer(r.Context(), r.PathValue("id"), session.SteerRequest{
-		Text:   strings.TrimSpace(req.Text),
-		Ticket: strings.TrimSpace(req.Ticket),
-		Seq:    req.Seq,
-		Lane:   lane,
+		Text:       strings.TrimSpace(req.Text),
+		Ticket:     strings.TrimSpace(req.Ticket),
+		Seq:        req.Seq,
+		Lane:       lane,
+		FromPerson: a.speaksForPerson(caller),
 	})
 	if err != nil {
 		writeErr(w, err)

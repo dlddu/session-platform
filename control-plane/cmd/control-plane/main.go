@@ -237,6 +237,7 @@ func main() {
 		api.WithWorkloadModelConfig(session.WorkloadTypeCodexTask, cfg.codexTask.defaultModel, cfg.codexTask.models),
 		api.WithOfferedWorkloadTypes(cfg.offeredWorkloadTypes()...),
 		cfg.tenancy.apiOption(client),
+		api.WithPersonChatAccounts(cfg.tenancy.personChatAccounts...),
 	).Routes(mux)
 	repoAccess, err := openRepoAccess(context.Background(), cfg.repoAccess)
 	if err != nil {

@@ -36,12 +36,14 @@ func (s *managerWorkDB) hasMonitorLane() bool { return s.monitorLane != nil }
 // sendAnswerNotice names one stored answer to the monitor lane, once. It runs
 // after the storing transaction has committed: the hop is a network call, and
 // holding the slot's single connection across one would stop every other reader
-// of this database for its duration.
-func (s *managerWorkDB) sendAnswerNotice(ctx context.Context, taskID string, turnID int64) {
+// of this database for its duration. It reports whether the lane took it.
+func (s *managerWorkDB) sendAnswerNotice(ctx context.Context, taskID string, turnID int64) bool {
 	if _, err := s.monitorLane.ask(ctx, answerNoticePrompt(taskID, turnID)); err != nil {
 		s.logger.Info("the monitor lane did not take a review answer notice; its standing round will find the turn",
 			"task", taskID, "turn", turnID, "err", err)
+		return false
 	}
+	return true
 }
 
 // answerNoticePrompt is the whole of what the monitor lane is told.
