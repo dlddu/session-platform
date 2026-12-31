@@ -222,6 +222,13 @@ func main() {
 	reaper := service.NewIdleReaper(mgr, session.MaxIdle, cfg.idleScanInterval, nil, logger).
 		WithStuckSnapshotMetrics(metrics, 0)
 
+	// The leftover scan compares the workload pods the cluster holds against the
+	// session records. It deletes the ones a record disowns only when
+	// LEFTOVER_SWEEP_ENABLED says so; otherwise it logs what it would delete.
+	leftovers := service.NewLeftoverPodScanner(mgr, orch, cfg.leftoverGrace, nil, logger).
+		WithCensusMetrics(metrics).
+		WithSweep(mgr, namespace, cfg.leftoverSweepEnabled)
+
 	mux := http.NewServeMux()
 	claudeDefaultModel, claudeModels := cfg.claudeAuth.claudeCodeModelConfig(cfg.claudeCodeDefaultModel, cfg.claudeCodeModels)
 	api.New(mgr,
@@ -230,6 +237,7 @@ func main() {
 		api.WithWorkloadModelConfig(session.WorkloadTypeCodexTask, cfg.codexTask.defaultModel, cfg.codexTask.models),
 		api.WithOfferedWorkloadTypes(cfg.offeredWorkloadTypes()...),
 		cfg.tenancy.apiOption(client),
+		api.WithPersonChatAccounts(cfg.tenancy.personChatAccounts...),
 	).Routes(mux)
 	repoAccess, err := openRepoAccess(context.Background(), cfg.repoAccess)
 	if err != nil {
@@ -238,16 +246,31 @@ func main() {
 	}
 	defer repoAccess.close()
 	repoAccess.routes(mux, client, namespace, mgr, logger)
-	api.RegisterMonitorReclaim(mux, client, namespace, mgr, os.Getenv("MONITOR_RECLAIM_GRANT_UID"))
+	api.RegisterMonitorReclaim(mux, client, namespace, mgr, os.Getenv("MONITOR_RECLAIM_GRANT_UID"), os.Getenv("MONITOR_RECLAIM_GRANT_SOURCE"))
 	if cfg.metricsEnabled {
 		mux.Handle("GET /internal/metrics", observability.Handler(metrics))
 		logger.Info("provisioning metrics exposition mounted", "path", "/internal/metrics")
 	}
 	mux.Handle("/", static.Handler())
 
+	// Tracing wraps the logging handler rather than the other way round, so the
+	// server span covers everything the request is charged for inside this
+	// process. A caller's trace stopped at the gateway before this: the three
+	// store and pod reads under one task-detail read were a single opaque span
+	// (see internal/observability/trace.go).
+	var handler http.Handler = withLogging(logger, mux)
+	var traceExporter *observability.OTLPExporter
+	if cfg.tracesEndpoint != "" {
+		traceExporter = observability.NewOTLPExporter(cfg.tracesEndpoint, cfg.tracesService, logger)
+		go traceExporter.Run()
+		handler = observability.NewTracer(cfg.tracesService, traceExporter).Handler(handler)
+		logger.Info("distributed tracing enabled",
+			"endpoint", cfg.tracesEndpoint, "service", cfg.tracesService)
+	}
+
 	srv := &http.Server{
 		Addr:              cfg.addr,
-		Handler:           withLogging(logger, mux),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 	}
@@ -258,9 +281,14 @@ func main() {
 
 	if snapshotEnabled {
 		go reaper.Run(ctx)
+		go mgr.RunParentResumes(ctx)
 	} else {
 		logger.Warn("idle reaper disabled: no real snapshot strategy is enabled")
 	}
+	// Unconditional, unlike the reaper: the census is worth having even
+	// where no archive strategy is on, because a deployment that cannot snapshot
+	// is exactly one where leftover pods accumulate unseen.
+	go leftovers.Run(ctx, cfg.leftoverScanInterval)
 
 	go func() {
 		logger.Info("listening", "addr", cfg.addr)
@@ -272,9 +300,23 @@ func main() {
 
 	<-ctx.Done()
 	logger.Info("shutting down")
+	// Before the server, whose drain waits for the very requests these rounds
+	// are serving. Both bounds fit the pod's 30-second termination grace period.
+	roundsCtx, cancelRounds := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelRounds()
+	if err := mgr.Shutdown(roundsCtx); err != nil {
+		logger.Warn("provisioning rounds did not finish reclaiming their pods", "err", err)
+	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(shutdownCtx)
+	// After the server, so the spans of the requests it was still draining are
+	// queued before the exporter is told to stop. Its own flush is bounded by
+	// the same deadline: a collector that is not answering must not hold the
+	// process past shutdown.
+	if traceExporter != nil {
+		traceExporter.Shutdown(shutdownCtx)
+	}
 }
 
 type config struct {
@@ -322,10 +364,27 @@ type config struct {
 	// the control plane answers unauthenticated in-cluster callers, so a route
 	// is added only where someone has decided to scrape it.
 	metricsEnabled bool
+	// tracesEndpoint is the OTLP/HTTP base URL finished spans are posted to
+	// ("http://alloy.alloy.svc.cluster.local:4318"). Empty leaves tracing off
+	// entirely — no exporter goroutine and no spans — which is what every
+	// deployment without a collector gets. The name follows the OTLP env
+	// convention so an operator who knows OTLP does not have to learn ours.
+	tracesEndpoint string
+	// tracesService is the service.name finished spans are reported under. It
+	// is what a trace view groups this process's spans by, so it is
+	// configurable for a deployment that runs the control plane under another
+	// name.
+	tracesService string
 	// idleScanInterval is how often the reaper scans for sessions past their
 	// idle limit (AC-B1). The 60m limit itself is session.MaxIdle; this only
 	// bounds how promptly a newly-idle session is noticed.
 	idleScanInterval time.Duration
+	// leftoverScanInterval is how often the leftover scan runs, and
+	// leftoverGrace is how long the cluster and the records may disagree before
+	// the difference counts as leftover rather than a provisioning race.
+	leftoverScanInterval time.Duration
+	leftoverGrace        time.Duration
+	leftoverSweepEnabled bool
 	// Checkpoint/archive store used by any explicitly enabled strategy: an S3
 	// bucket reached through checkpointstore.NewS3. checkpointS3Endpoint targets
 	// an S3-compatible backend instead of AWS.
@@ -478,7 +537,12 @@ func loadConfig() (config, error) {
 		shellArchiveEnabled:      envBool("SHELL_ARCHIVE_ENABLED", false),
 		autoArchiveEnabled:       envBool("AUTO_ARCHIVE_ENABLED", false),
 		metricsEnabled:           envBool("CP_METRICS_ENABLED", false),
+		tracesEndpoint:           env("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
+		tracesService:            env("OTEL_SERVICE_NAME", "control-plane"),
 		idleScanInterval:         envDuration("IDLE_SCAN_INTERVAL", time.Minute),
+		leftoverScanInterval:     envDuration("LEFTOVER_SCAN_INTERVAL", 5*time.Minute),
+		leftoverGrace:            envDuration("LEFTOVER_GRACE", 30*time.Minute),
+		leftoverSweepEnabled:     envBool("LEFTOVER_SWEEP_ENABLED", false),
 		checkpointS3Endpoint:     env("CHECKPOINT_S3_ENDPOINT", ""),
 		checkpointS3Bucket:       env("CHECKPOINT_S3_BUCKET", ""),
 		checkpointS3RoleARN:      env("CHECKPOINT_S3_ROLE_ARN", ""),

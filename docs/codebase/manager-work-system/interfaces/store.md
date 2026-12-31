@@ -51,6 +51,7 @@ DB를 열고, 호출 하나를 트랜잭션 하나로 감싸고, 도구 이름�
 | `lane_ask`·`lane_answer` | `managerWorkDB.callLaneHandover` (트랜잭션 밖) | [레인·인계](lanes.md#calllanehandover) |
 | `reclaim_snapshot_workload_pod` | `managerWorkDB.callMonitorReclaim` (트랜잭션 밖) | [회수](monitor.md#callmonitorreclaim) |
 | `task_direct_reply_context` | `managerWorkDB.directReplyContext` (트랜잭션 밖) | [결과 수거](results.md#작업자-접수-색인) |
+| `task_review_answer` | `managerWorkDB.callChatAnswer` (저장은 `storeReviewAnswerFrom`의 트랜잭션) | [task_review_answer](../../interfaces/work.md#task_review_answer) |
 | `raw_query`·`raw_exec` | `managerWorkDB.query`·`exec` | 이 영역 |
 
 - **실패**: 레인 가드 거절은 JSON-RPC 오류(`jsonRPCInvalidParams`)이다. 인자·저장 오류는 도구 결과의 `isError: true`와 `workError` 본문이다. 모르는 오류는 모두 `storage_error`가 된다.

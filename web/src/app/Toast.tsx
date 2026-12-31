@@ -1,6 +1,5 @@
 // mockup: docs/mockups/index.html
-// mockup 의 데모 전용 시뮬레이션 트리거는 **의도적으로 옮기지 않았다** — 여기 사는 것은
-// 컴포넌트와 배선뿐이고, 실제 트리거는 화면의 사용자 동작이 건다.
+// 이 파일에는 컴포넌트와 배선만 있고, 실제 트리거는 화면의 사용자 동작이 건다.
 import {
   createContext,
   useCallback,
