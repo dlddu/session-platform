@@ -206,11 +206,11 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 
 ### 채팅에서 받은 검토 답변
 
-- **테이블**: `sp_work_chat_answer (turn_id, task_id, review_turn_id, question, choice_index, choice_label, choice_text, decided, context, message_at, attachments)`, 기본 키 `turn_id`
+- **테이블**: `sp_work_chat_answer (turn_id, task_id, review_turn_id, question, choice_index, choice_label, choice_text, decided, context, message_at, attachments, choice_use)`, 기본 키 `turn_id`
 - **스키마 위치**: `session_work_chat_answer.go` `workChatAnswerDDL`
 - **소유 도메인**: 매니저 작업 체계. `task_review_answer`가 답변 턴과 같은 트랜잭션에서만 쓴다
-- **담는 것**: 부모 채팅에서 온 답이 어느 질문의 답이고 어느 선택지를 가리켰는지, 부모가 덧붙인 맥락. 사람의 말은 여기 없고 턴의 `request`에 있다
-- **지켜야 할 조건**: `decided`가 거짓이면 선택지는 참고일 뿐 결정이 아니다. 스키마 버전을 올리지 않고 덧붙인 테이블이다.
+- **담는 것**: 부모 채팅에서 온 답이 어느 질문의 답이고 어느 선택지를 가리켰는지, 그 선택지를 어떻게 썼는지(`choice_use`), 부모가 덧붙인 맥락. 사람의 말은 여기 없고 턴의 `request`에 있다
+- **지켜야 할 조건**: `decided`가 거짓이면 선택지는 참고일 뿐 결정이 아니다. `decided`는 `choice_use`가 `selected`일 때만 참이다. `choice_use`가 비어 있으면 선택지가 없거나 이 열이 생기기 전의 답이고, 그 `decided`를 고쳐 쓰지 않는다. 스키마 버전을 올리지 않고 덧붙인 테이블이고 열이다(`addChatAnswerChoiceUseColumn`).
 - **보존·삭제**: 지우는 코드가 없다
 
 ### 세션 정리
@@ -275,7 +275,7 @@ codex-manager 슬롯 하나에 파일이 하나 있다. 아래 하위 항목이 
 | `sp_work_task_title_original` | [부모 기장](#부모-기장) | task_id | `task_id TEXT`, `title TEXT!`, `recorded_at TEXT!` | — |
 | `sp_work_delivery` | [수거와 완료 판정](#수거와-완료-판정) | task_id | `task_id TEXT`, `plan TEXT!`, `original_request TEXT!`, `assessment TEXT`, `task_version INTEGER`, `turn_version INTEGER`, `book_version INTEGER` |
 | `sp_work_completion_verdict` | [수거와 완료 판정](#수거와-완료-판정) | task_id | `task_id TEXT`, `result_turn_id INTEGER!`, `criteria TEXT!`, `evidence TEXT!` | — |
-| `sp_work_chat_answer` | [채팅에서 받은 검토 답변](#채팅에서-받은-검토-답변) | turn_id | `turn_id INTEGER`, `task_id TEXT!`, `review_turn_id INTEGER!`, `question TEXT!`, `choice_index INTEGER`, `choice_label TEXT`, `choice_text TEXT`, `decided INTEGER!`, `context TEXT!`, `message_at TEXT!`, `attachments INTEGER!` | — |
+| `sp_work_chat_answer` | [채팅에서 받은 검토 답변](#채팅에서-받은-검토-답변) | turn_id | `turn_id INTEGER`, `task_id TEXT!`, `review_turn_id INTEGER!`, `question TEXT!`, `choice_index INTEGER`, `choice_label TEXT`, `choice_text TEXT`, `decided INTEGER!`, `context TEXT!`, `message_at TEXT!`, `attachments INTEGER!`, `choice_use TEXT` | — |
 | `sp_work_session_cleanup` | [세션 정리](#세션-정리) | task_id, session_id | `task_id TEXT!`, `session_id TEXT!`, `state TEXT!`, `reason TEXT!`, `recheck_when TEXT!`, `recheck_at TEXT`, `evidence TEXT!`, `failed_attempts INTEGER!`, `last_error TEXT!`, `delete_issued_at TEXT`, `deleted_at TEXT`, `updated_at TEXT!` | — |
 | `sp_work_direct` | [직접 진행](#직접-진행) | task_id, generation | `task_id TEXT!`, `generation INTEGER!`, `selection_id TEXT!`, `holder_lane TEXT!`, `holder_incarnation TEXT!`, `basis TEXT!`, `version INTEGER!`, `state TEXT!`, `opened_at TEXT!`, `released_at TEXT`, `release_reason TEXT`, `release_next_action TEXT` | — |
 | `sp_work_round_effect` | [모니터 회차](#모니터-회차) | task, turn, action | `task TEXT!`, `turn INTEGER!`, `action TEXT!`, `target TEXT!`, `operation_key TEXT!` | — |

@@ -1187,11 +1187,15 @@ another pod that connects to the session pod's port directly: pods inside the
 cluster are trusted, an accepted limit (2026-12-28) that the agent's
 `/work/review-answers` relay shares. And the call names the review it read
 (`review_turn_id`, `question`), so a replaced question, or a message older than
-the review, is refused with `stale_review`. A message that is one offered choice
-and nothing more records that choice's decision. A choice the person changed
-records no decision: their words are the answer, and the choice they referred to,
-the question and the parent's note stay beside the turn in `sp_work_chat_answer`,
-read as `chat_answers` on `task_get` and `turn_list`. The result's `handoff` says
+the review, is refused with `stale_review`. Whether the person took
+a choice is the parent's to say, not the server's to read out of the wording: a
+call that names a `choice` states `choice_use`. `selected` (taken as offered,
+however they put it) records that choice's decision, with its declared action if
+it has one. `changed` (taken with a condition or correction) and `mentioned`
+(referred to, not taken) record none: their words are the answer. A `choice`
+without `choice_use` is refused and leaves the review open. The question, the
+choice, its use and the parent's note stay beside the turn in
+`sp_work_chat_answer`, read as `chat_answers` on `task_get` and `turn_list`. The result's `handoff` says
 who continues. AC-N7 8번 is the full contract.
 
 **Only a task in review takes an answer, and the write is named for it
