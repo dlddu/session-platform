@@ -86,6 +86,20 @@ type liveSession struct {
 	LastAccess   string `json:"lastAccess"`
 }
 
+// sessionCreate is a session_create that answered before it was over. The
+// session has no id anywhere until it is created.
+type sessionCreate struct {
+	Name         string `json:"name"`
+	WorkloadType string `json:"workloadType"`
+	State        string `json:"state"`
+	StartedAt    string `json:"startedAt"`
+}
+
+const (
+	sessionCreateStarting = "starting"
+	sessionCreateFailed   = "failed"
+)
+
 type sessionCleanupItem struct {
 	Task         string `json:"task_id"`
 	TaskStatus   string `json:"task_status"`
@@ -209,21 +223,27 @@ func (s *managerWorkDB) runSessionCleanup(ctx context.Context, caller workCaller
 }
 
 func (s *managerWorkDB) liveSessions(ctx context.Context) (map[string]liveSession, error) {
+	live, _, err := s.listSessions(ctx)
+	return live, err
+}
+
+func (s *managerWorkDB) listSessions(ctx context.Context) (map[string]liveSession, []sessionCreate, error) {
 	var page struct {
-		Sessions *[]liveSession `json:"sessions"`
+		Sessions *[]liveSession  `json:"sessions"`
+		Creates  []sessionCreate `json:"pendingCreates"`
 	}
 	if err := callWorkerTool(ctx, s.workerEndpoint, agentLoopbackCall, "session_list", map[string]any{}, &page); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// An answer without the field would otherwise read as "every session is gone".
 	if page.Sessions == nil {
-		return nil, errors.New("session_list answered without a session list")
+		return nil, nil, errors.New("session_list answered without a session list")
 	}
 	live := make(map[string]liveSession, len(*page.Sessions))
 	for _, one := range *page.Sessions {
 		live[one.ID] = one
 	}
-	return live, nil
+	return live, page.Creates, nil
 }
 
 // settleDeletedSessions marks a pair done when its deletion was issued here and

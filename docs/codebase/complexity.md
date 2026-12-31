@@ -56,7 +56,7 @@
 - **위치**: `data-plane/cmd/agent/session_work_http.go` `managerWorkDB.storeReviewAnswer` · `session_work_views.go` `storeReviewAnswerAsTurn`, `receiveReviewAnswerOnReviewTask`, `checkReviewAnswerChoiceTurn` · `session_work_answer_notice.go` `managerWorkDB.sendAnswerNotice`
 - **왜 복잡한가**:
   - 답 한 번에 한 트랜잭션이 여러 일을 한다. 재시도인지 보고(새 출처 `review_answer`와 옛 `app_request` 둘 다), `review`가 아니면 거절하고, 턴을 덧붙이고, 출처와 결정을 기록하고, `review → planned`(작업 버전 상승)로 받고, 턴 카운터를 올린다.
-  - 답변 통지는 커밋 뒤에 네트워크로 한 번 간다. 실패·재시작으로 놓친 것과 담당 세션의 복원을 기다리다 배정되지 않은 것은 `session_work_answer_follow.go`가 열린 턴에서 찾아 다시 알린다. 통지 행은 없다(2026-12-13). 그 뒤에는 모니터의 정기 회차가 있다.
+  - 답변 통지는 커밋 뒤에 네트워크로 한 번 간다. 실패·재시작으로 놓친 것과 담당 세션의 복원이나 생성을 기다리다 배정되지 않은 것은 `session_work_answer_follow.go`가 열린 턴에서 찾아 다시 알린다. 통지 행은 없다(2026-12-13). 그 뒤에는 모니터의 정기 회차가 있다.
   - "한 번만 처리"는 답변 통지가 아니라 턴의 `started_at`이 보장한다. 정기 회차가 같은 턴을 먼저 집어도, `notice-` 전달문을 받은 모니터는 시작된 턴이면 아무것도 하지 않는다. `resume-` 전달문은 시작된 턴에 오므로 배정 접수로 판단한다.
 - **종류**: 본질적 — 사람의 입력과 다른 프로세스의 큐 사이
 - **이해하려면**: [검토 답변](manager-work-system/glossary.md#검토-답변-review-answer), [검토 답변 통지](manager-work-system/glossary.md#검토-답변-통지-review-answer-notice), [POST /work/review-answers](interfaces/work.md#post-workreview-answers)

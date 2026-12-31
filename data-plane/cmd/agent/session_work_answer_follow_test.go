@@ -23,6 +23,8 @@ type followWorkers struct {
 	states   map[string]string
 	listDown bool
 	writes   []map[string]any
+	creates  []map[string]any
+	created  int
 }
 
 func newFollowWorkers(t *testing.T, db *managerWorkDB) *followWorkers {
@@ -57,7 +59,11 @@ func newFollowWorkers(t *testing.T, db *managerWorkDB) *followWorkers {
 			for sid, state := range p.states {
 				list = append(list, map[string]any{"id": sid, "workloadType": "codex-task", "state": state})
 			}
-			answer(map[string]any{"sessions": list}, false)
+			page := map[string]any{"sessions": list}
+			if len(p.creates) > 0 {
+				page["pendingCreates"] = p.creates
+			}
+			answer(page, false)
 		case "session_write":
 			if p.states[id] != "active" {
 				answer("session is a snapshot", true)
@@ -87,6 +93,53 @@ func (p *followWorkers) state(id string) string {
 	return p.states[id]
 }
 
+// create is session_create answering pending: the caller gets no id, and the
+// list reports the create until finish says how it ended.
+func (p *followWorkers) create(name string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.created++
+	p.creates = append(p.creates, map[string]any{"name": name, "workloadType": "claude-code", "state": "starting",
+		"startedAt": time.Now().UTC().Format(time.RFC3339)})
+}
+
+func (p *followWorkers) finish(name, state, id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for i, one := range p.creates {
+		if one["name"] != name || one["state"] != "starting" {
+			continue
+		}
+		ended := map[string]any{"name": name, "workloadType": one["workloadType"], "startedAt": one["startedAt"],
+			"state": state, "finishedAt": time.Now().UTC().Format(time.RFC3339)}
+		if id != "" {
+			ended["id"] = id
+			p.states[id] = "active"
+		}
+		p.creates[i] = ended
+		return
+	}
+}
+
+// creating is how the last create of that name stands, and the session it made.
+func (p *followWorkers) creating(name string) (state, id string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, one := range p.creates {
+		if one["name"] == name {
+			state, _ = one["state"].(string)
+			id, _ = one["id"].(string)
+		}
+	}
+	return state, id
+}
+
+func (p *followWorkers) creations() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.created
+}
+
 func (p *followWorkers) wrote() []map[string]any {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -96,7 +149,7 @@ func (p *followWorkers) wrote() []map[string]any {
 func followTask(t *testing.T, db *managerWorkDB, sidecar *httptest.Server, id, worker string) int64 {
 	t.Helper()
 	noticeTestTask(t, db, id, "review")
-	workExec(t, db, "UPDATE sp_work_tasks SET session_id=? WHERE id=?", worker, id)
+	workExec(t, db, "UPDATE sp_work_tasks SET session_id=nullif(?,'') WHERE id=?", worker, id)
 	code, answer := storeReviewAnswerOverHTTP(t, sidecar, map[string]any{
 		"id": "answer-" + id, "task_id": id, "text": "진행해 주세요", "author": "user-1"})
 	if code != http.StatusCreated {
@@ -149,6 +202,20 @@ func (m *scriptedMonitor) write(name, request, task string, turn int64, more map
 	return got
 }
 
+func (m *scriptedMonitor) link(task, session string) {
+	state := mcpCall(m.t, m.mcp, "task_get", map[string]any{"id": task})
+	record := state["task"].(map[string]any)
+	body := map[string]any{"session_id": session}
+	for _, field := range []string{"title", "description", "completion_criteria", "status"} {
+		body[field] = record[field]
+	}
+	got := mcpCall(m.t, m.mcp, "task_put", map[string]any{"id": task, "request_id": "link-" + task,
+		"expected_version": int64(record["version"].(float64)), "task": body})
+	if failure, _ := got["error"].(string); failure != "" {
+		m.t.Errorf("task_put: %s", failure)
+	}
+}
+
 func (m *scriptedMonitor) run(prompt string, opts runnerOptions) {
 	defer func() { _, _ = io.WriteString(opts.Stdout, "pass over\n") }()
 	var task, delivery string
@@ -183,7 +250,20 @@ func (m *scriptedMonitor) run(prompt string, opts runnerOptions) {
 	} else if strings.HasPrefix(delivery, "notice-") {
 		return
 	}
-	if m.workers.state("worker") != "active" {
+	target := "worker"
+	if linked, _ := mcpCall(m.t, m.mcp, "task_get", map[string]any{"id": task})["task"].(map[string]any)["session_id"].(string); linked == "" {
+		// No worker yet: ask for one once, and link it when the list has it.
+		state, id := m.workers.creating("worker for " + task)
+		if state == "" {
+			m.workers.create("worker for " + task)
+			time.AfterFunc(m.restore, func() { m.workers.finish("worker for "+task, "created", "new-"+task) })
+		}
+		if state != "created" {
+			return
+		}
+		m.link(task, id)
+		target = id
+	} else if m.workers.state("worker") != "active" {
 		// session_restore answered pending, and the turn does not wait for it.
 		time.AfterFunc(m.restore, func() { m.workers.set("worker", "active") })
 		return
@@ -192,7 +272,7 @@ func (m *scriptedMonitor) run(prompt string, opts runnerOptions) {
 	token := m.tokens[turn]
 	m.mu.Unlock()
 	m.write("turn_dispatch", fmt.Sprintf("intend-%d", turn), task, turn, map[string]any{
-		"dispatch_state": dispatchIntended, "operation_target": "worker", "operation_key": fmt.Sprintf("resume-%d", turn), "claim_token": token})
+		"dispatch_state": dispatchIntended, "operation_target": target, "operation_key": fmt.Sprintf("resume-%d", turn), "claim_token": token})
 	sent := mcpCall(m.t, m.mcp, turnSendTool, map[string]any{"task_id": task, "turn_id": turn, "claim_token": token})
 	if failure, _ := sent["error"].(string); failure != "" {
 		m.t.Errorf("turn_send: %s", failure)
@@ -280,6 +360,28 @@ func TestAnAnswerResumesWhenItsRestoredWorkerComesUp(t *testing.T) {
 	}
 }
 
+// TestAnAnswerResumesWhenItsNewWorkerIsCreated: the worker had to be created,
+// session_create answered pending without an id, and the monitor's turn ended.
+func TestAnAnswerResumesWhenItsNewWorkerIsCreated(t *testing.T) {
+	db, sidecar, srv, workers, script := followBench(t, "snapshot")
+	startFollow(t, db)
+	turn := followTask(t, db, sidecar, "work", "")
+	followUntil(t, "the create", func() bool { state, _ := workers.creating("worker for work"); return state == "created" })
+	followUntil(t, "the hand-over", func() bool { return len(workers.wrote()) == 1 })
+	laneWrite(t, srv, managerLanePathPrefix, roundPrompt())
+	followUntil(t, "the round", func() bool { return len(script.deliveries()) >= 3 })
+	time.Sleep(500 * time.Millisecond)
+	if got := workers.wrote(); len(got) != 1 || got[0]["id"] != "new-work" || !strings.HasPrefix(got[0][turnKeyParam].(string), fmt.Sprintf("turn-%d-", turn)) {
+		t.Errorf("the worker was given %v, want this turn once", got)
+	}
+	if got, want := script.deliveries(), []string{answerNoticeID(turn), answerResumeID(turn), "round"}; fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("the monitor was given %v, want %v", got, want)
+	}
+	if workers.creations() != 1 {
+		t.Errorf("%d sessions were created", workers.creations())
+	}
+}
+
 // TestAnAnswerWhoseWorkerIsUpIsHandedOverByTheNotice: nothing is added to the
 // case that already worked.
 func TestAnAnswerWhoseWorkerIsUpIsHandedOverByTheNotice(t *testing.T) {
@@ -356,6 +458,180 @@ func TestTheFollowQueuesBehindABusyLane(t *testing.T) {
 	wantPrompts(t, lane, answerNoticeID(turn), answerResumeID(turn))
 }
 
+// takenWithoutAWorker is an answer the monitor took, asked a session for and
+// left while the session was starting.
+func takenWithoutAWorker(t *testing.T) (*managerWorkDB, *stubLane, *followWorkers, int64) {
+	t.Helper()
+	db, sidecar, lane, workers := followStub(t)
+	turn := followTask(t, db, sidecar, "work", "")
+	noticeTakeTurn(t, db, "work", turn, "take")
+	laneSays(lane, turnTicketRunning)
+	workers.create("mine")
+	followPass(t, db)
+	return db, lane, workers, turn
+}
+
+// TestACreateIsToldOnceWhenItIsOver: not while the monitor's turn runs, not
+// while the session is starting, and once whichever of the two ends last. A
+// monitor that links the session and waits for something else is not asked
+// again.
+func TestACreateIsToldOnceWhenItIsOver(t *testing.T) {
+	for _, order := range []string{"the turn ends first", "the create ends first"} {
+		t.Run(order, func(t *testing.T) {
+			db, lane, workers, turn := takenWithoutAWorker(t)
+			first, second := func() { laneSays(lane, turnTicketDone) }, func() { workers.finish("mine", "created", "n") }
+			if order == "the create ends first" {
+				first, second = second, first
+			}
+			first()
+			followPass(t, db)
+			followPass(t, db)
+			wantPrompts(t, lane, answerNoticeID(turn))
+			second()
+			followPass(t, db)
+			wantPrompts(t, lane, answerNoticeID(turn), answerResumeID(turn))
+			workExec(t, db, "UPDATE sp_work_tasks SET session_id='n' WHERE id='work'")
+			for i := 0; i < 3; i++ {
+				followPass(t, db)
+			}
+			wantPrompts(t, lane, answerNoticeID(turn), answerResumeID(turn))
+		})
+	}
+}
+
+// TestAFailedCreateIsToldOnce: the monitor may ask for another session, and a
+// second failure is the round's.
+func TestAFailedCreateIsToldOnce(t *testing.T) {
+	db, lane, workers, turn := takenWithoutAWorker(t)
+	laneSays(lane, turnTicketDone)
+	workers.finish("mine", "failed", "")
+	followPass(t, db)
+	wantPrompts(t, lane, answerNoticeID(turn), answerResumeID(turn))
+	laneSays(lane, turnTicketRunning)
+	workers.create("mine again")
+	followPass(t, db)
+	laneSays(lane, turnTicketDone)
+	workers.finish("mine again", "failed", "")
+	for i := 0; i < 3; i++ {
+		followPass(t, db)
+	}
+	wantPrompts(t, lane, answerNoticeID(turn), answerResumeID(turn))
+}
+
+// TestACreateNobodyReportsIsOverAfterItsHorizon: the server that tracked it
+// restarted.
+func TestACreateNobodyReportsIsOverAfterItsHorizon(t *testing.T) {
+	db, lane, workers, turn := takenWithoutAWorker(t)
+	laneSays(lane, turnTicketDone)
+	workers.mu.Lock()
+	workers.creates = nil
+	workers.mu.Unlock()
+	followPass(t, db)
+	wantPrompts(t, lane, answerNoticeID(turn))
+	for i := 0; i < 3; i++ {
+		if err := db.followAnswers(context.Background(), workClock().Add(answerCreateHorizon+time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantPrompts(t, lane, answerNoticeID(turn), answerResumeID(turn))
+}
+
+// TestACreateOutsideTheMonitorsTurnIsNotTold: one from before the answer, and
+// one that started after the turn that read it.
+func TestACreateOutsideTheMonitorsTurnIsNotTold(t *testing.T) {
+	db, sidecar, lane, workers := followStub(t)
+	workers.create("before")
+	workers.creates[0]["startedAt"] = "2026-01-01T00:00:00Z"
+	turn := followTask(t, db, sidecar, "work", "")
+	noticeTakeTurn(t, db, "work", turn, "take")
+	laneSays(lane, turnTicketDone)
+	followPass(t, db)
+	workers.create("after")
+	workers.creates[1]["startedAt"] = time.Now().Add(time.Minute).UTC().Format(time.RFC3339)
+	followPass(t, db)
+	workers.finish("before", "created", "b")
+	workers.finish("after", "created", "a")
+	followPass(t, db)
+	wantPrompts(t, lane, answerNoticeID(turn))
+}
+
+// TestTwoAnswersEachHearOfTheirOwnCreate: another answer's create can cost a
+// prompt, and does not use up the one for this answer's.
+func TestTwoAnswersEachHearOfTheirOwnCreate(t *testing.T) {
+	db, sidecar, lane, workers := followStub(t)
+	last := map[string]int64{}
+	for _, id := range []string{"one", "two"} {
+		last[id] = followTask(t, db, sidecar, id, "")
+		noticeTakeTurn(t, db, id, last[id], "take-"+id)
+		workers.create(id)
+	}
+	laneSays(lane, turnTicketDone)
+	followPass(t, db)
+	before := len(lane.took())
+	workers.finish("one", "created", "n1")
+	followPass(t, db)
+	workers.finish("two", "created", "n2")
+	followPass(t, db)
+	followPass(t, db)
+	told := 0
+	for _, prompt := range lane.took()[before+2:] {
+		if strings.Contains(prompt, "delivery="+answerResumeID(last["two"])) {
+			told++
+		}
+	}
+	if told != 1 {
+		t.Errorf("the second answer heard of its own create %d times: %v", told, lane.took())
+	}
+}
+
+// TestARestartKeepsACreatesAnswer: the lane or the sidecar restarted while the
+// session was starting, or after the create was forgotten.
+func TestARestartKeepsACreatesAnswer(t *testing.T) {
+	restarted := func(t *testing.T, db *managerWorkDB) *managerWorkDB {
+		next, err := newManagerWorkDB(filepath.Dir(db.path), false, testLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { next.Close() })
+		next.monitorLane, next.workerEndpoint = db.monitorLane, db.workerEndpoint
+		return next
+	}
+	t.Run("the lane", func(t *testing.T) {
+		db, lane, workers, turn := takenWithoutAWorker(t)
+		laneSays(lane, turnTicketUnknownRun)
+		followPass(t, db)
+		laneSays(lane, turnTicketDone)
+		followPass(t, db)
+		wantPrompts(t, lane, answerNoticeID(turn), answerResumeID(turn))
+		workers.finish("mine", "created", "n")
+		followPass(t, db)
+		followPass(t, db)
+		wantPrompts(t, lane, answerNoticeID(turn), answerResumeID(turn), answerResumeID(turn))
+	})
+	t.Run("the sidecar", func(t *testing.T) {
+		db, lane, workers, turn := takenWithoutAWorker(t)
+		next := restarted(t, db)
+		laneSays(lane, turnTicketDone)
+		followPass(t, next)
+		wantPrompts(t, lane, answerNoticeID(turn))
+		workers.finish("mine", "created", "n")
+		followPass(t, next)
+		followPass(t, next)
+		wantPrompts(t, lane, answerNoticeID(turn), answerResumeID(turn))
+	})
+	t.Run("the sidecar, after the create was forgotten", func(t *testing.T) {
+		db, lane, workers, turn := takenWithoutAWorker(t)
+		workers.mu.Lock()
+		workers.creates = nil
+		workers.mu.Unlock()
+		next := restarted(t, db)
+		laneSays(lane, turnTicketDone)
+		followPass(t, next)
+		followPass(t, next)
+		wantPrompts(t, lane, answerNoticeID(turn), answerResumeID(turn))
+	})
+}
+
 func TestANoticeTheLaneNeverReadIsSentAgain(t *testing.T) {
 	t.Run("refused", func(t *testing.T) {
 		db, sidecar, lane, workers := followStub(t)
@@ -419,7 +695,7 @@ func TestARestartedSidecarFollowsWhatTheRecordsLeaveOpen(t *testing.T) {
 }
 
 // TestTheFollowLeavesWhatIsNotTheMonitorsToResume: each row is a turn that must
-// not be asked about even though its worker went down and came up.
+// not be asked about even though its worker came up and a new one was created.
 func TestTheFollowLeavesWhatIsNotTheMonitorsToResume(t *testing.T) {
 	cases := map[string]func(*testing.T, *managerWorkDB, int64){
 		"back in review": func(t *testing.T, db *managerWorkDB, _ int64) {
@@ -448,10 +724,12 @@ func TestTheFollowLeavesWhatIsNotTheMonitorsToResume(t *testing.T) {
 			db, sidecar, lane, workers := followStub(t)
 			workers.set("w", "snapshot")
 			turn := followTask(t, db, sidecar, "work", "w")
+			workers.create("new")
 			laneSays(lane, turnTicketDone)
 			followPass(t, db)
 			change(t, db, turn)
 			workers.set("w", "active")
+			workers.finish("new", "created", "n")
 			followPass(t, db)
 			followPass(t, db)
 			wantPrompts(t, lane, answerNoticeID(turn))
