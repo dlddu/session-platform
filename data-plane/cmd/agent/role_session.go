@@ -16,11 +16,9 @@ import (
 )
 
 const (
-	// roleSessionEnv marks a role session's workload container (AC-R1).
 	// Keep in sync with control-plane/internal/adapter/k8s (RoleSessionEnvVar).
 	roleSessionEnv = "ROLE_SESSION"
-	// roleGetTool is the K3s MCP tool that answers a session with its own role.
-	roleGetTool = "role_get"
+	roleGetTool    = "role_get"
 	// roleFileFlag is how both runners take the role (claude-runner,
 	// codex-runner).
 	roleFileFlag = "--role-file"
@@ -32,7 +30,6 @@ const (
 	roleReadTimeout = 90 * time.Second
 )
 
-// roleSessionFromEnv is the role source of a role session, nil for any other.
 func roleSessionFromEnv(k3sMCPURL, stateDir string) *roleInstructions {
 	if os.Getenv(roleSessionEnv) != "1" {
 		return nil

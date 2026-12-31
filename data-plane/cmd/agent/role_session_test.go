@@ -14,7 +14,6 @@ import (
 	"time"
 )
 
-// roleServer is a K3s MCP that answers role_get with reply, counting calls.
 func roleServer(t *testing.T, status int, contentType, reply string) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	var calls atomic.Int32
@@ -63,7 +62,6 @@ func TestRoleSessionFromEnvIsOnlyForRoleSessions(t *testing.T) {
 	}
 }
 
-// AC-R1: the role is read once per pod and handed to every turn unchanged.
 func TestRoleIsReadOnceAndKeptForEveryTurn(t *testing.T) {
 	for name, tc := range map[string]struct{ contentType, body string }{
 		"json":         {"application/json", roleReply},
