@@ -45,16 +45,16 @@ const roleReply = `{"jsonrpc":"2.0","id":1,"result":{"isError":false,"content":[
 func roleSource(t *testing.T, mcpURL string) *roleInstructions {
 	t.Helper()
 	t.Setenv(roleSessionEnv, "1")
-	return roleSessionFromEnv(mcpURL, filepath.Join(t.TempDir(), "state"))
+	return roleSessionFromEnv(func() string { return mcpURL }, filepath.Join(t.TempDir(), "state"))
 }
 
 func TestRoleSessionFromEnvIsOnlyForRoleSessions(t *testing.T) {
 	t.Setenv(roleSessionEnv, "")
-	if r := roleSessionFromEnv("http://127.0.0.1:8093/mcp", "/session/state"); r != nil {
+	if r := roleSessionFromEnv(func() string { return "http://127.0.0.1:8093/mcp" }, "/session/state"); r != nil {
 		t.Fatalf("plain session got a role source: %+v", r)
 	}
 	t.Setenv(roleSessionEnv, "1")
-	r := roleSessionFromEnv("http://127.0.0.1:8093/mcp", "/session/state")
+	r := roleSessionFromEnv(func() string { return "http://127.0.0.1:8093/mcp" }, "/session/state")
 	if r == nil || r.file != "/session/role-instructions.md" {
 		t.Fatalf("role source = %+v, want one writing beside the state directory", r)
 	}
@@ -160,4 +160,23 @@ func TestRoleSessionTurns(t *testing.T) {
 			t.Errorf("output does not say why the turn did not start: %q", out)
 		}
 	})
+}
+
+// claude-code learns its sidecar's endpoint only when the workload prepares
+// its home, after the role source exists; the source must ask at read time.
+func TestRoleSourceAsksForTheSidecarWhenItReads(t *testing.T) {
+	srv, calls := roleServer(t, http.StatusOK, "application/json", roleReply)
+	t.Setenv(roleSessionEnv, "1")
+	known := ""
+	r := roleSessionFromEnv(func() string { return known }, filepath.Join(t.TempDir(), "state"))
+	if _, err := r.path(context.Background()); err == nil {
+		t.Fatal("read a role before the sidecar was known")
+	}
+	known = srv.URL
+	if _, err := r.path(context.Background()); err != nil {
+		t.Fatalf("role not read once the sidecar was known: %v", err)
+	}
+	if calls.Load() != 1 {
+		t.Errorf("role_get called %d times, want once", calls.Load())
+	}
 }

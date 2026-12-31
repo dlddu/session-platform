@@ -528,7 +528,7 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 				return nil, err
 			}
 		}
-		role = roleSessionFromEnv(mcpURL, stateDir)
+		role = roleSessionFromEnv(func() string { return mcpURL }, stateDir)
 	}
 	return newClaudeWorkload(claudeConfig{
 		Role:        role,
