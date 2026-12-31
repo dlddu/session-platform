@@ -22,7 +22,6 @@ import (
 	"github.com/dlddu/session-platform/control-plane/internal/session"
 )
 
-// monitorRoundPath is the agent's round route.
 const monitorRoundPath = "/work/monitor/round"
 
 // WorkMonitorRound reads whether the session's regular monitoring round is on,

@@ -155,7 +155,6 @@ func TestWorkMonitor_RefusalsAndScope(t *testing.T) {
 		t.Fatalf("an absent session = %d, want 404", status)
 	}
 
-	// A read is a GET. A POST to the same path is not this route.
 	_, s := createRaw(t, srv.URL, map[string]any{"name": "written", "workloadType": "codex-chat"})
 	resp, err := http.Post(srv.URL+"/api/v1/sessions/"+s.ID+"/work/monitor", "application/json", nil)
 	if err != nil {
