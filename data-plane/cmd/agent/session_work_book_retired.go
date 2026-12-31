@@ -61,6 +61,12 @@ const bookListingWait = 2 * time.Second
 // clear yes is no: a list that is too long costs a refused call, one that is
 // too short hides a call an unconverted slot still needs.
 func (s *managerWorkDB) bookkeepingRetired(ctx context.Context) bool {
+	return s.listingFact(ctx, workBookRetiredOnThisSlot)
+}
+
+// listingFact answers one question about the slot for tools/list, false when it
+// could not be read.
+func (s *managerWorkDB) listingFact(ctx context.Context, ask func(context.Context, *sql.Tx) (bool, error)) bool {
 	ctx, cancel := context.WithTimeout(ctx, bookListingWait)
 	defer cancel()
 	db, err := s.handle(ctx)
@@ -72,8 +78,8 @@ func (s *managerWorkDB) bookkeepingRetired(ctx context.Context) bool {
 		return false
 	}
 	defer func() { _ = tx.Rollback() }()
-	retired, err := workBookRetiredOnThisSlot(ctx, tx)
-	return err == nil && retired
+	answer, err := ask(ctx, tx)
+	return err == nil && answer
 }
 
 // refuseRetiredBookRead is task_book_get's end. It names where each kind of

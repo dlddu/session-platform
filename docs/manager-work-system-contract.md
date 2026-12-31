@@ -153,41 +153,27 @@ ledger to a person (the app's task panel) leaves them out. A row with no
 > **Retired (schema version 3, AC-N10).** `/session-db/ledger/tasks` and its relays were removed; the work is read through `/api/v1/sessions/{id}/work/...`. The current contract is in
 > [Work records (tasks and turns)](#work-records-tasks-and-turns); this section is the record of the ledger.
 
-Outside the session the ledger's **tasks** are readable, never writable. The one
-thing a reader may add is a user request, which is a row of its own and never a
-task field — see [User requests](#user-requests). Three hops, each
-GET: the sidecar serves `/session-db/ledger/tasks`, the workload agent relays it
-at `/ledger/tasks` (the sidecar binds loopback, so the relay is what the pod
-network can reach), and the control plane exposes
-`GET /api/v1/sessions/{id}/ledger/tasks`. It takes `limit` and `after_id` only —
-the same keyset rules as `ledger_list`, so pass `next_cursor` unchanged and an
-empty cursor means done. There is **no SQL on this path**: the view cannot read
-anything in the database but the ledger's own task rows, and nothing it serves
-changes them. The model is not involved, so a read costs no turn and never
-waits on one.
+The ledger's own HTTP read view is **retired**. The sidecar no longer serves
+`/session-db/ledger/tasks`, the workload agent no longer relays `/ledger/tasks`,
+and the control plane exposes no `GET /api/v1/sessions/{id}/ledger/tasks`. What a
+reader outside the session reads now is the **work records** -- the agreed task
+and turn rows -- over their own path: sidecar `GET /manager-work-db/work/tasks`
+and `GET /manager-work-db/work/turns?task_id=` (loopback only, GET only) -> the
+agent's `/work/tasks` and `/work/turns` -> `GET /api/v1/sessions/{id}/work/tasks`
+and `GET /api/v1/sessions/{id}/work/tasks/{taskID}/turns`. See
+[Reading the work from outside the session](#reading-the-work-from-outside-the-session)
+for what a task row and a turn row carry and which answers a reader has to
+distinguish.
 
-Reading is **passive**, like `Questions` and `ToolApprovals`: it is not an
-access and it does not restore a snapshot, so opening a task panel never wakes
-a session or moves its idle clock. The consequences are the answers a reader
-has to distinguish:
+The ledger itself stays: it is where the parent's own bookkeeping and a
+migrated row's history keep living, and the four `ledger_*` tools the `db` MCP
+offers are unchanged. What was removed is only the HTTP door onto it.
 
-| Answer | Meaning |
-| --- | --- |
-| 200, empty `tasks` | the slot's ledger really has no tasks |
-| 409 | the session keeps a ledger but has no live pod to read it through — the rows are still on the slot's volume, so this is *not* "no tasks" |
-| 501 | the session's type keeps no manager work database at all |
-| 400 | a `limit` outside 1–100, or a malformed `after_id`; refused rather than clamped |
-
-The route is scoped like every other session-id route, so another tenant's
-session answers exactly like a missing one. Because the ledger belongs to the
-**slot**, reading through the pod that holds the slot now is what makes the page
-the current chat's ledger rather than a record an earlier session left.
-
-Schema v1 creates only reserved `sp_ledger_*` tables transactionally on first
-successful call. It does not change PRAGMA user_version or existing user tables.
-A namespace collision or future version is refused without destructive repair.
-Any future version needs an explicit transactional migration; never DROP user
-tables or silently downgrade. Do not mutate the reserved tables using raw SQL.
+Reads are still **passive**, like `Questions` and `ToolApprovals`: they are not
+an access and they do not restore a snapshot, so opening a task panel never
+wakes a session or moves its idle clock. The routes are scoped like every
+other session-id route, so another tenant's session answers exactly like a
+missing one.
 
 ## User requests
 
@@ -225,22 +211,23 @@ session may do.
 
 ### Write path
 
-Three hops, POST all the way: the sidecar serves
-`/session-db/ledger/requests` (loopback only), the workload agent relays it at
-`/ledger/requests`, and the control plane exposes
-`POST /api/v1/sessions/{id}/ledger/tasks/{taskID}/requests` with
-`{id, text, author}`. The task is in the path, so a body cannot aim a request at
-another task. Storing is as passive as reading: it is not an access, it restores
-no snapshot and it starts no turn.
+The ledger's own write path is **retired**: the sidecar no longer serves
+`/session-db/ledger/requests`, the workload agent no longer relays
+`/ledger/requests`, and the control plane exposes no
+`POST /api/v1/sessions/{id}/ledger/tasks/{taskID}/requests`.
 
-| Answer | Meaning |
-| --- | --- |
-| 201 | stored, `pending` |
-| 200 | the same id had already stored the same words — the caller's retry, not a second request |
-| 404 | no such session, or no such task in this slot's ledger |
-| 409 | that id is already used for different words, the task was deleted, or the session has no live pod to store through |
-| 501 | the session's type keeps no manager work database |
-| 400 | a malformed id, author or text (1..8192 characters) |
+What stores a person's words now is the **review answer** — the one write a
+reader outside the session has. The sidecar serves
+`POST /manager-work-db/work/review-answers` (loopback only), the agent relays
+it, and the control plane exposes
+`POST /api/v1/sessions/{id}/work/tasks/{taskID}/review-answers` with
+`{id, text, author, choice_turn_id?}`. The task is in the path, so a body
+cannot aim an answer at another task. Storing is as passive as reading: it is
+not an access, it restores no snapshot and it starts no turn of its own — the
+answer becomes that task's **next turn**, whose origin is `review_answer`
+(`app_request` is only what turns stored before the rename carry). The
+current contract, with the answers it gives, is in
+[The one write, and the receipt it records](#the-one-write-and-the-receipt-it-records).
 
 ### Lifecycle, and why listing is not taking
 
@@ -340,26 +327,19 @@ can tell which of its own sentences came back.
 > **Retired (schema version 3, AC-N10).** `sp_ledger_task_events` and `ledger_events_list` are gone. A task's history is its turns (`turn_list`). The current contract is in
 > [Work records (tasks and turns)](#work-records-tasks-and-turns); this section is the record of the ledger.
 
-`sp_ledger_task_events` is the task's own story, append-only, written **in the
-same transaction** as the change it describes: a history row cannot exist for a
-change that did not commit, and a replayed mutation adds none. Kinds:
-`task_created`, `task_updated` (with what moved), `task_deleted`,
-`request_stored` (the person's words), `request_claimed`, `request_dispatched`
-(operation key and target — never the claim token), `request_settled` (outcome,
-result, related seq), `choices_published`, `choices_cleared`.
+The ledger's own task history went with the ledger's tables in schema
+version 3. The three-hop read that went with it is gone as well — the sidecar's
+`GET /session-db/ledger/events?task_id=&after_seq=&limit=`, the agent's
+`/ledger/events` and
+`GET /api/v1/sessions/{id}/ledger/tasks/{taskID}/events` — and nothing takes
+their place on the old path.
 
-It is read by `ledger_events_list({id, after_seq?, limit?})`, and outside the
-session through the sidecar's `GET /session-db/ledger/events?task_id=&after_seq=&limit=`,
-the agent's `/ledger/events` and
-`GET /api/v1/sessions/{id}/ledger/tasks/{taskID}/events`. The cursor is the
-row's own seq, so a page boundary neither repeats nor skips a row. Rows are
-scoped to the task asked for; no credential, token or transcript reaches them,
-and this is a person's task history rather than an agent log.
-
-Rows start accruing when this schema is in place — **earlier work has no
-history, and none is invented for it**. A pod still running an earlier image has
-no such route; the control plane reports that as unsupported rather than as an
-empty history or a missing task.
+What a person reads as a task's history now is **that task's turns** (AC-N9
+4-2): what was asked of it, what it was told to do and what came back are kept
+as the turns themselves. They are read outside the session through the work
+records' own path —
+`GET /api/v1/sessions/{id}/work/tasks/{taskID}/turns` — and no claim token,
+operation key or dispatch state is on that path.
 
 ## Work records (tasks and turns)
 
@@ -420,7 +400,8 @@ filter reads, and the task went on counting as delivered.
 `task_cancel_backfill({request_id, after_id?, limit?, dry_run?})` writes the
 status onto those tasks. It names no task and holds no task version — it is not
 a parent changing a task it read — and it finds its own candidates from what the
-bookkeeping already says.
+bookkeeping already says. A slot whose bookkeeping has been retired has nothing
+for it to read, so the call is left out of `tools/list` there.
 
 **Only a task that had already stopped is written.** The rows this exists for
 are the ones sitting at `completed` while a status filter counted them as
@@ -577,7 +558,7 @@ cannot orphan an open review. The review calls use the following evidence.
 
 | Call | Transition | Evidence |
 | --- | --- | --- |
-| `task_review_open` | `→ review` | On the current open turn record the target, scope, route, basis, full decision question and at least one sendable choice. A wait on a machine stays running. While a review is still open the same subject answers `already_open` and a different one conflicts. A `completed` or `cancelled` task is refused with `conflict` — a correction is new work. |
+| `task_review_open` | `→ review` | On the task's latest turn, which must still be open (an earlier or an ended turn is refused with `conflict`), record the target, scope, route, basis, full decision question and at least one sendable choice. A wait on a machine stays running. While a review is still open the same subject answers `already_open` and a different one conflicts. A `completed` or `cancelled` task is refused with `conflict` — a correction is new work. |
 | `task_review_resume` | `planned → running` | A request stored after the review was opened. Record the applicable decision in `outcome.evidence` and the work left in `outcome.remaining`. |
 | `task_review_complete` | `→ completed` | A task that still carries the open review (after the person's request), or running work whose review was already resumed. A completion verdict must be on record quoting the task's current criteria (AC-N19). Supply what the person's answer told you as `outcome.evidence`, the original completion criteria verbatim and empty remaining work; no request turn may still be open. `outcome.accepted`, `outcome.accepted_turn_id` and `outcome.accepted_request` are optional and recorded on the closed review for a reader; `accepted=false` is refused. Which choice the person picked is not read. |
 
@@ -683,7 +664,24 @@ as a condition.
   the parent utterance to the request; once that utterance has ended,
   `turn_collect` writes its final verbatim as `turn.explanation` and closes the
   request with that utterance's end. The worker sequence and response stay
-  empty.
+  empty. The request may be any open one nobody was handed, not only the
+  task's newest turn.
+- **A request the parent answered without binding it (AC-N18 16–18,
+  2026-12-25).** When a parent utterance ends well, the agent keeps its final
+  with the tasks its work record calls named, in the state tree, so a restart
+  does not lose it. Naming a task is not answering a request, so nothing is
+  closed from that alone: `turn_collect` refuses and lists the kept replies
+  that could be the answer (ticket, end, opening words), and the writer that
+  has read them calls again with `reply_ticket`. The words and the end are
+  still the platform's own reading. A reply that ended before the request was
+  made, that was bound to another request, or that never named the task is
+  refused, and so is one that would replace an explanation already there.
+- **A request a later turn carried.** `carried_by_turn_id` names a later turn
+  of the same task whose instruction named this request by its turn number
+  and whose result is collected and closed. The request ends with that turn's
+  end, keeps its explanation (required), and answers `collected: handed_over`.
+  It carries no result of its own: a completion verdict on it is refused and
+  names the turn that carried it.
 - **Closing.** `close: true` ends a dispatched turn with the worker's own end.
   Without it the turn stays open, so a review question about the result can
   still be asked on it; closing later reads the end kept beside the receipt,
@@ -715,6 +713,13 @@ for what `session_write`'s `toolApprovals` asks for.
   said nothing; `worker_status` names which. `collected: lost` is a turn the
   worker no longer has, because its session came back from an older state.
   `close: true` ends either with `response` empty.
+- `collected: undelivered` is a turn the worker never took (AC-N18 15,
+  2026-12-23): it has no receipt, and the worker, asked by its key, has no
+  record of it or dropped it before running it. `close: true` ends it with
+  `response` empty, so an instruction that should no longer go out does not
+  have to be sent to be closed. A turn carrying a request needs its
+  `explanation` first. If the worker cannot be asked, or has the turn, the
+  close is a `conflict`: a write whose reply was lost looks the same from here.
 - A worker whose image keeps no keys does not echo one. Its turn is recorded
   without `turn_key` and collected like one sent with `session_write`.
 
@@ -879,7 +884,9 @@ on.
 (§「Cancelling a task」), the three selection calls `task_direct_claim`,
 `task_direct_release` and `task_direct_get` (§「The one task a parent lane may
 write itself」 — they write no record of a person's work, they decide which lane
-writes one task's records under the selected task guard), and the two migration tools below. Reads change
+writes one task's records under the selected task guard), the three session cleanup
+calls `session_cleanup_list`, `session_cleanup_delete` and `session_cleanup_retain`
+(§「Sessions of a finished task」), and the two migration tools below. Reads change
 nothing; `task_get` carries `turns_total` and the latest turn, so a parent sees
 at a glance whether a request is waiting, and `turn_list({open: true})` selects
 the turns that still need it — a request arrived and the turn has no `ended_at`.
@@ -897,7 +904,9 @@ same transaction as the write. Before schema version 10 this was called the
 "idempotency receipt" and the table was `sp_work_receipts`. It applies to the
 write tools of the manager work DB only: `lane_ask`'s resend (a ticket kept in
 sidecar memory), a review answer's `id` (its turn origin) and `turn_collect`
-(no `request_id`; the same values change nothing) keep their own rules.
+(no `request_id`; the same values change nothing) keep their own rules. So do the
+session cleanup calls, which take no `request_id`: deleting a session that is
+already gone answers `done` again, and keeping one again replaces the reason.
 
 **Exclusion is a compare-and-swap, in three separate lanes.** Comparing a
 version without moving it is not a lock, and an earlier revision of this
@@ -956,6 +965,47 @@ is why the parent records the key *before* acting. Once a turn has ended, its `r
 `instruction`, `response` and `explanation` are the record a person was shown
 and are not rewritten; reopen a request by clearing `ended_at`, or append the
 next turn. A dispatched turn's end is the worker's and is not cleared.
+
+### Sessions of a finished task
+
+Finishing a task and cleaning up its worker sessions are separate facts (AC-N24).
+No status write waits for a cleanup, and no cleanup moves a status or a version.
+
+A session of a `completed` or `cancelled` task is *pending* as soon as the task
+finishes. That is derived, not registered: `session_cleanup_list` joins the
+relations these records state — the task's `session_id`, its turns' dispatch
+targets, the preserved relations — against the live `session_list`.
+`sp_work_session_cleanup` holds a row only for a pair somebody acted on.
+
+`session_cleanup_delete` refuses with `conflict` while the records say the session
+is needed (an unfinished task uses it, another task keeps it, a turn sent to it
+has not ended, a preservation duty or an old retention mark stands) or while it
+is running a turn. Whether the work inside is preserved is the caller's to
+establish and say in `evidence`. The state becomes `done` only when a deletion was
+issued from here **and** the session is absent from the list; absence alone is not
+evidence, because the list carries only the caller's tenant. A deletion that did
+not remove the session stays `pending` and counts in `failed_attempts`.
+
+`session_cleanup_retain` keeps a session with a reason until `recheck_at`, seven days
+by default, when it returns to the list. Deleting and keeping are the monitor
+lane's; the parent lane reads the list. Sessions no task names are only reported
+(`include_unlinked`).
+
+### Reading GitHub
+
+`github_pull_request_get` and `github_commit_get` (AC-N25) sit on this MCP because
+both lanes judge work by them and neither has a shell. Every lane may call them.
+Nothing is stored. Each call asks the K3s MCP, at the sidecar's plain address, for a
+token for the one repository with read permissions only, reads GitHub with it and
+drops it; no result, error or log line carries it.
+
+`found: false` is answered only after the repository itself was read. Any other
+failure is an error, and a part that could not be read is named in `unverified`:
+callers delete sessions on these answers, so unread is never reported as absent. A
+commit counts as kept only through `kept_by`. GitHub's list of a commit's pull
+requests omits those closed without merging, so they are found by search and then
+checked against their commits, because search also returns descriptions that quote
+the SHA.
 
 ### Reading the work from outside the session
 
@@ -1137,6 +1187,29 @@ Free text, including the exact text of a button, and legacy choices without
 an action remain ordinary requests. Only a task shown as `review` is received
 as `planned` by submission.
 
+**The parent chat is a second way in to the same write.** When a person answers
+an open review in the parent chat, the parent lane's `task_review_answer` calls
+the same store: one transaction, the same refusals, one hand-off. It works on any
+task in review, held by the parent or not. Two things differ, because here a
+model says which message answers which question. The stored words are the
+platform's own copy of a message the lane received (`GET /person-messages`,
+loopback only); a message it cannot find whole is refused with
+`message_not_found`. And the message has to be provably the person's: the
+control plane marks a write only when the caller's token proved an account in
+`PERSON_CHAT_SERVICE_ACCOUNTS` (the app's chat account). Another session, a
+schedule or a caller without a token is refused with `sender_not_proven`, and
+the person answers on the review screen instead. The mark is not proof against
+another pod that connects to the session pod's port directly: pods inside the
+cluster are trusted, an accepted limit (2026-12-28) that the agent's
+`/work/review-answers` relay shares. And the call names the review it read
+(`review_turn_id`, `question`), so a replaced question, or a message older than
+the review, is refused with `stale_review`. A message that is one offered choice
+and nothing more records that choice's decision. A choice the person changed
+records no decision: their words are the answer, and the choice they referred to,
+the question and the parent's note stay beside the turn in `sp_work_chat_answer`,
+read as `chat_answers` on `task_get` and `turn_list`. The result's `handoff` says
+who continues. AC-N7 8번 is the full contract.
+
 **Only a task in review takes an answer, and the write is named for it
 (2026-12-12).** A task shown as `planned`, `running` or `unknown` asked nobody
 anything, so an answer to it is refused with `not_in_review` (409) and leaves
@@ -1158,7 +1231,9 @@ on the schema gate.
 
 **A person is asked only in review, and a finished task stays finished
 (2026-12-11).** A question and its choices are written by `task_review_open`
-alone, in the transaction that moves the task to `review`; `turn_append` and
+alone, in the transaction that moves the task to `review`, on the task's latest
+turn; a reader follows the turn the open review names, so a review an earlier
+image opened on an older turn is still shown and answerable. `turn_append` and
 `turn_patch` may only clear them, and refuse to set them with
 `invalid_argument`. Reads offer choices only on a task shown as `review` — the
 latest turn of any other task is projected without its question, which stays

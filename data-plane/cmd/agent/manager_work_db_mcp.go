@@ -72,9 +72,11 @@ const (
 // a directory that was not ready when the sidecar started costs a tool error,
 // not the sidecar (which also carries the K3s MCP).
 type managerWorkDB struct {
+	resume           *parentCoordinator
 	directChanged    chan struct{}
 	directEndpoint   string
 	workerEndpoint   string
+	gitHubAPI        string
 	reclaimURL       string
 	reclaimTokenFile string
 	path             string
@@ -88,6 +90,7 @@ type managerWorkDB struct {
 	// nil is not a degraded mode — it is a sidecar with no second lane to hand
 	// anything to, which is what every unpaired manager is.
 	monitorLane *monitorLaneClient
+	answers     answerFollow
 	parentAgent *agentLoopbackClient
 	// maintenance is the operator's roster-retirement path. It is built with
 	// the handler rather than on demand so one slot has exactly one of it, and
@@ -373,29 +376,41 @@ func laneToolDefinitions(lane string) []map[string]any {
 
 // toolDefinitions is what this sidecar's tools/list answers.
 //
-// One thing about it depends on the database: the generic bookkeeping pair is
-// left out on a slot whose bookkeeping has been retired, where the only answer
-// to either call is a refusal (session_work_book_retired.go). A model shown the
-// pair calls it — the monitor spent a request on nearly every review answer
-// learning it was over. Everything else is the same surface everywhere, and a
-// sidecar whose volume is not ready yet answers the whole list, not a shorter
-// one that looks like a deployment without these tools.
+// What depends on the database is the calls a slot has outlived. The generic
+// bookkeeping pair is left out once that bookkeeping has been retired, where
+// the only answer to either call is a refusal (session_work_book_retired.go). A
+// model shown the pair calls it — the monitor spent a request on nearly every
+// review answer learning it was over. The cancellation one-off goes with it,
+// because the bookkeeping is the only thing it reads, and the reservation
+// ledger's read is left out where that ledger is empty, because nothing adds to
+// it any more (session_work_round.go). Everything else is the same surface
+// everywhere, and a sidecar whose volume is not ready yet answers the whole
+// list, not a shorter one that looks like a deployment without these tools.
 //
 // The refusals stay in place for a client holding an older list: it is told what
 // to call instead (session_work.go), because a list is a hint and a guard is a
 // guarantee.
 func (s *managerWorkDB) toolDefinitions(ctx context.Context, caller workCaller) []map[string]any {
 	defs := managerWorkDBToolDefinitions(s.rawSQL, caller)
+	var outlived []any
 	if s.bookkeepingRetired(ctx) {
-		defs = slices.DeleteFunc(defs, func(definition map[string]any) bool {
-			return definition["name"] == taskBookGetTool || definition["name"] == taskBookPutTool
-		})
+		outlived = append(outlived, taskBookGetTool, taskBookPutTool, taskCancelBackfillTool)
+	}
+	if caller.lane == laneMonitor && s.roundLedgerEmpty(ctx) {
+		outlived = append(outlived, roundInspect)
+	}
+	defs = slices.DeleteFunc(defs, func(definition map[string]any) bool {
+		return slices.Contains(outlived, definition["name"])
+	})
+	defs = append(defs, gitHubReadDefinitions()...)
+	if s.canResume(ctx, caller) {
+		defs = append(defs, resumeDefinition())
 	}
 	if s.canReclaim(ctx, caller) {
 		defs = append(defs, monitorReclaimDefinition())
 	}
 	if s.parentAgent != nil && caller.lane != laneMonitor {
-		defs = append(defs, parentReplyDefinition())
+		defs = append(defs, parentReplyDefinition(), chatAnswerDefinition())
 	}
 	return defs
 }
@@ -454,6 +469,9 @@ func (s *managerWorkDB) callTool(ctx context.Context, caller workCaller, params 
 	// The handover's own refusals are specific for the same reason — a caller
 	// that cannot use these tools has to learn which lane they belong to, not
 	// that its arguments were wrong (session_work_lane.go).
+	if call.Name == resumeTool {
+		return s.callResume(ctx, caller, call.Arguments)
+	}
 	if call.Name == monitorReclaimTool {
 		return s.callMonitorReclaim(ctx, caller, call.Arguments)
 	}
@@ -462,6 +480,12 @@ func (s *managerWorkDB) callTool(ctx context.Context, caller workCaller, params 
 	}
 	if call.Name == parentReplyTool && s.parentAgent != nil {
 		return s.directReplyContext(ctx, caller, call.Arguments)
+	}
+	if call.Name == chatAnswerTool && s.parentAgent != nil {
+		return s.callChatAnswer(ctx, caller, call.Arguments)
+	}
+	if isGitHubReadTool(call.Name) {
+		return s.callGitHubRead(ctx, call.Name, call.Arguments)
 	}
 	if isWorkTool(call.Name) {
 		return s.callWork(ctx, caller, call.Name, call.Arguments)
@@ -581,7 +605,7 @@ func (s *managerWorkDB) serveMCP(w http.ResponseWriter, r *http.Request, caller 
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
-	if caller.lane == laneMonitor && s.reclaimURL != "" {
+	if (caller.lane == laneMonitor || caller.lane == laneParent) && s.reclaimURL != "" {
 		r = r.WithContext(context.WithValue(r.Context(), monitorProofKey{}, r.Header.Get("Authorization")))
 	}
 	switch req.Method {
@@ -671,7 +695,6 @@ func managerWorkDBLaneCaller(path string) (caller workCaller, underPrefix bool, 
 	return laneCallerFromPath(managerWorkDBLanePathPrefix, path)
 }
 
-// managerWorkDBLaneMCPPath is the address one lane registers.
 func managerWorkDBLaneMCPPath(lane, incarnation string) string {
 	return laneMCPPath(managerWorkDBLanePathPrefix, lane, incarnation)
 }

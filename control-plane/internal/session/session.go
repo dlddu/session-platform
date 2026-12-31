@@ -270,7 +270,10 @@ type SnapshotTransaction struct {
 // serve it (AC-A2). When State is StateSnapshot every pod of the session is
 // reclaimed and Checkpoint is populated instead.
 type Session struct {
-	ID string `json:"id"`
+	ResumeAttempts int    `json:"-"`
+	ParentResume   string `json:"-"`
+	ResumePending  bool   `json:"-"`
+	ID             string `json:"id"`
 	// WorkloadType is fixed at creation (AC-E1); no API changes it and
 	// snapshot/restore carry it across. Read stored values through
 	// NormalizeWorkloadType.

@@ -15,7 +15,7 @@ import {
 } from "./monitor.mjs";
 
 const ARGV = [
-  "--mode", "monitor", "--model", "claude-opus-5-5", "--effort", "high",
+  "--mode", "monitor", "--model", "claude-opus-5-6", "--effort", "high",
   "--k3s-mcp-url", "http://127.0.0.1:8093/mcp",
   "--db-mcp-url", "http://127.0.0.1:8093/manager-work-db/mcp/lane/monitor/m1",
   "--scheduler-mcp-url", "http://127.0.0.1:8093/scheduler/mcp/lane/monitor/m1",
@@ -64,7 +64,7 @@ test("a monitor turn gets the pod's servers, no shell, and no stored conversatio
   assert.equal(options.persistSession, false);
   assert.equal(options.permissionMode, "default");
   assert.equal(options.settings.disableSkillShellExecution, true);
-  assert.equal(options.model, "claude-opus-5-5");
+  assert.equal(options.model, "claude-opus-5-6");
   assert.equal(options.effort, "high");
   assert.equal("resume" in options || "continue" in options, false);
   // The proof and the token stay in the environment: the SDK puts this
