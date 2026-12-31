@@ -1255,7 +1255,7 @@ func (s *Service) Switch(ctx context.Context, id string, opts session.RestoreOpt
 func (s *Service) Snapshot(ctx context.Context, id string) (*session.Session, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), snapshotRoundTimeout)
 	defer cancel()
-	sess, err := s.snapshot(ctx, id, nil, nil)
+	sess, err := s.snapshot(ctx, id, nil, nil, nil)
 	if err != nil {
 		slog.Warn("snapshot failed", "session", id, "err", err)
 	}
@@ -1267,14 +1267,17 @@ func (s *Service) Snapshot(ctx context.Context, id string) (*session.Session, er
 // a client accessed the session after cutoff.
 func (s *Service) SnapshotIfIdle(ctx context.Context, id string, cutoff time.Time) (*session.Session, bool, error) {
 	snapshotted := false
-	sess, err := s.snapshot(ctx, id, &cutoff, &snapshotted)
+	sess, err := s.snapshot(ctx, id, &cutoff, &snapshotted, nil)
 	return sess, snapshotted, err
 }
 
-func (s *Service) snapshot(ctx context.Context, id string, idleCutoff *time.Time, snapshotted *bool) (result *session.Session, retErr error) {
+func (s *Service) snapshot(ctx context.Context, id string, idleCutoff *time.Time, snapshotted *bool, source *resumeSource) (result *session.Session, retErr error) {
 	token, err := newID()
 	if err != nil {
 		return nil, err
+	}
+	if source != nil {
+		ctx = agent.WithIdlePair(ctx, source.uid)
 	}
 	if err := s.store.Lock(ctx, id, token); err != nil {
 		return nil, err
@@ -1299,6 +1302,14 @@ func (s *Service) snapshot(ctx context.Context, id string, idleCutoff *time.Time
 		if err != nil {
 			return nil, err
 		}
+	}
+	if source != nil {
+		if sess.Pod != source.pod || sess.WorkloadType != session.WorkloadTypeCodexManager || sess.ParentResume == source.uid || sess.State == session.StateSnapshot {
+			return nil, session.ErrInvalidState
+		}
+		copy := *sess
+		copy.ParentResume, copy.ResumePending, copy.ResumeAttempts = source.uid, true, 0
+		sess = &copy
 	}
 	if idleCutoff != nil {
 		// Recovery CAS monotonically merges concurrent Touch values in storage;
@@ -1496,6 +1507,10 @@ func (s *Service) recoverSnapshotLocked(ctx context.Context, sess *session.Sessi
 		expectedTxn := cloneSnapshotTransaction(txn)
 		next := *sess
 		next.SnapshotTransaction = nil
+		if next.ResumePending {
+			next.ParentResume = ""
+			next.ResumePending = false
+		}
 		if err := s.store.CompareAndSwapSession(
 			ctx, sess.ID, token, sess.State, expectedTxn, &next,
 		); err != nil {
@@ -1542,6 +1557,10 @@ func (s *Service) rollbackPreparingSnapshot(ctx context.Context, sess *session.S
 	expectedTxn := cloneSnapshotTransaction(txn)
 	next := *sess
 	next.SnapshotTransaction = nil
+	if next.ResumePending {
+		next.ParentResume = ""
+		next.ResumePending = false
+	}
 	if err := s.store.CompareAndSwapSession(
 		rollbackCtx, sess.ID, txn.Owner, sess.State, expectedTxn, &next,
 	); err != nil {
@@ -1709,6 +1728,17 @@ func (s *Service) restore(ctx context.Context, id string, opts session.RestoreOp
 			return nil, err
 		}
 	}
+	if expected, ok := ctx.Value(resumeRestoreKey{}).(string); ok {
+		if sess.State != session.StateSnapshot || !sess.ResumePending || sess.ParentResume != expected || sess.ResumeAttempts >= maxResumeAttempts {
+			return nil, session.ErrInvalidState
+		}
+		next := *sess
+		next.ResumeAttempts++
+		if err := s.store.CompareAndSwapSession(ctx, id, token, sess.State, nil, &next); err != nil {
+			return nil, err
+		}
+		sess = &next
+	}
 	if sess.State != session.StateSnapshot {
 		// already live; nothing to restore
 		if err := memoryTierFixed(sess, opts); err != nil {
@@ -1808,6 +1838,7 @@ func (s *Service) restore(ctx context.Context, id string, opts session.RestoreOp
 	}
 	now := s.now()
 	next := *sess
+	next.ResumePending = false
 	next.State = session.StateActive
 	next.Pod = pods.Workload.Name
 	next.AuxiliaryPods = pods.Names()

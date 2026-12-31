@@ -161,6 +161,9 @@ func (s *scheduler) setRound(req roundRequest) (roundView, error) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.frozen {
+		return roundView{}, errResumeFrozen
+	}
 	if !s.agent.reaches(laneMonitor) {
 		return roundView{}, errNoMonitorLane
 	}
