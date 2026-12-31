@@ -1,5 +1,5 @@
 // Parent checks: facts the monitor needs that only the parent chat can see
-// (AC-N25). The monitor records what to check, the parent answers it with
+// (AC-N26). The monitor records what to check, the parent answers it with
 // evidence, and the monitor applies the answer to the task once.
 //
 // A check never writes the task, its turns or its review. It is not a review

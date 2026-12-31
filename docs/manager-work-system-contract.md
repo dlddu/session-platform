@@ -991,7 +991,23 @@ by default, when it returns to the list. Deleting and keeping are the monitor
 lane's; the parent lane reads the list. Sessions no task names are only reported
 (`include_unlinked`).
 
-### Facts only the parent chat can see (AC-N25)
+### Reading GitHub
+
+`github_pull_request_get` and `github_commit_get` (AC-N25) sit on this MCP because
+both lanes judge work by them and neither has a shell. Every lane may call them.
+Nothing is stored. Each call asks the K3s MCP, at the sidecar's plain address, for a
+token for the one repository with read permissions only, reads GitHub with it and
+drops it; no result, error or log line carries it.
+
+`found: false` is answered only after the repository itself was read. Any other
+failure is an error, and a part that could not be read is named in `unverified`:
+callers delete sessions on these answers, so unread is never reported as absent. A
+commit counts as kept only through `kept_by`. GitHub's list of a commit's pull
+requests omits those closed without merging, so they are found by search and then
+checked against their commits, because search also returns descriptions that quote
+the SHA.
+
+### Facts only the parent chat can see (AC-N26)
 
 The monitor asks with `parent_check_request`: a task, the turn that raised the
 question, and items that each say what to verify and what evidence settles it.

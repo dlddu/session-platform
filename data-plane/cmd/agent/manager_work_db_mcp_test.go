@@ -108,7 +108,7 @@ func managerWorkDBToolNames(t *testing.T, h http.Handler) []string {
 // ledger is the whole surface a chat session gets.
 func TestManagerWorkDBMCP_RawSQLIsDebugOnly(t *testing.T) {
 	_, h := newTestManagerWorkDB(t)
-	if names := managerWorkDBToolNames(t, h); strings.Join(names, ",") != workToolNames {
+	if names := managerWorkDBToolNames(t, h); strings.Join(names, ",") != workToolNames+","+gitHubPullRequestTool+","+gitHubCommitTool {
 		t.Fatalf("tools = %v, want the work records alone", names)
 	}
 	for _, name := range []string{"raw_query", "raw_exec"} {
@@ -158,7 +158,7 @@ func TestManagerWorkDBMCP_RawExecThenRawQuery(t *testing.T) {
 	if init.Error != nil || init.Result.(map[string]any)["serverInfo"].(map[string]any)["name"] != managerWorkDBMCPServerName {
 		t.Fatalf("initialize = %+v", init)
 	}
-	if names := managerWorkDBToolNames(t, h); strings.Join(names, ",") != "raw_query,raw_exec,"+workToolNames {
+	if names := managerWorkDBToolNames(t, h); strings.Join(names, ",") != "raw_query,raw_exec,"+workToolNames+","+gitHubPullRequestTool+","+gitHubCommitTool {
 		t.Fatalf("tools = %v, want raw and the work tools", names)
 	}
 

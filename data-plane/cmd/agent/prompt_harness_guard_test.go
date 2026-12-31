@@ -109,5 +109,6 @@ func TestToolDescriptionsStateFunctionOnly(t *testing.T) {
 	walk("session MCP", session.toolDefinitions())
 	walk("skills MCP", codexSkillsToolDefinitions(true))
 	walk("scheduler MCP", schedulerToolDefinitions())
+	walk("platform tools MCP", (&platformTools{sessions: &platformAPI{}, pocketAide: &platformAPI{}}).definitions())
 	walk("manager work DB MCP", managerWorkDBToolDefinitions(true, workCaller{}))
 }

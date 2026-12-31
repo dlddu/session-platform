@@ -76,6 +76,7 @@ type managerWorkDB struct {
 	directChanged    chan struct{}
 	directEndpoint   string
 	workerEndpoint   string
+	gitHubAPI        string
 	reclaimURL       string
 	reclaimTokenFile string
 	path             string
@@ -401,6 +402,7 @@ func (s *managerWorkDB) toolDefinitions(ctx context.Context, caller workCaller) 
 	defs = slices.DeleteFunc(defs, func(definition map[string]any) bool {
 		return slices.Contains(outlived, definition["name"])
 	})
+	defs = append(defs, gitHubReadDefinitions()...)
 	if s.canResume(ctx, caller) {
 		defs = append(defs, resumeDefinition())
 	}
@@ -487,6 +489,9 @@ func (s *managerWorkDB) callTool(ctx context.Context, caller workCaller, params 
 	}
 	if call.Name == chatAnswerTool && s.parentAgent != nil {
 		return s.callChatAnswer(ctx, caller, call.Arguments)
+	}
+	if isGitHubReadTool(call.Name) {
+		return s.callGitHubRead(ctx, call.Name, call.Arguments)
 	}
 	if isWorkTool(call.Name) {
 		return s.callWork(ctx, caller, call.Name, call.Arguments)

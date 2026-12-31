@@ -657,6 +657,7 @@ func (o *ClientOrchestrator) buildPod(sessionID, checkpointRef, suffix string, w
 	if profile.managerWorkDB {
 		container.Env = append(container.Env,
 			managerMonitorRunnerEnv(o.codexProfileFor(workloadType).configConfigMap, o.claudeCredentialsSecret)...)
+		volumes = append(volumes, o.platformToolsVolumes(&container, sidecars)...)
 	}
 	if profile.managerWorkDB && workload.AuthSlot != nil && o.repoAccessURL != "" {
 		volumes = append(volumes, monitorReclaimVolumes(&container, sidecars, o.repoAccessURL)...)

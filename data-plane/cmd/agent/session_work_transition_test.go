@@ -354,8 +354,8 @@ func TestNoTransitionToolSurvivesUnderAnyName(t *testing.T) {
 	}
 	// The names are the whole surface, so a renamed replacement would show up
 	// here.
-	if names := strings.Join(managerWorkDBToolNames(t, h), ","); names != workToolNames {
-		t.Fatalf("tools = %s, want exactly %s", names, workToolNames)
+	if names := strings.Join(managerWorkDBToolNames(t, h), ","); names != workToolNames+","+gitHubPullRequestTool+","+gitHubCommitTool {
+		t.Fatalf("tools = %s, want exactly %s and the GitHub reads", names, workToolNames)
 	}
 	// And no surviving tool advertises itself as the way to reach one of the
 	// removed calls, which is how a replacement would arrive under a new name.
