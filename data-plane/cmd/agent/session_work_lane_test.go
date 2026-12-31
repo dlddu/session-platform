@@ -512,7 +512,6 @@ func (r *lanePairRunner) Run(_ context.Context, argv []string, opts runnerOption
 	return nil
 }
 
-// mcpCall is one tools/call against a lane's MCP address over HTTP.
 func mcpCall(t *testing.T, url, name string, args map[string]any) map[string]any {
 	t.Helper()
 	body, err := json.Marshal(map[string]any{
