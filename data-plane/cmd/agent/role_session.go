@@ -33,7 +33,10 @@ const (
 )
 
 // roleSessionFromEnv is the role source of a role session, nil for any other.
-func roleSessionFromEnv(k3sMCPURL, stateDir string) *roleInstructions {
+// k3sMCPURL is asked at the first read, not here: claude-code learns its
+// sidecar's endpoint only when the workload prepares its home, after the
+// config that carries this source is built.
+func roleSessionFromEnv(k3sMCPURL func() string, stateDir string) *roleInstructions {
 	if os.Getenv(roleSessionEnv) != "1" {
 		return nil
 	}
@@ -49,7 +52,7 @@ func roleSessionFromEnv(k3sMCPURL, stateDir string) *roleInstructions {
 // changes, so the first successful read serves every later turn — and every
 // turn hands the model the same text, keeping the provider's prompt cache.
 type roleInstructions struct {
-	mcpURL string
+	mcpURL func() string
 	file   string
 	client *http.Client
 
@@ -69,10 +72,14 @@ func (r *roleInstructions) path(ctx context.Context) (string, error) {
 	if r.ready {
 		return r.file, nil
 	}
-	if r.mcpURL == "" {
+	mcpURL := ""
+	if r.mcpURL != nil {
+		mcpURL = r.mcpURL()
+	}
+	if mcpURL == "" {
 		return "", errors.New("this pod has no K3s MCP sidecar to read the role from")
 	}
-	text, err := readRole(ctx, r.client, r.mcpURL)
+	text, err := readRole(ctx, r.client, mcpURL)
 	if err != nil {
 		return "", err
 	}
