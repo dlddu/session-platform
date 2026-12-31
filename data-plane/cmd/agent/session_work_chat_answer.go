@@ -5,6 +5,10 @@
 // app does not need. The app sends what the person typed on one task's screen;
 // here a model says which message answers which question, so the message is
 // taken from what the lane received and the question has to be the one open now.
+//
+// What the message means is the caller's to say (choice_use). This path checks
+// who said it, that it was said, and which review and choice it names; it does
+// not read the words again to second-guess whether they were a decision.
 package main
 
 import (
@@ -33,6 +37,15 @@ const (
 	chatAnswerRecentRunes    = 500
 )
 
+// How the person's message used the choice it names.
+const (
+	choiceSelected  = "selected"
+	choiceChanged   = "changed"
+	choiceMentioned = "mentioned"
+)
+
+var choiceUses = []string{choiceSelected, choiceChanged, choiceMentioned}
+
 // Added without a schema version, as sp_work_direct was: an image that does not
 // know this table still reads the answer turn whole.
 const workChatAnswerDDL = `
@@ -40,8 +53,24 @@ CREATE TABLE IF NOT EXISTS sp_work_chat_answer (
  turn_id INTEGER PRIMARY KEY, task_id TEXT NOT NULL,
  review_turn_id INTEGER NOT NULL, question TEXT NOT NULL,
  choice_index INTEGER, choice_label TEXT, choice_text TEXT, decided INTEGER NOT NULL,
- context TEXT NOT NULL, message_at TEXT NOT NULL, attachments INTEGER NOT NULL
+ context TEXT NOT NULL, message_at TEXT NOT NULL, attachments INTEGER NOT NULL,
+ choice_use TEXT
 );`
+
+// addChatAnswerChoiceUseColumn leaves the answers already stored without a
+// value: they keep the decided they were recorded with.
+func addChatAnswerChoiceUseColumn(ctx context.Context, tx *sql.Tx) error {
+	present, err := workTableExists(ctx, tx, "sp_work_chat_answer")
+	if err != nil || !present {
+		return err
+	}
+	var has bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pragma_table_info('sp_work_chat_answer') WHERE name='choice_use')").Scan(&has); err != nil || has {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "ALTER TABLE sp_work_chat_answer ADD COLUMN choice_use TEXT")
+	return err
+}
 
 type chatAnswerArgs struct {
 	TaskID       string `json:"task_id"`
@@ -49,6 +78,7 @@ type chatAnswerArgs struct {
 	Question     string `json:"question"`
 	Message      string `json:"message"`
 	Choice       *int   `json:"choice"`
+	ChoiceUse    string `json:"choice_use"`
 	Context      string `json:"context"`
 }
 
@@ -66,8 +96,11 @@ type chatAnswerRecord struct {
 	Choice       *int    `json:"choice,omitempty"`
 	ChoiceLabel  *string `json:"choice_label,omitempty"`
 	ChoiceText   *string `json:"choice_request_text,omitempty"`
-	// Decided is whether the message was that choice and nothing more. False
-	// beside a choice means the person changed it: their words are the answer.
+	// ChoiceUse is the caller's reading. Absent beside a choice on an answer
+	// stored before callers said it.
+	ChoiceUse *string `json:"choice_use,omitempty"`
+	// Decided is whether the person took that choice as offered. False beside a
+	// choice means they did not: their words are the answer.
 	Decided     bool   `json:"decided"`
 	Context     string `json:"context,omitempty"`
 	MessageAt   string `json:"message_at"`
@@ -95,7 +128,13 @@ func chatAnswerDefinition() map[string]any {
 			"question":       str("That turn's question, verbatim. A review replaced since you read it is refused."),
 			"message":        str("The person's whole message, verbatim. Do not shorten it to the part you consider the answer — a correction after a choice is part of the answer."),
 			"choice": map[string]any{"type": "integer", "minimum": 1, "maximum": workChoiceMax,
-				"description": "The offered choice their message refers to, counted from 1 in the order of latest_turn.choices. It is recorded as their decision only when the message says nothing more than that choice; otherwise their words stand and this only notes what they referred to. Omit it when they referred to none."},
+				"description": "The offered choice their message refers to, counted from 1 in the order of latest_turn.choices. Needs choice_use. Omit both when they answered in their own words and referred to none."},
+			"choice_use": map[string]any{"type": "string", "enum": choiceUses,
+				"description": "What their message did with that choice. You judge it from the conversation; the platform records it as given and does not check it against their wording. " +
+					choiceSelected + ": they took the choice exactly as offered, however they put it (\"1\", \"1번으로 해줘\", its full text, or a plain yes to the one choice you had just put to them) — recorded as their decision, with the choice's own action if it declares one. " +
+					choiceChanged + ": they took it with a condition, an exception or a correction, in words or in an attachment. " +
+					choiceMentioned + ": they referred to it without taking it. " +
+					"The last two record no decision and their words stand. If you cannot tell whether they took it as offered, ask them before submitting."},
 			"context": str(fmt.Sprintf("What a reader who did not see this chat needs in order to understand the message, such as what \"that\" refers to (at most %d characters). Kept beside their words as your note, never as theirs.", chatAnswerContextMax)),
 		}, "required": []string{"task_id", "review_turn_id", "question", "message"}, "additionalProperties": false},
 	}
@@ -114,6 +153,11 @@ func (a chatAnswerArgs) validate() error {
 		return bad("message must be the person's whole message")
 	case a.Choice != nil && *a.Choice < 1:
 		return bad("choice is counted from 1")
+	case a.Choice != nil && !slices.Contains(choiceUses, a.ChoiceUse):
+		return bad("choice needs choice_use, one of " + strings.Join(choiceUses, ", ") +
+			": a choice number alone does not say whether the person took it as offered. Nothing was stored — call again with it")
+	case a.Choice == nil && a.ChoiceUse != "":
+		return bad("choice_use needs the choice it is about")
 	case len(a.Context) > chatAnswerContextMax:
 		return bad(fmt.Sprintf("context must be at most %d characters", chatAnswerContextMax))
 	}
@@ -274,36 +318,23 @@ func resolveChatAnswer(ctx context.Context, tx *sql.Tx, task workTask, chat *cha
 	}
 	offered := current.Choices[n-1]
 	record.Choice, record.ChoiceLabel, record.ChoiceText = &n, &offered.Label, &offered.RequestText
-	record.Decided = chat.message.Attachments == 0 && saysOnlyChoice(chat.message.Text, n, offered)
+	record.ChoiceUse = &chat.args.ChoiceUse
+	record.Decided = chat.args.ChoiceUse == choiceSelected
 	return record, &offered, nil
-}
-
-// saysOnlyChoice is deliberately narrow. A message it does not recognise is
-// stored as the person's own words, which loses nothing; one it recognised
-// wrongly would record a decision they qualified.
-func saysOnlyChoice(message string, n int, offered workChoice) bool {
-	said := strings.TrimSpace(strings.TrimRight(strings.TrimSpace(message), ".!。"))
-	for _, form := range []string{fmt.Sprintf("%d번", n), fmt.Sprintf("%d 번", n), fmt.Sprintf("선택지 %d", n),
-		offered.Label, offered.RequestText} {
-		if said == strings.TrimSpace(strings.TrimRight(strings.TrimSpace(form), ".!。")) {
-			return true
-		}
-	}
-	return false
 }
 
 func insertChatAnswer(ctx context.Context, tx *sql.Tx, taskID string, turnID int64, r *chatAnswerRecord) error {
 	r.TurnID = turnID
 	_, err := tx.ExecContext(ctx, `INSERT INTO sp_work_chat_answer
-	 (turn_id,task_id,review_turn_id,question,choice_index,choice_label,choice_text,decided,context,message_at,attachments)
-	 VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-		turnID, taskID, r.ReviewTurnID, r.Question, r.Choice, r.ChoiceLabel, r.ChoiceText, r.Decided, r.Context, r.MessageAt, r.Attachments)
+	 (turn_id,task_id,review_turn_id,question,choice_index,choice_label,choice_text,decided,context,message_at,attachments,choice_use)
+	 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		turnID, taskID, r.ReviewTurnID, r.Question, r.Choice, r.ChoiceLabel, r.ChoiceText, r.Decided, r.Context, r.MessageAt, r.Attachments, r.ChoiceUse)
 	return err
 }
 
 // readChatAnswers returns the chat answers among turns first..last of a task.
 func readChatAnswers(ctx context.Context, tx *sql.Tx, taskID string, first, last int64) ([]chatAnswerRecord, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT turn_id,review_turn_id,question,choice_index,choice_label,choice_text,decided,context,message_at,attachments
+	rows, err := tx.QueryContext(ctx, `SELECT turn_id,review_turn_id,question,choice_index,choice_label,choice_text,decided,context,message_at,attachments,choice_use
 	 FROM sp_work_chat_answer WHERE task_id=? AND turn_id BETWEEN ? AND ? ORDER BY turn_id`, taskID, first, last)
 	if err != nil {
 		return nil, err
@@ -313,7 +344,7 @@ func readChatAnswers(ctx context.Context, tx *sql.Tx, taskID string, first, last
 	for rows.Next() {
 		var r chatAnswerRecord
 		if err := rows.Scan(&r.TurnID, &r.ReviewTurnID, &r.Question, &r.Choice, &r.ChoiceLabel, &r.ChoiceText,
-			&r.Decided, &r.Context, &r.MessageAt, &r.Attachments); err != nil {
+			&r.Decided, &r.Context, &r.MessageAt, &r.Attachments, &r.ChoiceUse); err != nil {
 			return nil, err
 		}
 		records = append(records, r)

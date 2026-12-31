@@ -922,6 +922,9 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	if err := addWorkTurnKeyColumn(ctx, tx); err != nil {
 		return err
 	}
+	if err := addChatAnswerChoiceUseColumn(ctx, tx); err != nil {
+		return err
+	}
 	// The notice rows are gone under whichever name this slot gave them, and so
 	// is the monitor's row about itself.
 	if version >= workSchemaVersionRetired && version <= workSchemaVersionDelivery {

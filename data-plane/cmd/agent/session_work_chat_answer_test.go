@@ -163,7 +163,7 @@ func (c *chatSlot) wantUntouched(id string, turns int64) {
 // and what is stored is that message — not the choice it corrects.
 func TestACorrectedChoiceSaidInTheParentChatIsSubmittedAsSaid(t *testing.T) {
 	c := newChatSlot(t)
-	args := with(c.review("task-1067"), "message", chatAnswerCorrection, "choice", 2,
+	args := with(c.review("task-1067"), "message", chatAnswerCorrection, "choice", 2, "choice_use", choiceChanged,
 		"context", "2번은 현행 권한 유지. 이력 불명 시 보류 부분만 중복 발송 허용으로 바꿨다")
 	before := taskTurnCount(t, c.db, "task-1067")
 	answers := make(chan map[string]any, 1)
@@ -203,22 +203,33 @@ func TestACorrectedChoiceSaidInTheParentChatIsSubmittedAsSaid(t *testing.T) {
 	}
 }
 
-func TestAChatAnswerRecordsADecisionOnlyForABareChoice(t *testing.T) {
+// What the message meant is what the caller says it meant. The wordings here are
+// the point: none of them is one the platform knows, and the same words record a
+// decision or not by choice_use alone.
+func TestTheCallerSaysWhetherAChoiceWasTaken(t *testing.T) {
 	c := newChatSlot(t)
 	for i, tt := range []struct {
 		message string
-		choice  any
-		decided bool
+		choice  int
+		use     string
+		action  string
 	}{
-		{"2번", 2, true},
-		{"현행 유지.", 2, true},
-		{"2번, 단 다음 주부터", 2, false},
-		{"둘 다 말고 알림을 꺼 주세요", nil, false},
+		{"2", 2, choiceSelected, workDecisionAccept},
+		{"2번", 2, choiceSelected, workDecisionAccept},
+		{"2번으로 해줘", 2, choiceSelected, workDecisionAccept},
+		{chatAnswerHeldChoice, 2, choiceSelected, workDecisionAccept},
+		{"응, 지금 권한 그대로 두는 걸로", 2, choiceSelected, workDecisionAccept},
+		// A choice offered without an action is taken, and decides nothing.
+		{"1", 1, choiceSelected, ""},
+		{"2번인데 이 부분만 바꿔", 2, choiceChanged, ""},
+		{"2번", 2, choiceChanged, ""},
+		{"2번 말고 다른 방법으로", 2, choiceMentioned, ""},
+		{"둘 다 말고 알림을 꺼 주세요", 0, "", ""},
 	} {
 		id := fmt.Sprintf("task-%d", i)
 		args := with(c.review(id), "message", tt.message)
-		if tt.choice != nil {
-			args["choice"] = tt.choice
+		if tt.choice != 0 {
+			args = with(args, "choice", tt.choice, "choice_use", tt.use)
 		}
 		c.say(tt.message)
 		got := mcpCall(t, c.mcp, chatAnswerTool, args)
@@ -226,10 +237,109 @@ func TestAChatAnswerRecordsADecisionOnlyForABareChoice(t *testing.T) {
 			t.Errorf("%q = %v", tt.message, got)
 			continue
 		}
-		if got["answer"].(map[string]any)["decided"] != tt.decided || (c.decisions(id) == 1) != tt.decided {
-			t.Errorf("%q recorded %d decision(s), record %v; want decided %v", tt.message, c.decisions(id), got["answer"], tt.decided)
+		turn := int64(got["turn"].(map[string]any)["id"].(float64))
+		kept := workRow(t, c.db, "SELECT choice_index,choice_use,decided,question FROM sp_work_chat_answer WHERE turn_id=?", turn)
+		if kept["decided"] != b2i(tt.use == choiceSelected) || kept["question"] != chatAnswerQuestion ||
+			(tt.choice == 0 && (kept["choice_index"] != nil || kept["choice_use"] != nil)) ||
+			(tt.choice != 0 && (kept["choice_index"] != int64(tt.choice) || kept["choice_use"] != tt.use)) {
+			t.Errorf("%q as %q is stored as %v", tt.message, tt.use, kept)
+		}
+		decision := workRow(t, c.db, "SELECT choice_turn_id,choice_index,action FROM sp_work_review_answer_decision WHERE turn_id=?", turn)
+		if tt.action == "" {
+			if decision != nil {
+				t.Errorf("%q as %q recorded the decision %v", tt.message, tt.use, decision)
+			}
+		} else if decision == nil || decision["action"] != tt.action || decision["choice_index"] != int64(tt.choice-1) ||
+			decision["choice_turn_id"] != int64(args["review_turn_id"].(float64)) {
+			t.Errorf("%q recorded the decision %v, want %s of choice %d", tt.message, decision, tt.action, tt.choice)
 		}
 	}
+	if told := c.lane.took(); len(told) != 10 {
+		t.Errorf("ten answers told the monitor %d times", len(told))
+	}
+}
+
+func b2i(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// A number alone is not a decision, and a caller that does not know choice_use
+// is told so rather than having its answer filed as undecided.
+func TestAChoiceWithoutItsUseIsRefusedAndCanBeSentAgain(t *testing.T) {
+	c := newChatSlot(t)
+	args := with(c.review("task-1"), "message", "2번")
+	turns := taskTurnCount(t, c.db, "task-1")
+	c.say("2번")
+	for name, bad := range map[string]map[string]any{
+		"no use":           with(args, "choice", 2),
+		"an unknown use":   with(args, "choice", 2, "choice_use", "accept"),
+		"a use, no choice": with(args, "choice_use", choiceSelected),
+	} {
+		if got := mcpCall(t, c.mcp, chatAnswerTool, bad); got["code"] != "invalid_argument" {
+			t.Errorf("%s = %v", name, got)
+		}
+	}
+	c.wantUntouched("task-1", turns)
+	if got := mcpCall(t, c.mcp, chatAnswerTool, with(args, "choice", 2, "choice_use", choiceSelected)); got["status"] != workStatusPlanned || c.decisions("task-1") != 1 {
+		t.Errorf("sent again with its use = %v", got)
+	}
+}
+
+// One message can answer several reviews, each read on its own.
+func TestOneMessageAnswersEachReviewItNames(t *testing.T) {
+	const said = "첫 건은 2번, 둘째 건은 2번인데 다음 주부터"
+	c := newChatSlot(t)
+	first := with(c.review("task-1"), "message", said, "choice", 2, "choice_use", choiceSelected)
+	second := with(c.review("task-2"), "message", said, "choice", 2, "choice_use", choiceChanged)
+	c.say(said)
+	for range 2 {
+		for _, args := range []map[string]any{first, second} {
+			if got := mcpCall(t, c.mcp, chatAnswerTool, args); got["turn"].(map[string]any)["request"] != said || got["status"] != workStatusPlanned {
+				t.Fatalf("%v = %v", args["task_id"], got)
+			}
+		}
+	}
+	if a, b, told := c.decisions("task-1"), c.decisions("task-2"), len(c.lane.took()); a != 1 || b != 0 || told != 2 {
+		t.Errorf("decisions %d and %d, %d notices; want 1, 0 and 2", a, b, told)
+	}
+}
+
+// An answer already stored keeps what it was recorded as: neither a repeated
+// call nor opening the slot with this image reads it again.
+func TestAStoredChatAnswerIsNotJudgedAgain(t *testing.T) {
+	c := newChatSlot(t)
+	args := with(c.review("task-1"), "message", "2번", "choice", 2)
+	c.say("2번")
+	first := mcpCall(t, c.mcp, chatAnswerTool, with(args, "choice_use", choiceChanged))
+	again := mcpCall(t, c.mcp, chatAnswerTool, with(args, "choice_use", choiceSelected))
+	if first["status"] != workStatusPlanned || again["replayed"] != true || again["answer"].(map[string]any)["choice_use"] != choiceChanged {
+		t.Fatalf("a repeated call = %v after %v", again, first)
+	}
+	// The table as the previous image made it, and a row as it wrote one.
+	workExec(t, c.db, "ALTER TABLE sp_work_chat_answer DROP COLUMN choice_use")
+	db := reopenWorkSlot(t, c.db)
+	seen, refusal := laneTool(t, db, laneCaller(laneMonitor, "monitor-run-1"), "task_get", map[string]any{"id": "task-1"})
+	if refusal != "" {
+		t.Fatal(refusal)
+	}
+	kept, _ := seen["chat_answers"].([]any)
+	if len(kept) != 1 {
+		t.Fatalf("chat_answers = %v", seen["chat_answers"])
+	}
+	record := kept[0].(map[string]any)
+	if _, stated := record["choice_use"]; stated || record["decided"] != false || record["choice"] != float64(2) {
+		t.Errorf("an earlier image's answer reads as %v", record)
+	}
+	if n := workRow(t, db, "SELECT count(*) AS n FROM sp_work_review_answer_decision")["n"]; n != int64(0) {
+		t.Errorf("opening the slot recorded %v decision(s)", n)
+	}
+	// Rolled back, that image still writes its own columns.
+	workExec(t, db, `INSERT INTO sp_work_chat_answer
+	 (turn_id,task_id,review_turn_id,question,choice_index,choice_label,choice_text,decided,context,message_at,attachments)
+	 SELECT turn_id+1000,task_id,review_turn_id,question,choice_index,choice_label,choice_text,decided,context,message_at,attachments FROM sp_work_chat_answer`)
 }
 
 func TestAChatAnswerThatIsNotOneIsRefused(t *testing.T) {
@@ -257,7 +367,7 @@ func TestAChatAnswerThatIsNotOneIsRefused(t *testing.T) {
 		"before the review":    {with(review, "message", "검토 전에 한 말"), "stale_review"},
 		"another question":     {with(review, "message", "2번", "question", "다른 질문?"), "stale_review"},
 		"another review turn":  {with(review, "message", "2번", "review_turn_id", 9999), "stale_review"},
-		"a choice not offered": {with(review, "message", "2번", "choice", 3), "invalid_argument"},
+		"a choice not offered": {with(review, "message", "2번", "choice", 3, "choice_use", choiceSelected), "invalid_argument"},
 		"an unknown task":      {with(review, "message", "2번", "task_id", "nope"), ""},
 	} {
 		got := mcpCall(t, c.mcp, chatAnswerTool, tt.args)
@@ -310,7 +420,7 @@ func TestAQueuedMessageIsNotYetAnAnswer(t *testing.T) {
 // once, and the monitor hears nothing.
 func TestAChatAnswerOnADirectTaskComesBackToTheParentOnce(t *testing.T) {
 	c := newChatSlot(t)
-	args := with(c.review("task-1"), "message", chatAnswerCorrection, "choice", 2)
+	args := with(c.review("task-1"), "message", chatAnswerCorrection, "choice", 2, "choice_use", choiceChanged)
 	version, _, _ := noticeCursors(t, c.db, "task-1")
 	if _, refusal := laneTool(t, c.db, laneCaller(laneParent, "parent-run-1"), directClaimTool,
 		claimArgs("task-1", "claim", "selection", version)); refusal != "" {
@@ -372,7 +482,7 @@ func TestTheAppAndTheChatAnswerOneReviewOnce(t *testing.T) {
 
 func TestAChatAnswerThatCannotBeStoredLeavesTheReviewOpen(t *testing.T) {
 	c := newChatSlot(t)
-	args := with(c.review("task-1"), "message", "2번", "choice", 2)
+	args := with(c.review("task-1"), "message", "2번", "choice", 2, "choice_use", choiceSelected)
 	turns := taskTurnCount(t, c.db, "task-1")
 	c.say("2번")
 	// The last write of the transaction fails, after the status moved.
@@ -426,7 +536,7 @@ func TestOnlyAPairedParentIsOfferedTheChatAnswer(t *testing.T) {
 // stand in their way.
 func TestOnlyThePersonsOwnMessageAnswersAReview(t *testing.T) {
 	c := newChatSlot(t)
-	args := with(c.review("task-1"), "message", chatAnswerCorrection, "choice", 2)
+	args := with(c.review("task-1"), "message", chatAnswerCorrection, "choice", 2, "choice_use", choiceChanged)
 	turns := taskTurnCount(t, c.db, "task-1")
 	c.write(chatAnswerCorrection, fromOtherSession)
 	got := mcpCall(t, c.mcp, chatAnswerTool, args)
@@ -491,7 +601,7 @@ func TestAChatAnswerReachesAReviewOnAnOlderTurn(t *testing.T) {
 	c := newChatSlot(t)
 	asked, latest := reviewOnOlderTurn(t, c.db, "task-1")
 	c.say("2번")
-	args := map[string]any{"task_id": "task-1", "question": repoApproval()["question"], "message": "2번", "choice": 2}
+	args := map[string]any{"task_id": "task-1", "question": repoApproval()["question"], "message": "2번", "choice": 2, "choice_use": choiceSelected}
 	if got := mcpCall(t, c.mcp, chatAnswerTool, with(args, "review_turn_id", latest)); got["code"] != "stale_review" {
 		t.Errorf("the turn that asked nothing = %v", got)
 	}
