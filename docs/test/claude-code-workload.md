@@ -303,6 +303,6 @@
 - **3.** 에이전트 응답과 control plane 응답은 만료 시각·레포 선택·권한·쓴 파일 경로와 세션·`path` 뿐이다 — 부른 쪽의 대화에도, control plane·K3s MCP 의 응답에도 토큰이 없다.
 - **4.** 거부는 구분된다: 대상 타입 아님 422 · 인자 오류 400 · 대상 사이드카에 K3s MCP 토큰 없음 503 · K3s MCP 가 발급하지 않음 502 · 테넌트 밖의 세션 404. 어느 거부에서도 파일을 쓰지 않는다.
 - **5.** 토큰을 발급받는 호출자는 대상 세션의 사이드카다 — K3s MCP 의 호출자별 상한은 부른 쪽이 아니라 대상 사이드카의 K3s 토큰에 걸린다.
-- **6.** 주된 호출자는 매니저(codex-chat) 세션이다 — K3s MCP 의 `session_github_credentials_install` 로, `session_create` 로 만들고 `session_write` 로 일을 맡기는 작업 세션에 일을 맡기기 전에 자격 증명을 넣는다. AC-E9(세션 자신이 부르는 도구)와 함께 쓴다.
+- **6.** 주된 호출자는 매니저(`codex-manager`) 세션이다 — 플랫폼 도구(AC-J10)의 `session_github_credentials_install` 로, `session_create` 로 만들고 `session_write` 로 일을 맡기는 작업 세션에 일을 맡기기 전에 자격 증명을 넣는다. AC-E9(세션 자신이 부르는 도구)와 함께 쓴다.
 
 - **검증 방법**: 에이전트 경로가 자기 사이드카로 발급해 자기 HOME 에 쓰고 응답에 토큰이 없는지, codex-manager(404)·사이드카 토큰 없음(503)·발급 거부(502)·배열 본문(400)에서 아무것도 쓰지 않는지 확인한다(에이전트 단위 테스트). control plane 클라이언트가 상태 코드를 세션 오류로 옮기는지, 서비스가 동결된 세션을 복원한 뒤 그 파드로 보내고 다른 타입은 파드에 닿기 전에 거절하는지, API 가 테넌트 범위·422·400·503 을 지키는지 확인한다(control plane 단위 테스트). K3s MCP 쪽 도구는 `dlddu/homelab-k3s-mcp` 의 `prd-session-github-credentials-install` 이 갖는다.

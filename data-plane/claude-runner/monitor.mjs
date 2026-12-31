@@ -21,7 +21,7 @@ export const MONITOR_PROOF_ENV = "SESSION_MONITOR_PROOF";
 
 // The same names Codex's managed config registers the servers under
 // (codex_config.go), so the tools have the same names in either runner.
-export const MONITOR_SERVERS = { k3s: "k3s", db: "db", scheduler: "scheduler", skills: "skills" };
+export const MONITOR_SERVERS = { k3s: "k3s", db: "db", scheduler: "scheduler", platform: "platform", skills: "skills" };
 
 // Skill loads a plugin skill, Read its files and the tool results the CLI
 // parked on disk for being too long to show, and ToolSearch the definition of
@@ -37,15 +37,17 @@ const SKILLS_MCP_COMMAND = "skills-mcp";
 // A K3s MCP write waits for a person's approval on the K3s MCP's side, and
 // refresh_skills for a marketplace clone. Keep in sync with codex_config.go.
 const K3S_TOOL_TIMEOUT_MS = 15 * 60 * 1000;
+const PLATFORM_TOOL_TIMEOUT_MS = 315 * 1000;
 
 const MONITOR_URL_FLAGS = {
   "--db-mcp-url": "dbMcpUrl",
   "--scheduler-mcp-url": "schedulerMcpUrl",
+  "--platform-mcp-url": "platformMcpUrl",
   "--skills-agent-url": "skillsAgentUrl",
 };
 
 export function newMonitorArgs() {
-  return { mode: null, dbMcpUrl: null, schedulerMcpUrl: null, skillsAgent: null, skillsAgentUrl: null };
+  return { mode: null, dbMcpUrl: null, schedulerMcpUrl: null, platformMcpUrl: null, skillsAgent: null, skillsAgentUrl: null };
 }
 
 export function takeMonitorFlag(state, arg, value) {
@@ -111,6 +113,9 @@ export function monitorMcpServers({ k3sMcpUrl, monitor }, env) {
   }
   if (monitor.schedulerMcpUrl) {
     servers[MONITOR_SERVERS.scheduler] = { type: "http", url: monitor.schedulerMcpUrl, alwaysLoad: true };
+  }
+  if (monitor.platformMcpUrl) {
+    servers[MONITOR_SERVERS.platform] = { type: "http", url: monitor.platformMcpUrl, timeout: PLATFORM_TOOL_TIMEOUT_MS };
   }
   const skillsEnv = { CODEX_SKILLS_DIR: path.join(env.HOME, MONITOR_SKILLS_DIR) };
   if (monitor.skillsAgentUrl) {
