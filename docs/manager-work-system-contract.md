@@ -994,6 +994,22 @@ lane's; the parent lane reads the list. Sessions no task names are only reported
 The monitor lane is not offered the K3s MCP's own `session_delete`, which deletes
 without these checks. `session_cleanup_delete` calls it at the plain address.
 
+### Reading GitHub
+
+`github_pull_request_get` and `github_commit_get` (AC-N25) sit on this MCP because
+both lanes judge work by them and neither has a shell. Every lane may call them.
+Nothing is stored. Each call asks the K3s MCP, at the sidecar's plain address, for a
+token for the one repository with read permissions only, reads GitHub with it and
+drops it; no result, error or log line carries it.
+
+`found: false` is answered only after the repository itself was read. Any other
+failure is an error, and a part that could not be read is named in `unverified`:
+callers delete sessions on these answers, so unread is never reported as absent. A
+commit counts as kept only through `kept_by`. GitHub's list of a commit's pull
+requests omits those closed without merging, so they are found by search and then
+checked against their commits, because search also returns descriptions that quote
+the SHA.
+
 ### Reading the work from outside the session
 
 The ledger-shaped views have nowhere to put what the agreed model carries, so a
