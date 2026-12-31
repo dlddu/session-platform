@@ -19,6 +19,9 @@ import (
 // writable by the one lane that exists (AC-N11).
 func workToolDefinitions(lane string) []map[string]any {
 	str := func() map[string]any { return map[string]any{"type": "string"} }
+	describedStr := func(description string) map[string]any {
+		return map[string]any{"type": "string", "description": description}
+	}
 	integer := func(min int64) map[string]any { return map[string]any{"type": "integer", "minimum": min} }
 	limit := map[string]any{"type": "integer", "minimum": 1, "maximum": workListLimitMax, "default": workListLimitDefault}
 	turnProperties := map[string]any{
@@ -91,12 +94,20 @@ func workToolDefinitions(lane string) []map[string]any {
 		},
 		{
 			"name":        "turn_dispatch",
-			"description": "Records what the parent is about to do outside this database for one turn, before it does it: operation_key is the parent's own idempotency key, operation_target names what it acts on, dispatch_state is intended (decided, not sent) or dispatched (handed over). This is bookkeeping beside the turn, not a turn field. A different operation_key on a turn that already recorded a dispatch is refused unless observed=not_accepted states the earlier one was established never to have landed.",
+			"description": "Records what you are about to do outside this database for one turn, before you do it. This is bookkeeping beside the turn, not a turn field. It sends nothing: " + turnSendTool + " sends an intended assignment to its worker session and records dispatched itself; for any other action, call this again with dispatched once it was handed over.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
-				"task_id": str(), "turn_id": integer(1), "request_id": str(), "expected_version": integer(1),
-				"expected_turn_version": integer(1),
-				"claim_token":           str(),
-				"operation_key":         str(), "operation_target": str(), "dispatch_state": str(), "observed": str(), "proof_id": str(), "expected_book_version": integer(1),
+				"task_id":               str(),
+				"turn_id":               map[string]any{"type": "integer", "minimum": 1, "description": "The turn you act for. It has to be taken and not ended."},
+				"request_id":            describedStr("Your id for this call. The same id with the same arguments returns the first answer."),
+				"expected_version":      map[string]any{"type": "integer", "minimum": 1, "description": "The task's version from task_get."},
+				"expected_turn_version": map[string]any{"type": "integer", "minimum": 1, "description": "The task's turn_version from task_get."},
+				"claim_token":           describedStr("The token turn_patch returned when you took this turn with started_at."),
+				"operation_key":         describedStr("Your idempotency key for this one action (1..128 letters, digits, _ or -). It keeps naming the same target. A different key on a turn that already recorded a dispatch is refused unless observed is not_accepted."),
+				"operation_target":      describedStr("What the action acts on (at most 512 characters). For a worker assignment, the worker's session id."),
+				"dispatch_state":        describedStr("intended (decided, not sent) or dispatched (handed over). dispatched does not go back to intended."),
+				"observed":              describedStr("Only not_accepted: you established that the dispatch recorded earlier never landed. A timeout or a lost reply does not establish that. Refused over a worker's receipt."),
+				"proof_id":              describedStr("Only for an assignment an earlier image reserved, which is refused as already reserved. Your id for the receiver's recorded refusal; with observed not_accepted, the reserved operation_key and its target, it lets that key go out once."),
+				"expected_book_version": map[string]any{"type": "integer", "minimum": 1, "description": "Only with proof_id: the book_version from task_get."},
 			}, "required": []string{"task_id", "turn_id", "request_id", "expected_version", "expected_turn_version", "claim_token", "operation_key", "dispatch_state"}, "additionalProperties": false},
 		},
 		turnSendDefinition(),

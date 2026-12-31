@@ -67,7 +67,7 @@ DB를 열고, 호출 하나를 트랜잭션 하나로 감싸고, 도구 이름�
 - **코드 위치**: `manager_work_db_mcp.go` `managerWorkDBToolDefinitions`, `laneToolDefinitions`, `rawSQLOffered` · `session_work_tools.go` `workToolDefinitions`, `workSurfaceTail`
 - **소비 하위 영역**: 이 영역(`tools/list`와 `checkWorkFields`)
 - **부르는 정의 함수**: `taskBookToolDefinitions`·`directToolDefinitions`(부모 기장·직접 진행), `reviewToolDefinitions`·`taskCancelBackfillDefinition`(상태 전이), `monitorToolDefinitions`·`roundDefinitions`·`monitorReclaimDefinition`(모니터), `laneHandoverToolDefinitions`(레인), `parentReplyDefinition`(결과 수거), `workChoicesSchema`(작업·턴 기록)
-- **지켜야 할 조건**: 레인마다 보이는 목록이 다르다. 레인 하나인 매니저와 모니터는 쓰기 전부를 보고, 부모는 읽기·인계·직접 진행을 본다. raw SQL 짝은 디버그 사이드카의 부모(또는 레인 하나)에게만 보인다.
+- **지켜야 할 조건**: 레인마다 보이는 목록이 다르다. 레인 하나인 매니저와 모니터는 쓰기 전부를 보고, 부모는 읽기·인계·직접 진행을 본다. raw SQL 짝은 디버그 사이드카의 부모(또는 레인 하나)에게만 보인다. 슬롯에 읽을 것이 남지 않은 도구는 뺀다(`managerWorkDB.toolDefinitions`) — 기장이 퇴역했으면 `task_book_get`·`task_book_put`·`task_cancel_backfill`, 예약 원장이 비었으면 `monitor_round_inspect`. 슬롯을 읽지 못하면 빼지 않는다.
 
 ## 공용 타입과 오류
 

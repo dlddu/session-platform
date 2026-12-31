@@ -248,7 +248,7 @@
 
 - **방식**: MCP 도구 (일회성)
 - **코드 위치**: `session_work_cancel.go` `backfillCancelledTasks`
-- **소비**: 모니터 레인과 레인 하나인 매니저
+- **소비**: 모니터 레인과 레인 하나인 매니저. 기장이 퇴역한 슬롯의 목록에는 없다 — 읽을 진술이 남아 있지 않다
 - **입력**: `{request_id, after_id?, limit?, dry_run?}` — 작업을 지목하지 않고 버전도 잡지 않는다
 - **출력**: `scanned`, 쓴 작업(출발 상태와 근거 필드), `already_cancelled`, `refused`(사유), `counted_as_delivered`, 그리고 제목을 지울 수 없어 남긴 `title_kept`
 - **지켜야 할 조건**:
@@ -308,7 +308,7 @@
 
 - **방식**: MCP 도구
 - **코드 위치**: `session_work_round.go` `runRound`, `inspectRound`, `guardRoundDispatch` · 표 퇴역의 백업·게이트 드롭은 `session_work_round_retire.go`(호출처 없음, 2단계 전용)
-- **소비**: 모니터 레인만. 다른 호출자는 `conflict "requires the monitor lane"`을 받고, 레인 하나인 매니저의 목록에도 없다
+- **소비**: 모니터 레인만. 다른 호출자는 `conflict "requires the monitor lane"`을 받고, 레인 하나인 매니저의 목록에도 없다. 모니터 레인의 목록에도 예약이 남은 슬롯에서만 나온다(`roundLedgerEmpty`)
 - **입력**: `limit`, `after_id`, `after_turn_id`. 응답은 `reserved`·`uncollected`와 `reservations` 배열(항목마다 `task_id`·`turn_id`·`action_intents`)이다. 옛 이미지가 남긴 예약 원장을 읽으며 세대로 거르지 않는다
 - **지켜야 할 조건**:
   - 회차는 색인하지 않는다. 모니터가 `task_list status=planned`·`task_list status=running`을 각자의 `next_cursor`로 끝까지 읽고, 그 작업마다 `turn_list open=true`를 그 턴 커서로 끝까지 읽는다. 열린 턴이 없는 작업이 등록 경우(턴 0)다. `review`·`completed`·`cancelled`·`unknown` 작업은 `task_list`의 상태 필터에서 이미 빠진다. 대상이 없으면 빈 페이지가 오고, 그것이 빈 회차다. 끊기면 첫 페이지부터 다시 읽는다 — 저장된 커서가 없다.
