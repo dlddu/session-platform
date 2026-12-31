@@ -23,14 +23,14 @@
 4. **수거** — 작업자가 끝나면 사이드카가 final 원문을 `response`에 쓴다. [turn_collect](#turn_collect)에 `close: true`를 주면 작업자의 끝 시각으로 턴을 닫는다. 모델은 이 값을 넘기지 않는다(AC-N18).
 5. **완료 또는 검토**:
     - 사람의 판단이 필요 없으면 [task_book_put](#task_book_gettask_book_put)에 완료 판정을 쓰고 `task_put {status: "completed"}`(`complete`)를 부른다. 판정이 없으면 완료 쓰기는 `conflict`다.
-    - 사람이 판단해야 하면 [task_review_open](#task_review_opentask_review_resumetask_review_complete)으로 `review`에 넣고, 질문과 선택지를 내놓는다(`ask`).
+    - 사람이 판단해야 하면 [task_review_open](#task_review_opentask_review_returntask_review_resumetask_review_complete)으로 `review`에 넣고, 질문과 선택지를 내놓는다(`ask`).
 6. **[검토 답변](../manager-work-system/glossary.md#검토-답변-review-answer)** — 앱이 [POST /work/review-answers](#post-workreview-answers)로, 부모가 채팅에서 받은 답이면 [task_review_answer](#task_review_answer)로 사람의 답을 저장한다. `review`인 작업만 받는다. 한 트랜잭션에서 다음이 일어난다.
     - 새 턴이 생긴다.
     - 작업이 `review`에서 `planned`로 접수된다(`receiveReviewAnswerOnReviewTask`).
     - 고른 선택지에 `action`이 있으면 결정이 기록된다.
 
     커밋한 뒤 사이드카가 모니터 레인에 답변 통지를 한 번 보낸다(기록하지 않는다 — 놓치면 정기 회차가 찾는다).
-7. **재개와 완료** — 모니터가 제출된 턴을 처리하고 [task_review_resume](#task_review_opentask_review_resumetask_review_complete)으로 `running`에 되돌린다. 수락이 제출되면 `task_review_complete`(`accept_and_complete`)로 끝낸다.
+7. **재개와 완료** — 모니터가 제출된 턴을 처리하고 [task_review_resume](#task_review_opentask_review_returntask_review_resumetask_review_complete)으로 `running`에 되돌린다. 수락이 제출되면 `task_review_complete`(`accept_and_complete`)로 끝낸다.
 8. **백스톱** — 예약된 반복 프롬프트([scheduler MCP](#scheduler-mcp))가 모니터를 깨우면 `task_list`(status=planned, 이어서 status=running)와 각 작업의 `turn_list`(open=true)로 진행 중·예정 작업과 그 미결 요청을 훑는다. 회차 전용 명단 도구는 없다.
 
 갈래는 둘이다. 끝난 작업(`completed`·`cancelled`)은 다시 열리지 않는다 — 정정은 새 작업이다(2026-12-11).
@@ -51,7 +51,7 @@
 
 | 주소 | 호출자 | 받는 도구 |
 |---|---|---|
-| `/manager-work-db/mcp` | 레인 하나인 매니저 (`lane=""`) | 작업 기록 도구 전부 — 읽기·쓰기·기장·검토 3종·취소 백필. 회차·직접 진행·인계 도구는 없다. 부모 에이전트 주소가 있으면 `task_direct_reply_context`·`task_review_answer`, 디버그 사이드카면 `raw_query`·`raw_exec` |
+| `/manager-work-db/mcp` | 레인 하나인 매니저 (`lane=""`) | 작업 기록 도구 전부 — 읽기·쓰기·기장·검토 4종·취소 백필. 회차·직접 진행·인계 도구는 없다. 부모 에이전트 주소가 있으면 `task_direct_reply_context`·`task_review_answer`, 디버그 사이드카면 `raw_query`·`raw_exec` |
 | `/manager-work-db/mcp/lane/parent/<run>` | 부모 레인 | 읽기, 직접 진행 3종, 직접 진행이 여는 쓰기(목록에는 보이지만 직접 진행 중인 작업에만 통과. `task_put`은 새 `planned` 작업을 만들 때도 통과), `lane_ask`·`lane_answer`, 기장 읽기. 부모 에이전트 주소가 있으면 `task_direct_reply_context`·`task_review_answer`. 디버그 사이드카면 `raw_query`·`raw_exec` |
 | `/manager-work-db/mcp/lane/monitor/<run>` | 모니터 레인 | 작업 기록 도구 전부, 회차 5종, `task_direct_get`. 인증된 모니터에만 `reclaim_snapshot_workload_pod` |
 
@@ -74,7 +74,7 @@
 
 | 쓰기 | 잡는 값 | 움직이는 값 |
 |---|---|---|
-| `task_put`, `task_delete`, 검토 3종 | `expected_version` | 작업 `version` |
+| `task_put`, `task_delete`, 검토 4종 | `expected_version` | 작업 `version` |
 | `turn_append`, `turn_patch`, `turn_dispatch` | `expected_version`(움직이지 않고 비교만) + `expected_turn_version` | `turn_version` |
 | `task_book_put` | `expected_book_version` | `book_version` |
 
@@ -127,6 +127,7 @@
 | 아무 상태 → 아무 상태 | `task_put` | version CAS. `review`로 가는 이동은 거절, 표시상 `review`이면 거절, 열린 검토 기록이 있으면 `running`·`completed` 거절 |
 | → `review` | `task_review_open` | 작업의 마지막 턴이면서 열린 턴, 끝난 작업(`completed`·`cancelled`)은 거절 |
 | `review` → `planned` | 검토 답변 저장(`POST /work/review-answers`·`task_review_answer`)만 | 사람이 검토 답변을 보낸 트랜잭션에서 접수된다(`receiveReviewAnswerOnReviewTask`) |
+| `planned` → `review` | `task_review_return` | 결정 없이 되묻기만 한 마지막 답과 그 설명 |
 | → `running` | `task_review_resume` | 열린 검토 뒤에 저장된 요청 |
 | → `completed` | `task_review_complete` | 열린 검토가 있거나 이미 재개된 `running`, 원래 기준 인용, 열린 요청 없음 |
 | `completed` → `cancelled` | `task_cancel_backfill` | 기장의 구조화된 취소 진술 |
@@ -146,7 +147,7 @@
   - 검토 중인 작업에 `turn_append`는 거절된다. DB 트리거 `sp_work_review_refuses_turn`도 막는다. 사람의 새 요청은 요청 경로로만 들어온다.
   - 이미 잡힌 턴에 `started_at`을 쓰면 `conflict`다.
   - 끝난 턴(`ended_at` 있음)의 `request`·`instruction`·`response`·`explanation`은 고칠 수 없다. 다시 열려면 `ended_at`을 지운다.
-  - `question`·`choices`는 비우는 것(`null`·`[]`)만 받는다. 적으려 하면 `invalid_argument`다 — 사람에게 묻는 길은 [task_review_open](#task_review_opentask_review_resumetask_review_complete) 하나다(`session_work_turns.go` `refuseQuestionOutsideReview`, 2026-12-11).
+  - `question`·`choices`는 비우는 것(`null`·`[]`)만 받는다. 적으려 하면 `invalid_argument`다 — 사람에게 묻는 길은 [task_review_open](#task_review_opentask_review_returntask_review_resumetask_review_complete) 하나다(`session_work_turns.go` `refuseQuestionOutsideReview`, 2026-12-11).
   - `review`가 아닌 작업의 최신 턴은 질문·선택지 없이 투영된다(`workDecisionTail`). 옛 이미지가 남긴 것은 `turn_list`에 이력으로 남는다.
   - 검토 중인 질문과 선택지는 제출 전까지 바꿀 수 없다. 트리거 `sp_work_review_preserves_offer`도 막는다.
   - 돌아온 결과의 칸은 쓰지 못한다 — 어느 턴에도 `response`를 쓰지 않고, 배정 턴의 `session_seq`·`ended_at`과 요청을 닫는 `ended_at`도 쓰지 않는다(요청을 다시 여는 비우기는 된다). `turn_append`도 `response`를 받지 않는다. 모두 `invalid_argument`이고 [turn_collect](#turn_collect)를 이름으로 댄다(AC-N18).
@@ -219,16 +220,18 @@
   - 녹취·자격 증명·로그인 코드는 넣지 않는다(`docs/manager-work-system-contract.md`).
 - **사용 용어**: [부모 기장](../manager-work-system/glossary.md#부모-기장-task-book), [완료 판정](../manager-work-system/glossary.md#완료-판정-completion-verdict)
 
-## task_review_open·task_review_resume·task_review_complete
+## task_review_open·task_review_return·task_review_resume·task_review_complete
 
 - **방식**: MCP 도구
 - **코드 위치**: `session_work_review.go` `openTaskReview`, `closeTaskReview`, `requireCompletableTask`, `reviewAnsweredByAReviewAnswer`
 - **소비**: 모니터 레인과 레인 하나인 매니저. 부모 레인은 직접 진행 중에도 부를 수 없다
 - **입력**:
   - `task_review_open {task_id, request_id, turn_id, expected_version, expected_turn_version, expected_book_version, review{target, scope, route, question, basis, choices}}`
+  - `return`: `{task_id, request_id, inquiry_turn_id, explanation_turn_id?, undecided, expected_version, expected_turn_version, expected_book_version}`
   - `resume`·`complete`: `{task_id, request_id, expected_version, expected_book_version, outcome}` — `outcome`은 `evidence`, `remaining`, `completion_criteria`. `accepted`·`accepted_turn_id`·`accepted_request`는 선택이고 닫힌 검토 이력에 적힐 뿐 대조하지 않는다(`accepted: false`만 거절)
 - **전이**:
   - `open`: `→ review`. 열린 검토가 있으면 같은 주제는 `already_open`, 다른 주제는 `conflict`다. `completed`·`cancelled`는 `conflict`로 거절한다. 사람에게 질문·선택지를 내놓는 길은 이 호출 하나다.
+  - `return`: `planned → review`. 사람의 마지막 답이 되묻기만 했고 설명이 적혔을 때, 열린 그 검토를 같은 질문·선택지로 다시 보인다(`session_work_review_return.go` `returnTaskReview`). 결정이 기록됐거나 새 요청·끝나지 않은 턴이 있으면 `conflict`, 이미 다시 보이는 중이면 `already_shown`이다.
   - `resume`: `planned → running`. 열린 검토 뒤에 저장된 요청이 있어야 한다.
   - `complete`: `→ completed`. 열린 검토가 있거나 이미 재개된 `running` 작업이어야 하고, 원래 기준을 그대로 인용하며 열린 요청 턴이 없고, 모니터의 완료 판정이 있어야 한다(AC-N19). 사람이 고른 선택이 `accept`인지는 읽지 않는다.
 - **실패**:

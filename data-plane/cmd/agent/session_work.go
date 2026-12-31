@@ -117,7 +117,7 @@ CREATE TABLE IF NOT EXISTS sp_work_turn_origin (
 	author TEXT NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS sp_work_turn_origin_source ON sp_work_turn_origin (origin, source_id);
-` + workCompletionVerdictDDL + workReviewDecisionDDL + workReviewSubjectDDL + workTaskRestrictionDDL + workPreservedRecordDDL + workPreservedObservationDDL + workPreservedObligationDDL + workSessionHoldDDL + workSessionCleanupDDL + workDirectDDL + directEventDDL + workChatAnswerDDL
+` + workCompletionVerdictDDL + workReviewDecisionDDL + workReviewSubjectDDL + workReviewReturnDDL + workTaskRestrictionDDL + workPreservedRecordDDL + workPreservedObservationDDL + workPreservedObligationDDL + workSessionHoldDDL + workSessionCleanupDDL + workDirectDDL + directEventDDL + workChatAnswerDDL
 
 // The records that existed only to manage the move onto the work records, and
 // that this image removes once a slot is past it: the step logs of the
@@ -603,6 +603,11 @@ type workArgs struct {
 	// agreed records (session_work_review.go).
 	Review  *workReviewInput   `json:"review,omitempty"`
 	Outcome *workReviewOutcome `json:"outcome,omitempty"`
+	// The person's question that decided nothing, the turn that explains it and
+	// what they still have to settle (session_work_review_return.go).
+	InquiryTurnID     *int64 `json:"inquiry_turn_id,omitempty"`
+	ExplanationTurnID *int64 `json:"explanation_turn_id,omitempty"`
+	Undecided         string `json:"undecided,omitempty"`
 	// The one task a person selected to be carried through the conversation:
 	// which selection it is, why they chose it, the compare-and-swap value for
 	// handing it back, and what the parent says on the way out (AC-N17,
@@ -652,12 +657,12 @@ var workTools = []string{
 	// completion criteria, which is the one condition every way into
 	// `completed` shares (session_work_completion_record.go).
 	taskCompletionVerdictTool,
-	// The three review calls: entering the one status a person's judgement puts
-	// a task in, and the two that run after they have answered. They are their
+	// The review calls: entering the one status a person's judgement puts a task
+	// in, and the three that run after they have answered. They are their
 	// own calls rather than a status a task_put could write, because the status
 	// is the easy half — what makes a review real is the question, the route and
 	// the evidence landing with it (session_work_review.go).
-	taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool,
+	taskReviewOpenTool, taskReviewReturnTool, taskReviewResumeTool, taskReviewCompleteTool,
 	sessionCleanupListTool, sessionCleanupDeleteTool, sessionCleanupRetainTool,
 	// The one-off that writes the cancelled status onto tasks whose cancellation
 	// the parent had already recorded in its own bookkeeping, back when there was
@@ -1268,7 +1273,7 @@ func (s *managerWorkDB) work(ctx context.Context, caller workCaller, name string
 		result, err = putWorkLegacy(ctx, tx, a, now)
 	case taskCompletionVerdictTool:
 		result, err = putCompletionVerdict(ctx, tx, a)
-	case taskReviewOpenTool, taskReviewResumeTool, taskReviewCompleteTool:
+	case taskReviewOpenTool, taskReviewReturnTool, taskReviewResumeTool, taskReviewCompleteTool:
 		result, err = runReviewTool(ctx, tx, name, a, now)
 	case taskCancelBackfillTool:
 		result, err = backfillCancelledTasks(ctx, tx, a, now)

@@ -365,7 +365,9 @@ task_review_complete({task_id, request_id, expected_version, expected_book_versi
 
 - **같은 승인을 두 번 만들지 않는다.** 같은 `target·scope·route` 를 다시 물으면
   `already_open: true` 로 **아무것도 쓰이지 않는다**(카운터·version 불변) — 다른
-  `request_id` 여도, 사람이 새 요청을 남긴 뒤여도. 열린 승인이 있는데 **다른**
+  `request_id` 여도, 사람이 새 요청을 남긴 뒤여도. 답이 와서 `planned` 로 내려간
+  작업이면 `not_shown` 이 함께 온다 — 사람에게 보이는 상태가 아니라는 뜻이다. 그 답이
+  되묻기만 했고 설명이 적혔으면 `task_review_return` 으로 같은 검토를 다시 보인다. 열린 승인이 있는데 **다른**
   결정을 물으면 `conflict` 다. 판정은 카운터를 집기 전에 하므로 낡은 값을 쥔
   경합도 승인을 쌓지 못한다.
 - **보류·승인 미적용이면 review 다.** `evidence` 나 `remaining` 이 비면 resume

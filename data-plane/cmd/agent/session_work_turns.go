@@ -220,6 +220,17 @@ func patchWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (
 		if err := refuseQuestionOutsideReview(a.Turn); err != nil {
 			return nil, err
 		}
+		// An answered review is still open until it is settled, and an answer
+		// that only asked something puts this same question back in front of the
+		// person (session_work_review_return.go). The choices have no other copy.
+		open, found, err := readOpenReviewSubject(ctx, tx, a.TaskID)
+		if err != nil {
+			return nil, err
+		}
+		if found && open["turn_id"] == current.ID && current.Question != nil {
+			return nil, workFail("conflict", "this turn asks the task's open review — settle it with "+
+				taskReviewResumeTool+" or "+taskReviewCompleteTool+" before clearing its question")
+		}
 	}
 	if err := validateTurnQuestion(&current, a.Turn); err != nil {
 		return nil, err
