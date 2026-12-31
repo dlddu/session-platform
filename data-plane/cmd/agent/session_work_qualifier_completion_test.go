@@ -150,7 +150,6 @@ func TestANestedQualifierIsRecoveredOnAReleasedRow(t *testing.T) {
 		t.Fatalf("apply = %d %v", code, applied)
 	}
 
-	// Restart, then read both lanes' ordinary answer.
 	upgraded.Close()
 	again, err := newManagerWorkDB(dir, false, testLogger())
 	if err != nil {

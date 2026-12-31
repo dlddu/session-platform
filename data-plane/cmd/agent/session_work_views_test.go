@@ -312,7 +312,6 @@ func TestWorkViewsPageTurnsFromEitherEnd(t *testing.T) {
 		t.Fatalf("the oldest-first default moved: %+v", asc)
 	}
 
-	// before_turn_id with no value is "from the newest turn".
 	desc := read("task_id=task-ends&before_turn_id=")
 	if desc.Order != "desc" {
 		t.Fatalf("a newest-first page did not say so: %+v", desc)
