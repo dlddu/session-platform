@@ -37,7 +37,6 @@ func TestDedicatedPod_SessionsMapToUniquePods(t *testing.T) {
 	ns := sessionNamespace()
 
 	const n = 3
-	seen := map[string]string{} // pod name -> session id
 	for i := 0; i < n; i++ {
 		s := createSession(t, fmt.Sprintf("%s-%d", uniqueName(t), i))
 		if s.Pod == "" {

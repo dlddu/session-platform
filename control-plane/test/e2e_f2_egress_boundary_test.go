@@ -2,13 +2,6 @@
 
 // 검증 시나리오: approval-gate.md#시나리오 2
 //
-// AC-F2's network boundary (docs/prd/approval-gate.md), enforced — not just
-// present — on the deployed SUT, for a session of the gated type.
-// kind's kindnet enforces NetworkPolicy since v0.24.0, so a refused connection
-// here is the policy at work. Every refusal is paired with a control: the same
-// destination dialled from a pod the policy does not confine (the session's
-// helper pod) must connect, or the refusal would prove nothing beyond "that
-// address is dead in this cluster".
 package e2e_test
 
 import (

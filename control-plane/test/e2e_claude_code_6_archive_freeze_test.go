@@ -2,8 +2,6 @@
 
 // 검증 시나리오: claude-code-workload.md#시나리오 6
 //
-// 이 파일이 무엇을 사고 무엇을 사지 않는지, 그리고 이웃 파일과의 경계는
-// docs/test/e2e.md 의 매핑 행과 §「남은 미검증 분기」가 갖는다.
 package e2e_test
 
 import (

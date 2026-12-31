@@ -57,7 +57,6 @@ func writeStateArchiveExcluding(w io.Writer, stateDir, sharedDir string, scrollb
 		return err
 	}
 
-	entryCount := 1 // scrollback
 	if err := archiveTree(tw, stateDir, claudeArchiveStateRoot, &entryCount, skip); err != nil {
 		_ = tw.Close()
 		return err

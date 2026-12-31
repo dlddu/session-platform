@@ -31,7 +31,6 @@ const parentSpanID = "00f067aa0ba902b7"
 // exercise the handler with.
 const tracedPath = "/api/v1/sessions/sess-3f1/work/tasks/task-7/turns?after_turn_id=984"
 
-// turnsRoute is the pattern the mux matches tracedPath against.
 const turnsRoute = "GET /api/v1/sessions/{id}/work/tasks/{taskID}/turns"
 
 var testTraceID = [16]byte{0x4b, 0xf9, 0x2f, 0x35, 0x77, 0xb3, 0x4d, 0xa6, 0xa3, 0xce, 0x92, 0x9d, 0x0e, 0x0e, 0x47, 0x36}
