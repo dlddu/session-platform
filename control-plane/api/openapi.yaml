@@ -1640,6 +1640,11 @@ components:
             The session's marketplace plugin selection, fixed at creation and
             carried across snapshot/restore (AC-L1). Absent when the session was
             created without one and runs its type's platform-default plugins.
+        role:
+          type: boolean
+          description: >
+            Present and true when the session was created as a role session
+            (AC-R1). Fixed at creation and carried across snapshot/restore.
         reasoningEffort:
           type: string
           description: >
@@ -1707,6 +1712,16 @@ components:
             value is passed literally and takes precedence over the platform
             ConfigMap default. The catalog returned by GET /config is advisory,
             not an allowlist. Credentials are never accepted in this request.
+        role:
+          type: boolean
+          description: >
+            Marks the session as a role session (AC-R1): its agent reads the
+            session's role once per pod with the K3s MCP tool `role_get` and
+            passes it unchanged to the CLI as its system or developer
+            instructions; a turn whose role cannot be read does not start.
+            Valid when workloadType is `claude-code`, `codex-task` or `shell`;
+            any other type answers 400. Omitted or false, the session is not a
+            role session.
         plugins:
           type: array
           minItems: 1

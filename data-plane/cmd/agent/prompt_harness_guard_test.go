@@ -14,6 +14,16 @@ import (
 // This tripwire covers the doors those tests do not: a new instructions key,
 // an appended system prompt, a CLAUDE.md or AGENTS.md written by the image.
 // Finding one of these means the change needs the AC amended first.
+//
+// roleDoors are the one line per runner that AC-A5 완료 조건 7 admits: a role
+// session's role, written and approved by the owner, passed on unchanged. Each
+// must appear exactly once and is taken out before the scan, so any other use
+// of the same keys still fails.
+var roleDoors = map[string]string{
+	"../../claude-runner/lib.mjs": "options.systemPrompt = { ...options.systemPrompt, append: role };",
+	"../../codex-runner/lib.mjs":  "params.developerInstructions = role;",
+}
+
 func TestNoPromptHarnessInPlatformSources(t *testing.T) {
 	forbidden := []string{
 		`"instructions"`,         // MCP initialize instructions, codex config key
@@ -35,6 +45,7 @@ func TestNoPromptHarnessInPlatformSources(t *testing.T) {
 		{"../..", "Dockerfile", ""},
 	}
 	checked := 0
+	doorsSeen := 0
 	for _, root := range roots {
 		entries, err := os.ReadDir(root.dir)
 		if err != nil {
@@ -51,12 +62,23 @@ func TestNoPromptHarnessInPlatformSources(t *testing.T) {
 				t.Fatal(err)
 			}
 			checked++
+			text := string(data)
+			if door, ok := roleDoors[path]; ok {
+				doorsSeen++
+				if n := strings.Count(text, door); n != 1 {
+					t.Errorf("%s has the role door %q %d times, want once (AC-A5 완료 조건 7)", path, door, n)
+				}
+				text = strings.Replace(text, door, "", 1)
+			}
 			for _, word := range forbidden {
-				if strings.Contains(string(data), word) {
+				if strings.Contains(text, word) {
 					t.Errorf("%s contains %q: the platform must not shape the model's input with prompts (AC-A5)", path, word)
 				}
 			}
 		}
+	}
+	if doorsSeen != len(roleDoors) {
+		t.Fatalf("found %d of %d role door files: the guard is not looking where the runners are", doorsSeen, len(roleDoors))
 	}
 	if checked < 10 {
 		t.Fatalf("scanned only %d files: the guard is not looking where the code is", checked)

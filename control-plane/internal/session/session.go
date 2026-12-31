@@ -197,6 +197,20 @@ func TakesPlugins(workload WorkloadType) bool {
 	}
 }
 
+// TakesRole reports whether a session of the workload type may be started as a
+// role session (AC-R1). Only the types whose agent puts the role in front of
+// every model turn take it; shell takes it too because it runs no model turn,
+// so there is no turn that could start without the role. A type that would
+// silently ignore the role refuses it instead.
+func TakesRole(workload WorkloadType) bool {
+	switch workload {
+	case WorkloadTypeClaudeCode, WorkloadTypeCodexTask, WorkloadTypeShell:
+		return true
+	default:
+		return false
+	}
+}
+
 // NormalizeReasoningEffort validates the session's reasoning effort (AC-E8).
 // Empty means unset — the CLI's own default — and is valid for every type; a
 // value is valid only when the type's catalog entry lists it, so the catalog
@@ -297,6 +311,10 @@ type Session struct {
 	// Model and ReasoningEffort, a restore from snapshot may change it
 	// (RestoreOptions), since that is when a new pod starts. Absent means 1.
 	MemoryMultiplier int `json:"memoryMultiplier,omitempty"`
+	// Role marks a role session (AC-R1): its agent reads the session's role
+	// before the first model turn and refuses a turn without it. Fixed at
+	// creation and carried across snapshot/restore.
+	Role bool `json:"role,omitempty"`
 	// Tenant is the tenant that owns the session (docs/prd/multitenancy.md,
 	// AC-K2), fixed at creation. Empty means operator-owned: sessions created
 	// before tenancy existed, or by the operator without naming a tenant.

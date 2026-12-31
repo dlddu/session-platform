@@ -28,6 +28,8 @@ type CreateRequest struct {
 	// applies regardless of workload type and changes afterwards only through
 	// a restore from snapshot (RestoreOptions).
 	MemoryMultiplier int
+	// Role starts a role session (AC-R1); TakesRole decides which types may.
+	Role bool
 	// Tenant names the owning tenant (AC-K2). The API fills it from the
 	// caller; the manager stores it verbatim.
 	Tenant string

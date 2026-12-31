@@ -146,6 +146,7 @@ func main() {
 			Tools:          auth.tools,
 			CLI:            claudeCLI{effort: auth.effort, platform: platform, agentURL: loopbackAgentURL(addr), agentBinary: agentExecutable()},
 			RunEnv:         otel.claudeRunEnv(os.Getenv(sessionIDEnv)),
+			Role:           roleSessionFromEnv(platform.mcpURL(), env("CLAUDE_CODE_STATE_DIR", defaultClaudeStateDir)),
 			ScrollbackFile: scrollbackMirrorPath(env("CLAUDE_CODE_STATE_DIR", defaultClaudeStateDir)),
 		})
 		if err != nil {

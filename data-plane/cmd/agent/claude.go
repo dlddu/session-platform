@@ -186,6 +186,8 @@ type claudeConfig struct {
 	// pod's: what one workload (one lane) needs and its sibling must not
 	// share, such as codex's telemetry identity.
 	RunEnv []string
+	// Role is a role session's role source (AC-R1), nil for any other session.
+	Role *roleInstructions
 	// ScrollbackFile, when set, is where the scrollback is mirrored on the
 	// pod's own disk so a container restart resumes it
 	// (scrollback_mirror.go). Empty keeps it in memory only.
@@ -331,6 +333,8 @@ type claudeWorkload struct {
 	runOutputLimit    int
 	scrollbackLimit   int
 	runEnv            []string
+	// role is nil unless this is a role session (AC-R1).
+	role *roleInstructions
 
 	now        func() time.Time
 	ctx        context.Context
@@ -413,6 +417,7 @@ func newClaudeWorkload(cfg claudeConfig) (*claudeWorkload, error) {
 		scrollbackLimit: scrollbackLimit,
 		scrollbackFile:  cfg.ScrollbackFile,
 		runEnv:          slices.Clone(cfg.RunEnv),
+		role:            cfg.Role,
 		queue:           list.New(),
 		tickets:         newTurnTicketBook(),
 		turnKeys:        &turnKeyBook{dir: filepath.Join(stateDir, turnKeyDir)},
@@ -780,13 +785,24 @@ func (c *claudeWorkload) runWorker() {
 			runnerOut, closeToolLog = io.MultiWriter(stdout, tap), tap.Close
 		}
 		stopSlotWatch := c.watchAuthSlot()
-		err := c.runner.Run(runCtx, c.argv(prompt, resume, job.toolApprovals, job.attachments...), runnerOptions{
-			Dir:    c.workDir,
-			Env:    append(environmentWithHome(c.homeDir), c.runEnv...),
-			Stdin:  steerIn,
-			Stdout: runnerOut,
-			Stderr: stderr,
-		})
+		argv := c.argv(prompt, resume, job.toolApprovals, job.attachments...)
+		// A role session's turn never runs without its role (AC-R1): when the
+		// role cannot be read the runner is not started at all.
+		roleFile, err := c.role.path(runCtx)
+		if err != nil {
+			fmt.Fprintf(stderr, "session-platform: the turn did not start because this role session's role could not be read: %s\n", c.redactString(err.Error()))
+		} else {
+			if roleFile != "" {
+				argv = withRoleFile(argv, roleFile)
+			}
+			err = c.runner.Run(runCtx, argv, runnerOptions{
+				Dir:    c.workDir,
+				Env:    append(environmentWithHome(c.homeDir), c.runEnv...),
+				Stdin:  steerIn,
+				Stdout: runnerOut,
+				Stderr: stderr,
+			})
+		}
 		closeToolLog()
 		timedOut := errors.Is(runCtx.Err(), context.DeadlineExceeded)
 		// The runner has exited: nothing can be steered into this turn any
