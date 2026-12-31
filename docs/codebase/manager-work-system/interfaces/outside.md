@@ -56,11 +56,12 @@
 
 ## 답변 통지
 
-- **방식**: 루프백 HTTP (모니터 레인), 한 번
-- **코드 위치**: `session_work_answer_notice.go` `managerWorkDB.hasMonitorLane`, `managerWorkDB.sendAnswerNotice`, `answerNoticePrompt`, `answerNoticeID`
+- **방식**: 루프백 HTTP (모니터 레인). 저장 직후 한 번, 배정이 없으면 후속
+- **코드 위치**: `session_work_answer_notice.go` `managerWorkDB.hasMonitorLane`, `managerWorkDB.sendAnswerNotice`, `answerNoticePrompt`, `answerNoticeID` · `session_work_answer_follow.go` `managerWorkDB.runAnswerFollow`, `managerWorkDB.followAnswers`, `answerResumePrompt`
 - **부르는 다른 하위 영역**: 레인·인계 `monitorLaneClient.ask`
 - **지켜야 할 조건**:
-    - 기록하지 않는다. 통지 행·임대·재전달·시도 횟수가 없다(2026-12-13). 홉이 실패하면 로그만 남긴다.
+    - 기록하지 않는다. 통지 행·임대·시도 횟수가 없다(2026-12-13). 저장 경로는 홉이 실패하면 로그만 남긴다.
+    - 배정 접수가 없는 열린 답은 후속 루프가 턴에서 다시 읽는다. 읽히지 않은 통지는 다시 보내고, 담당 세션이 내려갔다가 올라오면 재개 통지(`resume-<턴 id>`)를 보낸다. 본 것은 메모리에만 있다.
     - 놓친 답은 모니터의 정기 회차가 열린 턴으로 찾는다. 회차는 시작하지 않은 검토 답변 턴(출처 `review_answer`)을 먼저 집는다(`session_work_round.go`).
     - 한 번만 처리하는 것은 턴의 `started_at`이 지킨다. 전달문이 이미 시작된 턴이면 아무것도 하지 말라고 말한다.
     - 전달문(`answerNoticePrompt`)은 플러그인 마켓 스킬이 인용한다. 스킬은 옛 파드가 보내는 `delivery=wake-<턴 id>`와 `attempt=`도 함께 알아본다. 바꾸면 그쪽도 바꿔야 한다([검토 답변 저장과 답변 통지](../../complexity.md#검토-답변-저장과-답변-통지)).

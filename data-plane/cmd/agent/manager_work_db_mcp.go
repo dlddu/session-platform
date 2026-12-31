@@ -89,6 +89,7 @@ type managerWorkDB struct {
 	// nil is not a degraded mode — it is a sidecar with no second lane to hand
 	// anything to, which is what every unpaired manager is.
 	monitorLane *monitorLaneClient
+	answers     answerFollow
 	parentAgent *agentLoopbackClient
 	// maintenance is the operator's roster-retirement path. It is built with
 	// the handler rather than on demand so one slot has exactly one of it, and
