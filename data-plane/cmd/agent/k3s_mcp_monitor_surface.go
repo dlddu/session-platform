@@ -58,6 +58,13 @@ var k3sMCPMonitorDeniedTools = []string{
 	"resource_update",
 }
 
+// k3sMCPSessionDeleteTool needs nobody's approval, and is off the monitor's
+// surface for another reason: it deletes any session by id without asking
+// whether another task uses it or a turn is running. The monitor has a deletion
+// that asks (session_work_session_cleanup.go), and that one reaches the K3s MCP
+// at the plain address, not through this lane.
+const k3sMCPSessionDeleteTool = "session_delete"
+
 // k3sMCPMonitorKindGatedTools are the reads whose gate depends on what is being
 // read: the server asks for approval only for a sensitive kind. They stay on
 // the monitor lane's surface, because they are how a monitor sees a Pod's
@@ -153,6 +160,11 @@ func k3sMCPMonitorRefusal(name string, arguments json.RawMessage) string {
 			"The monitor watches the work and owns the records; a change to the cluster belongs to the lane a " +
 			"person is reading. Record what is needed and let the parent lane put it to them"
 	}
+	if name == k3sMCPSessionDeleteTool {
+		return name + " deletes a session without checking who still uses it, so this manager's monitor lane does not " +
+			"call it. Delete a finished task's session with " + sessionCleanupDeleteTool + " on the work database, which " +
+			"checks first. A session no task names is for a person to decide: report it instead"
+	}
 	if !containsString(k3sMCPMonitorKindGatedTools, name) {
 		return ""
 	}
@@ -167,6 +179,10 @@ func k3sMCPMonitorRefusal(name string, arguments json.RawMessage) string {
 	return name + " on " + kind + " needs a person's approval on the K3s MCP, and this manager's monitor lane runs " +
 		"unattended. This lane does not read " + kind + "; every other kind " + name + " reads — Pod status, " +
 		"container logs, a rollout's events — is open to it"
+}
+
+func k3sMCPMonitorHides(name string) bool {
+	return name == k3sMCPSessionDeleteTool || containsString(k3sMCPMonitorDeniedTools, name)
 }
 
 func k3sMCPMonitorSensitiveKind(kind string) bool {
@@ -384,7 +400,7 @@ func filterK3SMCPToolListPayload(payload []byte) ([]byte, bool) {
 		var named struct {
 			Name string `json:"name"`
 		}
-		if err := json.Unmarshal(tool, &named); err == nil && containsString(k3sMCPMonitorDeniedTools, named.Name) {
+		if err := json.Unmarshal(tool, &named); err == nil && k3sMCPMonitorHides(named.Name) {
 			dropped = true
 			continue
 		}

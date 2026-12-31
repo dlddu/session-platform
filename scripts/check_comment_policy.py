@@ -275,7 +275,6 @@ def surface_lines(tags: dict[str, str]) -> list[str]:
     return sorted(line for line in _de_out if line)
 
 
-# ── 원장 형식 ──
 # R6 — 원장이 가리키는 좌표에서 금지되는 형태. 확장자를 요구해 산문의 우연한 `낱말:1` 을 피하고,
 # 뒤에 숫자가 붙는 경우만 본다(`docs/test/e2e.md` 같은 순수 경로 포인터는 권장 형태라 걸리지 않는다).
 LINE_COORDINATE_RE = re.compile(r"[A-Za-z0-9_./-]+\.(?:go|ts|tsx|md|yaml|yml|sh|py):\d+(?:-\d+)?")
@@ -299,7 +298,7 @@ def fail(rule: str, message: str) -> None:
 
 
 def policy_docs() -> list[pathlib.Path]:
-    """R6 가 보는 범위 — 정책 디렉터리 안의 모든 마크다운(정렬).
+    """
 
     원장 한 파일만 보면 이 규칙은 조용히 헛돈다. 줄 번호 좌표를 가장 많이 적는 곳은 원장이
     아니라 `passes/` 의 판정 상세이고, 디렉터리로 이전하기 전 R6 는 단일 파일 전체(본문 +
@@ -434,11 +433,11 @@ def parse_ledger(text: str, surface: str, allow_empty: bool = False) -> list[dic
     for index, line in enumerate(table):
         cells = [c.strip() for c in line.strip("|").split("|")]
         if all(set(c) <= set("-: ") and c for c in cells):
-            continue  # 구분선
+            continue
         if index + 1 < len(table):
             nxt = [c.strip() for c in table[index + 1].strip("|").split("|")]
             if nxt and all(set(c) <= set("-: ") and c for c in nxt):
-                continue  # 구분선 바로 앞 = 헤더
+                continue
         if len(cells) != 6:
             raise SystemExit(f"{LEDGER.name}: {surface} 표의 행의 열 수가 6가 아니다 -> {line}")
         count = cells[2].strip("`")
@@ -494,7 +493,6 @@ def check_surface(
     """
     comment_files = {rel for rel, items in measured.items() if items}
 
-    # R1 — 범위의 실재와 유효성
     for row in rows:
         if not row["paths"]:
             fail("R1", f"{row['date']} 행에 범위 파일이 선언돼 있지 않다(빈 범위는 등재가 아니다).")
@@ -507,7 +505,6 @@ def check_surface(
                     " 그 범위는 다시 판정받아야 한다.",
                 )
 
-    # R3 — 범위 간 이중 계상
     seen: dict[str, str] = {}
     for row in rows:
         for rel in row["paths"]:
@@ -516,7 +513,6 @@ def check_surface(
             else:
                 seen[rel] = row["date"]
 
-    # R4 — 전수(합집합 == 실측 파일 집합). 빠진 파일의 주석은 영원히 미판정으로 남는다.
     missing = sorted(comment_files - set(seen))
     if missing:
         fail(
@@ -526,7 +522,6 @@ def check_surface(
             " 미판정으로 남는다 — 파일별로 행을 만들어 등재할 것.",
         )
 
-    # R2 — 등재값 ↔ 재측정
     for row in rows:
         hits = sorted(item for rel in row["paths"] if rel in in_scope for item in measured.get(rel, []))
         actual_fingerprint = fingerprint(hits)[:FINGERPRINT_LEN]
@@ -544,7 +539,6 @@ def check_surface(
                 f" 실측 `{actual_fingerprint}`. 줄 수가 같아도 내용이 바뀌면 재판정 대상이다.",
             )
 
-    # R5 — 판정 칸 표기 유효성
     for row in rows:
         if row["judgment"] not in JUDGED_MARKERS:
             fail(
@@ -584,10 +578,8 @@ def main() -> int:
 
     scanned, tags, unclassified = scan_files()
     in_scope = set(scanned)
-    # L — 모델 as-is 지문의 `lines=`·`files=` 값과 같은 표면.
     measured_l = {rel: comment_lines([rel], scanned) for rel in sorted(scanned)}
     hits = sorted(h for items in measured_l.values() for h in items)
-    # D·E — 둘째 진단 줄 `docstring=… eol=… unparsed=…` 의 표면.
     surface = surface_lines(tags)
     measured_d = group_by_path([x for x in surface if x.startswith("D:")], lambda x: x.split(":", 2)[1])
     measured_e = group_by_path([x for x in surface if x.startswith("E:")], lambda x: x.split(":", 2)[1])
@@ -600,7 +592,6 @@ def main() -> int:
     seen_d = check_surface("D", rows_d, set(tags), measured_d)
     seen_e = check_surface("E", rows_e, set(tags), measured_e)
 
-    # R6 — 줄 번호 좌표 금지(정책 디렉터리의 모든 마크다운)
     r6_docs = policy_docs()
     r6_lines = 0
     for doc in r6_docs:

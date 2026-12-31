@@ -3,7 +3,7 @@
 //
 //   claude-runner [--model <model|platform-default>] [--effort <effort>]
 //                 [--k3s-mcp-url <url> [--github-credentials-agent <path>]] [--questions-url <url>]
-//                 [--approvals-url <url>] [--resume] -- <prompt>
+//                 [--approvals-url <url>] [--role-file <path>] [--resume] -- <prompt>
 //
 // in the session workspace with HOME set to the session HOME, and projects the
 // JSON lines written here (data-plane/cmd/agent/claude_stream.go). Every SDK
@@ -155,6 +155,16 @@ async function main(argv) {
     await notice(`the previous conversation (${plan.sessionId}) is no longer on disk, so this turn starts a new one`);
   }
 
+  let role = null;
+  if (args.roleFile) {
+    try {
+      role = readFileSync(args.roleFile, "utf8");
+    } catch (err) {
+      await notice(`the turn did not start because the role could not be read: ${err.message}`);
+      return EXIT_TURN_FAILED;
+    }
+  }
+
   const plugins = readPlugins(home);
   const questionWaitMs = questionWaitFromEnv(process.env);
   const approvalWaitMs = approvalWaitFromEnv(process.env);
@@ -242,6 +252,7 @@ async function main(argv) {
     effort: args.effort,
     k3sMcpUrl: args.k3sMcpUrl,
     githubAgent: args.githubAgent,
+    role,
     cwd,
     claudeBin,
     plan,

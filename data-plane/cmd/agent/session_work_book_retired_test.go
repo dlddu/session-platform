@@ -210,11 +210,13 @@ func TestTheRetiredPairIsListedWhenTheSlotCannotBeRead(t *testing.T) {
 	}
 	t.Cleanup(func() { s.Close() })
 	var names []string
-	for _, definition := range s.toolDefinitions(context.Background(), workCaller{}) {
+	for _, definition := range s.toolDefinitions(context.Background(), workCaller{lane: laneMonitor}) {
 		names = append(names, definition["name"].(string))
 	}
-	if !containsString(names, taskBookGetTool) || !containsString(names, taskBookPutTool) {
-		t.Fatalf("tools = %v", names)
+	for _, name := range []string{taskBookGetTool, taskBookPutTool, taskCancelBackfillTool, roundInspect} {
+		if !containsString(names, name) {
+			t.Fatalf("%s is missing: %v", name, names)
+		}
 	}
 }
 
