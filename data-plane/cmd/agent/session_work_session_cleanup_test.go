@@ -155,7 +155,7 @@ func TestAFinishedTasksSessionsWaitForCleanup(t *testing.T) {
 		t.Fatalf("an unfinished task's session is listed: %v", got)
 	}
 	mustWork(t, p.s, "task_put", map[string]any{"id": "stopped", "request_id": "stop", "expected_version": taskVersionOf(t, p.s, "stopped"),
-		"task": map[string]any{"session_id": "cancelled", "title": "t", "description": "d", "completion_criteria": "c", "status": "cancelled"}})
+		"task": map[string]any{"session_id": "cancelled", "title": "t", "description": "d", "completion_criteria": "PR 이 머지되면 끝", "status": "cancelled"}})
 
 	p.task("done", "completed", "second")
 	p.turn("done", "session/first", "2026-12-01T01:00:00Z")

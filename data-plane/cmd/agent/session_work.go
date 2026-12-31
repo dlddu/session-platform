@@ -519,11 +519,12 @@ type workTurn struct {
 // this as it is" from "set it to nothing" on a patch; task_put is a full
 // replacement and requires all of them.
 type workTaskInput struct {
-	SessionID          *string `json:"session_id,omitempty"`
-	Title              *string `json:"title,omitempty"`
-	Description        *string `json:"description,omitempty"`
-	CompletionCriteria *string `json:"completion_criteria,omitempty"`
-	Status             *string `json:"status,omitempty"`
+	Delivery           *deliveryPlan `json:"delivery,omitempty"`
+	SessionID          *string       `json:"session_id,omitempty"`
+	Title              *string       `json:"title,omitempty"`
+	Description        *string       `json:"description,omitempty"`
+	CompletionCriteria *string       `json:"completion_criteria,omitempty"`
+	Status             *string       `json:"status,omitempty"`
 }
 
 // workTurnInput is a turn as a writer gives it. Every field is optional: the
@@ -547,7 +548,9 @@ type workTurnInput struct {
 }
 
 type workArgs struct {
-	ProofID string `json:"proof_id,omitempty"`
+	TaskVersion int64  `json:"task_version,omitempty"`
+	TurnVersion int64  `json:"turn_version,omitempty"`
+	ProofID     string `json:"proof_id,omitempty"`
 
 	ID              string `json:"id,omitempty"`
 	TaskID          string `json:"task_id,omitempty"`
@@ -621,9 +624,10 @@ type workArgs struct {
 	// judged, the task's criteria quoted back, and what it was judged on. The
 	// generic bookkeeping write still carries the same three inside Legacy while
 	// both paths exist.
-	ResultTurnID       *int64 `json:"result_turn_id,omitempty"`
-	CompletionCriteria string `json:"completion_criteria,omitempty"`
-	Evidence           string `json:"evidence,omitempty"`
+	Checks             []deliveryCheck `json:"checks,omitempty"`
+	ResultTurnID       *int64          `json:"result_turn_id,omitempty"`
+	CompletionCriteria string          `json:"completion_criteria,omitempty"`
+	Evidence           string          `json:"evidence,omitempty"`
 
 	AfterSessionID  string `json:"after_session_id,omitempty"`
 	IncludeRetained bool   `json:"include_retained,omitempty"`
@@ -885,7 +889,7 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionNoMonitorRow)
+		_, err := tx.ExecContext(ctx, "INSERT INTO sp_work_meta (version) VALUES (?)", workSchemaVersionDelivery)
 		return err
 	}
 	var version int
@@ -896,7 +900,7 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	// any it still carries, so nothing in this image reads around them. Only a
 	// version this image serves is touched: a newer one is refused below before
 	// anything changes.
-	if version >= workSchemaVersionFinal && version <= workSchemaVersionNoMonitorRow {
+	if version >= workSchemaVersionFinal && version <= workSchemaVersionDelivery {
 		if err := dropWorkTransitionLeftovers(ctx, tx); err != nil {
 			return err
 		}
@@ -920,7 +924,7 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	}
 	// The notice rows are gone under whichever name this slot gave them, and so
 	// is the monitor's row about itself.
-	if version >= workSchemaVersionRetired && version <= workSchemaVersionNoMonitorRow {
+	if version >= workSchemaVersionRetired && version <= workSchemaVersionDelivery {
 		if _, err := tx.ExecContext(ctx, workMonitorRowDrop); err != nil {
 			return err
 		}
@@ -936,14 +940,14 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 	// are never in this statement, so the step below cannot be undone by the
 	// next open recreating them as empty ones.
 	switch version {
-	case workSchemaVersionNoMonitorRow:
+	case workSchemaVersionDelivery:
 		_, err := tx.ExecContext(ctx, workSchemaLive)
 		return err
-	case workSchemaVersionReviewSubject:
+	case workSchemaVersionNoMonitorRow, workSchemaVersionReviewSubject:
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionNoMonitorRow)
+		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionDelivery)
 		return err
 	case workSchemaVersionAnswerNotice, workSchemaVersionWriteReplies, workSchemaVersionVerdict:
 		if _, err := tx.ExecContext(ctx, workSchemaLive); err != nil {
@@ -952,7 +956,7 @@ func migrateWork(ctx context.Context, tx *sql.Tx) error {
 		if err := carryReviewSubjects(ctx, tx); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionNoMonitorRow)
+		_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionDelivery)
 		return err
 	case workSchemaVersionCollected:
 		return upgradeToVerdict(ctx, tx)
