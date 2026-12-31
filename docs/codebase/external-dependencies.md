@@ -49,16 +49,16 @@
 ### GitHub
 
 - **종류**: 외부 SaaS
-- **사용 도메인**: 자격 증명·플러그인 사이드카 (비공개 `dlddu/plugin-marketplace` 클론), 승인 게이트·세션 MCP (`git_clone`·`git_push`), 워크로드 실행 (설치된 단명 토큰으로 git·gh)
-- **연결 코드**: `data-plane/cmd/agent/minimax_marketplace.go`, `claude_plugins.go`, `codex_skills.go`, `session_mcp_git.go`, `session_mcp_git_push.go`
+- **사용 도메인**: 자격 증명·플러그인 사이드카 (비공개 `dlddu/plugin-marketplace` 클론), 승인 게이트·세션 MCP (`git_clone`·`git_push`), 워크로드 실행 (설치된 단명 토큰으로 git·gh), 매니저 작업 체계 (PR·커밋 상태를 REST API로 읽기만 한다)
+- **연결 코드**: `data-plane/cmd/agent/minimax_marketplace.go`, `claude_plugins.go`, `codex_skills.go`, `session_mcp_git.go`, `session_mcp_git_push.go`, `session_work_github.go`
 - **설정**: `PLUGIN_SEED_MARKETPLACE_URL`. 토큰은 K3s MCP가 레포 하나 범위로 발급한다
 - **실패 시 동작**: `git_clone`은 허용 목록에 없는 레포를 거절한다(AC-H5)
 
 ### PocketAide 승인 게이트웨이
 
 - **종류**: 같은 운영자의 다른 서비스 (`dlddu/pocket-aide`)
-- **사용 도메인**: 승인 게이트·세션 MCP
-- **연결 코드**: `data-plane/cmd/agent/approval_gateway.go` (`POST /api/external/approvals`, `GET /api/external/approvals/{id}`)
+- **사용 도메인**: 승인 게이트·세션 MCP, 자격 증명·플러그인 사이드카 (매니저의 채팅 상태·진단 읽기)
+- **연결 코드**: `data-plane/cmd/agent/approval_gateway.go` (`POST /api/external/approvals`, `GET /api/external/approvals/{id}`), `platform_tools_mcp.go` (`GET /api/external/chat-presence`, `GET /api/external/chat-diagnostics` — 매니저 사이드카가 `data-plane` 서비스 어카운트로 부른다)
 - **설정**: `APPROVAL_GATEWAY_URL`(운영 값은 클러스터 안 서비스 주소, `deploy/base/deployment.yaml`), `APPROVAL_GATEWAY_TOKEN_FILE`(projected ServiceAccount 토큰을 PocketAide가 TokenReview로 확인)
 - **실패 시 동작**: 확인 필요
 
@@ -98,6 +98,6 @@
 | `aws-sdk-go-v2` (s3, sts) | 아카이브 저장 | `adapter/checkpointstore/` |
 | `modernc.org/sqlite` 1.46 | cgo 없는 SQLite | control plane 레포 접근 DB, data plane 매니저 작업 DB |
 | `creack/pty` 1.1, `gorilla/websocket` 1.5 | PTY와 준비 확인용 attach | 워크로드 실행(`main.go`의 셸, 에이전트의 `/attach`) |
-| `@anthropic-ai/claude-agent-sdk` 0.3.220 | Claude Code 턴 실행 | `data-plane/claude-runner/` — 턴·도구 승인(`canUseTool`)·질문의 모양이 이 SDK를 따른다. Claude 모니터 레인은 `data-plane/claude-monitor-runner/` 에 따로 고정한 0.3.345(CLI 2.1.345)로 돈다 — Opus 5.5 가 2.1.280 미만의 CLI 를 거절한다. 이 레인은 도구 호출과 결과를 SDK 메시지에서 읽으므로(`manager_monitor_claude_stream.go`) 판을 올릴 때 그 모양을 다시 확인한다 |
+| `@anthropic-ai/claude-agent-sdk` 0.3.354 | Claude Code 턴 실행 | `data-plane/claude-runner/` — 턴·도구 승인(`canUseTool`)·질문의 모양이 이 SDK를 따른다. Claude 모니터 레인은 `data-plane/claude-monitor-runner/` 에 따로 고정한 0.3.354(CLI 2.1.354)로 돈다. 두 러너 모두 Opus 5.6을 지원한다. 이 레인은 도구 호출과 결과를 SDK 메시지에서 읽으므로(`manager_monitor_claude_stream.go`) 판을 올릴 때 그 모양을 다시 확인한다 |
 | `@openai/codex` 0.166.0 | Codex app server | `data-plane/codex-runner/` — 스킬을 stdio MCP로 받는 구조가 여기서 나온다 |
 | React 18 · react-router 6 · Vite 5 | SPA | `web/`. 빌드 결과를 control plane 바이너리에 넣는다(`internal/static/`) |

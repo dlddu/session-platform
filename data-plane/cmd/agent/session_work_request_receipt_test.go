@@ -475,13 +475,13 @@ func TestReviewAnswerReceiptRollsBackWithTheTransaction(t *testing.T) {
 	}
 	txErr := s.workTx(ctx, db, func(tx *sql.Tx) error {
 		if _, _, inner := storeReviewAnswerAsTurn(
-			ctx, tx, "req-1", "task-review", "첫 요청", "user-1", nil, workClock()); inner != nil {
+			ctx, tx, "req-1", "task-review", "첫 요청", "user-1", nil, nil, workClock()); inner != nil {
 			t.Fatalf("the first store refused: %v", inner)
 		}
 		// Same id, different words: a conflict, and the transaction carries the
 		// first store's status move out with it.
 		_, _, inner := storeReviewAnswerAsTurn(
-			ctx, tx, "req-1", "task-review", "다른 본문", "user-1", nil, workClock())
+			ctx, tx, "req-1", "task-review", "다른 본문", "user-1", nil, nil, workClock())
 		return inner
 	})
 	var known workError

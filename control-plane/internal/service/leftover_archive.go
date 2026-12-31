@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 
 	"github.com/dlddu/session-platform/control-plane/internal/adapter/archive"
@@ -24,7 +25,7 @@ import (
 // It archives and verifies only. Deleting is the caller's, and deliberately a
 // separate call: the proof has to exist before anything is removed, and two
 // steps is how that ordering stays visible.
-func (s *Service) QuarantineLeftoverPod(ctx context.Context, sessionID, pod string) (*session.Checkpoint, error) {
+func (s *Service) QuarantineLeftoverPod(ctx context.Context, sessionID, pod string) (_ *session.Checkpoint, retErr error) {
 	if sessionID == "" || pod == "" {
 		return nil, session.ErrInvalidInput
 	}
@@ -60,6 +61,11 @@ func (s *Service) QuarantineLeftoverPod(ctx context.Context, sessionID, pod stri
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if retErr != nil {
+			s.reopenLeftoverBestEffort(sess.WorkloadType, pod, token)
+		}
+	}()
 	// Namespace is left to the adapter, as everywhere else the service names a
 	// pod: it is the orchestrator that knows which namespace it provisions into.
 	cp, err := quarantiner.ArchiveLeftoverPod(ctx, sessionID, k8s.PodRef{Name: pod}, token)
@@ -85,4 +91,13 @@ func (s *Service) QuarantineLeftoverPod(ctx context.Context, sessionID, pod stri
 	s.log.Info("quarantined a leftover pod before reclaim",
 		"session", sessionID, "pod", pod, "ref", cp.Ref, "bytes", cp.SizeBytes)
 	return cp, nil
+}
+
+// reopenLeftoverBestEffort undoes the admission barrier a quarantine closed, for
+// a pod that is being kept after all. Left closed, it would refuse every later
+// quarantine and the pod could never be reclaimed.
+func (s *Service) reopenLeftoverBestEffort(workload session.WorkloadType, pod, token string) {
+	if err := s.abortSnapshotGeneration(context.Background(), workload, pod, token); err != nil {
+		slog.Warn("a kept leftover pod's checkpoint was not aborted", "pod", pod, "err", err)
+	}
 }

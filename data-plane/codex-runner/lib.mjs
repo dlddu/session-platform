@@ -41,7 +41,7 @@ export const REASONING_EFFORTS = new Set(["minimal", "low", "medium", "high", "x
 export class UsageError extends Error {}
 
 // parseArgs reads the agent's argv:
-// [--mode chat|task] --model <m> [--effort <e>] [--resume] -- <prompt>. The
+// [--mode chat|task] --model <m> [--effort <e>] [--role-file <path>] [--resume] -- <prompt>. The
 // prompt is the one argument after "--", so nothing in it is a flag.
 export function parseArgs(argv) {
   let model = PLATFORM_DEFAULT_MODEL;
@@ -49,6 +49,7 @@ export function parseArgs(argv) {
   let effort = null;
   let resume = false;
   let printCodexBin = false;
+  let roleFile = null;
   const images = [];
   const documents = [];
   const value = (i, flag) => {
@@ -64,7 +65,7 @@ export function parseArgs(argv) {
       if (rest.length !== 1) {
         throw new UsageError("expected exactly one prompt argument after --");
       }
-      return { model, mode, effort, resume, prompt: rest[0], printCodexBin, images, documents };
+      return { model, mode, effort, resume, prompt: rest[0], printCodexBin, images, documents, roleFile };
     }
     if (arg === "--model") {
       model = value(i++, "--model");
@@ -88,6 +89,10 @@ export function parseArgs(argv) {
       // agent wrote holding the text that document is shown as — the runner
       // reads it, the model is never given a path to it (AC-J5).
       documents.push(value(i++, "--document"));
+    } else if (arg === "--role-file") {
+      // A role session's role (AC-R1): the agent wrote it beside the state
+      // directory; the runner reads it and the model is never given the path.
+      roleFile = absolutePath(value(i++, "--role-file"), "--role-file");
     } else if (arg === "--resume") {
       resume = true;
     } else if (arg === "--print-codex-bin") {
@@ -97,7 +102,7 @@ export function parseArgs(argv) {
     }
   }
   if (printCodexBin) {
-    return { model, mode, effort, resume, prompt: null, printCodexBin, images, documents };
+    return { model, mode, effort, resume, prompt: null, printCodexBin, images, documents, roleFile };
   }
   throw new UsageError("missing -- <prompt>");
 }
@@ -160,7 +165,12 @@ export function appServerArgs({ mode = MODE_CHAT, effort = null } = {}) {
 // threadParams fixes the sandbox per mode for thread/start and thread/resume.
 // chat is read-only (AC-J2); task runs like claude-code, with the session pod
 // as the execution boundary (AC-M1).
-export function threadParams(model, cwd, { mode = MODE_CHAT } = {}) {
+//
+// role is a role session's role (AC-R1): text the owner wrote and approved,
+// passed unchanged as the thread's developer instructions (AC-A5 완료 조건 7).
+// It stands once in the thread, not in the conversation, so it does not pile
+// up with the turns.
+export function threadParams(model, cwd, { mode = MODE_CHAT, role = null } = {}) {
   const params = {
     cwd,
     sandbox: mode === MODE_TASK ? "danger-full-access" : "read-only",
@@ -169,7 +179,17 @@ export function threadParams(model, cwd, { mode = MODE_CHAT } = {}) {
   if (model && model !== PLATFORM_DEFAULT_MODEL) {
     params.model = model;
   }
+  if (role) {
+    params.developerInstructions = role;
+  }
   return params;
+}
+
+function absolutePath(raw, flag) {
+  if (!raw.startsWith("/")) {
+    throw new UsageError(`${flag} must be an absolute path, got ${JSON.stringify(raw)}`);
+  }
+  return raw;
 }
 
 export function noticeLine(text) {
@@ -385,7 +405,7 @@ export function execItem(item) {
       return {
         id,
         type: "file_change",
-        changes: (item.changes || []).map((c) => ({ path: c.path, kind: c.kind && typeof c.kind === "object" ? c.kind.type : c.kind })),
+        changes: (item.changes || []).map((c) => ({ path: c.path, kind: c.kind && typeof c.kind === "object" ? c.kind.type : c.kind, ...(c.diff ? { diff: c.diff } : {}) })),
         status: snakeStatus(item.status === "declined" ? "failed" : item.status),
       };
     case "mcpToolCall":
@@ -424,6 +444,22 @@ export function execItem(item) {
     default:
       return null;
   }
+}
+
+const TOOL_ITEM_TYPES = new Set(["command_execution", "file_change", "mcp_tool_call", "web_search", "collab_tool_call"]);
+
+// agentToolRecord is a sub-agent's tool call as a record for the agent's tool
+// log, or null. It is its own type because an item.* record would be taken for
+// the main thread's and shown in the conversation.
+export function agentToolRecord(method, params, mainThreadId) {
+  if ((method !== "item/started" && method !== "item/completed") || !params?.threadId || params.threadId === mainThreadId) {
+    return null;
+  }
+  const item = execItem(params.item);
+  if (!item || !TOOL_ITEM_TYPES.has(item.type)) {
+    return null;
+  }
+  return { type: "session_platform.agent_item", event: method.replace("/", "."), agent: params.threadId, item };
 }
 
 // forbiddenAction is the kill switch's verdict on one item of any thread,
