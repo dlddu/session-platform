@@ -498,6 +498,9 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 	redact := codexRedactionLiterals()
 	runEnv := otel.runEnv(os.Getenv(sessionIDEnv), cli.workloadName(), lane.role)
 	proof, err := monitorProofFromEnv(lane)
+	if path := os.Getenv("MONITOR_LANE_PROOF_FILE"); lane.role == laneParent && path != "" {
+		proof, err = newMonitorProof(path + ".parent")
+	}
 	if err != nil {
 		return nil, err
 	}

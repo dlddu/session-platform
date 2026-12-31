@@ -106,6 +106,9 @@ func (c *HTTPClient) CheckpointWithGeneration(ctx context.Context, pod, generati
 		return nil, "", err
 	}
 	req.Header.Set(checkpointIDHeader, generation)
+	if ctx.Value(idlePairKey{}) != nil {
+		req.Header.Set("X-Session-Idle-Pair", "required")
+	}
 	resp, err := c.stream.Do(req)
 	if err != nil {
 		return nil, "", fmt.Errorf("checkpoint session pod %s: %w", pod, err)
@@ -184,6 +187,9 @@ func (c *HTTPClient) resolve(ctx context.Context, pod string) (string, error) {
 	if err != nil {
 		span.Fail(err)
 		return "", fmt.Errorf("resolve session pod %s/%s: %w", c.namespace, pod, err)
+	}
+	if uid, ok := ctx.Value(idlePairKey{}).(string); ok && uid != string(p.UID) {
+		return "", fmt.Errorf("source pod changed before checkpoint")
 	}
 	if p.Status.Phase != corev1.PodRunning || p.Status.PodIP == "" {
 		err := fmt.Errorf("session pod %s/%s is not running with an IP (phase=%s)", c.namespace, pod, p.Status.Phase)
@@ -912,4 +918,10 @@ func ledgerMessage(raw []byte) string {
 		return answer.Error
 	}
 	return strings.TrimSpace(string(raw))
+}
+
+type idlePairKey struct{}
+
+func WithIdlePair(ctx context.Context, uid string) context.Context {
+	return context.WithValue(ctx, idlePairKey{}, uid)
 }

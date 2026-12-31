@@ -72,6 +72,7 @@ const (
 // a directory that was not ready when the sidecar started costs a tool error,
 // not the sidecar (which also carries the K3s MCP).
 type managerWorkDB struct {
+	resume           *parentCoordinator
 	directChanged    chan struct{}
 	directEndpoint   string
 	workerEndpoint   string
@@ -399,6 +400,9 @@ func (s *managerWorkDB) toolDefinitions(ctx context.Context, caller workCaller) 
 	defs = slices.DeleteFunc(defs, func(definition map[string]any) bool {
 		return slices.Contains(outlived, definition["name"])
 	})
+	if s.canResume(ctx, caller) {
+		defs = append(defs, resumeDefinition())
+	}
 	if s.canReclaim(ctx, caller) {
 		defs = append(defs, monitorReclaimDefinition())
 	}
@@ -462,6 +466,9 @@ func (s *managerWorkDB) callTool(ctx context.Context, caller workCaller, params 
 	// The handover's own refusals are specific for the same reason — a caller
 	// that cannot use these tools has to learn which lane they belong to, not
 	// that its arguments were wrong (session_work_lane.go).
+	if call.Name == resumeTool {
+		return s.callResume(ctx, caller, call.Arguments)
+	}
 	if call.Name == monitorReclaimTool {
 		return s.callMonitorReclaim(ctx, caller, call.Arguments)
 	}
@@ -592,7 +599,7 @@ func (s *managerWorkDB) serveMCP(w http.ResponseWriter, r *http.Request, caller 
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
-	if caller.lane == laneMonitor && s.reclaimURL != "" {
+	if (caller.lane == laneMonitor || caller.lane == laneParent) && s.reclaimURL != "" {
 		r = r.WithContext(context.WithValue(r.Context(), monitorProofKey{}, r.Header.Get("Authorization")))
 	}
 	switch req.Method {

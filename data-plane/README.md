@@ -603,3 +603,39 @@ Codex code-mode cell is not logged; the tool calls it makes are.
 
 These records are not paced, so a burst of calls can pass the collector's
 rate limit and lose records. A missing `offset` range shows the loss.
+
+## Paired parent chat replacement
+
+A paired manager with a retained database slot and the pod-bound control
+endpoint exposes `parent_chat_resume` on the authenticated parent work MCP.
+There is no target argument. The sidecar verifies the parent proof separately
+from the monitor proof. The control plane derives the session from the verified
+workload Pod and checks the live Pod UID again before checkpointing.
+
+1. Read `{"action":"status"}`, verify authority to interrupt both lanes and
+   record outstanding task, assignment, receipt, review and schedule identities.
+   The monitor conversation will restart. Its durable work remains in the slot.
+2. Send `{"action":"request","key":"change_42","confirmed":true,"handoff":"…"}`
+   once, then finish the calling turn. Use a unique key and a non-secret note
+   of at most 8192 bytes. Reuse the exact payload after a lost acknowledgement.
+   While waiting, `{"action":"cancel","key":"change_42"}` withdraws the request.
+3. The slot journal fences new scheduled runs and schedule changes. Both
+   queues must drain. The checkpoint closes both admissions together or
+   refuses the race. Rollback reopens both. The controller records the
+   generation with its snapshot transaction, reconciles every 15 seconds and
+   retries restoration at most five times. A remaining snapshot retains the
+   slot for an authorized ordinary restore of the same ID.
+4. After the active generation matches, the sidecar delivers one keyed
+   continuation behind any accepted input. Check the returned ticket and
+   state. Only a proven unstarted turn can be requeued. A running turn is not
+   replayed after interruption. Reconcile the ledger, worker receipts, user
+   messages and external results before acting. The key deduplicates delivery,
+   not third-party effects. A second replacement has a ten-minute cooldown.
+
+The handoff carries live schedule IDs, prompts, lanes, intervals, absolute
+deadlines, expiry and run counts. The standing round remains distinct from
+parent reminders. Expired loops and consumed one-shots are excluded. Ordinary
+manual snapshots without a handoff retain their previous scheduler behavior.
+For first deployment roll out the controller before the agent. An old agent
+cannot self-upgrade this way. Arrange a separately authorized same-session
+transition and capture the original schedule settings before that transition.
