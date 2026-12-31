@@ -145,7 +145,6 @@ func decodeK3SMCPRequest(body []byte) ([]k3sMCPRequestMessage, bool, error) {
 	return []k3sMCPRequestMessage{message}, false, nil
 }
 
-// k3sMCPCalledTool is the tool a tools/call names, or "" for any other method.
 func k3sMCPCalledTool(message k3sMCPRequestMessage) (string, error) {
 	name, _, err := k3sMCPCalledToolWithArguments(message)
 	return name, err
@@ -169,7 +168,6 @@ func k3sMCPCalledToolWithArguments(message k3sMCPRequestMessage) (string, json.R
 	return params.Name, params.Arguments, nil
 }
 
-// writeK3SMCPDenied refuses a call the deployment's tool policy does not allow.
 func writeK3SMCPDenied(w http.ResponseWriter, id json.RawMessage, name string) {
 	writeK3SMCPDeniedReason(w, id,
 		fmt.Sprintf("K3s MCP tool %s is disabled in session-platform sessions.", name))

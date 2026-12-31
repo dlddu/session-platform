@@ -194,7 +194,6 @@ func TestTheTurnEndpointIsLoopbackOnly(t *testing.T) {
 	}
 }
 
-// waitForIdleLane waits for the lane's worker to drain.
 func waitForIdleLane(t *testing.T, c *claudeWorkload) {
 	t.Helper()
 	deadline := time.Now().Add(20 * time.Second)
