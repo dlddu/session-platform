@@ -312,6 +312,15 @@ func (s *managerWorkDB) submitMonitorReclaim(ctx context.Context, target monitor
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.Header.Get("X-Session-Reclaim") == "refused" {
+		reason := resp.Header.Get("X-Session-Reclaim-Reason")
+		switch reason {
+		case "caller-not-manager-pod", "target-malformed", "grant-absent-or-not-pinned",
+			"grant-missing", "grant-read-failed", "grant-not-immutable-or-deleting",
+			"grant-not-pinned", "grant-pins-unavailable", "grant-does-not-name-this-target",
+			"caller-is-the-target", "grant-slot-malformed", "caller-does-not-mount-the-slot",
+			"caller-does-not-hold-the-slot-lease", "grant-names-no-worker-tenant":
+			return "", fmt.Errorf("%w (HTTP %d): %s", errReclaimRefused, resp.StatusCode, reason)
+		}
 		return "", fmt.Errorf("%w (HTTP %d)", errReclaimRefused, resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {

@@ -24,7 +24,7 @@
 5. **완료 또는 검토**:
     - 사람의 판단이 필요 없으면 [task_book_put](#task_book_gettask_book_put)에 완료 판정을 쓰고 `task_put {status: "completed"}`(`complete`)를 부른다. 판정이 없으면 완료 쓰기는 `conflict`다.
     - 사람이 판단해야 하면 [task_review_open](#task_review_opentask_review_resumetask_review_complete)으로 `review`에 넣고, 질문과 선택지를 내놓는다(`ask`).
-6. **[검토 답변](../manager-work-system/glossary.md#검토-답변-review-answer)** — 앱이 [POST /work/review-answers](#post-workreview-answers)로 사람의 답을 저장한다. `review`인 작업만 받는다. 한 트랜잭션에서 다음이 일어난다.
+6. **[검토 답변](../manager-work-system/glossary.md#검토-답변-review-answer)** — 앱이 [POST /work/review-answers](#post-workreview-answers)로, 부모가 채팅에서 받은 답이면 [task_review_answer](#task_review_answer)로 사람의 답을 저장한다. `review`인 작업만 받는다. 한 트랜잭션에서 다음이 일어난다.
     - 새 턴이 생긴다.
     - 작업이 `review`에서 `planned`로 접수된다(`receiveReviewAnswerOnReviewTask`).
     - 고른 선택지에 `action`이 있으면 결정이 기록된다.
@@ -51,8 +51,8 @@
 
 | 주소 | 호출자 | 받는 도구 |
 |---|---|---|
-| `/manager-work-db/mcp` | 레인 하나인 매니저 (`lane=""`) | 작업 기록 도구 전부 — 읽기·쓰기·기장·검토 3종·취소 백필. 회차·직접 진행·인계 도구는 없다. 부모 에이전트 주소가 있으면 `task_direct_reply_context`, 디버그 사이드카면 `raw_query`·`raw_exec` |
-| `/manager-work-db/mcp/lane/parent/<run>` | 부모 레인 | 읽기, 직접 진행 3종, 직접 진행이 여는 쓰기(목록에는 보이지만 직접 진행 중인 작업에만 통과. `task_put`은 새 `planned` 작업을 만들 때도 통과), `lane_ask`·`lane_answer`, 기장 읽기. 부모 에이전트 주소가 있으면 `task_direct_reply_context`. 디버그 사이드카면 `raw_query`·`raw_exec` |
+| `/manager-work-db/mcp` | 레인 하나인 매니저 (`lane=""`) | 작업 기록 도구 전부 — 읽기·쓰기·기장·검토 3종·취소 백필. 회차·직접 진행·인계 도구는 없다. 부모 에이전트 주소가 있으면 `task_direct_reply_context`·`task_review_answer`, 디버그 사이드카면 `raw_query`·`raw_exec` |
+| `/manager-work-db/mcp/lane/parent/<run>` | 부모 레인 | 읽기, 직접 진행 3종, 직접 진행이 여는 쓰기(목록에는 보이지만 직접 진행 중인 작업에만 통과. `task_put`은 새 `planned` 작업을 만들 때도 통과), `lane_ask`·`lane_answer`, 기장 읽기. 부모 에이전트 주소가 있으면 `task_direct_reply_context`·`task_review_answer`. 디버그 사이드카면 `raw_query`·`raw_exec` |
 | `/manager-work-db/mcp/lane/monitor/<run>` | 모니터 레인 | 작업 기록 도구 전부, 회차 5종, `task_direct_get`. 인증된 모니터에만 `reclaim_snapshot_workload_pod` |
 
 - **지켜야 할 조건**:
@@ -94,7 +94,7 @@
 - **지켜야 할 조건**:
   - `task.status`는 **표시 상태**다. 이 이미지가 모르는 값으로 저장된 행(옛 `blocked` 포함)은 `unknown`으로 답하고, 그때만 `stored_status`·`status_basis`가 붙는다.
   - 상태 필터는 해석한 **뒤에** 자른다. 그래서 짧은 쪽에도 커서가 올 수 있으니, 빈 커서가 나올 때까지 읽는다. 쪽은 스냅샷이 아니므로 id로 중복을 걸러 낸다.
-  - `latest_turn`은 검토 중이면 열린 검토가 가리키는 턴이다(`workDecisionTail`). 시간 순서상 마지막 턴과 다를 수 있다.
+  - `latest_turn`은 검토 중이면 열린 검토가 가리키는 턴이다(`workDecisionTail`). 시간 순서상 마지막 턴과 다를 수 있다 — 옛 이미지가 옛 턴에 연 검토가 그렇다. 그 검토가 이미 답을 받았거나 열린 검토 기록이 없으면 마지막 턴을 쓴다. 답을 받았는지는 검토를 연 시각 뒤에 온 검토 답변으로 본다.
   - `turn_version`·`book_version`은 쓰기 전에 잡아야 하는 카운터라서 읽기 응답에 함께 실린다.
 - **사용 용어**: [작업 상태](../manager-work-system/glossary.md#작업-상태-work-status)
 
@@ -125,8 +125,8 @@
 | 이동 | 경로 | 남은 제약 |
 |---|---|---|
 | 아무 상태 → 아무 상태 | `task_put` | version CAS. `review`로 가는 이동은 거절, 표시상 `review`이면 거절, 열린 검토 기록이 있으면 `running`·`completed` 거절 |
-| → `review` | `task_review_open` | 지금 열린 턴, 끝난 작업(`completed`·`cancelled`)은 거절 |
-| `review` → `planned` | 검토 답변 경로(`POST /work/review-answers`)만 | 사람이 검토 답변을 보낸 트랜잭션에서 접수된다(`receiveReviewAnswerOnReviewTask`) |
+| → `review` | `task_review_open` | 작업의 마지막 턴이면서 열린 턴, 끝난 작업(`completed`·`cancelled`)은 거절 |
+| `review` → `planned` | 검토 답변 저장(`POST /work/review-answers`·`task_review_answer`)만 | 사람이 검토 답변을 보낸 트랜잭션에서 접수된다(`receiveReviewAnswerOnReviewTask`) |
 | → `running` | `task_review_resume` | 열린 검토 뒤에 저장된 요청 |
 | → `completed` | `task_review_complete` | 열린 검토가 있거나 이미 재개된 `running`, 원래 기준 인용, 열린 요청 없음 |
 | `completed` → `cancelled` | `task_cancel_backfill` | 기장의 구조화된 취소 진술 |
@@ -160,16 +160,19 @@
 ## turn_collect
 
 - **방식**: MCP 도구
-- **코드 위치**: `session_work_collect.go` `turnCollectDefinition`, `managerWorkDB.readCollectEvidence`, `collectWorkTurn`, `recordWorkerResult`, `recordParentReply`, `closeStoredResult` · 모니터 레인 배정은 `session_work_lane.go` `lane_answer`가 같은 `recordWorkerResult`로 수거한다
+- **코드 위치**: `session_work_collect.go` `turnCollectDefinition`, `managerWorkDB.readCollectEvidence`, `collectWorkTurn`, `recordWorkerResult`, `recordParentReply`, `closeStoredResult`, `session_work_reply_record.go` `recordNamedReply`, `closeCarriedRequest` · 모니터 레인 배정은 `session_work_lane.go` `lane_answer`가 같은 `recordWorkerResult`로 수거한다
 - **소비**: 모니터 레인과 레인 하나인 매니저, 직접 진행 중이면 부모 레인도 쓴다
-- **입력**: `{task_id, turn_id, close?}` — 결과 값은 받지 않는다. 버전도 받지 않는다
-- **출력**: `{turn, turn_version, collected: accepted|answered|closed|failed|lost, ticket}`. `failed`(작업자의 턴이 답 없이 끝남)는 `worker_status`·`worker_ended_at`을 함께 준다. `lost`는 작업자에게 그 턴의 기록이 없다
+- **입력**: `{task_id, turn_id, close?, reply_ticket? | carried_by_turn_id?}` — 결과 값은 받지 않는다. 뒤의 둘은 배정 없는 요청을 사후에 닫는 근거이고 함께 줄 수 없다. 버전도 받지 않는다
+- **출력**: `{turn, turn_version, collected: accepted|answered|closed|failed|lost|undelivered|handed_over, ticket}`. `handed_over`는 `carried_by_turn_id`를 함께 준다. `failed`(작업자의 턴이 답 없이 끝남)는 `worker_status`·`worker_ended_at`을 함께 준다. `lost`는 접수됐던 턴의 기록이 작업자에게 없다. `undelivered`는 접수가 없고 작업자도 받은 적이 없다
 - **실패**: `conflict` — 읽을 작업자 영수증이 없음(작업자가 받지 않았거나 배정한 레인이 재시작함), 배정이 읽은 뒤 바뀜, 이미 다른 접수 번호·seq·final·끝 시각이 적힘, 작업자가 끝나지 않았는데 `close`, 이 version에 묶인 부모 답 없음, 배정도 요청도 아닌 턴
 - **지켜야 할 조건**:
   - 작업자 배정 턴: 접수 번호를 발송 기록에, 수락 seq를 `session_seq`에, 작업자가 끝났으면 final 원문을 `response`에 쓰고 작업자 끝 시각을 발송 기록(`worker_ended_at`)에 남긴다. `close`면 그 끝 시각으로 턴을 닫는다. 닫지 않으면 결과 턴에 검토 질문을 물을 수 있다.
   - `turn_send`로 나간 턴은 작업자 영수증 대신 턴의 키로 작업자에게 묻는다(`sentEvidence`). 어느 레인이 부르든, 매니저나 작업자가 재시작했든 같다.
   - `failed`·`lost`인 턴은 `close`가 `response`를 비운 채 닫는다.
+  - `undelivered`인 턴도 `close`가 그렇게 닫는다(`unconfirmedEvidence`, `closeUndeliveredTurn`). 요청이 적힌 턴이면 `explanation`이 있어야 한다. 작업자에게 물을 수 없거나 작업자가 그 턴을 갖고 있으면 `conflict`다.
   - 부모가 답한 요청: final 원문을 `explanation`에 쓰고 그 끝 시각으로 닫는다.
+  - 묶이지 않은 부모 답: 거절이 후보의 접수 번호를 대고, `reply_ticket`으로 다시 부르면 같은 방식으로 닫는다. 다른 `explanation`이 이미 있으면 `conflict`다.
+  - `carried_by_turn_id`: 뒤 턴의 지시가 이 요청의 번호를 대고 결과가 수거·닫혀 있으면 그 끝 시각으로 닫는다. `explanation`이 있어야 하고 바뀌지 않는다. 이렇게 닫힌 요청은 완료 판정의 근거가 되지 못한다(`carrierOf`).
   - 같은 값이면 아무것도 바꾸지 않는다. 턴을 바꾸면 `turn_version`을 올린다.
   - 접수 번호를 적으면 발송 상태를 `dispatched`로 정하고, 그 뒤로 `observed=not_accepted` 재발송은 거절된다.
 - **사용 용어**: [수거](../manager-work-system/glossary.md#수거-collection), [발송 기록](../manager-work-system/glossary.md#발송-기록-dispatch)
@@ -230,6 +233,7 @@
   - `complete`: `→ completed`. 열린 검토가 있거나 이미 재개된 `running` 작업이어야 하고, 원래 기준을 그대로 인용하며 열린 요청 턴이 없고, 모니터의 완료 판정이 있어야 한다(AC-N19). 사람이 고른 선택이 `accept`인지는 읽지 않는다.
 - **실패**:
   - 같은 대상·범위·경로를 다시 열면 `already_open`이고, 다른 질문이 겹치면 `conflict`다.
+  - `turn_id`가 작업의 마지막 턴이 아니면 `conflict`다. 결과를 `close` 없이 수거해 열린 그 턴에 묻거나, 마지막 턴이 끝났으면 새 턴을 더해 거기에 묻는다.
   - 선택지에는 보낼 수 있는 문장이 하나 이상 있어야 한다. "직접 입력" 자리표시만 있으면 거절된다(`isFreeInputPlaceholder`).
   - 표시상 `review`인 작업에 `resume`·`complete`를 부르면 `conflict`다. 검토 답변이 먼저 작업을 `planned`로 받아야 한다.
   - `complete`는 다음이 모두 맞아야 통과한다.
@@ -281,9 +285,22 @@
 - **소비**: 부모 레인 또는 레인 하나인 매니저. 사이드카에 부모 에이전트 주소(`SESSION_SCHEDULER_AGENT_URL`)가 있을 때만 목록에 오른다
 - **입력·출력**: `{task_id, turn_id}` → `{task_id, turn_id, task_version}`
 - **지켜야 할 조건**:
-  - 대상은 작업의 마지막 턴이어야 한다. 그 턴은 요청이 있고, 아직 끝나지 않았고, 작업자 배정(`session_seq`·발송 기록)이 없어야 한다.
+  - 대상은 작업의 마지막 턴이 아니어도 된다. 그 턴은 요청이 있고, 아직 끝나지 않았고, 작업자 배정(`session_seq`·발송 기록)이 없어야 한다.
   - 부모가 작업자 없이 직접 답할 때 쓴다. 부모 발화가 끝난 뒤 [turn_collect](#turn_collect)가 그 final을 에이전트의 `/turn`에서 읽어 `turn.explanation`에 원문 그대로 쓰고 그 끝 시각으로 요청을 닫는다.
   - 한 발화에 서로 다른 맥락이 둘이면 모호하므로 연결하지 않는다.
+
+## task_review_answer
+
+- **방식**: MCP 도구
+- **코드 위치**: `session_work_chat_answer.go` `managerWorkDB.callChatAnswer`, 저장 `session_work_http.go` `storeReviewAnswerFrom`, 받은 메시지 `person_messages.go`
+- **소비**: 부모 레인 또는 레인 하나인 매니저. 사이드카에 부모 에이전트 주소가 있을 때만 목록에 오른다
+- **입력·출력**: `{task_id, review_turn_id, question, message, choice?, context?}` → `{turn, status, replayed, handoff, answer}`
+- **지켜야 할 조건**:
+  - 저장은 앱의 [POST /work/review-answers](#post-workreview-answers)와 같은 함수다. 직접 진행 경계는 거치지 않는다 — 부모가 쥐지 않은 작업에도 쓴다.
+  - 본문은 에이전트가 받은 메시지의 원문이다. 에이전트 `GET /person-messages`(루프백 전용)가 메모리에서 답한다.
+  - control plane이 `X-Session-Person-Message`를 붙여 보낸 메시지만 사람의 말로 센다. 붙이는 조건은 `api.speaksForPerson`(`PERSON_CHAT_SERVICE_ACCOUNTS`)이고, 파드 안에서 온 요청의 헤더는 무시한다(`saidByPerson`).
+  - 멱등 키는 작업·검토 턴·메시지에서 만든다. 부르는 쪽이 넘기지 않는다.
+- **실패**: `message_not_found`(최근 메시지를 함께 답한다), `sender_not_proven`(다른 세션·예약·출처 불명 — 앱에서 답하게 한다), `messages_unavailable`, `stale_review`, `no_open_question`, 그 밖에는 검토 답변 저장의 거절 그대로
 
 ## 모니터 회차 도구
 

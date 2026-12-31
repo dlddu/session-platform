@@ -385,7 +385,7 @@ export function execItem(item) {
       return {
         id,
         type: "file_change",
-        changes: (item.changes || []).map((c) => ({ path: c.path, kind: c.kind && typeof c.kind === "object" ? c.kind.type : c.kind })),
+        changes: (item.changes || []).map((c) => ({ path: c.path, kind: c.kind && typeof c.kind === "object" ? c.kind.type : c.kind, ...(c.diff ? { diff: c.diff } : {}) })),
         status: snakeStatus(item.status === "declined" ? "failed" : item.status),
       };
     case "mcpToolCall":
@@ -424,6 +424,22 @@ export function execItem(item) {
     default:
       return null;
   }
+}
+
+const TOOL_ITEM_TYPES = new Set(["command_execution", "file_change", "mcp_tool_call", "web_search", "collab_tool_call"]);
+
+// agentToolRecord is a sub-agent's tool call as a record for the agent's tool
+// log, or null. It is its own type because an item.* record would be taken for
+// the main thread's and shown in the conversation.
+export function agentToolRecord(method, params, mainThreadId) {
+  if ((method !== "item/started" && method !== "item/completed") || !params?.threadId || params.threadId === mainThreadId) {
+    return null;
+  }
+  const item = execItem(params.item);
+  if (!item || !TOOL_ITEM_TYPES.has(item.type)) {
+    return null;
+  }
+  return { type: "session_platform.agent_item", event: method.replace("/", "."), agent: params.threadId, item };
 }
 
 // forbiddenAction is the kill switch's verdict on one item of any thread,
