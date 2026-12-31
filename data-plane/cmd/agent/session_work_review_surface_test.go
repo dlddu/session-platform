@@ -132,7 +132,6 @@ func TestTheReviewSurfaceDoesNotPromiseADirectExitFromReview(t *testing.T) {
 	if code != "conflict" {
 		t.Fatalf("task_put off review = %s %v, want conflict", code, answer)
 	}
-	// Nothing moved on any of the three refusals.
 	if taskVersionOf(t, s, "asked") != version || bookVersionOf(t, s, "asked") != book ||
 		taskStatusOf(t, s, "asked") != workStatusReview {
 		t.Fatalf("a refused call still moved the task: %v v%v book v%v",
@@ -154,7 +153,6 @@ func TestTheReviewSurfaceDoesNotPromiseADirectExitFromReview(t *testing.T) {
 		t.Fatalf("complete straight after the submission = %s %v, want the open request refusal",
 			code, blocked)
 	}
-	// Resume is, and it is what the description points at.
 	takeTaskTurn(t, s, "asked", "surface-claim", accepted.ID, "검증을 이어간다")
 	resumed := mustWork(t, s, taskReviewResumeTool,
 		closingArgs(t, s, taskReviewResumeTool, "asked", "after-submission"))

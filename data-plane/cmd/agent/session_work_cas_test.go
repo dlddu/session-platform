@@ -15,12 +15,10 @@ func TestWorkTurnWritesExcludeASecondParentAtTheSameVersion(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
 	newWorkTask(t, s, "task-a", "c1", nil)
 
-	// Both parents read the task and see the same version.
 	first := mustWork(t, s, "task_get", map[string]any{"id": "task-a"})
 	version := int64(first["task"].(map[string]any)["version"].(float64))
 	seq := int64(first["turn_version"].(float64))
 
-	// Parent one appends the turn that follows.
 	mustWork(t, s, "turn_append", map[string]any{
 		"task_id": "task-a", "request_id": "p1", "expected_version": version,
 		"expected_turn_version": seq,
@@ -101,7 +99,6 @@ func TestWorkTurnCannotBeClaimedTwiceEvenAfterReReading(t *testing.T) {
 	})
 	turnID := int64(appended["turn"].(map[string]any)["id"].(float64))
 
-	// Parent one takes it.
 	_, seq = turnCursor(t, s, "task-a")
 	mustWork(t, s, "turn_patch", map[string]any{
 		"task_id": "task-a", "turn_id": turnID, "request_id": "claim-1",
@@ -109,7 +106,6 @@ func TestWorkTurnCannotBeClaimedTwiceEvenAfterReReading(t *testing.T) {
 		"turn": map[string]any{"started_at": "2026-11-19T00:00:00Z", "instruction": "부모 1 의 지시"},
 	})
 
-	// Parent two re-reads, so its counter is current, and still cannot take it.
 	_, fresh := turnCursor(t, s, "task-a")
 	wantWorkCode(t, s, "turn_patch", map[string]any{
 		"task_id": "task-a", "turn_id": turnID, "request_id": "claim-2",
@@ -121,7 +117,6 @@ func TestWorkTurnCannotBeClaimedTwiceEvenAfterReReading(t *testing.T) {
 		t.Fatalf("the second claim overwrote the first: %v", turn["instruction"])
 	}
 
-	// Handing it back is explicit, and then it can be taken again.
 	_, fresh = turnCursor(t, s, "task-a")
 	mustWork(t, s, "turn_patch", map[string]any{
 		"task_id": "task-a", "turn_id": turnID, "request_id": "handback",
@@ -193,7 +188,6 @@ func TestWorkTurnDispatchIsOwnedBoundedAndIdempotent(t *testing.T) {
 			"operation_key": "op-1", "operation_target": "pull/1", "dispatch_state": "dispatched",
 		}, "conflict")
 
-		// A different operation key needs evidence the first never landed.
 		_, seq = turnCursor(t, s, "task-a")
 		wantWorkCode(t, s, "turn_dispatch", map[string]any{
 			"task_id": "task-a", "turn_id": turnID, "request_id": "d2",
@@ -209,7 +203,6 @@ func TestWorkTurnDispatchIsOwnedBoundedAndIdempotent(t *testing.T) {
 
 	})
 	answer.recordEnd()
-	// Finish the turn; dispatching for finished work is refused.
 	_, seq = turnCursor(t, s, "task-a")
 	mustWork(t, s, "turn_patch", map[string]any{
 		"task_id": "task-a", "turn_id": turnID, "request_id": "done",
@@ -223,7 +216,6 @@ func TestWorkTurnDispatchIsOwnedBoundedAndIdempotent(t *testing.T) {
 		"expected_version": version, "expected_turn_version": seq,
 		"operation_key": "op-2", "operation_target": "pull/2", "dispatch_state": "dispatched",
 	}, "conflict")
-	// And a finished turn is not rewritten.
 	wantWorkCode(t, s, "turn_patch", map[string]any{
 		"task_id": "task-a", "turn_id": turnID, "request_id": "rewrite",
 		"expected_version": version, "expected_turn_version": seq,
@@ -238,8 +230,6 @@ func TestWorkTurnDispatchIsOwnedBoundedAndIdempotent(t *testing.T) {
 // review (AC-N13), so the screen is a review card.
 func TestWorkBookkeepingAndTurnWritesKeepChoicesValid(t *testing.T) {
 	s, _ := newTestManagerWorkDB(t)
-	// An existing slot still carries the retired bookkeeping until its
-	// owner converts it; the live schema does not build it any more.
 	unmigratedSlot(t, s)
 	newWorkTask(t, s, "task-a", "c1", map[string]any{"status": "running"})
 	review := repoApproval()
@@ -253,7 +243,6 @@ func TestWorkBookkeepingAndTurnWritesKeepChoicesValid(t *testing.T) {
 	}
 	choiceTurn := latest.ID
 
-	// A bookkeeping write (a cursor advance) and a patch to the same turn.
 	details := taskBookDetails(t, s, "task-a")
 	details["approval"] = "PR only"
 	bookWithDetails(t, s, "task-a", "b1", details)
@@ -264,8 +253,6 @@ func TestWorkBookkeepingAndTurnWritesKeepChoicesValid(t *testing.T) {
 		"turn":                  map[string]any{"explanation": "권한이 필요해 물었다"},
 	})
 
-	// The task's version has not moved, and the pick a screen is holding still
-	// lands on the turn it was offered on.
 	if nowVersion, _ := turnCursor(t, s, "task-a"); nowVersion != version {
 		t.Fatalf("a turn or bookkeeping write moved the task version: %d -> %d", version, nowVersion)
 	}
@@ -401,7 +388,6 @@ func TestWorkTurnDispatchNeedsTheClaimThatHoldsTheTurn(t *testing.T) {
 	version, _ := turnCursor(t, s, "task-a")
 	id, token := takeTurn(t, s, "task-a", "r1", version)
 
-	// A second caller with current counters but no token is refused.
 	_, seq := turnCursor(t, s, "task-a")
 	wantWorkCode(t, s, "turn_dispatch", map[string]any{
 		"task_id": "task-a", "turn_id": id, "request_id": "other-1",
@@ -409,12 +395,10 @@ func TestWorkTurnDispatchNeedsTheClaimThatHoldsTheTurn(t *testing.T) {
 		"claim_token":   "0000000000000000000000000000000f",
 		"operation_key": "op-other", "operation_target": "pull/9", "dispatch_state": "dispatched",
 	}, "conflict")
-	// Nothing was recorded for it.
 	if row := workRow(t, s, "SELECT operation_key FROM sp_work_turn_admin WHERE turn_id=?", id); row != nil {
 		t.Fatalf("a caller without the claim recorded an action: %v", row)
 	}
 
-	// The holder succeeds.
 	_, seq = turnCursor(t, s, "task-a")
 	mustWork(t, s, "turn_dispatch", map[string]any{
 		"task_id": "task-a", "turn_id": id, "request_id": "d1",
@@ -486,7 +470,6 @@ func TestWorkTurnDispatchKeyAndStateAreNotRewritten(t *testing.T) {
 	if code := dispatch("d1", "op-1", "pull/1", dispatchIntended, ""); code != "" {
 		t.Fatalf("first intent refused: %s", code)
 	}
-	// intended -> dispatched is the forward step and is allowed.
 	if code := dispatch("d2", "op-1", "pull/1", dispatchDispatched, ""); code != "" {
 		t.Fatalf("handing over refused: %s", code)
 	}
@@ -501,11 +484,9 @@ func TestWorkTurnDispatchKeyAndStateAreNotRewritten(t *testing.T) {
 	if code := dispatch("d4", "op-1", "pull/1", dispatchIntended, ""); code != "conflict" {
 		t.Fatalf("rewinding dispatched to intended = %q, want conflict", code)
 	}
-	// The same key cannot be pointed at a different target.
 	if code := dispatch("d5", "op-1", "pull/999", dispatchDispatched, ""); code != "conflict" {
 		t.Fatalf("moving a key to another target = %q, want conflict", code)
 	}
-	// And what was recorded is unchanged by the refusals.
 	row := workRow(t, s,
 		"SELECT operation_key,operation_target,dispatch_state FROM sp_work_turn_admin WHERE turn_id=?", id)
 	if row["operation_key"] != "op-1" || row["operation_target"] != "pull/1" ||

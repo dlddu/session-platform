@@ -190,7 +190,6 @@ func TestOperatorBackupVerifyApplyOnARepresentativeSlot(t *testing.T) {
 			t.Errorf("%s survived the apply", name)
 		}
 	}
-	// The header kept its schema, both rows and their values.
 	if n := workRow(t, s, "SELECT count(*) AS n FROM sp_work_round")["n"].(int64); n != 2 {
 		t.Fatalf("the header lost rows")
 	}
@@ -198,7 +197,6 @@ func TestOperatorBackupVerifyApplyOnARepresentativeSlot(t *testing.T) {
 	if header["prepared"] != "2026-12-01T00:00:00Z" || header["version"].(int64) != 1 {
 		t.Fatalf("the header's values changed: %v", header)
 	}
-	// Core data is untouched.
 	for _, table := range workRoundCoreTables {
 		if got := workRow(t, s, "SELECT count(*) AS n FROM "+table)["n"].(int64); got != before[table] {
 			t.Errorf("%s went from %d to %d rows", table, before[table], got)
@@ -297,7 +295,6 @@ func TestApplyStopsWhenTheEvidenceNoLongerMatches(t *testing.T) {
 			if msg, _ := refused["error"].(string); !strings.Contains(msg, tc.want) {
 				t.Fatalf("refusal = %q, want it to name %q", msg, tc.want)
 			}
-			// Nothing was deleted.
 			if n := workRow(t, s, "SELECT count(*) AS n FROM sqlite_master WHERE name=?", workRoundDroppedTable)["n"].(int64); n != 1 {
 				t.Fatal("a refused apply still dropped the roster")
 			}
