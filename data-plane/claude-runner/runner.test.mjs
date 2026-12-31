@@ -789,7 +789,6 @@ test("the approval hook only ever asks, and only for what the policy already all
   const plugins = ["session-platform"];
   const inApprovalTurn = { approvals: true, questions: true, k3s: true };
 
-  // 정책이 허용하는 호출만 사람에게 간다.
   for (const tool of ["Bash", "Read", "mcp__k3s__resource_get", `${pluginToolPrefix("session-platform")}mcp__x`]) {
     assert.equal(approvalHookDecision(tool, plugins, inApprovalTurn), "ask", tool);
   }
@@ -798,7 +797,6 @@ test("the approval hook only ever asks, and only for what the policy already all
   for (const tool of ["mcp__repo__anything", "EnterPlanMode", "ExitPlanMode", "AskUserQuestion"]) {
     assert.equal(approvalHookDecision(tool, plugins, inApprovalTurn), null, tool);
   }
-  // 승인을 고르지 않은 턴에서는 어떤 도구도 훅의 몫이 아니다.
   for (const tool of ["Bash", "Read", "mcp__k3s__resource_get"]) {
     assert.equal(approvalHookDecision(tool, plugins, { k3s: true, questions: true }), null, tool);
   }
@@ -813,7 +811,6 @@ test("the approval hook only ever asks, and only for what the policy already all
   }
 });
 
-// 훅은 승인을 고른 턴에만 붙는다 — 다른 턴의 SDK 옵션은 이전과 한 자도 같다.
 test("queryOptions carries hooks only for the turn that asked for them", () => {
   const base = { cwd: "/w", claudeBin: "/c", plan: { kind: "new" } };
   assert.equal("hooks" in queryOptions(base), false);
