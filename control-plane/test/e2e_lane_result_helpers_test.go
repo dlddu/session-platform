@@ -93,8 +93,7 @@ func (h resultLanes) collect(ctx context.Context, a resultAssignment, issued map
 				h.t.Fatalf("ticket end: %v", answer)
 			}
 			// Reading the answer collected it onto the turn: the receipt, the
-			// accepted seq and the final. Saying again that the work went out
-			// restates that record.
+			// accepted seq and the final.
 			if answer["collected"] != "answered" {
 				h.t.Fatalf("lane_answer did not collect %s onto its turn: %v", ticket, answer)
 			}
