@@ -370,3 +370,42 @@ func TestTheHoldingLaneReturnsTheReview(t *testing.T) {
 	mustDirectWork(t, s, parent, "task_review_return", f.returnArgs("held", inquiry))
 	f.wantShown("returned by the holder")
 }
+
+// A question back and the decision after it can both be said in the parent
+// chat, and the review between them is the one the app shows.
+func TestAReviewReturnedAfterAChatQuestionTakesTheChatDecision(t *testing.T) {
+	const id, asked, decided = "task-chat", "2번이면 언제부터 적용돼?", "2번"
+	c := newChatSlot(t)
+	question := with(c.review(id), "message", asked)
+	c.say(asked)
+	stored := mcpCall(t, c.mcp, chatAnswerTool, question)
+	if stored["status"] != workStatusPlanned {
+		t.Fatalf("the question back = %v", stored)
+	}
+	inquiry := int64(stored["turn"].(map[string]any)["id"].(float64))
+	f := returnFixture{t: t, s: c.db, h: workViewHandler(t, c.db), monitor: laneCaller(laneMonitor, "monitor-run-1"), id: id}
+	f.explain("explain", inquiry)
+	if reply, code := f.lane(taskReviewReturnTool, f.returnArgs("return", inquiry)); code != "" || reply["already_shown"] != false {
+		t.Fatalf("returning after a chat question: %q %v", code, reply)
+	}
+
+	shown := mcpCall(t, c.mcp, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)
+	if shown["id"] != question["review_turn_id"] || shown["question"] != question["question"] {
+		t.Fatalf("the parent reads %v, want the review it asked about", shown)
+	}
+	turns := taskTurnCount(t, c.db, id)
+	if again := mcpCall(t, c.mcp, chatAnswerTool, question); again["replayed"] != true || taskTurnCount(t, c.db, id) != turns ||
+		taskStatusOf(t, c.db, id) != workStatusReview {
+		t.Fatalf("the earlier question sent again = %v", again)
+	}
+
+	c.say(decided)
+	answer := mcpCall(t, c.mcp, chatAnswerTool, with(question, "message", decided, "choice", 2))
+	if answer["status"] != workStatusPlanned || answer["answer"].(map[string]any)["decided"] != true || c.decisions(id) != 1 {
+		t.Fatalf("the decision = %v", answer)
+	}
+	decision := int64(answer["turn"].(map[string]any)["id"].(float64))
+	f.explain("late", decision)
+	f.wantRefused("decides", f.returnArgs("late-1", decision))
+	f.wantRefused("newest message", f.returnArgs("late-2", inquiry))
+}

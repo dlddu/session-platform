@@ -219,8 +219,8 @@ sequenceDiagram
     SC->>DB: final 원문 → response, 작업자 끝 시각 → worker_ended_at
     M->>SC: turn_collect {task_id, turn_id, close: true}
     SC->>DB: worker_ended_at → ended_at
-    M->>SC: task_book_put {completion_verdict, criteria_met: true, remaining: []}
-    SC->>DB: 기장 갱신, 완료 판정 UPSERT (sp_work_completion_verdict)
+    M->>SC: task_completion_verdict_put {task_version, turn_version, expected_book_version, result_turn_id, completion_criteria, evidence, checks}
+    SC->>DB: 항목별 판정 저장, 미충족이 없으면 완료 판정 저장
     M->>SC: task_put {status: completed}
     SC->>DB: 완료 판정 확인(지금 기준 인용), status=completed, version+1
     alt version이 그 사이 움직임
@@ -235,8 +235,8 @@ sequenceDiagram
 수거는 값을 받지 않는다. 키로 보낸 턴은 그 키로 작업자에게 묻는다. 직접 보낸 턴은 사이드카가 배정(작업·턴·claim·발송 키·대상·지시)으로 색인된 작업자 영수증을 에이전트의 `/turn`에서 읽고, 트랜잭션 안에서 배정이 그대로인지 다시 확인한 뒤 접수 번호를 발송 기록에, 수락 seq를 턴에 쓴다. 영수증이 있다는 것은 일이 나갔다는 증거라 발송 상태도 `dispatched`로 정한다. `turn_patch`로 `session_seq`를 쓰는 것은 거절된다.
 10~11. `running` 쓰기는 version만 맞으면 된다. 배정 증거(지시·claim·발송·영수증·접수 seq)는 턴 부기에 남지만 상태 쓰기가 그것을 요구하지는 않는다.
 12~16. 작업자의 턴이 끝나면 사이드카가 그 `final_answer`를 원문 그대로 `response`에 쓰고, 작업자의 끝 시각을 영수증 옆(`worker_ended_at`)에 남긴다. 답 없이 끝났으면 끝 시각만 남는다. 작업자가 받은 적 없는 턴은 작업자에게 확인한 뒤 결과 없이 닫을 수 있다(`undelivered`). 배정 없는 요청은 부모의 답으로 닫는다 — 답할 때 묶지 않았으면 남은 답의 접수 번호를 대고, 뒤 턴이 이어받았으면 그 턴을 댄다(`handed_over`). `close: true`면 그 끝 시각으로 턴을 닫는다. `close`가 없으면 턴은 열린 채로 남아 결과에 대한 검토 질문을 같은 턴에 물을 수 있고(2.5), 나중에 닫을 때는 레인에 다시 묻지 않고 기록의 끝 시각을 쓴다. 끝난 턴의 원문 넷(`request`·`instruction`·`response`·`explanation`)은 그 뒤로 고치지 않는다.
-17~18. 완료 판정은 모니터가 결과 턴·그 작업의 **지금** 완료 기준·근거를 기장에 쓰는 것이다. 쓸 때 이 작업의 수거되고 닫힌 결과 턴인지, 기준이 작업에 지금 적힌 그대로인지, 마지막 결과 뒤에 답하지 않은 사람의 요청이 없는지 검증된다. 어느 결과를 판정할지는 모니터가 고른다 — 사람이 고른 선택지로 좁히지 않는다. 작업마다 마지막 판정 하나가 남는다. 기장 쓰기는 작업 `version`을 움직이지 않는다.
-19~20. 완료 쓰기는 완료 판정을 요구한다(AC-N19). 판정이 없거나 이 쓰기 뒤 작업에 남을 기준과 다른 기준을 인용하면 conflict다. 이미 `completed`인 작업의 제목 고침처럼 들어가지 않는 쓰기는 묻지 않는다.
+17~18. 신규 `task_put`과 `task_direct_claim`에서 `task.delivery.kinds`에 모든 유형을, 스킬에는 `targets`에 설치 대상을 기록한다. 등록할 때 완료로 시작할 수 없다. 기존 활성 작업은 현재 기준을 보존하고 같은 상태에서 계획을 먼저 추가한다. 유형과 대상은 추가만 가능하고 기준은 새 줄에 덧붙인다. `task_get.delivery`가 최초 설명과 계획, 계산된 required, 마지막 assessment와 당시 버전을 반환한다.
+19~20. 수거한 결과와 현재 기준을 읽고 판정한다. 각 checks 행은 item, state, turn_id, reference, observation을 담는다. met은 같은 작업의 닫힌 결과에 정확히 일치하는 `item | reference | observation` 한 줄을 요구한다. unmet은 이전 완료 판정을 철회한다. not_applicable은 선언한 유형에서 요구하지 않는 항목에만 쓸 수 있다. excluded는 최신 공식 사용자 요청과 대조하고 허용 범위의 artifact도 요구한다. 두 완료 경로 모두 작업·턴·기장 버전과 증거를 다시 검사한다. 서버는 관측의 출처를 확인한다. 유형 분류와 실제 운영에서 관측한 값의 의미는 담당자가 원 요청과 외부 원본에 대조한다.
 
 **예외 처리**: version이 맞지 않으면 conflict이고 작업·턴·기장 변경과 쓰기 응답이 모두 되돌려진다. 상태 변경을 막는 트리거는 없다 — 버전 4·5 슬롯에 있던 전이 트리거는 버전 6으로 올릴 때 지운다. 수거의 거절은 이유를 문장으로 말한다 — 영수증이 아직 없음(작업자가 받지 않았거나 배정한 레인이 재시작함), 배정이 바뀜, 작업자가 끝나지 않아 닫을 끝 시각이 없음. 이미 적힌 것과 다른 영수증·seq·final·끝 시각은 덮어쓰지 않고 conflict다. 같은 값이면 아무것도 바꾸지 않고 `collected`로 답한다.
 
@@ -271,7 +271,7 @@ sequenceDiagram
     SC->>DB: 이전 검토를 details.review_history로 옮김 (from_status 기록)
     end
     opt 모니터가 결과를 판정함 (검토 답변은 판정의 근거)
-        M->>SC: task_book_put {completion_verdict, criteria_met: true, remaining: []}
+        M->>SC: task_completion_verdict_put {task_version, turn_version, expected_book_version, result_turn_id, completion_criteria, evidence, checks}
         M->>SC: task_review_complete {completion_criteria, evidence}
         SC->>DB: 완료 판정 확인, status=completed, version+1, 리뷰 닫기
     end
@@ -298,7 +298,7 @@ sequenceDiagram
 6~7. 선택지는 권한이 아니라 보낼 문장이다. 누르는 것은 요청 칸을 채우는 것이고, 제출해야 턴이 된다.
 7. 제출은 2.2 흐름 그대로다. 검토 중인 작업에는 트리거(`sp_work_review_refuses_turn`)가 턴 추가를 막으므로, 접수가 먼저 일어난 뒤 턴이 쓰인다.
 8~10. 재개는 무엇으로 확인했는지(`evidence`)와 남은 일(`remaining`)을 요구한다. 판정은 상태 낱말이 아니라 **열린 기록**이다 — 표시상 `review`가 아니면서 열린 리뷰를 든 작업에서 돈다.
-11~13. 검토 완료는 열린 검토가 있거나 이미 재개된 `running` 작업에서, 모니터의 완료 판정·완료 기준의 축자 인용·빈 남은 일·미결 요청 없음을 요구한다(AC-N19). 사람의 검토 답변은 모니터가 읽고 판정의 근거로 삼을 뿐, 플랫폼은 그 선택이 `accept`인지 읽지 않는다 — 자유 입력으로 답해도 판정이 있으면 완료된다. `evidence`는 답에서 읽은 것이고 닫힌 검토 이력에 남는다. `accepted`·`accepted_turn_id`·`accepted_request`는 선택이고 이력에 적힐 뿐이다(`accepted: false`는 거절).
+11~13. 검토 완료는 열린 검토가 있거나 이미 재개된 `running` 작업에서, 모니터의 완료 판정·완료 기준의 축자 인용·빈 남은 일·미결 요청 없음을 요구한다(AC-N19). 조사·설계는 해당 결과에 대한 공식 `accept` 선택이 필요하다. 일반 답변은 그 자체로 완료 판정이 되지 않는다. `evidence`는 답에서 읽은 것이고 닫힌 검토 이력에 남는다. `accepted`·`accepted_turn_id`·`accepted_request`는 선택이고 이력에 적힐 뿐이다(`accepted: false`는 거절).
 
 **예외 처리**: CI 대기처럼 아무에게도 묻는 것이 아닌 기다림은 `review`가 아니라 `running`에 머문다. 기다리는 동안 다시 돌릴지는 모니터가 관측한 실행을 보고 판단한다(기장의 `details.technical_wait`는 2026-12-12 퇴역). 열린 리뷰가 있는 작업에 bare `task_put`이 쓸 수 있는 상태는 허용목록(`planned`·`review`·`unknown`)뿐이고, 그중 `review`는 이미 검토 중인 작업을 고칠 때만이다.
 
@@ -588,6 +588,7 @@ erDiagram
 
 ```mermaid
 erDiagram
+    sp_work_tasks ||..o| sp_work_delivery : "유형과 검증 내역"
     sp_work_tasks ||..o| sp_work_completion_verdict : "마지막 판정"
     sp_work_turns ||..o| sp_work_completion_verdict : "판정한 결과 턴"
     sp_work_completion_verdict {
@@ -752,6 +753,10 @@ erDiagram
 | sp_work_task_title_original | task_id | TEXT | PK | |
 | | title | TEXT | NOT NULL | 백필이 접두를 떼기 전 제목. 처음 기록이 이긴다 |
 | | recorded_at | TEXT | NOT NULL | |
+
+#### sp_work_delivery — 유형과 항목별 확인 (버전 14)
+
+task_id별로 plan과 original_request를 보존한다. assessment와 task_version, turn_version, book_version은 함께 기록한다. 기존 완료 행이나 승인·연결을 변환하지 않는다. 구 이미지가 항목 검사를 건너뛰지 못하도록 스키마 게이트에서 버전 14를 모르는 이미지의 접근을 차단한다.
 
 #### sp_work_completion_verdict — 완료 판정 (버전 8에서 `sp_work_completion_check`로 생기고, 버전 9에서 이름을 바꿈)
 

@@ -272,7 +272,10 @@ func TestRetiredRosterCallsAreAnsweredWithTheWalk(t *testing.T) {
 			}
 		}
 	}
-	// The one that remains is still there, on the monitor lane.
+	// The one that remains is still there, on the monitor lane of a slot that
+	// has a reservation to read.
+	newWorkTask(t, db, "reserved", "create-reserved", nil)
+	reserveLikeAnEarlierImage(t, db, "reserved", 0, "worker-1")
 	if !containsString(laneNames(t, db, workCaller{lane: laneMonitor, incarnation: "m1"}), roundInspect) {
 		t.Fatalf("the monitor lane lost %s", roundInspect)
 	}

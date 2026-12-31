@@ -380,13 +380,11 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 	parentSurface, parentNames := surface(parentMCP)
 	monitorSurface, _ := surface(monitorMCP)
 	// The writes no selection can move: refused on the lane, so not offered.
-	for _, name := range []string{"task_delete", "task_cancel_backfill"} {
-		if _, offered := parentSurface[name]; offered {
-			t.Errorf("the parent lane in this pod is offered %s; the monitor owns writing the records", name)
-		}
-		if _, offered := monitorSurface[name]; !offered {
-			t.Errorf("the monitor lane in this pod is not offered %s", name)
-		}
+	if _, offered := parentSurface["task_delete"]; offered {
+		t.Error("the parent lane in this pod is offered task_delete; the monitor owns writing the records")
+	}
+	if _, offered := monitorSurface["task_delete"]; !offered {
+		t.Error("the monitor lane in this pod is not offered task_delete")
 	}
 	// The writes a selection does move are offered to both, because the tool list
 	// does not know which task is selected — the boundary is
@@ -400,9 +398,9 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 			t.Errorf("the monitor lane in this pod is not offered %s", name)
 		}
 	}
-	// A slot that starts here never carried the generic bookkeeping, so the pair
-	// that could only be refused is on neither list.
-	for _, name := range []string{"task_book_get", "task_book_put"} {
+	// A slot that starts here never carried the generic bookkeeping or a
+	// reservation, so the calls that only read those are on neither list.
+	for _, name := range []string{"task_book_get", "task_book_put", "task_cancel_backfill", "monitor_round_inspect"} {
 		for lane, offered := range map[string]map[string]string{"parent": parentSurface, "monitor": monitorSurface} {
 			if _, listed := offered[name]; listed {
 				t.Errorf("the %s lane in this pod is offered the retired %s", lane, name)
@@ -548,7 +546,7 @@ func TestAuthPool9_ParentHandsTheRequestToTheMonitorAndKeepsTalking(t *testing.T
 
 	// ---- the parent registers new work and changes nothing else -----------
 	registration := map[string]any{"session_id": nil, "title": "registered by the parent", "description": "d",
-		"completion_criteria": "c", "status": "planned"}
+		"delivery": map[string]any{"kinds": []string{"document"}}, "completion_criteria": "c", "status": "planned"}
 	h.parent("task_put", map[string]any{"id": "e2e-parent-registered", "request_id": "e2e-parent-register-1",
 		"expected_version": 0, "task": registration})
 	registered := h.monitor("task_get", map[string]any{"id": "e2e-parent-registered"})["task"].(map[string]any)

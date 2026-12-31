@@ -667,7 +667,7 @@ func upgradeToCollected(ctx context.Context, tx *sql.Tx) error {
 	if err := carryReviewSubjects(ctx, tx); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionNoMonitorRow)
+	_, err := tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionDelivery)
 	return err
 }
 
@@ -699,7 +699,7 @@ func upgradeToVerdict(ctx context.Context, tx *sql.Tx) error {
 	if err := carryReviewSubjects(ctx, tx); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionNoMonitorRow)
+	_, err = tx.ExecContext(ctx, "UPDATE sp_work_meta SET version=?", workSchemaVersionDelivery)
 	return err
 }
 

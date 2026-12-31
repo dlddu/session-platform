@@ -121,7 +121,7 @@ func TestLaneSurfaceSplitsReadsFromWrites(t *testing.T) {
 	// handover: there is no other lane to hand anything to.
 	single := laneNames(t, db, workCaller{})
 	if strings.Join(single, ",") != strings.Replace(workToolNames, taskCompletionVerdictTool,
-		taskBookGetTool+","+taskBookPutTool+","+taskCompletionVerdictTool, 1) {
+		taskBookGetTool+","+taskBookPutTool+","+taskCompletionVerdictTool, 1)+","+taskCancelBackfillTool {
 		t.Fatalf("an unpaired manager's surface = %v, want the whole one", single)
 	}
 	for _, name := range laneHandoverTools {
@@ -175,7 +175,7 @@ func TestParentLaneRegistersNewWork(t *testing.T) {
 	register := func(id, requestID, status string) map[string]any {
 		return map[string]any{"id": id, "request_id": requestID, "expected_version": 0,
 			"task": map[string]any{"session_id": nil, "title": "검색 추가", "description": "검색 기능을 추가해 줘",
-				"completion_criteria": "PR 준비", "status": status}}
+				"delivery": fixtureDelivery(), "completion_criteria": "PR 준비", "status": status}}
 	}
 	created := mustDirectWork(t, db, parent, "task_put", register("new-1", "reg-1", workStatusPlanned))["task"].(map[string]any)
 	if created["status"] != workStatusPlanned || created["version"].(float64) != 1 {
@@ -400,8 +400,8 @@ func TestTheParentKeepsTalkingWhileTheMonitorAnswers(t *testing.T) {
 			// turn carrying the instruction has actually been picked up
 			// (AC-N15, session_work_transitions.go).
 			task := map[string]any{"session_id": nil, "title": "staged rollout",
-				"description":         "roll the release out in stages",
-				"completion_criteria": "every stage is live", "status": "planned"}
+				"description": "roll the release out in stages",
+				"delivery":    fixtureDelivery(), "completion_criteria": "every stage is live", "status": "planned"}
 			mcpCall(t, monitorMCP, "task_put", map[string]any{
 				"id": "rollout", "request_id": "monitor-task-1", "expected_version": 0,
 				"task": task,

@@ -9,8 +9,7 @@ import (
 
 func terminalTaskPut(t *testing.T, s *managerWorkDB, id, key, status string) map[string]any {
 	t.Helper()
-	return map[string]any{"id": id, "request_id": key, "expected_version": taskVersionOf(t, s, id), "task": map[string]any{
-		"session_id": "worker-1", "title": "result", "description": "report", "completion_criteria": "PR 이 머지되면 끝", "status": status}}
+	return map[string]any{"id": id, "request_id": key, "expected_version": taskVersionOf(t, s, id), "task": workTaskFieldsOf(t, s, id, status)}
 }
 
 func TestTerminalCancelAndMetadataAmend(t *testing.T) {

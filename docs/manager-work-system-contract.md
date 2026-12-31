@@ -211,22 +211,23 @@ session may do.
 
 ### Write path
 
-Three hops, POST all the way: the sidecar serves
-`/session-db/ledger/requests` (loopback only), the workload agent relays it at
-`/ledger/requests`, and the control plane exposes
-`POST /api/v1/sessions/{id}/ledger/tasks/{taskID}/requests` with
-`{id, text, author}`. The task is in the path, so a body cannot aim a request at
-another task. Storing is as passive as reading: it is not an access, it restores
-no snapshot and it starts no turn.
+The ledger's own write path is **retired**: the sidecar no longer serves
+`/session-db/ledger/requests`, the workload agent no longer relays
+`/ledger/requests`, and the control plane exposes no
+`POST /api/v1/sessions/{id}/ledger/tasks/{taskID}/requests`.
 
-| Answer | Meaning |
-| --- | --- |
-| 201 | stored, `pending` |
-| 200 | the same id had already stored the same words — the caller's retry, not a second request |
-| 404 | no such session, or no such task in this slot's ledger |
-| 409 | that id is already used for different words, the task was deleted, or the session has no live pod to store through |
-| 501 | the session's type keeps no manager work database |
-| 400 | a malformed id, author or text (1..8192 characters) |
+What stores a person's words now is the **review answer** — the one write a
+reader outside the session has. The sidecar serves
+`POST /manager-work-db/work/review-answers` (loopback only), the agent relays
+it, and the control plane exposes
+`POST /api/v1/sessions/{id}/work/tasks/{taskID}/review-answers` with
+`{id, text, author, choice_turn_id?}`. The task is in the path, so a body
+cannot aim an answer at another task. Storing is as passive as reading: it is
+not an access, it restores no snapshot and it starts no turn of its own — the
+answer becomes that task's **next turn**, whose origin is `review_answer`
+(`app_request` is only what turns stored before the rename carry). The
+current contract, with the answers it gives, is in
+[The one write, and the receipt it records](#the-one-write-and-the-receipt-it-records).
 
 ### Lifecycle, and why listing is not taking
 
@@ -326,26 +327,19 @@ can tell which of its own sentences came back.
 > **Retired (schema version 3, AC-N10).** `sp_ledger_task_events` and `ledger_events_list` are gone. A task's history is its turns (`turn_list`). The current contract is in
 > [Work records (tasks and turns)](#work-records-tasks-and-turns); this section is the record of the ledger.
 
-`sp_ledger_task_events` is the task's own story, append-only, written **in the
-same transaction** as the change it describes: a history row cannot exist for a
-change that did not commit, and a replayed mutation adds none. Kinds:
-`task_created`, `task_updated` (with what moved), `task_deleted`,
-`request_stored` (the person's words), `request_claimed`, `request_dispatched`
-(operation key and target — never the claim token), `request_settled` (outcome,
-result, related seq), `choices_published`, `choices_cleared`.
+The ledger's own task history went with the ledger's tables in schema
+version 3. The three-hop read that went with it is gone as well — the sidecar's
+`GET /session-db/ledger/events?task_id=&after_seq=&limit=`, the agent's
+`/ledger/events` and
+`GET /api/v1/sessions/{id}/ledger/tasks/{taskID}/events` — and nothing takes
+their place on the old path.
 
-It is read by `ledger_events_list({id, after_seq?, limit?})`, and outside the
-session through the sidecar's `GET /session-db/ledger/events?task_id=&after_seq=&limit=`,
-the agent's `/ledger/events` and
-`GET /api/v1/sessions/{id}/ledger/tasks/{taskID}/events`. The cursor is the
-row's own seq, so a page boundary neither repeats nor skips a row. Rows are
-scoped to the task asked for; no credential, token or transcript reaches them,
-and this is a person's task history rather than an agent log.
-
-Rows start accruing when this schema is in place — **earlier work has no
-history, and none is invented for it**. A pod still running an earlier image has
-no such route; the control plane reports that as unsupported rather than as an
-empty history or a missing task.
+What a person reads as a task's history now is **that task's turns** (AC-N9
+4-2): what was asked of it, what it was told to do and what came back are kept
+as the turns themselves. They are read outside the session through the work
+records' own path —
+`GET /api/v1/sessions/{id}/work/tasks/{taskID}/turns` — and no claim token,
+operation key or dispatch state is on that path.
 
 ## Work records (tasks and turns)
 
@@ -406,7 +400,8 @@ filter reads, and the task went on counting as delivered.
 `task_cancel_backfill({request_id, after_id?, limit?, dry_run?})` writes the
 status onto those tasks. It names no task and holds no task version — it is not
 a parent changing a task it read — and it finds its own candidates from what the
-bookkeeping already says.
+bookkeeping already says. A slot whose bookkeeping has been retired has nothing
+for it to read, so the call is left out of `tools/list` there.
 
 **Only a task that had already stopped is written.** The rows this exists for
 are the ones sitting at `completed` while a status filter counted them as
@@ -1195,6 +1190,29 @@ action at use. The review target for a result is `<task_id>/turn/<result_turn_id
 Free text, including the exact text of a button, and legacy choices without
 an action remain ordinary requests. Only a task shown as `review` is received
 as `planned` by submission.
+
+**The parent chat is a second way in to the same write.** When a person answers
+an open review in the parent chat, the parent lane's `task_review_answer` calls
+the same store: one transaction, the same refusals, one hand-off. It works on any
+task in review, held by the parent or not. Two things differ, because here a
+model says which message answers which question. The stored words are the
+platform's own copy of a message the lane received (`GET /person-messages`,
+loopback only); a message it cannot find whole is refused with
+`message_not_found`. And the message has to be provably the person's: the
+control plane marks a write only when the caller's token proved an account in
+`PERSON_CHAT_SERVICE_ACCOUNTS` (the app's chat account). Another session, a
+schedule or a caller without a token is refused with `sender_not_proven`, and
+the person answers on the review screen instead. The mark is not proof against
+another pod that connects to the session pod's port directly: pods inside the
+cluster are trusted, an accepted limit (2026-12-28) that the agent's
+`/work/review-answers` relay shares. And the call names the review it read
+(`review_turn_id`, `question`), so a replaced question, or a message older than
+the review, is refused with `stale_review`. A message that is one offered choice
+and nothing more records that choice's decision. A choice the person changed
+records no decision: their words are the answer, and the choice they referred to,
+the question and the parent's note stay beside the turn in `sp_work_chat_answer`,
+read as `chat_answers` on `task_get` and `turn_list`. The result's `handoff` says
+who continues. AC-N7 8번 is the full contract.
 
 **Only a task in review takes an answer, and the write is named for it
 (2026-12-12).** A task shown as `planned`, `running` or `unknown` asked nobody

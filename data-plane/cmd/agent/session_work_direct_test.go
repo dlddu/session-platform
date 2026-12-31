@@ -56,7 +56,7 @@ func seedDirectTask(t *testing.T, s *managerWorkDB, monitor workCaller, id strin
 	return mustDirectWork(t, s, monitor, "task_put", map[string]any{
 		"id": id, "request_id": "seed-" + id, "expected_version": 0,
 		"task": map[string]any{"session_id": "worker-1", "title": "작업 " + id,
-			"description": "목적", "completion_criteria": "PR 머지", "status": workStatusPlanned},
+			"description": "목적", "delivery": fixtureDelivery(), "completion_criteria": "PR 머지", "status": workStatusPlanned},
 	})["task"].(map[string]any)
 }
 
