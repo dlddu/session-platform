@@ -212,6 +212,7 @@ func main() {
 				logger.Error("failed to initialise the monitor lane", "workload", workload, "err", err)
 				os.Exit(1)
 			}
+			claude.incarnation, monitor.incarnation = parentLane.incarnation, monitorIncarnation
 			a.monitor = monitor
 			// Both lanes know the pair before either serves anything, so a
 			// plugin refresh can never reach one HOME and call that the pod's
@@ -299,6 +300,7 @@ func main() {
 			os.Exit(1)
 		}
 		handler = proxy
+		var manager *managerWorkDB
 		if proxy.seeder != nil {
 			go proxy.seeder.run(context.Background())
 		}
@@ -350,6 +352,7 @@ func main() {
 				os.Exit(1)
 			}
 			if paired {
+				manager = db
 				db.monitorLane = newMonitorLaneClient(writeURL)
 				if db.parentAgent != nil {
 					db.directChanged = make(chan struct{}, 1)
@@ -380,6 +383,10 @@ func main() {
 				os.Exit(1)
 			}
 			sched := newScheduler(agent, logger)
+			if manager != nil && manager.reclaimURL != "" && os.Getenv(sessionIDEnv) != "" {
+				manager.resume = newParentCoordinator(manager, sched, agent)
+				go manager.resume.run(context.Background())
+			}
 			go sched.run(context.Background())
 			handler = withScheduler(handler, sched)
 			logger.Info("scheduler mcp enabled", "path", schedulerMCPPath)

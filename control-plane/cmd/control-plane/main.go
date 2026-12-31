@@ -281,6 +281,7 @@ func main() {
 
 	if snapshotEnabled {
 		go reaper.Run(ctx)
+		go mgr.RunParentResumes(ctx)
 	} else {
 		logger.Warn("idle reaper disabled: no real snapshot strategy is enabled")
 	}

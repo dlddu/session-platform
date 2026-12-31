@@ -623,6 +623,9 @@ func ensureLabels(cm *corev1.ConfigMap, id string) {
 // deliberately hidden by session.Session's public JSON contract, so the state
 // adapter carries it in this private envelope while leaving API responses clean.
 type storedSession struct {
+	ResumeAttempts int    `json:"resumeAttempts,omitempty"`
+	ParentResume   string `json:"parentResume,omitempty"`
+	ResumePending  bool   `json:"resumePending,omitempty"`
 	session.Session
 	SnapshotTransaction *session.SnapshotTransaction `json:"snapshotTxn,omitempty"`
 	session.LegacyDoubleMemory
@@ -637,6 +640,8 @@ func decode(cm *corev1.ConfigMap) (*session.Session, error) {
 	if err := json.Unmarshal([]byte(raw), &stored); err != nil {
 		return nil, fmt.Errorf("decode session from configmap %s: %w", cm.Name, err)
 	}
+	stored.Session.ResumeAttempts = stored.ResumeAttempts
+	stored.Session.ParentResume, stored.Session.ResumePending = stored.ParentResume, stored.ResumePending
 	stored.Session.SnapshotTransaction = stored.SnapshotTransaction
 	stored.LegacyDoubleMemory.Fold(&stored.Session.MemoryMultiplier)
 	return &stored.Session, nil
@@ -645,6 +650,9 @@ func decode(cm *corev1.ConfigMap) (*session.Session, error) {
 func encodeInto(cm *corev1.ConfigMap, sess *session.Session) error {
 	b, err := json.Marshal(storedSession{
 		Session:             *sess,
+		ParentResume:        sess.ParentResume,
+		ResumePending:       sess.ResumePending,
+		ResumeAttempts:      sess.ResumeAttempts,
 		SnapshotTransaction: sess.SnapshotTransaction,
 	})
 	if err != nil {

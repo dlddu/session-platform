@@ -285,6 +285,8 @@ type claudeWorkload struct {
 	laneRole       string
 	personMessages personMessageLog
 	peer           *claudeWorkload
+	incarnation    string
+	peerHeld       bool
 
 	// approvals is what AC-F3's idle exception is decided from.
 	approvals approvalWaits
@@ -1241,6 +1243,21 @@ func (c *claudeWorkload) beginCheckpoint(ctx context.Context, requestedID string
 		c.mu.Unlock()
 		return nil, "", errClaudeAdmissionClosed
 	}
+	if ctx.Value(idlePairKey{}) == true {
+		if c.laneRole != laneParent || c.peer == nil || c.active || c.refreshing || c.queue.Len() != 0 || !c.peer.mu.TryLock() {
+			c.mu.Unlock()
+			return nil, "", errClaudeAdmissionClosed
+		}
+		m := c.peer
+		if !m.ready || !m.accepting || m.stopping || m.active || m.refreshing || m.queue.Len() != 0 || m.checkpointing || m.restoring {
+			m.mu.Unlock()
+			c.mu.Unlock()
+			return nil, "", errClaudeAdmissionClosed
+		}
+		m.accepting = false
+		c.peerHeld = true
+		m.mu.Unlock()
+	}
 	c.accepting = false
 	c.checkpointing = true
 	c.checkpointReady = false
@@ -1359,6 +1376,13 @@ func (c *claudeWorkload) abortCheckpoint() {
 }
 
 func (c *claudeWorkload) reopenCheckpointLocked() {
+	if c.peerHeld {
+		c.peer.mu.Lock()
+		c.peer.accepting = c.peer.ready && !c.peer.stopping
+		c.peer.cond.Broadcast()
+		c.peer.mu.Unlock()
+		c.peerHeld = false
+	}
 	c.checkpointing = false
 	c.checkpointReady = false
 	c.checkpointID = ""
@@ -2145,6 +2169,9 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 
 		drainCtx, cancelDrain := context.WithTimeout(r.Context(), defaultClaudeCheckpointDrainTimeout)
 		defer cancelDrain()
+		if r.Header.Get("X-Session-Idle-Pair") == "required" {
+			drainCtx = context.WithValue(drainCtx, idlePairKey{}, true)
+		}
 		scrollbackBytes, checkpointID, err := c.beginCheckpoint(drainCtx, r.Header.Get(claudeCheckpointIDHeader))
 		if err != nil {
 			status := http.StatusInternalServerError
