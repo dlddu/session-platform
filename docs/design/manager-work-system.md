@@ -37,6 +37,7 @@
 | AC-N23 | 직접 맡은 일은 정한 데까지만 하고, 끝나면 내려놓는다 | 2.7 |
 | AC-N24 | 끝난 작업이 쓰던 세션은 정리되거나, 남은 이유가 있다 | 3.2 `sp_work_session_cleanup` |
 | AC-N25 | PR 과 커밋의 상태는 짐작이 아니라 지금 GitHub 에서 확인한 것이다 | 1.1 (저장하는 것이 없다) |
+| AC-N26 | 맡긴 일에 필요한 사실은 매니저끼리 확인하고, 사람에게 심부름을 시키지 않는다 | 3.2 `sp_work_parent_check` |
 
 ### 1.1 약속을 지키는 구조와 그 이유
 
@@ -59,6 +60,7 @@ PRD 는 사람이 겪는 것만 적는다. 그 약속을 지키려고 고른 구
 | AC-N23 | 범위와 멈춤선을 두고, 묻는 동안에는 지목을 쥔다 | 「끝까지」에 끝이 없으면 다른 레포의 수정까지 한 대화에서 이어진다. 쥔 채로 물어야 답이 같은 자리로 온다 |
 | AC-N24 | 정리 상태를 작업 상태와 따로 두고, 대기는 저장하지 않고 끝난 작업에서 읽어 낸다 | 완료를 정리에 묶으면 삭제 실패가 끝난 일을 진행 중으로 보이게 한다. 대기를 등록하면 등록을 빠뜨린 세션이 다시 잊힌다 |
 | AC-N25 | 조회 도구를 매니저 작업 DB MCP 에 두고, 토큰은 사이드카가 K3s MCP 에서 받아 그 자리에서 쓴다. 결과는 저장하지 않는다 | 모니터에는 셸도 웹 검색도 없어 PR 상태를 볼 길이 없었고, 2026-12-28 첫 정리 회차가 머지된 PR 을 「미확인」으로 적어 세션을 남겼다. 토큰을 레인에 주면 쓸 셸이 없고 대화에 남는다. 상태는 바뀌므로 적어 두면 낡는다 |
+| AC-N26 | 요청과 답을 행으로 두고, 전달은 직접 진행 이벤트의 큐를 다시 쓴다 | 레인의 큐는 메모리라 재시작하면 사라지고, 통지만으로는 받은 것과 확인한 것을 구별할 수 없다. 검토 답변에 얹으면 매니저의 답이 사람의 답으로 읽힌다 |
 
 ---
 
@@ -773,6 +775,24 @@ task_id별로 plan과 original_request를 보존한다. assessment와 task_versi
 | delete_issued_at · deleted_at | TEXT | | 삭제를 요청한 때와, 목록에서 사라진 것을 확인한 때 |
 | updated_at | TEXT | NOT NULL | |
 
+#### sp_work_parent_check — 부모 확인 요청 (2026-12-28)
+
+모니터가 부모 채팅에 물은 것, 돌아온 근거, 모니터의 판단. 요청마다 한 행이고, 작업마다 끝나지 않은 행은 하나다(부분 유니크 색인).
+읽고 쓰는 흐름: `parent_check_request`(모니터) → `parent_check_answer`(부모) → `parent_check_apply`(모니터), 거두기 `parent_check_withdraw`(AC-N26)
+
+| 컬럼 | 타입 | 제약 | 설명 |
+|---|---|---|---|
+| id | INTEGER | PK, AUTOINCREMENT | 요청 번호 |
+| task_id · turn_id | TEXT · INTEGER | NOT NULL | 작업과 물음이 나온 턴 |
+| items · context | TEXT | NOT NULL | 확인할 항목과 필요한 근거(JSON), 배경 |
+| basis | TEXT | NOT NULL | 물을 때의 설명·완료 기준·유형별 검증 계획·사람의 마지막 말의 지문. 달라지면 요청을 거둔다 |
+| state | TEXT | NOT NULL | `requested`·`answered`·`applied`·`withdrawn` |
+| results | TEXT | NOT NULL | 항목별 결과와 근거·한계·재개 조건(JSON) |
+| conclusion · next_action · reason | TEXT | NOT NULL | 모니터의 판단과 다음 행동, 거둔 이유 |
+| requested_at · answered_at · closed_at | TEXT | | |
+| notify_lane · notify_attempt · notify_receipt | TEXT · INTEGER · TEXT | NOT NULL | 지금 알리는 레인, 전달 키가 되는 시도 번호, 레인이 준 접수 번호 |
+| notify_ignored · notify_after | INTEGER | NOT NULL | 움직이지 않고 끝난 턴 수와 다시 알릴 때 |
+
 #### sp_work_direct — 직접 진행 (기존)
 
 작업마다 누가 언제부터 언제까지 쥐었고 왜 놓았는지를 세대별로 담는다.
@@ -828,6 +848,7 @@ task_id별로 plan과 original_request를 보존한다. assessment와 task_versi
 
 | 버전 | 날짜 | 내용 |
 |---|---|---|
+| v0.25 | 2026-12-31 | 사용자 요청 반영(AC-N26) — 모니터가 부모 채팅만 아는 사실을 직접 묻고 답을 한 번 반영한다. 표 `sp_work_parent_check` 과 도구 `parent_check_*` 다섯, 스키마 버전은 그대로 |
 | v0.24 | 2026-12-31 | 사용자 결정 반영(AC-N25) — 매니저가 PR·커밋 상태를 GitHub 에서 직접 읽는 도구 `github_pull_request_get`·`github_commit_get`. 테이블·스키마 변경 없음 |
 | v0.23 | 2026-12-25 | 사용자 결정 반영(AC-N24) — 끝난 작업의 세션 정리를 작업 상태와 따로 둔다. 표 `sp_work_session_cleanup` 과 도구 `session_cleanup_list`·`session_cleanup_delete`·`session_cleanup_retain`, 스키마 버전은 그대로 |
 | v0.22 | 2026-12-25 | 사용자 요청 반영(AC-N18 16~18번) — 묶지 않은 부모 답을 상태에 남겨 `reply_ticket` 으로 수거하고, 뒤 턴이 이어받은 요청은 `carried_by_turn_id` 로 닫는다(`handed_over`) |

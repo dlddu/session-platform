@@ -15,6 +15,7 @@
 - AC-N23: 직접 맡은 일은 정한 데까지만 하고, 끝나면 내려놓는다 (PRD: 매니저 작업 체계)
 - AC-N24: 끝난 작업이 쓰던 세션은 정리되거나, 남은 이유가 있다 (PRD: 매니저 작업 체계)
 - AC-N25: PR 과 커밋의 상태는 짐작이 아니라 지금 GitHub 에서 확인한 것이다 (PRD: 매니저 작업 체계)
+- AC-N26: 맡긴 일에 필요한 사실은 매니저끼리 확인하고, 사람에게 심부름을 시키지 않는다 (PRD: 매니저 작업 체계)
 
 > 📌 **분리 (2026-12-10)**: 이 문서의 시나리오는 `agent-auth-pool.md` 에서 PRD 분리와 함께 옮겨 왔다. 시나리오 식별자가 e2e 등재표와
 > Go 테스트 머리 주석에 이미 쓰이므로 **번호(6~14)를 그대로 둔다** — 그래서 이 문서는 시나리오 6 에서 시작한다. 레인 짝과 매니저 작업 DB 가 있는
@@ -453,6 +454,35 @@
   (`TestAbsentOnGitHubIsNotTheSameAsUnread`·`TestACommitNamesWhatCouldNotBeRead`), 토큰
   (`TestGitHubIsReadWithANarrowTokenTheModelNeverSees`), 레인과 인자
   (`TestGitHubReadsAreOfferedToEveryLaneAndCheckTheirArguments`). **운영 파드에서의 발급과 조회는 배포 뒤 검증이다.**
+
+### AC-N26 완료 조건
+
+> AC-N26: 맡긴 일에 필요한 사실은 매니저끼리 확인하고, 사람에게 심부름을 시키지 않는다
+
+- **1.** **요청은 작업에 남는다.** 모니터가 `parent_check_request` 에 작업·관련 턴·확인할 항목·항목마다 필요한 근거를 적는다. 진행 예정·진행 중인
+   작업에만 받고, 작업 상태를 바꾸지 않는다. 한 작업에 끝나지 않은 요청은 하나다. 같은 요청을 다시 보내면 그 요청을 답한다(`replayed`).
+- **2.** **부모를 깨우는 것은 플랫폼이다.** 부모가 쉬고 있으면 바로, 아니면 하던 턴이 끝난 뒤 부모 대화에 한 턴을 넣는다. 예약도, 사람의 말도
+   필요 없다. 부모가 답하면 같은 방식으로 모니터를 깨운다.
+- **3.** **접수와 결과는 다르다.** 부모가 소식을 받은 것은 `notice.state=delivered` 이고 요청은 `requested` 그대로다. 결과가 있는 것은
+   `answered` 뿐이며, 그 전에는 반영할 수 없다.
+- **4.** **답은 항목마다 근거 또는 한계를 갖는다.** `confirmed`·`refuted` 는 본 것을, `unverified` 는 확인하지 못한 이유와 무엇이 되면 확인할 수
+   있는지를 요구한다. 항목을 빠뜨린 답은 받지 않는다.
+- **5.** **반영은 한 번이다.** `parent_check_apply` 는 판단과 다음 행동을 남기고 요청을 닫는다. 다시 부르면 `replayed` 이고, 다른 내용은 거절한다.
+- **6.** **바뀌거나 취소된 요청에는 답이 붙지 않는다.** 묻고 난 뒤 작업의 설명·완료 기준·유형별 검증 계획이 바뀌었거나, 사람이 새로 말했거나, 작업이 끝났거나
+   지워졌으면 요청은 `withdrawn` 이 되고 늦은 답과 반영은 거절된다.
+- **7.** **잃어도 이어진다.** 요청과 답은 슬롯의 DB 에 있다. 레인이 재시작해 큐를 잃거나 매니저가 다시 만들어지면 끝나지 않은 요청은 부모에게,
+   반영되지 않은 답은 모니터에게 다시 전해진다. 응답만 유실된 전달은 같은 턴의 접수 번호를 돌려받는다.
+- **8.** **무한히 깨우지 않는다.** 답 없이 끝난 부모 턴이 세 번이면(사이에 2분·4분) 모니터에게 답이 없다고 알린다. 모니터도 세 번 움직이지
+   않으면 멈추고, 정기 회차가 `parent_check_list` 로 찾는다.
+- **9.** **사람의 결정과 섞이지 않는다.** 검토 중인 작업에는 요청할 수도 반영할 수도 없고, 어느 호출도 검토를 끝내지 않는다. 부모가 직접 맡은
+   작업이면 전하지 않고 기다린다. 부모의 답은 작업의 담당·상태·턴을 바꾸지 않는다.
+
+- **검증 방법**: 데이터 플레인 단위 테스트가 실제 두 레인의 `/write`·`/turn`, 레인별 MCP 주소, 파일 DB 를 거쳐 확인한다
+  (`data-plane/cmd/agent/session_work_parent_check_test.go`): 양쪽 설치 리비전과 부모 본문을 확인해 돌려주는 전 과정
+  (`TestParentChecksInstalledRevisionsForTheMonitor`), 바쁜 부모와 세 번의 재생성(`TestParentCheckSurvivesABusyParentAndRecreatedManagers`),
+  한 번의 요청·답·반영(`TestParentCheckIsAskedAnsweredAndAppliedOnce`), 바뀐 요청(`TestParentCheckAnswerToAChangedRequestIsNotApplied`), 사람의
+  결정(`TestParentCheckLeavesDecisionsToThePerson`), 답 없는 부모(`TestUnansweredParentCheckReturnsToTheMonitor`), 레인 권한과 직접 진행
+  (`TestParentCheckToolsBelongToTheirLanes`). **모델이 스킬대로 부르는 것과 배포된 파드의 왕복은 배포 뒤 검증이다.**
 
 ### AC-N22 완료 조건
 

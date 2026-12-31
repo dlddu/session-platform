@@ -52,8 +52,8 @@
 | 주소 | 호출자 | 받는 도구 |
 |---|---|---|
 | `/manager-work-db/mcp` | 레인 하나인 매니저 (`lane=""`) | 작업 기록 도구 전부 — 읽기·쓰기·기장·검토 3종·취소 백필. 회차·직접 진행·인계 도구는 없다. 부모 에이전트 주소가 있으면 `task_direct_reply_context`·`task_review_answer`, 디버그 사이드카면 `raw_query`·`raw_exec` |
-| `/manager-work-db/mcp/lane/parent/<run>` | 부모 레인 | 읽기, 직접 진행 3종, 직접 진행이 여는 쓰기(목록에는 보이지만 직접 진행 중인 작업에만 통과. `task_put`은 새 `planned` 작업을 만들 때도 통과), `lane_ask`·`lane_answer`, 기장 읽기. 부모 에이전트 주소가 있으면 `task_direct_reply_context`·`task_review_answer`. 디버그 사이드카면 `raw_query`·`raw_exec` |
-| `/manager-work-db/mcp/lane/monitor/<run>` | 모니터 레인 | 작업 기록 도구 전부, 회차 5종, `task_direct_get`. 인증된 모니터에만 `reclaim_snapshot_workload_pod` |
+| `/manager-work-db/mcp/lane/parent/<run>` | 부모 레인 | 읽기, 직접 진행 3종, 직접 진행이 여는 쓰기(목록에는 보이지만 직접 진행 중인 작업에만 통과. `task_put`은 새 `planned` 작업을 만들 때도 통과), `lane_ask`·`lane_answer`, 기장 읽기, `parent_check_answer`·`parent_check_list`. 부모 에이전트 주소가 있으면 `task_direct_reply_context`·`task_review_answer`. 디버그 사이드카면 `raw_query`·`raw_exec` |
+| `/manager-work-db/mcp/lane/monitor/<run>` | 모니터 레인 | 작업 기록 도구 전부, 회차 5종, `task_direct_get`, `parent_check_answer`를 뺀 `parent_check_*`. 인증된 모니터에만 `reclaim_snapshot_workload_pod` |
 
 - **지켜야 할 조건**:
   - 이 DB는 채팅 **슬롯**의 장부이지 플랫폼 세션 목록이 아니다.
@@ -277,6 +277,19 @@
   - 잡힌 작업을 `lane_ask`로 넘기면 보내기 전에 거절된다.
   - 이 DB 밖에서는 아무 권한도 주지 않는다.
 - **사용 용어**: [직접 진행](../manager-work-system/glossary.md#직접-진행-direct-hold)
+
+## parent_check_request·answer·apply·withdraw·list
+
+- **방식**: MCP 도구. 사이드카에 모니터 레인과 부모 에이전트 주소가 모두 있을 때만 목록에 오른다
+- **코드 위치**: `session_work_parent_check.go` `managerWorkDB.callParentCheck`, 전달 `session_work_parent_check_notice.go` `parentCheckCycle`(직접 진행 이벤트 루프 `runDirectEvents` 안)
+- **소비**: `request`·`apply`·`withdraw`는 모니터 레인, `answer`는 부모 레인, `list`는 둘 다
+- **입력**: `request {task_id, turn_id, items[{check, evidence_needed}], context?}` · `answer {check_id, results[{item, outcome, evidence?, limit?, resume_when?}]}` · `apply {check_id, conclusion, next_action}` · `withdraw {check_id, reason}` · `list {task_id?, after_id?}`
+- **출력**: 쓰기는 `{check, replayed}`, `list`는 `{checks, next_cursor?}`
+- **지켜야 할 조건**:
+  - `request_id`가 없다. 끝나지 않은 요청은 작업마다 하나이고 같은 내용이면 그것을 답한다. 답·반영은 `check_id`와 내용으로 재호출을 가린다.
+  - 거절하면서도 바뀐 요청을 거두는 쓰기는 남아야 하므로, 거절은 트랜잭션을 되돌리지 않고 밖으로 나른다(`runParentCheck`).
+  - 전달 문구는 `parentCheckPrompt`가 원본이고 플러그인 마켓플레이스의 `task-lifecycle/references/parent-verification.md`가 인용한다.
+- **실패**: 바뀌었거나 거둔 요청, 다른 답·다른 반영, 검토 중이거나 부모가 쥔 작업은 `conflict`. 다른 레인의 호출은 JSON-RPC 오류
 
 ## task_direct_reply_context
 
