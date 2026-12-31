@@ -361,7 +361,6 @@ func TestWorkTaskCRUDVersionAndRetire(t *testing.T) {
 	if created["session_id"] != "worker-1" || created["completion_criteria"] != "PR 이 머지되면 끝" {
 		t.Fatalf("created = %v", created)
 	}
-	// A create is replayed, not repeated.
 	again := mustWork(t, s, "task_put", map[string]any{
 		"id": "task-a", "request_id": "c1", "expected_version": 0, "task": map[string]any{
 			"session_id": "worker-1", "title": "작업 '하나'", "description": "목적과 요구",
@@ -371,8 +370,6 @@ func TestWorkTaskCRUDVersionAndRetire(t *testing.T) {
 	if again["version"].(float64) != 1 {
 		t.Fatalf("replay = %v", again)
 	}
-	// The same request id with different arguments is a mistake, not a second
-	// write.
 	wantWorkCode(t, s, "task_put", map[string]any{
 		"id": "task-a", "request_id": "c1", "expected_version": 0, "task": map[string]any{
 			"session_id": "worker-1", "title": "다른 제목", "description": "", "completion_criteria": "", "status": "planned",
@@ -422,7 +419,6 @@ func TestWorkTaskListFilters(t *testing.T) {
 	if len(page["tasks"].([]any)) != 1 {
 		t.Fatalf("status filter = %v", page["tasks"])
 	}
-	// One page at a time, cursor by id.
 	first := mustWork(t, s, "task_list", map[string]any{"limit": 2})
 	if len(first["tasks"].([]any)) != 2 || first["next_cursor"] != "task-b" {
 		t.Fatalf("first page = %v", first)
@@ -505,7 +501,6 @@ func TestWorkTurnLifecycleAndOpenQueue(t *testing.T) {
 	if answered["session_seq"].(float64) != float64(answer.Seq) || len(answered["artifacts"].([]any)) != 1 {
 		t.Fatalf("answered = %v", answered)
 	}
-	// An ended turn has left the queue.
 	open = mustWork(t, s, "turn_list", map[string]any{"task_id": "task-a", "open": true})
 	if len(open["turns"].([]any)) != 0 {
 		t.Fatalf("open queue after the answer = %v", open)
@@ -563,7 +558,6 @@ func TestWorkTurnIDsAreGlobalAndOrdered(t *testing.T) {
 		turns[1].(map[string]any)["id"].(float64) != ids[2] {
 		t.Fatalf("task-a turns = %v", turns)
 	}
-	// A turn id that belongs to another task is not on this one.
 	wantWorkCode(t, s, "turn_patch", map[string]any{
 		"task_id": "task-a", "turn_id": ids[1], "request_id": "cross", "expected_version": 1,
 		"turn": map[string]any{"response": "x"},
@@ -606,7 +600,6 @@ func TestWorkArgumentValidation(t *testing.T) {
 		"task_id": "task-a", "request_id": "t1", "expected_version": 1,
 		"turn": map[string]any{"request": "r", "wait_reason": "nope"},
 	}, "invalid_argument")
-	// A patch has to say what it changes.
 	wantWorkCode(t, s, "turn_patch", map[string]any{
 		"task_id": "task-a", "turn_id": 1, "request_id": "p1", "expected_version": 1,
 		"turn": map[string]any{},

@@ -46,7 +46,6 @@ func terminalFixture(t *testing.T, s *managerWorkDB, h http.Handler, id string) 
 			"completion_criteria": "PR 이 머지되면 끝", "status": workStatusRunning,
 		},
 	})
-	// The turn the question goes on, and the answer the session gave before it.
 	turn := mustWork(t, s, "task_get", map[string]any{"id": id})["latest_turn"].(map[string]any)
 	questionTurn = int64(turn["id"].(float64))
 	turnVersion, bookVersion := taskGuardsOf(t, s, id)

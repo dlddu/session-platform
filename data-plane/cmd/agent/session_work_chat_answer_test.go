@@ -79,7 +79,6 @@ func chatWrite(url, text string, from []string) *http.Request {
 	return req
 }
 
-// write puts one prompt into the parent lane and waits for the turn it started.
 func (c *chatSlot) write(text string, from []string) {
 	c.t.Helper()
 	req := chatWrite(c.agent.URL, text, from)
