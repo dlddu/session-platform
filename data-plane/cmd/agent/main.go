@@ -300,7 +300,7 @@ func main() {
 			os.Exit(1)
 		}
 		handler = proxy
-		var manager *managerWorkDB
+		var manager, workDB *managerWorkDB
 		if proxy.seeder != nil {
 			go proxy.seeder.run(context.Background())
 		}
@@ -319,7 +319,7 @@ func main() {
 			defer db.Close()
 			path, _ := k3sMCPPath(os.Getenv(k3sMCPURLEnv))
 			db.workerEndpoint = loopbackAgentURL(addr) + path
-			go db.runTurnResults(context.Background())
+			workDB = db
 			if raw := os.Getenv(schedulerAgentURLEnv); raw != "" {
 				db.parentAgent, err = newAgentLoopbackClient(raw, false)
 				if err != nil {
@@ -388,9 +388,15 @@ func main() {
 				manager.resume = newParentCoordinator(manager, sched, agent)
 				go manager.resume.run(context.Background())
 			}
+			if manager != nil {
+				manager.monitorOn = sched.monitorOn
+			}
 			go sched.run(context.Background())
 			handler = withScheduler(handler, sched)
 			logger.Info("scheduler mcp enabled", "path", schedulerMCPPath)
+		}
+		if workDB != nil {
+			go workDB.runTurnResults(context.Background())
 		}
 		tools, err := platformToolsFromEnv(os.Getenv)
 		if err != nil {

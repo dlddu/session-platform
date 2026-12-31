@@ -67,6 +67,17 @@
     - 전달문(`answerNoticePrompt`)은 플러그인 마켓 스킬이 인용한다. 스킬은 옛 파드가 보내는 `delivery=wake-<턴 id>`와 `attempt=`도 함께 알아본다. 바꾸면 그쪽도 바꿔야 한다([검토 답변 저장과 답변 통지](../../complexity.md#검토-답변-저장과-답변-통지)).
 - **사용 용어**: [검토 답변 통지](../glossary.md#검토-답변-통지-review-answer-notice)
 
+## 턴 종료 통지
+
+- **방식**: 루프백 HTTP (모니터 레인). 결과 기록 루프의 한 차례마다
+- **코드 위치**: `session_work_turn_end.go` `managerWorkDB.tellTurnEnds`, `managerWorkDB.recordMissedReceipts`, `turnEndPrompt`, `turnEndID` · 부르는 곳 `session_work_send.go` `recordTurnResults` · 모니터가 켜져 있는지 `scheduler_round.go` `scheduler.monitorOn`
+- **부르는 다른 하위 영역**: 레인·인계 `monitorLaneClient.ask`·`answer`, 수거 `readCollectEvidence`·`collectWorkTurn`
+- **지켜야 할 조건**:
+    - 기록하지 않는다. 작업자가 끝났는데 열려 있는 턴이 곧 알릴 것이고, 알린 것은 메모리에만 있다.
+    - 한 번만 처리하는 것은 턴의 `ended_at`이 지킨다.
+    - 모니터 레인의 예약이 없으면 보내지 않는다. 사람이 멈춘 모니터가 그렇게 보인다.
+    - 전달문(`turnEndPrompt`)은 플러그인 마켓 스킬이 인용한다. 바꾸면 그쪽도 바꿔야 한다.
+
 ## 모니터 보기
 
 - **방식**: 함수 호출 + 루프백 HTTP

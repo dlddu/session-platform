@@ -1031,6 +1031,20 @@ plan and the person's last request. When that changes, or the task ends or is de
 check is withdrawn and a late answer is refused. While the task is in review or
 held by the parent, nothing is delivered or applied.
 
+### A worker's turn that ended (AC-N27)
+
+The result loop records a worker's answer on its open turn, then names that turn
+to the monitor lane: task, turn, worker, ticket, seq and how it ended, never the
+answer. A task in review, finished or held by the parent is left out, and so is
+everything while the monitor lane has no schedule, which is how a stopped monitor
+looks. The prompt waits in the lane's own queue when the lane is busy.
+
+Nothing about it is stored. An open turn whose worker has ended is what is owed,
+so a refused or lost prompt is sent again from the records, and a restart can
+repeat one for a turn that is still open. `turn_collect` with `close` is what makes
+a second prompt, or the round, find nothing to do. The notice closes no turn and
+moves no status.
+
 ### Reading the work from outside the session
 
 The ledger-shaped views have nowhere to put what the agreed model carries, so a

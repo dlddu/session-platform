@@ -136,6 +136,22 @@ func (s *scheduler) roundViewLocked() roundView {
 	}
 }
 
+// monitorOn is whether the monitor lane has a round coming, whoever set it. A
+// scheduler that is frozen for a parent resume starts nothing, so it is not on.
+func (s *scheduler) monitorOn() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.frozen {
+		return false
+	}
+	for _, sched := range s.schedules {
+		if sched.dest() == laneMonitor {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *scheduler) round() roundView {
 	s.mu.Lock()
 	defer s.mu.Unlock()
