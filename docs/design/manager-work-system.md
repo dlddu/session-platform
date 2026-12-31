@@ -177,6 +177,7 @@ sequenceDiagram
    **같은 주소 모양을 쓰는 사이드카 서버가 셋이다** — 슬롯의 매니저 작업 DB(`/manager-work-db/mcp/lane/…`), 스케줄러(`/scheduler/mcp/lane/…`, `session-scheduler.md` AC-P2), 그리고 K3s MCP(`/mcp/lane/…`, *2026-12-03*) — 그리고 셋 다 **같은 파서 하나**(`laneCallerFromPath`)로 그 주소를 읽는다. 서로 어긋날 수 있는 파서 둘은 「어느 레인인가」에 답이 둘이 되는 것이다.
    K3s MCP 쪽에서 그 주소가 가르는 것은 기록의 소유가 아니라 **승인 대상 도구의 노출**이다(`codex-workload.md` AC-J6의 모니터 예외):
    - **항상 승인인 아홉**(`resource_create`·`resource_update`·`resource_patch`·`resource_delete`·`resource_delete_collection`·`resource_exec`·`resource_attach`·`resource_port_forward`·`resource_proxy`)은 모니터 주소에서 `tools/list`에서 빠지고 `tools/call`에서도 거절된다. 모니터는 **무인으로 돌고** 러너는 자기 도구 호출을 스스로 승인하므로, 게이트 대상 호출은 멈추는 것이 아니라 **아무도 요청하지 않은 승인으로 소유자를 깨운다**. `resource_proxy`는 GET까지 게이트라 인자 의존이 아니라 전량이다.
+   - **`session_delete`** 도 모니터 주소에서 빠지고 거절된다. 승인 대상이어서가 아니라 공유·실행 여부를 묻지 않기 때문이고, 모니터의 삭제는 검사를 지나는 `session_cleanup_delete`(AC-N24) 하나로 남는다.
    - **인자에 따라 갈리는 둘**(`resource_get`·`resource_watch`)은 **표면에 남고** 민감한 `kind`(현재 `Secret`)만 거절된다. `tools/list`는 도구는 숨겨도 도구 안의 `kind` 하나는 숨길 수 없어, 빼면 Pod 상태·컨테이너 로그(`subresource=log`)·롤아웃 Ready 관측이 함께 사라진다.
    - 이 좁히기는 **서버 정책의 부분집합이며 상위집합이 아니다** — 게이트가 물을 것보다 더 거절할 수는 있어도 덜 거절하지 않고, 두 번째 게이트를 세우지도 않으므로 읽을 수 없는 인자는 추측하지 않고 서버로 넘긴다.
    - **좁아지는 것은 모니터 레인뿐이다.** 부모 레인(사람이 읽는 대화라 승인에 답할 사람이 있다)·레인 하나인 매니저(넘길 다른 레인이 없다)·`codex-task`·`claude-code`는 평범한 `/mcp`를 등록해 표면이 한 자도 달라지지 않는다 — 넷이 같은 프록시 컨테이너를 공유하므로 이 구분이 주소에 있어야 한다. 그래서 레인 라우팅은 도구 정책 **밖**을 감싼다(`allow-all`은 upstream을 그대로 돌려주므로, 정책 분기 안에 두면 레인이 있는 배포에서만 건너뛴다).
