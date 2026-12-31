@@ -173,6 +173,8 @@ func (s *managerWorkDB) storeReviewAnswerFrom(
 	}
 	var out reviewAnswerOutcome
 	direct := false
+	s.answers.beginStore(body.TaskID)
+	defer s.answers.endStore(body.TaskID)
 	err = s.workTx(ctx, db, func(tx *sql.Tx) error {
 		var storeErr error
 		out.turn, out.replayed, storeErr = storeReviewAnswerAsTurn(

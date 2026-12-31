@@ -7,15 +7,11 @@
 // turn and then names the task and the turn to this pod's monitor lane over the
 // hop the parent's own handover uses (session_work_lane.go).
 //
-// The notice is sent once and not recorded (2026-12-13). A hop that fails, a
-// lane that restarts with the prompt still queued, or a sidecar that dies
-// between the commit and the hop all fall back to the monitor's standing round,
-// which rediscovers the open turn from the records regardless. That costs the
-// delay this path exists to remove, never the answer itself — the turn is the
-// record. What took the durable notice row, its claim lease and its
-// re-delivery away is that this fallback was always there: they bought a faster
-// recovery of a rare failure at the price of a table, a state machine and a
-// view of its queue.
+// This path sends once and records nothing (2026-12-13): the turn is the
+// record. A hop that fails, a lane that restarts with the prompt still queued,
+// or a sidecar that dies between the commit and the hop is made good from the
+// open turn by the loop in session_work_answer_follow.go, and behind that by
+// the monitor's standing round.
 //
 // The words are not in the prompt. They are in the turn, and a second copy
 // could disagree with the record.
@@ -38,8 +34,10 @@ func (s *managerWorkDB) hasMonitorLane() bool { return s.monitorLane != nil }
 // holding the slot's single connection across one would stop every other reader
 // of this database for its duration. It reports whether the lane took it.
 func (s *managerWorkDB) sendAnswerNotice(ctx context.Context, taskID string, turnID int64) bool {
-	if _, err := s.monitorLane.ask(ctx, answerNoticePrompt(taskID, turnID)); err != nil {
-		s.logger.Info("the monitor lane did not take a review answer notice; its standing round will find the turn",
+	receipt, err := s.monitorLane.ask(ctx, answerNoticePrompt(taskID, turnID))
+	s.answers.noticed(turnID, receipt)
+	if err != nil {
+		s.logger.Info("the monitor lane did not take a review answer notice; it is sent again",
 			"task", taskID, "turn", turnID, "err", err)
 		return false
 	}

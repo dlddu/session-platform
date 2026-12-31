@@ -576,9 +576,9 @@ func TestAResentRequestSendsOneNoticeRatherThanTwo(t *testing.T) {
 }
 
 // TestANoticeTheLaneWouldNotTakeIsNotRetried: the lane can be full, stopping,
-// or not yet restored. The answer is stored either way and nothing about the
-// notice is recorded, so nothing carries it again — the monitor's standing round
-// finds the open turn in the records. A later answer's notice names only its own turn.
+// or not yet restored. The answer is stored either way, and the store does not
+// carry it again: the follow loop does (session_work_answer_follow_test.go),
+// and it is not running here. A later answer's notice names only its own turn.
 func TestANoticeTheLaneWouldNotTakeIsNotRetried(t *testing.T) {
 	db, sidecar, lane := newNoticeTestSlot(t)
 	noticeTestTask(t, db, "permission", "review")

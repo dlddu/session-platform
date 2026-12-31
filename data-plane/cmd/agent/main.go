@@ -354,6 +354,7 @@ func main() {
 			if paired {
 				manager = db
 				db.monitorLane = newMonitorLaneClient(writeURL)
+				go db.runAnswerFollow(context.Background(), answerFollowPoll)
 				if db.parentAgent != nil {
 					db.directChanged = make(chan struct{}, 1)
 					db.directEndpoint = db.workerEndpoint
