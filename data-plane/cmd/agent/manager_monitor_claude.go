@@ -99,6 +99,7 @@ func (c *claudeMonitorCLI) argv(binary, model, prompt string, _ bool) []string {
 		{"--k3s-mcp-url", c.k3sMCPURL},
 		{"--db-mcp-url", c.managerWorkDBURL},
 		{"--scheduler-mcp-url", c.schedulerURL},
+		{"--platform-mcp-url", c.platformToolsURL},
 		{"--skills-agent", c.agentBinary},
 		{"--skills-agent-url", c.skillsAgentURL},
 	} {

@@ -83,6 +83,9 @@ const (
 	codexManagerWorkDBServerName = "db"
 	// codexSchedulerServerName is the sidecar's scheduler MCP (AC-P1).
 	codexSchedulerServerName = "scheduler"
+	// codexPlatformToolsServerName is the sidecar's platform tools MCP (AC-J10).
+	// Keep in sync with claude-runner/monitor.mjs (MONITOR_SERVERS).
+	codexPlatformToolsServerName = "platform"
 
 	// The slot login file of both codex types and its HOME place (AC-M2,
 	// AC-N6).
@@ -124,6 +127,9 @@ type codexCLI struct {
 	// schedulerURL is the sidecar's scheduler MCP (AC-P1); empty registers no
 	// `scheduler` server.
 	schedulerURL string
+	// platformToolsURL is the sidecar's platform tools MCP (AC-J10),
+	// codex-manager only; empty registers no `platform` server.
+	platformToolsURL string
 	// otelEndpoint is the OTLP/HTTP base URL (codexOTelEndpointEnv); empty
 	// renders no [otel] table.
 	otelEndpoint string
@@ -260,6 +266,7 @@ func (c codexCLI) ensureHome(homeDir string, _ toolSurface) error {
 		skillsDir:        skillsDir,
 		managerWorkDBURL: c.managerWorkDBURL,
 		schedulerURL:     c.schedulerURL,
+		platformToolsURL: c.platformToolsURL,
 		otelEndpoint:     c.otelEndpoint,
 	}
 	if cfg.otelEndpoint != "" {
@@ -416,6 +423,9 @@ func codexLaneCLIFromEnv(workload string, logger *slog.Logger, lane managerLane)
 		cli.task = true
 	} else {
 		if cli.managerWorkDBURL, err = managerWorkDBMCPURLFromEnv(); err != nil {
+			return codexCLI{}, err
+		}
+		if cli.platformToolsURL, err = platformToolsMCPURLFromEnv(os.Getenv); err != nil {
 			return codexCLI{}, err
 		}
 		// A lane calls the database as itself. Deriving the address here rather
@@ -693,6 +703,7 @@ func renderCodexConfigForHome(home string, task bool) error {
 		schedulerURL: "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(k3sMCPProxyPort)) + schedulerMCPPath}
 	if !task {
 		cfg.managerWorkDBURL = "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(k3sMCPProxyPort)) + managerWorkDBMCPPath
+		cfg.platformToolsURL = "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(k3sMCPProxyPort)) + platformToolsMCPPath
 	}
 	return writeCodexConfig(filepath.Join(home, codexConfigDirName, codexConfigFileName), renderCodexConfig(cfg))
 }

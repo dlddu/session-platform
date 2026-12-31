@@ -392,6 +392,16 @@ func main() {
 			handler = withScheduler(handler, sched)
 			logger.Info("scheduler mcp enabled", "path", schedulerMCPPath)
 		}
+		tools, err := platformToolsFromEnv(os.Getenv)
+		if err != nil {
+			logger.Error("invalid platform tools configuration", "err", err)
+			os.Exit(1)
+		}
+		if tools != nil {
+			handler = withPlatformTools(handler, tools)
+			logger.Info("platform tools mcp enabled", "path", platformToolsMCPPath,
+				"sessions", tools.sessions != nil, "pocket_aide", tools.pocketAide != nil)
+		}
 		logger.Info("k3s mcp proxy started", "addr", addr, "configured", token != "",
 			"session_id_header", k3sMCPFixedHeaders(os.Getenv(sessionIDEnv)) != nil)
 	default:

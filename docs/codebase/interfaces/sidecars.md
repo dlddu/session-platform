@@ -24,6 +24,15 @@
 - **지켜야 할 조건**: `K3S_MCP_TOKEN`은 이 사이드카만 갖는다. 승인 게이트를 거치지 않는다 — K3s MCP가 자기 쓰기를 스스로 막으므로 두 번 묻지 않기 위해서다(`k3s_mcp_proxy.go` 주석). 토큰이 없으면 세션은 K3s MCP 도구도 플러그인도 없이 돈다(README).
 - **사용 용어**: [K3s MCP](../glossary.md#k3s-mcp)
 
+## platform tools MCP
+
+- **방식**: HTTP 루프백 (`http://127.0.0.1:8093/platform-tools/mcp`, `PLATFORM_TOOLS_MCP_URL`)
+- **코드 위치**: `data-plane/cmd/agent/platform_tools_mcp.go`, 파드 조립 `control-plane/internal/adapter/k8s/platform_tools.go`
+- **소비 도메인**: 워크로드 실행 (codex-manager 의 두 레인이 `platform` 서버로 등록한다 — `codex_config.go`, `claude-runner/monitor.mjs`)
+- **입력·출력**: 도구 다섯. `session_*` 셋은 control plane 의 `/api/v1/sessions/{id}/tool-approvals`·`…/decide`·`/github-credentials` 를, `pocket_aide_*` 둘은 PocketAide 의 `/api/external/chat-presence`·`/chat-diagnostics` 를 부른다.
+- **실패**: 상대가 준 상태를 not found·conflict·invalid argument·신원 거부로 갈라 도구 오류로 답한다. 주소가 없는 쪽의 도구는 목록에 없다.
+- **지켜야 할 조건**: 토큰 둘은 이 사이드카만 갖는다. control plane 에 토큰 없이 부르지 않는다 — 토큰 없는 요청은 운영자다. 파드의 ServiceAccount(`data-plane`)가 작업 세션의 테넌트에 속하고 PocketAide 에 호출자로 등록돼 있어야 한다(AC-J10).
+
 ## github MCP
 
 - **방식**: MCP over stdio (워크로드 컨테이너 안에서 에이전트 바이너리를 `/agent github-credentials-mcp`로 띄운다)
@@ -42,7 +51,7 @@
 - **입력**: `session.GitHubCredentialsRequest` — `repositories`, `permissions` (최대 64 KiB)
 - **출력**: `session.GitHubCredentials` — `expiresAt`, `repositorySelection`, `permissions`, `files`. 토큰은 대상 파드 밖으로 나가지 않는다.
 - **실패**: 이 기능이 없는 타입(codex-manager·minimax-code)이나 K3s MCP 토큰 없는 파드는 `session.ErrGitHubCredentialsUnavailable`, K3s MCP가 발급하지 않으면 `ErrGitHubCredentialsFailed`. control plane 쪽 대기 한도는 16분(`githubCredentialsTimeout`).
-- **지켜야 할 조건**: 다른 세션(예: codex-manager가 K3s MCP의 세션 도구로)이 지목해도, 토큰은 대상 파드 자기 사이드카가 발급해 자기 HOME에 쓴다(AC-E10).
+- **지켜야 할 조건**: 다른 세션(예: codex-manager가 [platform tools MCP](#platform-tools-mcp)로)이 지목해도, 토큰은 대상 파드 자기 사이드카가 발급해 자기 HOME에 쓴다(AC-E10).
 - **사용 용어**: [GitHub 토큰 설치](../glossary.md#github-토큰-설치-github-credentials)
 
 ## 플러그인 시드

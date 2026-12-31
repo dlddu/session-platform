@@ -19,6 +19,7 @@ const ARGV = [
   "--k3s-mcp-url", "http://127.0.0.1:8093/mcp",
   "--db-mcp-url", "http://127.0.0.1:8093/manager-work-db/mcp/lane/monitor/m1",
   "--scheduler-mcp-url", "http://127.0.0.1:8093/scheduler/mcp/lane/monitor/m1",
+  "--platform-mcp-url", "http://127.0.0.1:8093/platform-tools/mcp",
   "--skills-agent", "/agent", "--skills-agent-url", "http://127.0.0.1:8090/monitor",
   "--", "--mode",
 ];
@@ -58,7 +59,7 @@ test("a monitor turn gets the pod's servers, no shell, and no stored conversatio
     args, env: { HOME: "/h", SESSION_MONITOR_PROOF: "proof-value", CLAUDE_CODE_OAUTH_TOKEN: "tok" },
     cwd: "/w", claudeBin: "/claude", canUseTool: () => {}, stderr: () => {},
   });
-  assert.deepEqual(Object.keys(options.mcpServers).sort(), ["db", "k3s", "scheduler", "skills"]);
+  assert.deepEqual(Object.keys(options.mcpServers).sort(), ["db", "k3s", "platform", "scheduler", "skills"]);
   assert.deepEqual(options.tools, ["Skill", "Read", "ToolSearch"]);
   assert.equal(options.strictMcpConfig, true);
   assert.equal(options.persistSession, false);

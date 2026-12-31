@@ -57,8 +57,8 @@
 ### PocketAide 승인 게이트웨이
 
 - **종류**: 같은 운영자의 다른 서비스 (`dlddu/pocket-aide`)
-- **사용 도메인**: 승인 게이트·세션 MCP
-- **연결 코드**: `data-plane/cmd/agent/approval_gateway.go` (`POST /api/external/approvals`, `GET /api/external/approvals/{id}`)
+- **사용 도메인**: 승인 게이트·세션 MCP, 자격 증명·플러그인 사이드카 (매니저의 채팅 상태·진단 읽기)
+- **연결 코드**: `data-plane/cmd/agent/approval_gateway.go` (`POST /api/external/approvals`, `GET /api/external/approvals/{id}`), `platform_tools_mcp.go` (`GET /api/external/chat-presence`, `GET /api/external/chat-diagnostics` — 매니저 사이드카가 `data-plane` 서비스 어카운트로 부른다)
 - **설정**: `APPROVAL_GATEWAY_URL`(운영 값은 클러스터 안 서비스 주소, `deploy/base/deployment.yaml`), `APPROVAL_GATEWAY_TOKEN_FILE`(projected ServiceAccount 토큰을 PocketAide가 TokenReview로 확인)
 - **실패 시 동작**: 확인 필요
 
