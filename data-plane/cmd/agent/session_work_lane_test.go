@@ -121,7 +121,7 @@ func TestLaneSurfaceSplitsReadsFromWrites(t *testing.T) {
 	// handover: there is no other lane to hand anything to.
 	single := laneNames(t, db, workCaller{})
 	if strings.Join(single, ",") != strings.Replace(workToolNames, taskCompletionVerdictTool,
-		taskBookGetTool+","+taskBookPutTool+","+taskCompletionVerdictTool, 1)+","+taskCancelBackfillTool {
+		taskBookGetTool+","+taskBookPutTool+","+taskCompletionVerdictTool, 1)+","+taskCancelBackfillTool+","+gitHubPullRequestTool+","+gitHubCommitTool {
 		t.Fatalf("an unpaired manager's surface = %v, want the whole one", single)
 	}
 	for _, name := range laneHandoverTools {
