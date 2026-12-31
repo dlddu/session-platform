@@ -27,7 +27,7 @@ func TestDirectWorkerResumption(t *testing.T) {
 			workerRunner := newFakeClaudeRunner()
 			workerRunner.release = make(chan struct{})
 			workerRunner.output = func(_ int, opts runnerOptions) {
-				fmt.Fprintln(opts.Stdout, `{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":"isolated result"}}`)
+				fmt.Fprintln(opts.Stdout, `{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":"isolated result\npublished_document | report.md | published revision 4\nread_document | report.md | retrieved revision 4"}}`)
 			}
 			if mode == "abnormal" {
 				workerRunner.runErr = func(int) error { return fmt.Errorf("worker stopped") }
@@ -61,7 +61,7 @@ func TestDirectWorkerResumption(t *testing.T) {
 				fmt.Fprintln(opts.Stdout, `{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":"The collected result meets the requested criterion."}}`)
 			})
 			args := claimArgs("task", "select", "selected", 0)
-			args["task"] = map[string]any{"session_id": "worker", "title": "Direct", "description": "Test", "completion_criteria": "Result", "status": "planned"}
+			args["task"] = map[string]any{"session_id": "worker", "title": "Direct", "description": "Test", "delivery": fixtureDelivery(), "completion_criteria": "Result", "status": "planned"}
 			call("db", directClaimTool, args)
 			dbcall := func(name string, args map[string]any) map[string]any {
 				fillWorkCASArgs(t, s, name, args)
@@ -268,7 +268,7 @@ func TestDirectWorkerResumption(t *testing.T) {
 			if mode != "abnormal" {
 				collect["close"] = mode != "review"
 				result := mustDirectWork(t, restored, parent, turnCollectTool, collect)
-				if result["turn"].(map[string]any)["response"] != "isolated result" {
+				if result["turn"].(map[string]any)["response"] != "isolated result"+fixtureLines {
 					t.Fatal(result)
 				}
 			}
@@ -331,7 +331,7 @@ func TestDirectWorkerResumption(t *testing.T) {
 					t.Fatal(got)
 				}
 				snap = mustDirectWork(t, restored, parent, "task_get", map[string]any{"id": "task"})
-				verdict := mustDirectWork(t, restored, parent, taskCompletionVerdictTool, map[string]any{"task_id": "task", "request_id": "verdict", "result_turn_id": turn, "expected_book_version": snap["book_version"], "completion_criteria": "Result", "evidence": "Accepted the collected result"})
+				verdict := mustDirectWork(t, restored, parent, taskCompletionVerdictTool, map[string]any{"task_id": "task", "request_id": "verdict", "task_version": snap["task"].(map[string]any)["version"], "turn_version": snap["turn_version"], "checks": fixtureChecks(int64(turn.(float64))), "result_turn_id": turn, "expected_book_version": snap["book_version"], "completion_criteria": "Result", "evidence": "Accepted the collected result"})
 				complete := map[string]any{"task_id": "task", "request_id": "complete", "expected_book_version": verdict["book_version"], "expected_version": snap["task"].(map[string]any)["version"], "outcome": map[string]any{"evidence": "Accepted the collected result", "completion_criteria": "Result", "remaining": ""}}
 				for i := 0; i < 2; i++ {
 					done := mustDirectWork(t, restored, parent, taskReviewCompleteTool, complete)

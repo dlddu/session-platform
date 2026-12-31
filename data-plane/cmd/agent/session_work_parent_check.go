@@ -380,18 +380,18 @@ func listParentChecks(ctx context.Context, tx *sql.Tx, a parentCheckArgs) (any, 
 }
 
 // parentCheckBasis is what the task asked for when the check was made: its
-// text and the last thing the person said on it. A different basis means the
-// answer is about a request that no longer stands. The task version is not
+// text, its delivery plan and the last thing the person said on it. A different
+// basis means the answer is about a request that no longer stands. The task version is not
 // used, because the monitor's own status writes move it.
 func parentCheckBasis(ctx context.Context, tx *sql.Tx, taskID string) (basis, status string, err error) {
-	var description, criteria sql.NullString
-	err = tx.QueryRowContext(ctx, "SELECT description,completion_criteria,status FROM sp_work_tasks WHERE id=?", taskID).
-		Scan(&description, &criteria, &status)
+	var description, criteria, plan sql.NullString
+	err = tx.QueryRowContext(ctx, "SELECT description,completion_criteria,status,(SELECT plan FROM sp_work_delivery WHERE task_id=t.id) FROM sp_work_tasks t WHERE id=?", taskID).
+		Scan(&description, &criteria, &status, &plan)
 	if err != nil {
 		return "", "", err
 	}
 	said, _, _, err := latestRequestTurnOf(ctx, tx, taskID)
-	return receiptDigest(description.String, criteria.String, said), status, err
+	return receiptDigest(description.String, criteria.String, plan.String, said), status, err
 }
 
 // parentCheckStanding reports why a check is stale, or else why it has to wait.

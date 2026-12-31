@@ -76,7 +76,7 @@ func workOpenTurnsOf(ctx context.Context, tx *sql.Tx, taskID string) (workOpenTu
 // so a screen left open while the task moved on is refused rather than acted
 // on, and the words the person typed are theirs to keep.
 func storeReviewAnswerAsTurn(
-	ctx context.Context, tx *sql.Tx, id, taskID, text, author string, choiceTurn *int64, now time.Time,
+	ctx context.Context, tx *sql.Tx, id, taskID, text, author string, choiceTurn *int64, chat *chatAnswer, now time.Time,
 ) (workTurnView, bool, error) {
 	turnID, mapped, err := turnOfOriginSource(ctx, tx, workTurnOriginReviewAnswer, id)
 	if err != nil {
@@ -156,6 +156,16 @@ func storeReviewAnswerAsTurn(
 		}
 		pickedIndex, picked = index, &offered
 	}
+	var said *chatAnswerRecord
+	if chat != nil {
+		var offered *workChoice
+		if said, offered, err = resolveChatAnswer(ctx, tx, task, chat); err != nil {
+			return workTurnView{}, false, err
+		}
+		if said.Decided {
+			choiceTurn, pickedIndex, picked = &said.ReviewTurnID, *said.Choice-1, offered
+		}
+	}
 	// Move under the receipt CAS before inserting. The SQLite turn fence has
 	// no request-text exception. A failed insert, origin or decision rolls
 	// back this move in the same transaction.
@@ -175,6 +185,11 @@ func storeReviewAnswerAsTurn(
 	// still current.
 	if err = recordTurnOrigin(ctx, tx, turn.ID, workTurnOriginReviewAnswer, id, author); err != nil {
 		return workTurnView{}, false, err
+	}
+	if said != nil {
+		if err = insertChatAnswer(ctx, tx, taskID, turn.ID, said); err != nil {
+			return workTurnView{}, false, err
+		}
 	}
 	// The decision, recorded in the transaction that stores the request. It is
 	// written only for a pick with a declared action: free text is the person's

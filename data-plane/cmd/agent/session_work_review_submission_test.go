@@ -156,7 +156,7 @@ func TestShownReviewMetaUpdatesAreNotRefused(t *testing.T) {
 			"expected_version": before,
 			"task": map[string]any{
 				"session_id": "worker-2", "title": "제목을 고친다", "description": "왜를 고친다",
-				"completion_criteria": "기준을 고친다", "status": status,
+				"completion_criteria": "PR 이 머지되면 끝\n기준을 추가한다", "status": status,
 			},
 		})
 		if code != "" {

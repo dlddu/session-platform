@@ -76,7 +76,6 @@ const (
 	laneAskIdempotencyKept = 256
 )
 
-// monitorLaneClient is the monitor lane as the sidecar beside it sees it.
 type monitorLaneClient struct {
 	writeURL string
 	turnURL  string
@@ -265,7 +264,6 @@ func (c *monitorLaneClient) askQueued(ctx context.Context, request string) (queu
 	return queued, nil
 }
 
-// answer resolves one receipt against the monitor lane.
 func (c *monitorLaneClient) answer(ctx context.Context, ticket string) (map[string]any, error) {
 	address := c.turnURL + "?ticket=" + url.QueryEscape(ticket)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)

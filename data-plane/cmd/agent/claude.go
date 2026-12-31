@@ -282,8 +282,11 @@ type claudeWorkload struct {
 	// to be able to reach the lane that was not. They are wired after both
 	// lanes are built (pairManagerLanes) because neither exists when the other
 	// is constructed.
-	laneRole string
-	peer     *claudeWorkload
+	laneRole       string
+	personMessages personMessageLog
+	peer           *claudeWorkload
+	incarnation    string
+	peerHeld       bool
 
 	// approvals is what AC-F3's idle exception is decided from.
 	approvals approvalWaits
@@ -1240,6 +1243,21 @@ func (c *claudeWorkload) beginCheckpoint(ctx context.Context, requestedID string
 		c.mu.Unlock()
 		return nil, "", errClaudeAdmissionClosed
 	}
+	if ctx.Value(idlePairKey{}) == true {
+		if c.laneRole != laneParent || c.peer == nil || c.active || c.refreshing || c.queue.Len() != 0 || !c.peer.mu.TryLock() {
+			c.mu.Unlock()
+			return nil, "", errClaudeAdmissionClosed
+		}
+		m := c.peer
+		if !m.ready || !m.accepting || m.stopping || m.active || m.refreshing || m.queue.Len() != 0 || m.checkpointing || m.restoring {
+			m.mu.Unlock()
+			c.mu.Unlock()
+			return nil, "", errClaudeAdmissionClosed
+		}
+		m.accepting = false
+		c.peerHeld = true
+		m.mu.Unlock()
+	}
 	c.accepting = false
 	c.checkpointing = true
 	c.checkpointReady = false
@@ -1358,6 +1376,13 @@ func (c *claudeWorkload) abortCheckpoint() {
 }
 
 func (c *claudeWorkload) reopenCheckpointLocked() {
+	if c.peerHeld {
+		c.peer.mu.Lock()
+		c.peer.accepting = c.peer.ready && !c.peer.stopping
+		c.peer.cond.Broadcast()
+		c.peer.mu.Unlock()
+		c.peerHeld = false
+	}
 	c.checkpointing = false
 	c.checkpointReady = false
 	c.checkpointID = ""
@@ -1971,6 +1996,10 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 			}
 			return
 		}
+		if !receipt.Replayed {
+			n, _, _ := parseTurnTicket(receipt.Ticket)
+			c.personMessages.add(personMessage{FromPerson: saidByPerson(r), At: c.timestamp(), Text: strings.ToValidUTF8(string(prompt), "\uFFFD"), Attachments: len(attachments), ticket: n})
+		}
 		// The receipt travels back with the acceptance, which is what lets the
 		// caller stop waiting and still be able to ask later (turn_ticket.go).
 		// Every client that predates receipts reads `status` and ignores this.
@@ -2026,6 +2055,9 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 		case err != nil:
 			http.Error(w, c.redactString(err.Error()), http.StatusServiceUnavailable)
 			return
+		}
+		if outcome.applied() && !outcome.Replayed {
+			c.personMessages.add(personMessage{FromPerson: saidByPerson(r), At: c.timestamp(), Text: strings.TrimSpace(body.Text)})
 		}
 		answer := steerAnswer{steerOutcome: outcome}
 		if ticket != "" {
@@ -2137,6 +2169,9 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 
 		drainCtx, cancelDrain := context.WithTimeout(r.Context(), defaultClaudeCheckpointDrainTimeout)
 		defer cancelDrain()
+		if r.Header.Get("X-Session-Idle-Pair") == "required" {
+			drainCtx = context.WithValue(drainCtx, idlePairKey{}, true)
+		}
 		scrollbackBytes, checkpointID, err := c.beginCheckpoint(drainCtx, r.Header.Get(claudeCheckpointIDHeader))
 		if err != nil {
 			status := http.StatusInternalServerError

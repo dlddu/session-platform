@@ -373,6 +373,7 @@ func TestParentCheckAnswerToAChangedRequestIsNotApplied(t *testing.T) {
 	}
 	for name, change := range map[string]func(*parentCheckPod, any){
 		"criteria":  sql("UPDATE sp_work_tasks SET completion_criteria='something else'"),
+		"delivery":  sql(`UPDATE sp_work_delivery SET plan='{"kinds":["platform","defect"]}'`),
 		"cancelled": sql("UPDATE sp_work_tasks SET status='cancelled'"),
 		"deleted":   sql("UPDATE sp_work_parent_check SET task_id='gone'"),
 		"withdrawn": func(p *parentCheckPod, id any) {
