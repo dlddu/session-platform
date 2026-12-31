@@ -153,8 +153,6 @@ type autoArchiveRunner struct {
 	now    func() time.Time
 }
 
-// withAutoArchive serves the target and run routes in front of a workload
-// agent's own routes.
 func withAutoArchive(next http.Handler, run *autoArchiveRunner) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT "+autoArchiveTargetPath, func(w http.ResponseWriter, r *http.Request) {
