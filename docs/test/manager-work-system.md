@@ -16,6 +16,7 @@
 - AC-N24: 끝난 작업이 쓰던 세션은 정리되거나, 남은 이유가 있다 (PRD: 매니저 작업 체계)
 - AC-N25: PR 과 커밋의 상태는 짐작이 아니라 지금 GitHub 에서 확인한 것이다 (PRD: 매니저 작업 체계)
 - AC-N26: 맡긴 일에 필요한 사실은 매니저끼리 확인하고, 사람에게 심부름을 시키지 않는다 (PRD: 매니저 작업 체계)
+- AC-N27: 맡긴 일은 한 걸음이 끝나면 바로 다음으로 넘어간다 (PRD: 매니저 작업 체계)
 
 > 📌 **분리 (2026-12-10)**: 이 문서의 시나리오는 `agent-auth-pool.md` 에서 PRD 분리와 함께 옮겨 왔다. 시나리오 식별자가 e2e 등재표와
 > Go 테스트 머리 주석에 이미 쓰이므로 **번호(6~14)를 그대로 둔다** — 그래서 이 문서는 시나리오 6 에서 시작한다. 레인 짝과 매니저 작업 DB 가 있는
@@ -483,6 +484,32 @@
   한 번의 요청·답·반영(`TestParentCheckIsAskedAnsweredAndAppliedOnce`), 바뀐 요청(`TestParentCheckAnswerToAChangedRequestIsNotApplied`), 사람의
   결정(`TestParentCheckLeavesDecisionsToThePerson`), 답 없는 부모(`TestUnansweredParentCheckReturnsToTheMonitor`), 레인 권한과 직접 진행
   (`TestParentCheckToolsBelongToTheirLanes`). **모델이 스킬대로 부르는 것과 배포된 파드의 왕복은 배포 뒤 검증이다.**
+
+### AC-N27 완료 조건
+
+> AC-N27: 맡긴 일은 한 걸음이 끝나면 바로 다음으로 넘어간다
+
+- **1.** **알리는 것은 모니터가 움직일 열린 턴의 종료다.** 작업이 예정·진행 중이고, 부모가 직접 쥐지 않았고, 작업자에게 나간 턴이 끝났는데
+   아직 닫히지 않았을 때다. 검토 중이거나 끝난 작업, 모니터 자신에게 맡긴 턴, 이미 수거해 닫은 턴은 알리지 않는다. `turn_send` 와
+   `session_write` 로 보낸 턴이 모두 대상이다.
+- **2.** **끝난 모양을 구별한다.** 전달문은 `task_id`·`turn_id`·작업자 세션·`ticket`·`seq` 와 `outcome` 을 싣는다. `outcome` 은 작업자의 말
+   (`ok`·`error`·`canceled`·`timeout`)이고, 답 없이 끝났으면 `empty`, 돌기 전에 사라졌으면 `not_started`, 작업자에 기록이 없으면 `lost`, 물어볼
+   수 없으면 `unknown` 이다. 작업자의 답은 싣지 않는다.
+- **3.** **결과를 적은 뒤 같은 차례에 알린다.** 15초마다 도는 결과 기록 루프가 답을 턴에 적고 이어서 보낸다. 모니터가 쉬고 있으면 바로, 아니면 하던
+   턴 뒤 자기 큐에서 돈다. 정기 회차도, 사람의 말도 필요 없다. 작업자에게 물을 수 없었던 턴은 5분 뒤에 다시 묻는다.
+- **4.** **한 종료에 통지 하나다.** 모니터가 그 전달문의 턴을 끝까지 돌면 다시 보내지 않는다. 레인이 받지 않았거나 재시작해 큐를 잃었으면 같은
+   이름(`turn-end-<턴 id>-<접수 지문>`)으로 다시 보낸다. 사이드카가 재시작하면 아직 열린 턴만, 24시간 안의 것만 한 번 더 알린다.
+- **5.** **두 번 처리되지 않는 근거는 기록이다.** 통지와 정기 회차가 같은 턴에 닿아도 먼저 돈 쪽이 `turn_collect` 로 닫고, 뒤의 쪽은 닫힌 턴을 보고
+   아무것도 하지 않는다.
+- **6.** **멈춘 모니터를 깨우지 않는다.** 모니터 레인의 예약이 하나도 없으면 보내지 않는다. 결과는 그대로 기록되고, 모니터를 다시 켜면 그때 알린다.
+- **7.** **통지는 아무것도 바꾸지 않는다.** 턴을 닫거나 작업을 완료로 만들거나 검토를 열지 않는다. 승인도 예약도 아니다.
+
+- **검증 방법**: 데이터 플레인 단위 테스트가 실제 작업자 서버와 파일 DB 로, 정기 타이머 없이 확인한다
+  (`data-plane/cmd/agent/session_work_turn_end_test.go`): 실제 모니터 레인 큐로 종료→통지→수거→다음 지시→그 종료까지, 모니터가 쉴 때와 다른
+  턴을 돌 때(`TestAMonitoredTaskMovesOnWithNoRound`), 한 번만 알림(`TestAWorkersEndIsToldToTheMonitorOnce`), 오류·취소·유실
+  (`TestTheNoticeSaysHowTheTurnEnded`), 거절·큐 유실(`TestALostNoticeIsSentAgain`), 재시작(`TestARestartTellsOnlyWhatIsStillOpen`), 회차가 먼저
+  수거(`TestACollectedTurnIsNotTold`), 중지·직접 진행·검토·끝난 작업(`TestTheNoticeLeavesWhatIsNotTheMonitorsToMove`), `session_write`
+  (`TestAWrittenTurnIsFollowedFromTheLanesReceipt`). **운영에서 종료부터 다음 지시까지의 시각은 배포 뒤 검증이다.**
 
 ### AC-N22 완료 조건
 

@@ -91,6 +91,10 @@ type managerWorkDB struct {
 	// anything to, which is what every unpaired manager is.
 	monitorLane *monitorLaneClient
 	answers     answerFollow
+	turnEnds    turnEnds
+	// monitorOn says the monitor lane has a schedule. Set before the result
+	// loop starts.
+	monitorOn   func() bool
 	parentAgent *agentLoopbackClient
 	// maintenance is the operator's roster-retirement path. It is built with
 	// the handler rather than on demand so one slot has exactly one of it, and

@@ -444,18 +444,29 @@ func (s *managerWorkDB) recordTurnResults(ctx context.Context, retryAt map[strin
 	if err != nil {
 		return err
 	}
+	failed := s.recordMissedReceipts(ctx, db, retryAt, now)
 	open, err := openSentTurns(ctx, db)
 	if err != nil {
-		return err
+		return errors.Join(failed, err)
 	}
-	var failed error
+	written, err := s.openWrittenTurns(ctx, db, now)
+	if err != nil {
+		return errors.Join(failed, err)
+	}
+	open = append(open, written...)
 	for _, sent := range open {
-		if now.Before(retryAt[sent.Key]) {
+		// A turn sent again has a new ticket and is not held to the old wait.
+		waits := sent.Key + "\x00" + sent.SessionID + "\x00" + sent.Ticket
+		if now.Before(retryAt[waits]) {
 			continue
 		}
-		answer, err := s.readSentTurn(ctx, sent)
-		if err != nil || answer.Ticket != sent.Ticket {
-			retryAt[sent.Key] = now.Add(turnResultPollSlow)
+		answer, err := s.readWorkerTurn(ctx, sent)
+		outcome, gone := turnGone(answer.State)
+		if err == nil && gone {
+			s.turnEnds.lost(sent, outcome)
+		}
+		if err != nil || gone || answer.Ticket != sent.Ticket {
+			retryAt[waits] = now.Add(turnResultPollSlow)
 			continue
 		}
 		if answer.State != turnTicketDone {
@@ -466,7 +477,7 @@ func (s *managerWorkDB) recordTurnResults(ctx context.Context, retryAt map[strin
 			return err
 		}))
 	}
-	return failed
+	return errors.Join(failed, s.tellTurnEnds(ctx, db, now))
 }
 
 // openSentTurns reads without the schema gate's migration, so a slot nobody
