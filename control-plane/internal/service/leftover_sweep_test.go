@@ -83,7 +83,6 @@ func newSweepFixture() *sweepFixture {
 	return f
 }
 
-// leftover creates a live session and returns an old pod its record does not name.
 func (f *sweepFixture) leftover(t *testing.T, name string) k8s.ObservedWorkloadPod {
 	t.Helper()
 	sess, err := f.svc.Create(context.Background(), session.CreateRequest{Name: name})

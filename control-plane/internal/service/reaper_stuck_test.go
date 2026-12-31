@@ -128,7 +128,6 @@ func TestIdleReaperForgetsSessionsThatLeft(t *testing.T) {
 	}
 }
 
-// countingSnapshotManager fails every idle snapshot and counts the attempts.
 type countingSnapshotManager struct {
 	*service.Service
 	attempts int
