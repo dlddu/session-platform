@@ -49,6 +49,7 @@ test("parseArgs reads the agent's argv and keeps the prompt whole", () => {
     printCodexBin: false,
     images: [],
     documents: [],
+    roleFile: null,
   });
   assert.equal(parseArgs(["--", "hi"]).model, PLATFORM_DEFAULT_MODEL);
   assert.equal(parseArgs(["--model", "platform-default", "--", "hi"]).resume, false);
@@ -61,6 +62,19 @@ test("parseArgs reads the agent's argv and keeps the prompt whole", () => {
   ]) {
     assert.throws(() => parseArgs(bad), UsageError, JSON.stringify(bad));
   }
+});
+
+// AC-R1: a role session's role reaches the thread as its developer
+// instructions, on start and on resume alike.
+test("a role session's role becomes the thread's developer instructions", () => {
+  const args = parseArgs(["--mode", "task", "--role-file", "/session/role-instructions.md", "--", "go"]);
+  assert.equal(args.roleFile, "/session/role-instructions.md");
+  for (const bad of [["--role-file", "role.md", "--", "x"], ["--role-file", "--", "x"], ["--role-file"]]) {
+    assert.throws(() => parseArgs(bad), UsageError, JSON.stringify(bad));
+  }
+  const params = threadParams(PLATFORM_DEFAULT_MODEL, "/w", { mode: "task", role: "# 개발·운영" });
+  assert.equal(params.developerInstructions, "# 개발·운영");
+  assert.equal("developerInstructions" in threadParams(PLATFORM_DEFAULT_MODEL, "/w", { mode: "task" }), false);
 });
 
 test("parseArgs collects one --image per attachment of the turn", () => {

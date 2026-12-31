@@ -540,6 +540,9 @@ func (s *Service) Create(ctx context.Context, req session.CreateRequest) (*sessi
 	if err != nil {
 		return nil, err
 	}
+	if req.Role && !session.TakesRole(workload) {
+		return nil, session.ErrInvalidInput
+	}
 	memory := req.MemoryMultiplier
 	if memory == 0 {
 		memory = session.DefaultMemoryMultiplier(workload)
@@ -552,7 +555,7 @@ func (s *Service) Create(ctx context.Context, req session.CreateRequest) (*sessi
 		return nil, err
 	}
 
-	spec := k8s.WorkloadSpec{Type: workload, Model: model, Plugins: plugins, ReasoningEffort: effort, MemoryMultiplier: memory}
+	spec := k8s.WorkloadSpec{Type: workload, Model: model, Plugins: plugins, ReasoningEffort: effort, MemoryMultiplier: memory, Role: req.Role}
 	// The slot is leased before the pod exists and given back on every
 	// failure below, so an aborted create never strands one (AC-N2).
 	if spec.AuthSlot, err = s.acquireAuthSlot(ctx, workload, id); err != nil {
@@ -583,6 +586,7 @@ func (s *Service) Create(ctx context.Context, req session.CreateRequest) (*sessi
 		Model:           model,
 		Plugins:         plugins,
 		ReasoningEffort: effort,
+		Role:            req.Role,
 		Tenant:          req.Tenant,
 		Name:            name,
 		State:           session.StateActive,
@@ -1784,7 +1788,7 @@ func (s *Service) restore(ctx context.Context, id string, opts session.RestoreOp
 	if opts.MemoryMultiplier != nil {
 		memory = *opts.MemoryMultiplier
 	}
-	spec := k8s.WorkloadSpec{Type: workload, Model: model, Plugins: plugins, ReasoningEffort: effort, MemoryMultiplier: memory}
+	spec := k8s.WorkloadSpec{Type: workload, Model: model, Plugins: plugins, ReasoningEffort: effort, MemoryMultiplier: memory, Role: sess.Role}
 	// codex-manager retains its DB slot across snapshots; other types can use
 	// any free login slot (AC-N3). A full pool leaves the session frozen.
 	if spec.AuthSlot, err = s.acquireAuthSlot(ctx, workload, id); err != nil {

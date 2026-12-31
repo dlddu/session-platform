@@ -519,7 +519,19 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 		redact = append(redact, proof)
 		cli.monitorAuth = true
 	}
+	var role *roleInstructions
+	if cli.task && lane.role == "" {
+		// codex-task is the one codex type a role session runs on (AC-R1).
+		var mcpURL string
+		if cli.k3sProxyURL != "" {
+			if mcpURL, err = k3sProxyMCPURL(cli.k3sProxyURL); err != nil {
+				return nil, err
+			}
+		}
+		role = roleSessionFromEnv(mcpURL, stateDir)
+	}
 	return newClaudeWorkload(claudeConfig{
+		Role:        role,
 		StateDir:    stateDir,
 		Model:       model,
 		Binary:      env(codexRunnerBinaryEnv, defaultCodexRunnerBinary),

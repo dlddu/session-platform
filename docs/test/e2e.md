@@ -557,6 +557,8 @@ e2e 자동 검증이 곤란해 전용 파일을 두지 않는 시나리오. 등�
 | `multitenancy.md#시나리오 6` | **SUT 재기동 의존.** 기대 결과가 control plane **기동** 실패·다른 설정으로의 재기동이라, 한 벌로 떠 있는 SUT 를 대상으로 하는 스위트가 밟을 수 없다. | 없음 | 이 모델 | 설정을 바꿔 control plane 을 다시 띄우는 하네스(별도 Deployment 또는 재기동 단계)가 서면 전용 spec 을 둔다. | 현재 검증은 단위 테스트(`internal/tenancy` 의 설정 파싱, `cmd/control-plane` 의 기동 설정)뿐이다 — 이 표의 대체 검증 칸은 매칭 공간 밖 선언만 적으므로 `없음`. |
 | `session-plugins.md#시나리오 1` | **Playwright 이관 미완료 — kube 관측 의존.** 기대 결과의 절반(설치 지점 컨테이너의 환경 변수, 관리형 설정이 켠 플러그인)이 pod spec·세션 HOME 이라 브라우저로도 control-plane HTTP API 로도 관측되지 않는다. 응답·복원·`GET /config` 절반만으로는 시나리오를 온전히 덮지 못한다. | 없음 | 이 모델 | `web/e2e/` 최상위 전용 spec 착지 **또는** 규칙 4 예외로 전환. 어느 쪽이든 이 행을 같은 PR 에서 제거한다. | 현재 검증은 매칭 공간 밖의 integration·단위 테스트다 — pod spec 은 `control-plane/test/plugins_orchestrator_test.go`(integration 태그, 시나리오 선언 없음), 응답·복원·config 는 `control-plane/internal/api/plugins_test.go`, 관리형 설정·진입점은 `data-plane/cmd/agent/claude_plugins_test.go`·`entrypoint_test.go`. 이 표의 대체 검증 칸은 시나리오를 선언한 Go 파일만 적으므로 `없음`. |
 | `session-plugins.md#시나리오 2` | **전용 spec 미저작.** 기능은 착지했고 예외 사유도 없으며 control-plane HTTP API 만으로 관측된다 — 파일이 아직 없을 뿐이다. | 없음 | 이 모델 | `web/e2e/session-plugins-2-refusals.spec.ts` 저작(지금 바로 할 수 있는 일). | 현재 검증은 단위 테스트 `control-plane/internal/api/plugins_test.go` 의 거부 표(pod 수 불변 포함)와 `internal/session/plugins_test.go` 다. |
+| `role-sessions.md#시나리오 1` | **Playwright 이관 미완료 — kube 관측 의존.** 기대 결과의 절반(워크로드 컨테이너의 `ROLE_SESSION`)이 pod spec 이라 브라우저로도 control-plane HTTP API 로도 관측되지 않는다. 응답·복원·400 절반만으로는 시나리오를 온전히 덮지 못한다. | 없음 | 이 모델 | `web/e2e/` 최상위 전용 spec 착지 **또는** 규칙 4 예외로 전환. 어느 쪽이든 이 행을 같은 PR 에서 제거한다. | 현재 검증은 매칭 공간 밖의 integration·단위 테스트다 — pod spec 은 `control-plane/test/role_orchestrator_test.go`(integration 태그, 시나리오 선언 없음), 응답·복원·거부는 `control-plane/internal/api/role_test.go`. 이 표의 대체 검증 칸은 시나리오를 선언한 Go 파일만 적으므로 `없음`. |
+| `role-sessions.md#시나리오 2` | **e2e SUT 에 역할 저장소가 없다.** kind SUT 는 어느 타입에도 K3s MCP 토큰을 주지 않고 `role_get` 에 답할 K3s MCP 도 없어, 역할 세션의 턴이 역할을 받는 길을 실파드에서 밟을 수 없다. | 없음 | 저장소 소유자 | kind SUT 에 `role_get` 을 답하는 K3s MCP(또는 그 대역)를 세울 때 전용 spec 을 둔다. | 현재 검증은 매칭 공간 밖의 단위 테스트다 — 에이전트의 한 번 읽기·실패 재시도·턴 거부는 `data-plane/cmd/agent/role_session_test.go`, 러너가 원문을 지시로 넘기는 것은 `data-plane/claude-runner/runner.test.mjs`·`data-plane/codex-runner/runner.test.mjs`. |
 | `agent-auth-pool.md#시나리오 1` | **Playwright 이관 미완료 — kube 관측 의존.** 기대 결과가 Lease·PVC·pod spec 처럼 브라우저로도 control-plane HTTP API 로도 관측되지 않는다. 규칙 4의 **예외 전환 후보**다. | `control-plane/test/e2e_auth_pool_1_lease_mount_test.go` | 이 모델 | `web/e2e/` 최상위 전용 spec 착지 **또는** 규칙 4 예외로 전환(대체 검증 수단 = `control-plane/test/e2e_auth_pool_1_lease_mount_test.go`). 어느 쪽이든 이 행을 같은 PR 에서 제거한다. | 그 Go 파일이 지금 이 시나리오를 온전히 검증한다. |
 | `agent-auth-pool.md#시나리오 2` | **Playwright 이관 미완료 — kube 관측 의존.** 기대 결과가 Lease·PVC·pod spec 처럼 브라우저로도 control-plane HTTP API 로도 관측되지 않는다. 규칙 4의 **예외 전환 후보**다. | `control-plane/test/e2e_auth_pool_2_exhausted_test.go` | 이 모델 | `web/e2e/` 최상위 전용 spec 착지 **또는** 규칙 4 예외로 전환(대체 검증 수단 = `control-plane/test/e2e_auth_pool_2_exhausted_test.go`). 어느 쪽이든 이 행을 같은 PR 에서 제거한다. | 그 Go 파일이 지금 이 시나리오를 온전히 검증한다. |
 | `agent-auth-pool.md#시나리오 3` | **Playwright 이관 미완료 — kube 관측 의존.** 기대 결과가 Lease·PVC·pod spec 처럼 브라우저로도 control-plane HTTP API 로도 관측되지 않는다. 규칙 4의 **예외 전환 후보**다. | `control-plane/test/e2e_auth_pool_3_release_test.go` | 이 모델 | `web/e2e/` 최상위 전용 spec 착지 **또는** 규칙 4 예외로 전환(대체 검증 수단 = `control-plane/test/e2e_auth_pool_3_release_test.go`). 어느 쪽이든 이 행을 같은 PR 에서 제거한다. | 그 Go 파일이 지금 이 시나리오를 온전히 검증한다. |
@@ -619,9 +621,9 @@ e2e 자동 검증이 곤란해 전용 파일을 두지 않는 시나리오. 등�
 ## 집계
 
 <!-- scenario-summary:begin -->
-- 시나리오 총계: 95
+- 시나리오 총계: 97
 - 예외: 14
-- 유예: 75
+- 유예: 77
 - 시나리오 매칭 파일: 6
 - 공백: 0
 <!-- scenario-summary:end -->

@@ -184,6 +184,9 @@ type createReq struct {
 	// than read as omitted.
 	MemoryMultiplier *int `json:"memoryMultiplier"`
 
+	// Role starts a role session (AC-R1).
+	Role bool `json:"role"`
+
 	Tenant json.RawMessage `json:"tenant"`
 }
 
@@ -419,7 +422,7 @@ func (a *API) createSession(w http.ResponseWriter, r *http.Request) {
 	}
 	sess, err := a.mgr.Create(r.Context(), session.CreateRequest{
 		Name: req.Name, WorkloadType: workload, Model: model, Plugins: plugins, ReasoningEffort: effort,
-		MemoryMultiplier: valueOr(req.MemoryMultiplier, 0), Tenant: tenant,
+		MemoryMultiplier: valueOr(req.MemoryMultiplier, 0), Role: req.Role, Tenant: tenant,
 	})
 	if err != nil {
 		writeErr(w, err)

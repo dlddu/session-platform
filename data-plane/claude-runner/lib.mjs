@@ -74,7 +74,7 @@ export class UsageError extends Error {}
 
 // parseArgs reads the agent's argv:
 // [--model <m>] [--effort <e>] [--k3s-mcp-url <u> [--github-credentials-agent <path>]]
-// [--questions-url <u>] [--approvals-url <u>] [--resume] -- <prompt>.
+// [--questions-url <u>] [--approvals-url <u>] [--role-file <path>] [--resume] -- <prompt>.
 // --mode monitor takes the monitor lane's flags instead (monitor.mjs).
 // The prompt is the one argument after "--", so nothing in it is a flag.
 export function parseArgs(argv) {
@@ -84,6 +84,7 @@ export function parseArgs(argv) {
   let githubAgent = null;
   let questionsUrl = null;
   let approvalsUrl = null;
+  let roleFile = null;
   let resume = false;
   let checkCli = false;
   const monitor = newMonitorArgs();
@@ -101,7 +102,7 @@ export function parseArgs(argv) {
         throw new UsageError("expected exactly one prompt argument after --");
       }
       requireK3sForGithub(githubAgent, k3sMcpUrl);
-      const args = { model, effort, k3sMcpUrl, githubAgent, questionsUrl, approvalsUrl, resume, prompt: rest[0], checkCli };
+      const args = { model, effort, k3sMcpUrl, githubAgent, questionsUrl, approvalsUrl, roleFile, resume, prompt: rest[0], checkCli };
       const lane = finishMonitorArgs(monitor, args);
       return lane ? { ...args, monitor: lane } : args;
     }
@@ -126,6 +127,13 @@ export function parseArgs(argv) {
       questionsUrl = loopbackHttpUrl(value(i++, "--questions-url"), "--questions-url").replace(/\/+$/, "");
     } else if (arg === "--approvals-url") {
       approvalsUrl = loopbackHttpUrl(value(i++, "--approvals-url"), "--approvals-url").replace(/\/+$/, "");
+    } else if (arg === "--role-file") {
+      // A role session's role (AC-R1), written by the agent beside the state
+      // directory.
+      roleFile = value(i++, "--role-file");
+      if (!path.isAbsolute(roleFile)) {
+        throw new UsageError(`--role-file must be an absolute path, got ${JSON.stringify(roleFile)}`);
+      }
     } else if (arg === "--resume") {
       resume = true;
     } else if (arg === "--check-cli") {
@@ -136,7 +144,7 @@ export function parseArgs(argv) {
   }
   if (checkCli) {
     requireK3sForGithub(githubAgent, k3sMcpUrl);
-    return { model, effort, k3sMcpUrl, githubAgent, questionsUrl, approvalsUrl, resume, prompt: null, checkCli };
+    return { model, effort, k3sMcpUrl, githubAgent, questionsUrl, approvalsUrl, roleFile, resume, prompt: null, checkCli };
   }
   throw new UsageError("missing -- <prompt>");
 }
@@ -339,7 +347,12 @@ export function planToolDecision(toolName, plugins = [], { k3s = false, github =
 // queryOptions are the SDK options of one turn. The system prompt and the
 // setting sources are spelled out because the SDK's defaults differ from the
 // CLI's: without the preset it sends an empty system prompt.
-export function queryOptions({ model, effort, k3sMcpUrl = null, githubAgent = null, cwd, claudeBin, plan, canUseTool, hooks = null, stderr }) {
+//
+// role is a role session's role (AC-R1): text the owner wrote and approved,
+// appended unchanged to the preset (AC-A5 완료 조건 7). It stands once however
+// many turns the conversation has and is not part of the transcript a resume
+// reads back.
+export function queryOptions({ model, effort, k3sMcpUrl = null, githubAgent = null, role = null, cwd, claudeBin, plan, canUseTool, hooks = null, stderr }) {
   const options = {
     cwd,
     pathToClaudeCodeExecutable: claudeBin,
@@ -350,6 +363,9 @@ export function queryOptions({ model, effort, k3sMcpUrl = null, githubAgent = nu
     canUseTool,
     stderr,
   };
+  if (role) {
+    options.systemPrompt = { ...options.systemPrompt, append: role };
+  }
   if (model && model !== PLATFORM_DEFAULT_MODEL) {
     options.model = model;
   }
