@@ -87,7 +87,7 @@ func chatAnswerDefinition() map[string]any {
 			"The platform stores its own copy of the whole message, not your text, and refuses a message it did not receive, one it cannot prove the person sent (sender_not_proven: ask them to answer on the review screen), one sent before the review opened, and a review that has been answered or replaced. " +
 			"It is not an approval: merges, tool approvals and commit statuses keep their own procedures. " +
 			"handoff says who continues, once: " + answerHandoffDirect + " (you hold this task — end this reply, and the platform's direct event brings the answer back to you), " +
-			answerHandoffMonitor + " (the monitor was told; do not also " + laneAskTool + "), or " + answerHandoffRound + " (the monitor's next round reads it). " +
+			answerHandoffMonitor + " (the monitor was told; do not also " + laneAskTool + "), or " + answerHandoffRound + " (the monitor was not reached; the platform tells it again, and its next round reads it at the latest). " +
 			"Calling it again for the same message and review returns the same turn with replayed true.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 			"task_id":        str("The task in review."),

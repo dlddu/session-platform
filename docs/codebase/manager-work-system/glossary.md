@@ -134,7 +134,7 @@
 
 ### 검토 답변 통지 (Review answer notice)
 
-- **정의**: 사람의 판단을 기다리던(`review`) 작업에 [검토 답변](#검토-답변-review-answer)이 저장되면, 같은 파드의 모니터 레인 큐에 "이 작업의 이 턴을 읽어라"라는 고정 문장을 한 번 넣어, 다음 정기 회차를 기다리지 않고 바로 처리하게 하는 일. 커밋 뒤에 한 번 보내고 기록하지 않는다(2026-12-13 — 그 전에는 통지 행을 남기고 재전달했다). 사람의 답 자체는 싣지 않는다 — 넘어가는 것은 "답이 왔다"는 사실과 두 id뿐이다. 줄여서 답변 통지라고 부른다.
+- **정의**: 사람의 판단을 기다리던(`review`) 작업에 [검토 답변](#검토-답변-review-answer)이 저장되면, 같은 파드의 모니터 레인 큐에 "이 작업의 이 턴을 읽어라"라는 고정 문장을 한 번 넣어, 다음 정기 회차를 기다리지 않고 바로 처리하게 하는 일. 커밋 뒤에 한 번 보내고 기록하지 않는다(2026-12-13 — 그 전에는 통지 행을 남기고 재전달했다). 배정이 기록되지 않은 채 남으면 후속 루프가 다시 알린다(`resume-<턴 id>`). 사람의 답 자체는 싣지 않는다 — 넘어가는 것은 "답이 왔다"는 사실과 두 id뿐이다. 줄여서 답변 통지라고 부른다.
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [세션 밖 경로·답변 통지](interfaces/outside.md)
 - **코드 이름**: `managerWorkDB.sendAnswerNotice`, `answerNoticePrompt`(전달 이름 `notice-<턴 id>`) (`data-plane/cmd/agent/session_work_answer_notice.go`). 2026-12-13에 함께 없어진 것: 테이블 `sp_work_review_answer_notice`, 검토 답변 저장 응답의 필드 `notice`, 모니터 보기의 `queue.notices`, control plane `session.ReviewAnswerNotice`·`WorkMonitorNotice`. 옛 이름(wake·relay·handovers)은 [퇴역 용어](retired-terms.md#깨우기-request-wake)에 있다.
