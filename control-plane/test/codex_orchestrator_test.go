@@ -94,6 +94,8 @@ func TestCodex_OnePodWithLoopbackK3SProxy(t *testing.T) {
 	// model and effort are not the monitor's.
 	for name, key := range map[string]string{
 		k8s.ManagerMonitorRunnerEnvVar:       k8s.CodexManagerMonitorRunnerConfigKey,
+		k8s.ManagerMonitorCodexModelEnvVar:   k8s.CodexManagerMonitorCodexModelConfigKey,
+		k8s.ManagerMonitorCodexEffortEnvVar:  k8s.CodexManagerMonitorCodexEffortConfigKey,
 		k8s.ManagerMonitorClaudeModelEnvVar:  k8s.CodexManagerMonitorClaudeModelConfigKey,
 		k8s.ManagerMonitorClaudeEffortEnvVar: k8s.CodexManagerMonitorClaudeEffortConfigKey,
 	} {
@@ -224,4 +226,72 @@ func optionalConfigMapRef(c corev1.Container, name string) *corev1.ConfigMapKeyS
 		}
 	}
 	return nil
+}
+
+// AC-J10: the tokens that speak for the pod are the sidecar's alone, and the
+// workload container learns only the loopback address.
+func TestCodexManager_PlatformToolsTokensStayInSidecar(t *testing.T) {
+	start := func(t *testing.T, workloadType session.WorkloadType, opts ...k8s.Option) corev1.Pod {
+		t.Helper()
+		orch, cs := newReadyOrchestrator(t, append([]k8s.Option{
+			k8s.WithImage("ghcr.io/dlddu/session-platform-data-plane:dev"),
+			k8s.WithWorkloadImage(workloadType, codexImage),
+		}, opts...)...)
+		slot := 0
+		if _, err := orch.Start(context.Background(), "pt01", k8s.WorkloadSpec{Type: workloadType, Model: session.PlatformDefaultModel, AuthSlot: &slot}); err != nil {
+			t.Fatal(err)
+		}
+		return listPods(t, cs)[0]
+	}
+	audiences := func(pod corev1.Pod) map[string]string {
+		out := map[string]string{}
+		for _, v := range pod.Spec.Volumes {
+			if v.Name != k8s.PlatformToolsTokenVolume {
+				continue
+			}
+			for _, source := range v.Projected.Sources {
+				out[source.ServiceAccountToken.Path] = source.ServiceAccountToken.Audience
+			}
+		}
+		return out
+	}
+	controlPlane := k8s.WithRepoAccess("http://control-plane-gateway/")
+	pocketAide := k8s.WithApprovalGatewayURL("http://pocket-aide:8080")
+
+	pod := start(t, session.WorkloadTypeCodexManager, controlPlane, pocketAide)
+	if got := audiences(pod); len(got) != 2 || got["session-platform"] != "session-platform" || got["pocket-aide"] != "pocket-aide" {
+		t.Errorf("token audiences = %v", got)
+	}
+	agent, proxy := container(t, pod, k8s.ContainerName), container(t, pod, k8s.K3SMCPProxyContainerName)
+	if v, _ := envValue(agent, k8s.PlatformToolsMCPURLEnvVar); v != "http://127.0.0.1:8093/platform-tools/mcp" {
+		t.Errorf("agent %s = %q", k8s.PlatformToolsMCPURLEnvVar, v)
+	}
+	for _, m := range agent.VolumeMounts {
+		if m.Name == k8s.PlatformToolsTokenVolume {
+			t.Error("the workload container mounts the platform tools tokens")
+		}
+	}
+	for name, want := range map[string]string{
+		k8s.SessionAPIURLEnvVar: "http://control-plane-gateway", k8s.SessionAPITokenFileEnvVar: "/var/run/secrets/platform-tools/session-platform",
+		k8s.PocketAideURLEnvVar: "http://pocket-aide:8080", k8s.PocketAideTokenFileEnvVar: "/var/run/secrets/platform-tools/pocket-aide",
+	} {
+		if v, _ := envValue(proxy, name); v != want {
+			t.Errorf("proxy %s = %q, want %q", name, v, want)
+		}
+		if _, ok := envValue(agent, name); ok {
+			t.Errorf("agent has %s", name)
+		}
+	}
+
+	if got := audiences(start(t, session.WorkloadTypeCodexManager, pocketAide)); len(got) != 1 || got["pocket-aide"] == "" {
+		t.Errorf("PocketAide only: audiences = %v", got)
+	}
+	bare := start(t, session.WorkloadTypeCodexManager)
+	if _, ok := envValue(container(t, bare, k8s.ContainerName), k8s.PlatformToolsMCPURLEnvVar); ok || len(audiences(bare)) != 0 {
+		t.Error("an unconfigured deployment still offers the platform tools")
+	}
+	task := start(t, session.WorkloadTypeCodexTask, controlPlane, pocketAide)
+	if _, ok := envValue(container(t, task, k8s.ContainerName), k8s.PlatformToolsMCPURLEnvVar); ok || len(audiences(task)) != 0 {
+		t.Error("codex-task got the manager's platform tools")
+	}
 }

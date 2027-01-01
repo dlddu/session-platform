@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/dlddu/session-platform/control-plane/internal/adapter/k8s"
+	"github.com/dlddu/session-platform/control-plane/internal/observability"
 	"github.com/dlddu/session-platform/control-plane/internal/session"
 )
 
@@ -32,7 +33,7 @@ const (
 	// KindUnrecorded: no record mentions this pod's session id. The platform
 	// does not know the session at all, so no archive of it can exist and
 	// nothing will ever bring it back — but equally, nothing says what it was
-	// doing. This kind is reported, never swept.
+	// doing. It is swept only when its agent says it never held session state.
 	KindUnrecorded LeftoverKind = "unrecorded"
 	// KindProtected: a pod the sweep must not judge — the manager lane, or a
 	// pod whose workload type the cluster does not state.
@@ -73,15 +74,26 @@ type workloadPodLister interface {
 // LeftoverPodScanner compares the workload pods the cluster holds against the
 // session records and classifies the difference.
 //
-// It only ever reads. Acting on what it finds is a separate step, and keeping
-// the two apart is what makes the classification reviewable against real
-// leftovers before anything is deleted.
+// Classifying only ever reads. Acting on what it finds is a separate step, off
+// unless WithSweep turns it on (leftover_sweep.go).
 type LeftoverPodScanner struct {
-	mgr   session.Manager
-	pods  workloadPodLister
-	grace time.Duration
-	now   func() time.Time
-	log   *slog.Logger
+	mgr     session.Manager
+	pods    workloadPodLister
+	grace   time.Duration
+	now     func() time.Time
+	log     *slog.Logger
+	metrics *observability.Metrics
+
+	reclaimer    leftoverReclaimer
+	namespace    string
+	sweepEnabled bool
+}
+
+// WithCensusMetrics attaches the registry each scan reports its census to. It
+// returns the scanner so a caller can wire it inline.
+func (s *LeftoverPodScanner) WithCensusMetrics(m *observability.Metrics) *LeftoverPodScanner {
+	s.metrics = m
+	return s
 }
 
 // NewLeftoverPodScanner builds a scanner. grace is how long the cluster and the
@@ -156,6 +168,12 @@ func (s *LeftoverPodScanner) ScanOnce(ctx context.Context) ([]Leftover, error) {
 		"reclaimable", counts[KindReclaimable], "unrecorded", counts[KindUnrecorded],
 		"protected", counts[KindProtected], "terminating", counts[KindTerminating],
 		"settling", counts[KindSettling])
+	census := make(map[string]int, len(counts))
+	for kind, n := range counts {
+		census[string(kind)] = n
+	}
+	s.metrics.LeftoverPodCensus(census)
+	s.sweep(ctx, found)
 	return found, nil
 }
 
@@ -174,13 +192,24 @@ func (s *LeftoverPodScanner) classify(pod k8s.ObservedWorkloadPod, record *sessi
 		// remove the supervisor. An unstated workload type is protected for the
 		// plainer reason that the sweep cannot tell what it is holding.
 		item.Kind = KindProtected
+	case record == nil && now.Sub(pod.CreatedAt) < s.grace:
+		// A create writes its record only once the pod answers.
+		item.Kind = KindSettling
 	case record == nil:
 		item.Kind = KindUnrecorded
 	case slices.Contains(record.Pods(), pod.Name):
 		item.Kind = KindCurrent
-	case record.SnapshotTransaction != nil:
-		// A snapshot is mid-flight: the record is between states and will name
-		// a different pod set once it commits or rolls back.
+	case record.SnapshotTransaction != nil && record.SnapshotTransaction.SourcePod == pod.Name:
+		// A snapshot is mid-flight for *this* pod: the record is between states
+		// and will name a different pod set once it commits or rolls back.
+		//
+		// Scoped to the transaction's source pod on purpose. A session whose agent
+		// cannot be checkpointed is retried by the idle reaper every few minutes,
+		// and every round writes a fresh preparing transaction — so "a transaction
+		// exists" is a condition that never clears, and reading it as settling
+		// would hide every *other* pod of that session from the sweep for as long
+		// as the agent stays broken. A transaction states something about the pod
+		// being archived and nothing at all about the pods beside it.
 		item.Kind = KindSettling
 	case now.Sub(pod.CreatedAt) < s.grace:
 		// A pod provisioned moments ago whose record has not been written yet

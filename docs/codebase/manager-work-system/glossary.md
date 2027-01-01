@@ -127,15 +127,14 @@
 
 ### 완료 판정 (Completion verdict)
 
-- **정의**: 모니터가 수거되어 닫힌 결과 턴 하나를 작업에 지금 적힌 완료 기준에 비춰 **만족한다고 판정하고**, 그 판정을 결과·기준·근거와 함께 **기록한 뒤**, 그 기록을 조건으로 작업을 **`completed`로 닫는 것**까지 묶은 개념. 기장 쓰기(`task_book_put`)에 `record.completion_verdict`로 남기고, `task_put`·`task_review_complete`로 `completed`에 들어가는 쓰기가 이것을 요구한다(AC-N19, 2026-12-12). 판정하는 쪽은 언제나 모니터 하나이고, 만족한다는 판정만 담는다.
-- **도메인**: 매니저 작업 체계
-- **하위 영역**: [상태 전이·검토·종단](interfaces/transitions.md)
-- **코드 이름**: `workCompletionVerdict {result_turn_id, completion_criteria, evidence}`, `recordCompletionVerdict`·`requireCompletionVerdict`·`bookVerdict` (`data-plane/cmd/agent/session_work_completion.go`), 테이블 `sp_work_completion_verdict`(작업마다 마지막 판정 하나)
-- **혼동 주의**: [검토](#검토-review)에서 사람이 고른 「수락」·[결정](#선택지-choice)은 판정이 아니다 — 모니터가 읽고 판정의 근거로 삼을 뿐 플랫폼은 그 선택을 읽지 않는다. [수거](#수거-collection)는 결과를 적기만 하고, 기장의 `criteria_met`은 근거 없는 충족 플래그다. 작업 상태 `completed`는 이 판정을 거쳐 들어가는 상태 이름이고, `completion_criteria`(완료 기준)는 판정이 대 보는 잣대다. 기준은 복사해 두지 않으므로 결과를 받은 뒤 기준을 고치면 고친 기준으로 판정한다(AC-N18 8번). 옛 이름 「완료 확인」(`completion_check`, `sp_work_completion_check`)은 [퇴역 용어](retired-terms.md#완료-확인-completion-check)에 있고, 옛 필드 이름은 입력으로만 아직 받는다.
+- **정의**는 모니터 또는 직접 선택한 부모가 닫힌 결과와 유형별 근거를 대조해 기록한 판단이다. `task_completion_verdict_put`에 기준 원문, 결과 턴, checks와 현재 버전을 보낸다. 미충족이 있거나 판정이 낡으면 두 완료 경로가 모두 거절된다.
+- **도메인**은 매니저 작업 체계의 [상태 전이·검토·종단](interfaces/transitions.md)이다.
+- **코드 이름**은 `workCompletionVerdict`, `recordDelivery`, `requireCompletionVerdict`다. `sp_work_delivery`에 계획과 항목별 기록을, `sp_work_completion_verdict`에 충족 판정을 보존한다.
+- **검토 답변**은 증거로 쓰인다. 조사·설계 수락과 사용자 제외는 해당 작업의 공식 제출을 확인한다. 구 기장 경로의 `completion_check` 별칭에도 같은 검사를 적용한다.
 
 ### 검토 답변 통지 (Review answer notice)
 
-- **정의**: 사람의 판단을 기다리던(`review`) 작업에 [검토 답변](#검토-답변-review-answer)이 저장되면, 같은 파드의 모니터 레인 큐에 "이 작업의 이 턴을 읽어라"라는 고정 문장을 한 번 넣어, 다음 정기 회차를 기다리지 않고 바로 처리하게 하는 일. 커밋 뒤에 한 번 보내고 기록하지 않는다(2026-12-13 — 그 전에는 통지 행을 남기고 재전달했다). 사람의 답 자체는 싣지 않는다 — 넘어가는 것은 "답이 왔다"는 사실과 두 id뿐이다. 줄여서 답변 통지라고 부른다.
+- **정의**: 사람의 판단을 기다리던(`review`) 작업에 [검토 답변](#검토-답변-review-answer)이 저장되면, 같은 파드의 모니터 레인 큐에 "이 작업의 이 턴을 읽어라"라는 고정 문장을 한 번 넣어, 다음 정기 회차를 기다리지 않고 바로 처리하게 하는 일. 커밋 뒤에 한 번 보내고 기록하지 않는다(2026-12-13 — 그 전에는 통지 행을 남기고 재전달했다). 배정이 기록되지 않은 채 남으면 후속 루프가 다시 알린다(`resume-<턴 id>`). 사람의 답 자체는 싣지 않는다 — 넘어가는 것은 "답이 왔다"는 사실과 두 id뿐이다. 줄여서 답변 통지라고 부른다.
 - **도메인**: 매니저 작업 체계
 - **하위 영역**: [세션 밖 경로·답변 통지](interfaces/outside.md)
 - **코드 이름**: `managerWorkDB.sendAnswerNotice`, `answerNoticePrompt`(전달 이름 `notice-<턴 id>`) (`data-plane/cmd/agent/session_work_answer_notice.go`). 2026-12-13에 함께 없어진 것: 테이블 `sp_work_review_answer_notice`, 검토 답변 저장 응답의 필드 `notice`, 모니터 보기의 `queue.notices`, control plane `session.ReviewAnswerNotice`·`WorkMonitorNotice`. 옛 이름(wake·relay·handovers)은 [퇴역 용어](retired-terms.md#깨우기-request-wake)에 있다.
