@@ -23,7 +23,7 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 
-// ──────────────────────────────────────────────────────────── 설정(모두 재정의 가능)
+// 설정(모두 재정의 가능)
 const CASE_TIMEOUT_MS = Number(process.env.PROBE_CASE_TIMEOUT_MS || 120_000);
 const CLAUDE_BIN = process.env.PROBE_CLAUDE_BIN || "/usr/local/bin/claude";
 const SDK_CANDIDATES = [
@@ -38,7 +38,7 @@ const PROBE_FILE = "probe-input.txt";
 const PROBE_PROMPT =
   `Read the file ${PROBE_FILE} in the current directory with the Read tool, then reply with its first word. Use exactly one tool call.`;
 
-// ──────────────────────────────────────────────────────────── 인증 전제
+// 인증 전제
 // 정식 로그인/지원되는 환경 인증만 쓴다. 토큰을 만들지도, 다른 프로세스에서 꺼내지도 않는다.
 function authPresent(env) {
   if (env.CLAUDE_CODE_OAUTH_TOKEN) return "CLAUDE_CODE_OAUTH_TOKEN";
@@ -48,7 +48,7 @@ function authPresent(env) {
   return null;
 }
 
-// ──────────────────────────────────────────────────────────── 기록기
+// 기록기
 // 민감 정보가 들어올 자리가 없도록, 화이트리스트한 칸만 남긴다.
 export function createRecorder(now = () => Date.now()) {
   const started = now();
@@ -148,7 +148,7 @@ export function verdictFor(caseName, summary) {
   }
 }
 
-// ──────────────────────────────────────────────────────────── 한 케이스
+// 한 케이스
 async function runCase({ query, caseName, hookDecision, ownerDecision, cwd }) {
   const rec = createRecorder();
   const controller = new AbortController();
@@ -232,7 +232,7 @@ async function runCase({ query, caseName, hookDecision, ownerDecision, cwd }) {
   return { case: caseName, hookDecision: hookDecision || null, ownerDecision, failure, ...summary, verdict: verdictFor(caseName, summary) };
 }
 
-// ──────────────────────────────────────────────────────────── 본체
+// 본체
 async function main() {
   const auth = authPresent(process.env);
   if (!auth) {
