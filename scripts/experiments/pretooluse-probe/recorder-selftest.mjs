@@ -12,7 +12,7 @@ import { createRecorder, verdictFor } from "./probe.mjs";
 let clock = 1000;
 const now = () => clock;
 
-// ── 기록 대상은 화이트리스트한 칸뿐이다: 모델 문장도 도구 인자도 들어오지 않는다.
+// 기록 대상은 화이트리스트한 칸뿐이다: 모델 문장도 도구 인자도 들어오지 않는다.
 {
   const rec = createRecorder(now);
   clock = 1005;
@@ -42,7 +42,7 @@ const now = () => clock;
   assert.equal(rec.counts.permission_denied, 1);
 }
 
-// ── 훅 수명 이벤트는 훅 이름만 남는다.
+// 훅 수명 이벤트는 훅 이름만 남는다.
 {
   const rec = createRecorder(now);
   rec.observe({ type: "system", subtype: "hook_started", hook_event_name: "PreToolUse" });
@@ -51,7 +51,7 @@ const now = () => clock;
   assert.equal(rec.events[0].hookEvent, "PreToolUse");
 }
 
-// ── baseline: 분류기 거절이 재현되지 않으면 선점 증명 불가로 표시된다.
+// baseline: 분류기 거절이 재현되지 않으면 선점 증명 불가로 표시된다.
 {
   const quiet = createRecorder(now);
   quiet.mark("can_use_tool", { tool: "Read" });
@@ -68,7 +68,7 @@ const now = () => clock;
   assert.equal(dv.preemptionProvable, true);
 }
 
-// ── ask: 훅이 canUseTool 보다 먼저 왔는지, ask 가 canUseTool 에 닿았는지.
+// ask: 훅이 canUseTool 보다 먼저 왔는지, ask 가 canUseTool 에 닿았는지.
 {
   const rec = createRecorder(now);
   rec.mark("hook_invoked", { hookEvent: "PreToolUse", decision: "ask" });
@@ -84,7 +84,7 @@ const now = () => clock;
   assert.equal(nv.hookBeforeCanUseTool, false);
 }
 
-// ── deny 대조군: hard-deny 보존은 canUseTool 0회로만 참이 된다.
+// deny 대조군: hard-deny 보존은 canUseTool 0회로만 참이 된다.
 {
   const rec = createRecorder(now);
   rec.mark("hook_invoked", { hookEvent: "PreToolUse", decision: "deny" });
