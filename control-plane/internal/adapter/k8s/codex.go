@@ -159,6 +159,11 @@ func (o *ClientOrchestrator) codexPod(container *corev1.Container, sessionID str
 		effortEnv = corev1.EnvVar{Name: CodexReasoningEffortEnvVar, Value: workload.ReasoningEffort}
 	}
 	container.Env = append(container.Env, effortEnv)
+	// Only codex-task takes the mark (session.TakesRole), so it is never set here
+	// for a codex-manager.
+	if workload.Role {
+		container.Env = append(container.Env, corev1.EnvVar{Name: RoleSessionEnvVar, Value: "1"})
+	}
 	// codex-task has a shell, so a token in its environment is the model's to
 	// read: telemetry is wired only for a codex type without one (codex-manager).
 	if !podProfile(workloadType).hasShell {

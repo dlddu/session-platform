@@ -23,6 +23,7 @@ type Manifest struct {
 	Plugins          []string     `json:"plugins,omitempty"`
 	ReasoningEffort  string       `json:"reasoningEffort,omitempty"`
 	MemoryMultiplier int          `json:"memoryMultiplier,omitempty"`
+	Role             bool         `json:"role,omitempty"`
 	Tenant           string       `json:"tenant,omitempty"`
 	CreatedAt        time.Time    `json:"createdAt"`
 	Checkpoint       Checkpoint   `json:"checkpoint"`
@@ -51,6 +52,7 @@ func ManifestFor(sess *Session, cp *Checkpoint) Manifest {
 		Model:           sess.Model,
 		Plugins:         append([]string(nil), sess.Plugins...),
 		ReasoningEffort: sess.ReasoningEffort,
+		Role:            sess.Role,
 		Tenant:          sess.Tenant,
 		CreatedAt:       sess.CreatedAt,
 	}
@@ -93,6 +95,7 @@ func (m *Manifest) SnapshotSession(now time.Time) *Session {
 		Plugins:          append([]string(nil), m.Plugins...),
 		ReasoningEffort:  m.ReasoningEffort,
 		MemoryMultiplier: m.MemoryMultiplier,
+		Role:             m.Role,
 		Tenant:           m.Tenant,
 		Name:             m.Name,
 		State:            StateSnapshot,

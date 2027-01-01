@@ -193,6 +193,9 @@ const (
 	// SessionMCPScratchDir is the session MCP container's own writable path; see helperPodSpec.
 	SessionMCPScratchDir    = "/tmp"
 	sessionMCPScratchVolume = "session-mcp-tmp"
+	// RoleSessionEnvVar marks a role session's workload container (AC-R1).
+	// Keep in sync with data-plane/cmd/agent (roleSessionEnv).
+	RoleSessionEnvVar = "ROLE_SESSION"
 	// SessionIDEnvVar tells the MCP container which session it serves — the
 	// session half of AC-F3's external identifier.
 	// Keep in sync with data-plane/cmd/agent (sessionIDEnv).
@@ -657,6 +660,7 @@ func (o *ClientOrchestrator) buildPod(sessionID, checkpointRef, suffix string, w
 	if profile.managerWorkDB {
 		container.Env = append(container.Env,
 			managerMonitorRunnerEnv(o.codexProfileFor(workloadType).configConfigMap, o.claudeCredentialsSecret)...)
+		volumes = append(volumes, o.platformToolsVolumes(&container, sidecars)...)
 	}
 	if profile.managerWorkDB && workload.AuthSlot != nil && o.repoAccessURL != "" {
 		volumes = append(volumes, monitorReclaimVolumes(&container, sidecars, o.repoAccessURL)...)
@@ -1151,6 +1155,9 @@ func (o *ClientOrchestrator) claudeCodeContainer(container *corev1.Container, in
 	}
 	if in.workload.ReasoningEffort != "" {
 		container.Env = append(container.Env, corev1.EnvVar{Name: ClaudeCodeEffortEnvVar, Value: in.workload.ReasoningEffort})
+	}
+	if in.workload.Role {
+		container.Env = append(container.Env, corev1.EnvVar{Name: RoleSessionEnvVar, Value: "1"})
 	}
 	container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
 		Name: claudeCodeStateVolumeName, MountPath: workloadStateVolumePath,

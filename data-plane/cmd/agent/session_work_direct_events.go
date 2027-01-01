@@ -284,6 +284,9 @@ func (s *managerWorkDB) runDirectEvents(ctx context.Context, endpoint string) {
 		if err := s.directCycle(ctx, endpoint); err != nil {
 			s.logger.Warn("direct worker reconciliation", "err", err)
 		}
+		if err := s.parentCheckCycle(ctx); err != nil {
+			s.logger.Warn("parent check delivery", "err", err)
+		}
 		select {
 		case <-ctx.Done():
 			return
