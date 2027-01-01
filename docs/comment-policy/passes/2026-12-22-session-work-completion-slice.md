@@ -9,6 +9,12 @@
 합쳐 **18행 400줄**이 된다. 원장 L 표의 `data-plane/cmd/agent/session_work_*` 11행은 그 152줄을 제외한 미판정 248줄이고,
 열린 형제 PR 이 건드리지 않는 행만 골랐다(열린 PR 238건의 변경 파일과 겹치지 않는다).
 
+> **2027-01-02 재계획 — 이 패스가 다루는 범위가 줄었다.** 열린 형제 PR #578(`rct_20261214-0002`)이 원장에서
+> `session_work_completion.go`·`session_work_direct_events.go`·`session_work_open_decision.go`·`session_work_open_decision_test.go`
+> 네 행을 `완료` 로 올리는 주체라 이 네 행은 이 패스에서 빼고 (가)로 넘겼다. 이 패스가 지금 다루는 것은
+> 나머지 **7개 파일 193줄**(제거 12줄 · 유지 181줄)이다. 아래 제거 목록 중 `session_work_completion.go` 두 건은
+> 이 PR에 반영되지 않으므로 지워졌다 — 해당 파일은 머지 커밋에서 main 값 그대로다.
+
 ## 제거 목록 (18줄)
 
 | 범위 | 제거한 것 | 이유 |
