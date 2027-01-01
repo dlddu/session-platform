@@ -437,6 +437,16 @@ func listWorkTurns(ctx context.Context, tx *sql.Tx, a workArgs) (any, error) {
 		return nil, err
 	}
 	result := map[string]any{"turns": turns, "turn_version": turnVersion}
+	if len(turns) > 0 {
+		first, last := turns[0].ID, turns[len(turns)-1].ID
+		answers, err := readChatAnswers(ctx, tx, a.TaskID, min(first, last), max(first, last))
+		if err != nil {
+			return nil, err
+		}
+		if len(answers) > 0 {
+			result["chat_answers"] = answers
+		}
+	}
 	if next != 0 {
 		result["next_cursor"] = next
 	}
