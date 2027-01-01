@@ -429,6 +429,7 @@ func TestOpeningASlotPastTheMoveClearsTransitionLeftovers(t *testing.T) {
 		t.Fatalf("schema version moved from %d to %d; clearing leftovers is not a version step", before, after)
 	}
 }
+
 // The retired fence is gone, so the writer that is not the server is not
 // fenced either. An AC-N15 image left this slot at version 5 with the fence
 // standing — an intent table and two triggers that aborted a status change
