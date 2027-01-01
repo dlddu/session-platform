@@ -60,3 +60,4 @@
         2. 다시 확인하고 control plane을 부른다(`submitMonitorReclaim`). 거절(`errReclaimRefused`)이면 `pending` 행을 지우고, 성공이면 결과로 바꾼다.
     - 2단계의 control plane 호출은 트랜잭션 **안에서** 한다. 그동안 연결 하나뿐인 DB를 쥔다([복잡성](../complexity.md#회수는-트랜잭션-안에서-네트워크를-부른다)).
     - control plane 쪽 계약은 [모니터 파드 회수 내부 API](../../interfaces/entry.md#모니터-파드-회수-내부-api)에 있다.
+    - control plane 이 4xx 와 `X-Session-Reclaim: refused` 를 주면 사유 헤더 `X-Session-Reclaim-Reason` 을 읽는다 — 알려진 값이면 그 값까지 적은 `errReclaimRefused` 가 되고, 모르는 값이면 값 없이 거절만 알린다. 알려진 값은 `control-plane/api/openapi.yaml` 의 `X-Session-Reclaim-Reason` 설명과 같으며 옛 control plane 의 `grant-absent-or-not-pinned` 도 포함해 인식한다.

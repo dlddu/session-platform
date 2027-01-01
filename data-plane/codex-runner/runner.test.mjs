@@ -16,6 +16,7 @@ import {
   PLATFORM_DEFAULT_MODEL,
   TurnTranslator,
   UsageError,
+  agentToolRecord,
   appServerArgs,
   backgroundWaitFromEnv,
   cleanLoginLine,
@@ -48,6 +49,7 @@ test("parseArgs reads the agent's argv and keeps the prompt whole", () => {
     printCodexBin: false,
     images: [],
     documents: [],
+    roleFile: null,
   });
   assert.equal(parseArgs(["--", "hi"]).model, PLATFORM_DEFAULT_MODEL);
   assert.equal(parseArgs(["--model", "platform-default", "--", "hi"]).resume, false);
@@ -60,6 +62,19 @@ test("parseArgs reads the agent's argv and keeps the prompt whole", () => {
   ]) {
     assert.throws(() => parseArgs(bad), UsageError, JSON.stringify(bad));
   }
+});
+
+// AC-R1: a role session's role reaches the thread as its developer
+// instructions, on start and on resume alike.
+test("a role session's role becomes the thread's developer instructions", () => {
+  const args = parseArgs(["--mode", "task", "--role-file", "/session/role-instructions.md", "--", "go"]);
+  assert.equal(args.roleFile, "/session/role-instructions.md");
+  for (const bad of [["--role-file", "role.md", "--", "x"], ["--role-file", "--", "x"], ["--role-file"]]) {
+    assert.throws(() => parseArgs(bad), UsageError, JSON.stringify(bad));
+  }
+  const params = threadParams(PLATFORM_DEFAULT_MODEL, "/w", { mode: "task", role: "# 개발·운영" });
+  assert.equal(params.developerInstructions, "# 개발·운영");
+  assert.equal("developerInstructions" in threadParams(PLATFORM_DEFAULT_MODEL, "/w", { mode: "task" }), false);
 });
 
 test("parseArgs collects one --image per attachment of the turn", () => {
@@ -831,4 +846,21 @@ test("steer lines the runner cannot use are ignored", () => {
     input: [{ type: "text", text: "go", text_elements: [] }],
     clientUserMessageId: "m1",
   });
+});
+
+test("a sub-agent's tool call is a record of its own type", () => {
+  const item = { id: "c", type: "mcpToolCall", server: "k3s", tool: "ping", status: "inProgress", arguments: { a: 1 } };
+  const record = agentToolRecord("item/started", { threadId: "agent", item }, "main");
+  assert.equal(record.type, "session_platform.agent_item");
+  assert.equal(record.event, "item.started");
+  assert.equal(record.agent, "agent");
+  assert.deepEqual(record.item.arguments, { a: 1 });
+  assert.equal(agentToolRecord("item/started", { threadId: "main", item }, "main"), null, "the main thread's call is already an item record");
+  assert.equal(agentToolRecord("item/completed", { threadId: "agent", item: { id: "m", type: "agentMessage", text: "hi" } }, "main"), null);
+  assert.equal(agentToolRecord("turn/completed", { threadId: "agent" }, "main"), null);
+});
+
+test("a file change carries its diff", () => {
+  const changed = execItem({ id: "f", type: "fileChange", changes: [{ path: "a", kind: { type: "update" }, diff: "+x" }], status: "completed" });
+  assert.deepEqual(changed.changes, [{ path: "a", kind: "update", diff: "+x" }]);
 });

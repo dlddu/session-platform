@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 )
 
@@ -30,7 +31,14 @@ BEGIN SELECT RAISE(ABORT,'preserve the outstanding review question and choices')
 
 // History stays ordered by physical turn id. On a review card the app submits
 // latest_turn.id, so its projection and the submit transaction must choose
-// the same outstanding offer, even on slots written before the append guard.
+// the same outstanding offer.
+//
+// The offer is the one on the turn the open review names. That is not always
+// the physically latest turn: a review an earlier image opened may sit on an
+// older one, and reading only the latest would show the person a review that
+// asks nothing. A task at review with no open review to follow — a row a plain
+// status write moved there — is read from its latest turn.
+//
 // Outside review nothing is on offer: a question and choices an older image let
 // a plain turn write put on a running or finished task stay in the turn list as
 // history, and the latest turn is projected without them.
@@ -39,55 +47,73 @@ func workDecisionTail(ctx context.Context, tx *sql.Tx, task workTaskAnswer) (int
 	if err != nil || last == nil {
 		return total, last, err
 	}
-	if task.Status != workStatusReview {
-		withoutOffer := *last
-		withoutOffer.Question = nil
-		withoutOffer.Choices = []workChoice{}
-		return total, &withoutOffer, nil
+	if task.Status == workStatusReview {
+		asked, err := openReviewTurn(ctx, tx, task.ID)
+		if err != nil {
+			return 0, nil, err
+		}
+		if asked != nil {
+			return total, asked, nil
+		}
+		stands, err := offerStands(ctx, tx, last, "")
+		if err != nil {
+			return 0, nil, err
+		}
+		if stands {
+			return total, last, nil
+		}
 	}
-	// The outstanding offer is identified from the records themselves. A task
-	// at review cannot take a new turn (sp_work_review_refuses_turn), so the
-	// latest turn is the one the question is on; a recorded decision or a later
-	// turn of the person's own closes it. The retired bookkeeping used to carry
-	// a copy of the turn id and question — reading the turn is reading the same
-	// fact one hop closer to it.
 	withoutOffer := *last
 	withoutOffer.Question = nil
 	withoutOffer.Choices = []workChoice{}
-	candidate := last
-	if candidate.Question == nil {
-		return total, &withoutOffer, nil
+	return total, &withoutOffer, nil
+}
+
+// openReviewTurn answers the turn the task's open review asks on, or nil when
+// there is none whose offer still stands.
+func openReviewTurn(ctx context.Context, tx *sql.Tx, taskID string) (*workTurn, error) {
+	open, found, err := readOpenReviewSubject(ctx, tx, taskID)
+	if err != nil || !found {
+		return nil, err
 	}
-	var closed bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sp_work_review_answer_decision WHERE choice_turn_id=?)
- OR EXISTS(SELECT 1 FROM sp_work_turn_origin o JOIN sp_work_turns r ON r.id=o.turn_id
-  WHERE r.task_id=? AND r.id>? AND o.origin IN `+workPersonOriginsSQL+`)`,
-		candidate.ID, task.ID, candidate.ID).Scan(&closed)
+	turn, err := loadWorkTurn(ctx, tx, taskID, open["turn_id"].(int64))
 	if err != nil {
-		return 0, nil, err
+		var known workError
+		if errors.As(err, &known) && known.Code == "not_found" {
+			return nil, nil
+		}
+		return nil, err
 	}
-	if closed {
-		return total, &withoutOffer, nil
+	if turn.Question == nil || *turn.Question != open["question"] {
+		return nil, nil
 	}
-	if strings.TrimSpace(*candidate.Question) == "" || isFreeInputPlaceholder(*candidate.Question) || validateQuestionOffers(candidate.Choices) != nil {
-		return total, &withoutOffer, nil
+	stands, err := offerStands(ctx, tx, &turn, open["opened_at"].(string))
+	if err != nil || !stands {
+		return nil, err
 	}
-	seen := make(map[string]bool, len(candidate.Choices))
-	for _, offer := range candidate.Choices {
+	return &turn, nil
+}
+
+// offerStands says whether a turn's question is one a person can still answer:
+// it offers usable choices, and nobody has answered it. An answer stored before
+// openedAt belongs to an earlier review, however much later its turn id is than
+// the turn this one asks on; an empty openedAt counts every later answer.
+func offerStands(ctx context.Context, tx *sql.Tx, turn *workTurn, openedAt string) (bool, error) {
+	if turn.Question == nil || strings.TrimSpace(*turn.Question) == "" ||
+		isFreeInputPlaceholder(*turn.Question) || validateQuestionOffers(turn.Choices) != nil {
+		return false, nil
+	}
+	seen := make(map[string]bool, len(turn.Choices))
+	for _, offer := range turn.Choices {
 		if seen[offer.RequestText] {
-			return total, &withoutOffer, nil
+			return false, nil
 		}
 		seen[offer.RequestText] = true
 	}
-	var consumed bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sp_work_review_answer_decision WHERE choice_turn_id=?)
- OR EXISTS(SELECT 1 FROM sp_work_turn_origin o JOIN sp_work_turns t ON t.id=o.turn_id
- WHERE t.task_id=? AND t.id>? AND o.origin IN `+workPersonOriginsSQL+`)`, candidate.ID, task.ID, candidate.ID).Scan(&consumed)
-	if err != nil {
-		return 0, nil, err
-	}
-	if consumed {
-		return total, &withoutOffer, nil
-	}
-	return total, candidate, nil
+	var answered bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sp_work_review_answer_decision WHERE choice_turn_id=?)
+ OR EXISTS(SELECT 1 FROM sp_work_turn_origin o JOIN sp_work_turns r ON r.id=o.turn_id
+  WHERE r.task_id=? AND r.id>? AND r.requested_at>=? AND o.origin IN `+workPersonOriginsSQL+`)`,
+		turn.ID, turn.TaskID, turn.ID, openedAt).Scan(&answered)
+	return !answered, err
 }

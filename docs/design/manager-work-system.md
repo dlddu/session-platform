@@ -35,6 +35,9 @@
 | AC-N19 | 「완료」는 약속한 기준을 채웠다는 뜻이고, 그 근거가 남는다 | 2.4, 2.5 |
 | AC-N22 | 직접 맡은 일도 판단할 것이 있을 때만 움직인다 | 2.7 |
 | AC-N23 | 직접 맡은 일은 정한 데까지만 하고, 끝나면 내려놓는다 | 2.7 |
+| AC-N24 | 끝난 작업이 쓰던 세션은 정리되거나, 남은 이유가 있다 | 3.2 `sp_work_session_cleanup` |
+| AC-N25 | PR 과 커밋의 상태는 짐작이 아니라 지금 GitHub 에서 확인한 것이다 | 1.1 (저장하는 것이 없다) |
+| AC-N26 | 맡긴 일에 필요한 사실은 매니저끼리 확인하고, 사람에게 심부름을 시키지 않는다 | 3.2 `sp_work_parent_check` |
 
 ### 1.1 약속을 지키는 구조와 그 이유
 
@@ -55,6 +58,9 @@ PRD 는 사람이 겪는 것만 적는다. 그 약속을 지키려고 고른 구
 | AC-N19 | 완료 판정의 기록을 `completed` 의 조건으로 둔다 | 판정이 조건이 아니면 읽는 사람을 위한 메모로만 남는다 |
 | AC-N22 | 기다림은 플랫폼이 모델 없이 관측하고, 예약은 보조로 둔다 | 턴 안에서 기다리면 확인할 때마다 대화 전체가 다시 입력된다. 2026-12-15 부모의 큰 턴 둘(입력 1억 6,800만 토큰)에서 대기·감시가 절반 가까이였다 |
 | AC-N23 | 범위와 멈춤선을 두고, 묻는 동안에는 지목을 쥔다 | 「끝까지」에 끝이 없으면 다른 레포의 수정까지 한 대화에서 이어진다. 쥔 채로 물어야 답이 같은 자리로 온다 |
+| AC-N24 | 정리 상태를 작업 상태와 따로 두고, 대기는 저장하지 않고 끝난 작업에서 읽어 낸다 | 완료를 정리에 묶으면 삭제 실패가 끝난 일을 진행 중으로 보이게 한다. 대기를 등록하면 등록을 빠뜨린 세션이 다시 잊힌다 |
+| AC-N25 | 조회 도구를 매니저 작업 DB MCP 에 두고, 토큰은 사이드카가 K3s MCP 에서 받아 그 자리에서 쓴다. 결과는 저장하지 않는다 | 모니터에는 셸도 웹 검색도 없어 PR 상태를 볼 길이 없었고, 2026-12-28 첫 정리 회차가 머지된 PR 을 「미확인」으로 적어 세션을 남겼다. 토큰을 레인에 주면 쓸 셸이 없고 대화에 남는다. 상태는 바뀌므로 적어 두면 낡는다 |
+| AC-N26 | 요청과 답을 행으로 두고, 전달은 직접 진행 이벤트의 큐를 다시 쓴다 | 레인의 큐는 메모리라 재시작하면 사라지고, 통지만으로는 받은 것과 확인한 것을 구별할 수 없다. 검토 답변에 얹으면 매니저의 답이 사람의 답으로 읽힌다 |
 
 ---
 
@@ -175,6 +181,7 @@ sequenceDiagram
    **같은 주소 모양을 쓰는 사이드카 서버가 셋이다** — 슬롯의 매니저 작업 DB(`/manager-work-db/mcp/lane/…`), 스케줄러(`/scheduler/mcp/lane/…`, `session-scheduler.md` AC-P2), 그리고 K3s MCP(`/mcp/lane/…`, *2026-12-03*) — 그리고 셋 다 **같은 파서 하나**(`laneCallerFromPath`)로 그 주소를 읽는다. 서로 어긋날 수 있는 파서 둘은 「어느 레인인가」에 답이 둘이 되는 것이다.
    K3s MCP 쪽에서 그 주소가 가르는 것은 기록의 소유가 아니라 **승인 대상 도구의 노출**이다(`codex-workload.md` AC-J6의 모니터 예외):
    - **항상 승인인 아홉**(`resource_create`·`resource_update`·`resource_patch`·`resource_delete`·`resource_delete_collection`·`resource_exec`·`resource_attach`·`resource_port_forward`·`resource_proxy`)은 모니터 주소에서 `tools/list`에서 빠지고 `tools/call`에서도 거절된다. 모니터는 **무인으로 돌고** 러너는 자기 도구 호출을 스스로 승인하므로, 게이트 대상 호출은 멈추는 것이 아니라 **아무도 요청하지 않은 승인으로 소유자를 깨운다**. `resource_proxy`는 GET까지 게이트라 인자 의존이 아니라 전량이다.
+   - **`session_delete`** 도 모니터 주소에서 빠지고 거절된다. 승인 대상이어서가 아니라 공유·실행 여부를 묻지 않기 때문이고, 모니터의 삭제는 검사를 지나는 `session_cleanup_delete`(AC-N24) 하나로 남는다.
    - **인자에 따라 갈리는 둘**(`resource_get`·`resource_watch`)은 **표면에 남고** 민감한 `kind`(현재 `Secret`)만 거절된다. `tools/list`는 도구는 숨겨도 도구 안의 `kind` 하나는 숨길 수 없어, 빼면 Pod 상태·컨테이너 로그(`subresource=log`)·롤아웃 Ready 관측이 함께 사라진다.
    - 이 좁히기는 **서버 정책의 부분집합이며 상위집합이 아니다** — 게이트가 물을 것보다 더 거절할 수는 있어도 덜 거절하지 않고, 두 번째 게이트를 세우지도 않으므로 읽을 수 없는 인자는 추측하지 않고 서버로 넘긴다.
    - **좁아지는 것은 모니터 레인뿐이다.** 부모 레인(사람이 읽는 대화라 승인에 답할 사람이 있다)·레인 하나인 매니저(넘길 다른 레인이 없다)·`codex-task`·`claude-code`는 평범한 `/mcp`를 등록해 표면이 한 자도 달라지지 않는다 — 넷이 같은 프록시 컨테이너를 공유하므로 이 구분이 주소에 있어야 한다. 그래서 레인 라우팅은 도구 정책 **밖**을 감싼다(`allow-all`은 upstream을 그대로 돌려주므로, 정책 분기 안에 두면 레인이 있는 배포에서만 건너뛴다).
@@ -217,8 +224,8 @@ sequenceDiagram
     SC->>DB: final 원문 → response, 작업자 끝 시각 → worker_ended_at
     M->>SC: turn_collect {task_id, turn_id, close: true}
     SC->>DB: worker_ended_at → ended_at
-    M->>SC: task_book_put {completion_verdict, criteria_met: true, remaining: []}
-    SC->>DB: 기장 갱신, 완료 판정 UPSERT (sp_work_completion_verdict)
+    M->>SC: task_completion_verdict_put {task_version, turn_version, expected_book_version, result_turn_id, completion_criteria, evidence, checks}
+    SC->>DB: 항목별 판정 저장, 미충족이 없으면 완료 판정 저장
     M->>SC: task_put {status: completed}
     SC->>DB: 완료 판정 확인(지금 기준 인용), status=completed, version+1
     alt version이 그 사이 움직임
@@ -232,9 +239,9 @@ sequenceDiagram
 3~9. 발송 기록은 바깥 행동 **전에** `intended`로 남긴다. `turn_send`는 배정으로 만든 키를 먼저 적고 그 키로 작업자에게 쓴 뒤, 돌아온 접수와 함께 `dispatched`로 정한다. 응답을 잃으면 같은 호출을 다시 한다 — 작업자는 가진 키의 턴을 다시 돌리지 않는다. `session_write`로 직접 보내는 옛 순서(보낸 뒤 `dispatched`, 이어서 수거)도 남아 있다. `dispatched`를 `intended`로 되돌릴 수 없고, 같은 키의 대상을 바꿀 수 없다. 다른 키로 다시 보내려면 `observed: not_accepted`로 앞 시도가 닿지 않았음을 밝혀야 한다.
 수거는 값을 받지 않는다. 키로 보낸 턴은 그 키로 작업자에게 묻는다. 직접 보낸 턴은 사이드카가 배정(작업·턴·claim·발송 키·대상·지시)으로 색인된 작업자 영수증을 에이전트의 `/turn`에서 읽고, 트랜잭션 안에서 배정이 그대로인지 다시 확인한 뒤 접수 번호를 발송 기록에, 수락 seq를 턴에 쓴다. 영수증이 있다는 것은 일이 나갔다는 증거라 발송 상태도 `dispatched`로 정한다. `turn_patch`로 `session_seq`를 쓰는 것은 거절된다.
 10~11. `running` 쓰기는 version만 맞으면 된다. 배정 증거(지시·claim·발송·영수증·접수 seq)는 턴 부기에 남지만 상태 쓰기가 그것을 요구하지는 않는다.
-12~16. 작업자의 턴이 끝나면 사이드카가 그 `final_answer`를 원문 그대로 `response`에 쓰고, 작업자의 끝 시각을 영수증 옆(`worker_ended_at`)에 남긴다. 답 없이 끝났으면 끝 시각만 남는다. `close: true`면 그 끝 시각으로 턴을 닫는다. `close`가 없으면 턴은 열린 채로 남아 결과에 대한 검토 질문을 같은 턴에 물을 수 있고(2.5), 나중에 닫을 때는 레인에 다시 묻지 않고 기록의 끝 시각을 쓴다. 끝난 턴의 원문 넷(`request`·`instruction`·`response`·`explanation`)은 그 뒤로 고치지 않는다.
-17~18. 완료 판정은 모니터가 결과 턴·그 작업의 **지금** 완료 기준·근거를 기장에 쓰는 것이다. 쓸 때 이 작업의 수거되고 닫힌 결과 턴인지, 기준이 작업에 지금 적힌 그대로인지, 마지막 결과 뒤에 답하지 않은 사람의 요청이 없는지 검증된다. 어느 결과를 판정할지는 모니터가 고른다 — 사람이 고른 선택지로 좁히지 않는다. 작업마다 마지막 판정 하나가 남는다. 기장 쓰기는 작업 `version`을 움직이지 않는다.
-19~20. 완료 쓰기는 완료 판정을 요구한다(AC-N19). 판정이 없거나 이 쓰기 뒤 작업에 남을 기준과 다른 기준을 인용하면 conflict다. 이미 `completed`인 작업의 제목 고침처럼 들어가지 않는 쓰기는 묻지 않는다.
+12~16. 작업자의 턴이 끝나면 사이드카가 그 `final_answer`를 원문 그대로 `response`에 쓰고, 작업자의 끝 시각을 영수증 옆(`worker_ended_at`)에 남긴다. 답 없이 끝났으면 끝 시각만 남는다. 작업자가 받은 적 없는 턴은 작업자에게 확인한 뒤 결과 없이 닫을 수 있다(`undelivered`). 배정 없는 요청은 부모의 답으로 닫는다 — 답할 때 묶지 않았으면 남은 답의 접수 번호를 대고, 뒤 턴이 이어받았으면 그 턴을 댄다(`handed_over`). `close: true`면 그 끝 시각으로 턴을 닫는다. `close`가 없으면 턴은 열린 채로 남아 결과에 대한 검토 질문을 같은 턴에 물을 수 있고(2.5), 나중에 닫을 때는 레인에 다시 묻지 않고 기록의 끝 시각을 쓴다. 끝난 턴의 원문 넷(`request`·`instruction`·`response`·`explanation`)은 그 뒤로 고치지 않는다.
+17~18. 신규 `task_put`과 `task_direct_claim`에서 `task.delivery.kinds`에 모든 유형을, 스킬에는 `targets`에 설치 대상을 기록한다. 등록할 때 완료로 시작할 수 없다. 기존 활성 작업은 현재 기준을 보존하고 같은 상태에서 계획을 먼저 추가한다. 유형과 대상은 추가만 가능하고 기준은 새 줄에 덧붙인다. `task_get.delivery`가 최초 설명과 계획, 계산된 required, 마지막 assessment와 당시 버전을 반환한다.
+19~20. 수거한 결과와 현재 기준을 읽고 판정한다. 각 checks 행은 item, state, turn_id, reference, observation을 담는다. met은 같은 작업의 닫힌 결과에 정확히 일치하는 `item | reference | observation` 한 줄을 요구한다. unmet은 이전 완료 판정을 철회한다. not_applicable은 선언한 유형에서 요구하지 않는 항목에만 쓸 수 있다. excluded는 최신 공식 사용자 요청과 대조하고 허용 범위의 artifact도 요구한다. 두 완료 경로 모두 작업·턴·기장 버전과 증거를 다시 검사한다. 서버는 관측의 출처를 확인한다. 유형 분류와 실제 운영에서 관측한 값의 의미는 담당자가 원 요청과 외부 원본에 대조한다.
 
 **예외 처리**: version이 맞지 않으면 conflict이고 작업·턴·기장 변경과 쓰기 응답이 모두 되돌려진다. 상태 변경을 막는 트리거는 없다 — 버전 4·5 슬롯에 있던 전이 트리거는 버전 6으로 올릴 때 지운다. 수거의 거절은 이유를 문장으로 말한다 — 영수증이 아직 없음(작업자가 받지 않았거나 배정한 레인이 재시작함), 배정이 바뀜, 작업자가 끝나지 않아 닫을 끝 시각이 없음. 이미 적힌 것과 다른 영수증·seq·final·끝 시각은 덮어쓰지 않고 conflict다. 같은 값이면 아무것도 바꾸지 않고 `collected`로 답한다.
 
@@ -269,7 +276,7 @@ sequenceDiagram
     SC->>DB: 이전 검토를 details.review_history로 옮김 (from_status 기록)
     end
     opt 모니터가 결과를 판정함 (검토 답변은 판정의 근거)
-        M->>SC: task_book_put {completion_verdict, criteria_met: true, remaining: []}
+        M->>SC: task_completion_verdict_put {task_version, turn_version, expected_book_version, result_turn_id, completion_criteria, evidence, checks}
         M->>SC: task_review_complete {completion_criteria, evidence}
         SC->>DB: 완료 판정 확인, status=completed, version+1, 리뷰 닫기
     end
@@ -291,7 +298,7 @@ sequenceDiagram
 6~7. 선택지는 권한이 아니라 보낼 문장이다. 누르는 것은 요청 칸을 채우는 것이고, 제출해야 턴이 된다.
 7. 제출은 2.2 흐름 그대로다. 검토 중인 작업에는 트리거(`sp_work_review_refuses_turn`)가 턴 추가를 막으므로, 접수가 먼저 일어난 뒤 턴이 쓰인다.
 8~10. 재개는 무엇으로 확인했는지(`evidence`)와 남은 일(`remaining`)을 요구한다. 판정은 상태 낱말이 아니라 **열린 기록**이다 — 표시상 `review`가 아니면서 열린 리뷰를 든 작업에서 돈다.
-11~13. 검토 완료는 열린 검토가 있거나 이미 재개된 `running` 작업에서, 모니터의 완료 판정·완료 기준의 축자 인용·빈 남은 일·미결 요청 없음을 요구한다(AC-N19). 사람의 검토 답변은 모니터가 읽고 판정의 근거로 삼을 뿐, 플랫폼은 그 선택이 `accept`인지 읽지 않는다 — 자유 입력으로 답해도 판정이 있으면 완료된다. `evidence`는 답에서 읽은 것이고 닫힌 검토 이력에 남는다. `accepted`·`accepted_turn_id`·`accepted_request`는 선택이고 이력에 적힐 뿐이다(`accepted: false`는 거절).
+11~13. 검토 완료는 열린 검토가 있거나 이미 재개된 `running` 작업에서, 모니터의 완료 판정·완료 기준의 축자 인용·빈 남은 일·미결 요청 없음을 요구한다(AC-N19). 조사·설계는 해당 결과에 대한 공식 `accept` 선택이 필요하다. 일반 답변은 그 자체로 완료 판정이 되지 않는다. `evidence`는 답에서 읽은 것이고 닫힌 검토 이력에 남는다. `accepted`·`accepted_turn_id`·`accepted_request`는 선택이고 이력에 적힐 뿐이다(`accepted: false`는 거절).
 
 **예외 처리**: CI 대기처럼 아무에게도 묻는 것이 아닌 기다림은 `review`가 아니라 `running`에 머문다. 기다리는 동안 다시 돌릴지는 모니터가 관측한 실행을 보고 판단한다(기장의 `details.technical_wait`는 2026-12-12 퇴역). 열린 리뷰가 있는 작업에 bare `task_put`이 쓸 수 있는 상태는 허용목록(`planned`·`review`·`unknown`)뿐이고, 그중 `review`는 이미 검토 중인 작업을 고칠 때만이다.
 
@@ -581,6 +588,7 @@ erDiagram
 
 ```mermaid
 erDiagram
+    sp_work_tasks ||..o| sp_work_delivery : "유형과 검증 내역"
     sp_work_tasks ||..o| sp_work_completion_verdict : "마지막 판정"
     sp_work_turns ||..o| sp_work_completion_verdict : "판정한 결과 턴"
     sp_work_completion_verdict {
@@ -733,6 +741,10 @@ erDiagram
 | | title | TEXT | NOT NULL | 백필이 접두를 떼기 전 제목. 처음 기록이 이긴다 |
 | | recorded_at | TEXT | NOT NULL | |
 
+#### sp_work_delivery — 유형과 항목별 확인 (버전 14)
+
+task_id별로 plan과 original_request를 보존한다. assessment와 task_version, turn_version, book_version은 함께 기록한다. 기존 완료 행이나 승인·연결을 변환하지 않는다. 구 이미지가 항목 검사를 건너뛰지 못하도록 스키마 게이트에서 버전 14를 모르는 이미지의 접근을 차단한다.
+
 #### sp_work_completion_verdict — 완료 판정 (버전 8에서 `sp_work_completion_check`로 생기고, 버전 9에서 이름을 바꿈)
 
 모니터가 수거된 결과 하나를 작업의 완료 기준에 비춰 만족한다고 판정한 마지막 기록. 작업마다 한 행이고, 새 판정이 덮어쓴다. 완료로 들어가는 쓰기가 이 행을 요구한다(AC-N19).
@@ -746,6 +758,40 @@ erDiagram
 | evidence | TEXT | NOT NULL | 판정 근거 |
 
 남은 일이 생겨 기장이 `criteria_met`·빈 `remaining`을 잃으면 지워지고, 판정한 턴이 다시 열리거나 반납되면 함께 지워진다. 버전 7 이하 슬롯은 옛 `sp_work_result_check`에서 증거가 있는 마지막 판정을 옮겨 온다.
+
+#### sp_work_session_cleanup — 세션 정리 (2026-12-25)
+
+끝난 작업의 세션 하나를 어떻게 하기로 했는지. 작업과 세션의 쌍마다 한 행이고, 누가 손댄 쌍에만 행이 있다 — 끝난 작업의 세션인데 행이 없으면 대기다.
+읽고 쓰는 흐름: `session_cleanup_list`·`session_cleanup_delete`·`session_cleanup_retain`(AC-N24)
+
+| 컬럼 | 타입 | 제약 | 설명 |
+|---|---|---|---|
+| task_id · session_id | TEXT | PK | |
+| state | TEXT | NOT NULL | `pending`·`retained`·`done` |
+| reason · recheck_when | TEXT | NOT NULL | 유지하는 이유와, 무엇이 되면 지울 수 있는지 |
+| recheck_at | TEXT | | 유지한 세션이 목록에 돌아오는 때 |
+| evidence | TEXT | NOT NULL | 지우기 전에 말한 보존 근거 |
+| failed_attempts · last_error | INTEGER · TEXT | NOT NULL | 연속으로 지우지 못한 횟수와 마지막 이유 |
+| delete_issued_at · deleted_at | TEXT | | 삭제를 요청한 때와, 목록에서 사라진 것을 확인한 때 |
+| updated_at | TEXT | NOT NULL | |
+
+#### sp_work_parent_check — 부모 확인 요청 (2026-12-28)
+
+모니터가 부모 채팅에 물은 것, 돌아온 근거, 모니터의 판단. 요청마다 한 행이고, 작업마다 끝나지 않은 행은 하나다(부분 유니크 색인).
+읽고 쓰는 흐름: `parent_check_request`(모니터) → `parent_check_answer`(부모) → `parent_check_apply`(모니터), 거두기 `parent_check_withdraw`(AC-N26)
+
+| 컬럼 | 타입 | 제약 | 설명 |
+|---|---|---|---|
+| id | INTEGER | PK, AUTOINCREMENT | 요청 번호 |
+| task_id · turn_id | TEXT · INTEGER | NOT NULL | 작업과 물음이 나온 턴 |
+| items · context | TEXT | NOT NULL | 확인할 항목과 필요한 근거(JSON), 배경 |
+| basis | TEXT | NOT NULL | 물을 때의 설명·완료 기준·유형별 검증 계획·사람의 마지막 말의 지문. 달라지면 요청을 거둔다 |
+| state | TEXT | NOT NULL | `requested`·`answered`·`applied`·`withdrawn` |
+| results | TEXT | NOT NULL | 항목별 결과와 근거·한계·재개 조건(JSON) |
+| conclusion · next_action · reason | TEXT | NOT NULL | 모니터의 판단과 다음 행동, 거둔 이유 |
+| requested_at · answered_at · closed_at | TEXT | | |
+| notify_lane · notify_attempt · notify_receipt | TEXT · INTEGER · TEXT | NOT NULL | 지금 알리는 레인, 전달 키가 되는 시도 번호, 레인이 준 접수 번호 |
+| notify_ignored · notify_after | INTEGER | NOT NULL | 움직이지 않고 끝난 턴 수와 다시 알릴 때 |
 
 #### sp_work_direct — 직접 진행 (기존)
 
@@ -802,6 +848,11 @@ erDiagram
 
 | 버전 | 날짜 | 내용 |
 |---|---|---|
+| v0.25 | 2026-12-31 | 사용자 요청 반영(AC-N26) — 모니터가 부모 채팅만 아는 사실을 직접 묻고 답을 한 번 반영한다. 표 `sp_work_parent_check` 과 도구 `parent_check_*` 다섯, 스키마 버전은 그대로 |
+| v0.24 | 2026-12-31 | 사용자 결정 반영(AC-N25) — 매니저가 PR·커밋 상태를 GitHub 에서 직접 읽는 도구 `github_pull_request_get`·`github_commit_get`. 테이블·스키마 변경 없음 |
+| v0.23 | 2026-12-25 | 사용자 결정 반영(AC-N24) — 끝난 작업의 세션 정리를 작업 상태와 따로 둔다. 표 `sp_work_session_cleanup` 과 도구 `session_cleanup_list`·`session_cleanup_delete`·`session_cleanup_retain`, 스키마 버전은 그대로 |
+| v0.22 | 2026-12-25 | 사용자 요청 반영(AC-N18 16~18번) — 묶지 않은 부모 답을 상태에 남겨 `reply_ticket` 으로 수거하고, 뒤 턴이 이어받은 요청은 `carried_by_turn_id` 로 닫는다(`handed_over`) |
+| v0.21 | 2026-12-23 | 사용자 결정 반영(AC-N18 15번) — `turn_send` 가 닿지 못했고 작업자에게도 기록이 없는 턴을 보내지 않고 닫는다(`undelivered`) |
 | v0.1 | 2026-12-10 | 초안 작성 — PRD AC-N7~N17 기준, 스키마 버전 5 코드 기준 |
 | v0.2 | 2026-12-10 | PRD 보완 반영 — Q1·Q4 닫힘, Q2 를 노출 여부 결정으로 좁힘, Q6(테스트 시나리오 6~8 퇴역 경로) 추가 |
 | v0.4 | 2026-12-12 | AC-N15 퇴역 반영 — 사건 표·전이 의도·전이 트리거 제거, 상태 쓰기는 version CAS와 검토 울타리만, 스키마 버전 6, Q2 닫힘 |

@@ -38,7 +38,7 @@ test("parseArgs reads the agent's argv and keeps the prompt whole", () => {
   assert.deepEqual(
     parseArgs([
       "--model",
-      "claude-opus-5-5",
+      "claude-opus-5-6",
       "--effort",
       "max",
       "--k3s-mcp-url",
@@ -54,12 +54,13 @@ test("parseArgs reads the agent's argv and keeps the prompt whole", () => {
       "--help me",
     ]),
     {
-      model: "claude-opus-5-5",
+      model: "claude-opus-5-6",
       effort: "max",
       k3sMcpUrl: "http://127.0.0.1:8093/mcp",
       githubAgent: "/agent",
       questionsUrl: "http://127.0.0.1:8090",
       approvalsUrl: "http://127.0.0.1:8090",
+      roleFile: null,
       resume: true,
       prompt: "--help me",
       checkCli: false,
@@ -74,6 +75,20 @@ test("parseArgs reads the agent's argv and keeps the prompt whole", () => {
   assert.equal(bare.questionsUrl, null);
   assert.equal(bare.approvalsUrl, null);
   assert.equal(parseArgs(["--check-cli"]).checkCli, true);
+});
+
+// AC-R1: a role session's turn names the file the agent wrote its role into;
+// the role stands once in the system prompt, after the preset.
+test("a role session's role is appended to the system prompt", () => {
+  const args = parseArgs(["--role-file", "/session/role-instructions.md", "--", "go"]);
+  assert.equal(args.roleFile, "/session/role-instructions.md");
+  assert.equal(parseArgs(["--", "go"]).roleFile, null);
+  for (const bad of [["--role-file", "role.md", "--", "x"], ["--role-file", "--", "x"], ["--role-file"]]) {
+    assert.throws(() => parseArgs(bad), UsageError, JSON.stringify(bad));
+  }
+  const options = queryOptions({ cwd: "/w", claudeBin: "/c", plan: { kind: "resume", sessionId: "s" }, role: "# 검증\n고치지 않는다." });
+  assert.deepEqual(options.systemPrompt, { type: "preset", preset: "claude_code", append: "# 검증\n고치지 않는다." });
+  assert.deepEqual(queryOptions({ cwd: "/w", claudeBin: "/c", plan: { kind: "new" } }).systemPrompt, { type: "preset", preset: "claude_code" });
 });
 
 test("parseArgs refuses what the agent never sends", () => {

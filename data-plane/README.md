@@ -252,14 +252,16 @@ interactive shell and Claude Code workloads.
   with `POST /write` — the registered prompt as it is, with nothing added.
   `GET /scheduler` relays the sidecar's schedule count; the control plane's
   idle reaper holds a codex session while it is above zero (AC-P3).
-  On a paired manager (`MANAGER_MONITOR_LANE=1`) the monitor lane can run
-  Claude Code instead (AC-N11): `MANAGER_MONITOR_RUNNER=claude`, with
+  On a paired manager (`MANAGER_MONITOR_LANE=1`), the Codex monitor reads
+  `MANAGER_MONITOR_CODEX_MODEL` and `MANAGER_MONITOR_CODEX_EFFORT` (AC-N11).
+  Each unset or empty value inherits the corresponding chat setting.
+  To run Claude Code on the monitor, set `MANAGER_MONITOR_RUNNER=claude` with
   `MANAGER_MONITOR_CLAUDE_MODEL`, `MANAGER_MONITOR_CLAUDE_EFFORT` and
   `MANAGER_MONITOR_CLAUDE_OAUTH_TOKEN`. Each turn is
   `claude-monitor-runner --mode monitor ... -- PROMPT` (`CLAUDE_MONITOR_RUNNER_BIN`),
-  always a new conversation. That is `claude-runner`'s code on the newer Agent
-  SDK and CLI pinned in `claude-monitor-runner/`: Claude Opus 5.5 refuses a CLI
-  older than 2.1.280, and `claude-code` sessions keep the image's own. It
+  always a new conversation. It runs `claude-runner`'s code with the Agent
+  SDK and bundled CLI pinned independently in `claude-monitor-runner/`. Both
+  runners support Claude Opus 5.6. The monitor
   gets the same MCP servers at the same lane addresses and the same plugin
   skills, installed as `$HOME/.claude/skills/<plugin>--<name>/`; its only
   built-in tools are `Skill`, `ToolSearch` and a `Read` confined to those skills
@@ -542,3 +544,98 @@ session files to the checkpoint store: `SHELL_ARCHIVE_ENABLED`,
 `CLAUDE_CODE_ARCHIVE_ENABLED`, `MINIMAX_CODE_ARCHIVE_ENABLED` and
 `CODEX_ARCHIVE_ENABLED`. Session pods need no privilege for any of them.
 
+
+## AI transcript logs
+
+The agent writes the same UTF-8 text as the session read API to stdout
+as JSON records with `msg="session_transcript"`. This includes prompts,
+responses and turn markers after existing redactions. Treat pod logs and
+all destinations that collect them as private conversation data. Shell
+PTY traffic and helper containers are excluded.
+
+For example, to read the monitor lane in Loki, use
+
+```logql
+{namespace="session-platform"} | json | msg="session_transcript" | lane="monitor" | line_format "{{.payload}}"
+```
+
+Use `parent` for manager chats or `main` for other AI workloads. Group by
+pod, `run` and `lane`. Concatenate decoded `payload` strings by byte `offset`
+without adding separators. A gap between `next_offset` and the next
+`offset` indicates missing text.
+
+Each lane emits at most one chunk per second during normal operation.
+Chunks respect UTF-8 boundaries and leave room for JSON escaping. The
+agent allows two seconds to flush on termination. Collection is best
+effort. Rate limits or abrupt shutdown may drop records. A new process
+starts at byte zero, so restored history can appear again under a new run.
+
+## AI tool call logs
+
+The transcript shows a tool call as its name alone. The call itself goes to
+stdout as separate JSON records with `msg="session_tool"`, for every AI
+workload, sub-agents included. The conversation and the read API do not
+change.
+
+| Field | Meaning |
+|---|---|
+| `phase` | `call` when the call starts, `result` when it returns |
+| `tool`, `call_id` | the tool as `server.tool`, and the id that pairs the two phases |
+| `turn`, `lane`, `run` | the turn's `seq` marker, and the transcript's `lane` and `run` |
+| `agent` | the sub-agent that made the call; absent for the main thread |
+| `status` | `completed` or `failed`, on results |
+| `payload` | arguments in full, or the first 16 KiB of the result |
+| `offset`, `next_offset` | this record's place in the payload, as in the transcript |
+| `total_bytes`, `truncated` | the size before the cut, and whether there was one |
+
+A call with no `result` never returned. For example, to read the SQL a
+manager ran, use
+
+```logql
+{namespace="session-platform"} | json | msg="session_tool" | phase="call" | tool="db.raw_query" | line_format "{{.payload}}"
+```
+
+Credentials the agent was started with, and tokens in the common GitHub,
+Grafana, Anthropic, OpenAI and JWT formats, are masked. Nothing else is: a
+secret in another format, or personal data, reaches the log as the tool
+returned it. Non-text result parts are logged by kind only. The code of a
+Codex code-mode cell is not logged; the tool calls it makes are.
+
+These records are not paced, so a burst of calls can pass the collector's
+rate limit and lose records. A missing `offset` range shows the loss.
+
+## Paired parent chat replacement
+
+A paired manager with a retained database slot and the pod-bound control
+endpoint exposes `parent_chat_resume` on the authenticated parent work MCP.
+There is no target argument. The sidecar verifies the parent proof separately
+from the monitor proof. The control plane derives the session from the verified
+workload Pod and checks the live Pod UID again before checkpointing.
+
+1. Read `{"action":"status"}`, verify authority to interrupt both lanes and
+   record outstanding task, assignment, receipt, review and schedule identities.
+   The monitor conversation will restart. Its durable work remains in the slot.
+2. Send `{"action":"request","key":"change_42","confirmed":true,"handoff":"…"}`
+   once, then finish the calling turn. Use a unique key and a non-secret note
+   of at most 8192 bytes. Reuse the exact payload after a lost acknowledgement.
+   While waiting, `{"action":"cancel","key":"change_42"}` withdraws the request.
+3. The slot journal fences new scheduled runs and schedule changes. Both
+   queues must drain. The checkpoint closes both admissions together or
+   refuses the race. Rollback reopens both. The controller records the
+   generation with its snapshot transaction, reconciles every 15 seconds and
+   retries restoration at most five times. A remaining snapshot retains the
+   slot for an authorized ordinary restore of the same ID.
+4. After the active generation matches, the sidecar delivers one keyed
+   continuation behind any accepted input. Check the returned ticket and
+   state. Only a proven unstarted turn can be requeued. A running turn is not
+   replayed after interruption. Reconcile the ledger, worker receipts, user
+   messages and external results before acting. The key deduplicates delivery,
+   not third-party effects. A second replacement has a ten-minute cooldown.
+
+The handoff carries live schedule IDs, prompts, lanes, intervals, absolute
+deadlines, expiry and run counts. The standing round remains distinct from
+parent reminders. Expired loops and consumed one-shots are excluded. Ordinary
+manual snapshots without a handoff retain their previous scheduler behavior.
+For first deployment roll out the controller before the agent. An old agent
+cannot self-upgrade this way. Arrange a separately authorized same-session
+transition and capture the original schedule settings before that transition.

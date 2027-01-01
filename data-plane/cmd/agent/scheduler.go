@@ -163,6 +163,7 @@ type scheduler struct {
 	newID  func() string
 
 	mu        sync.Mutex
+	frozen    bool
 	schedules map[string]*schedule
 	// running and retryAt are per destination lane: one round at a time in
 	// each conversation, and a refusal by one lane does not pause the other
@@ -324,9 +325,12 @@ func (s *scheduler) start(ctx context.Context, lane string, due *schedule) {
 
 	s.mu.Lock()
 	sched, ok := s.schedules[due.id]
-	if !ok || s.running[lane] != nil || sched.dest() != lane || sched.nextRun.After(s.now()) {
+	if s.frozen || !ok || s.running[lane] != nil || sched.dest() != lane || sched.nextRun.After(s.now()) {
 		s.mu.Unlock()
 		return
+	}
+	if state.Incarnation != "" {
+		sched.owner.incarnation = state.Incarnation
 	}
 	sched.runs++
 	run := &schedulerRun{
@@ -609,6 +613,9 @@ func (s *scheduler) loopCreate(caller workCaller, a loopCreateArgs) (scheduleVie
 func (s *scheduler) add(sched *schedule) (scheduleView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.frozen {
+		return scheduleView{}, errResumeFrozen
+	}
 	// The limit is the session's, not the lane's (AC-P1), so a pod running two
 	// conversations shares it — and says so, because a lane that lists only
 	// its own schedules would otherwise be told to cancel one it cannot see.
@@ -661,6 +668,9 @@ func (s *scheduler) loopNext(caller workCaller, a loopNextArgs) (scheduleView, e
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.frozen {
+		return scheduleView{}, errResumeFrozen
+	}
 	sched, err := s.ownedLocked(caller, a.ID)
 	if err != nil {
 		return scheduleView{}, err
@@ -713,6 +723,9 @@ func (s *scheduler) list(caller workCaller) []scheduleView {
 func (s *scheduler) cancel(caller workCaller, a scheduleIDArgs) (scheduleView, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.frozen {
+		return scheduleView{}, errResumeFrozen
+	}
 	sched, err := s.ownedLocked(caller, a.ID)
 	if err != nil {
 		return scheduleView{}, err
