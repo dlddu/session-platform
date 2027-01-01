@@ -199,10 +199,12 @@ task_id=<작업 id> turn_id=<턴 id> delivery=notice-<턴 id>
   내가 또는 내 회차가 이미 가져간 것이다 — **아무것도 쓰지 않고 아무것도
   시작하지 않는다**. 접수는 §3 의 `turn_patch`(started_at) → `claim_token`
   경로 그대로이고, 이 전달이 그것을 건너뛰게 하지 않는다.
-- **다시 오지 않는다(2026-12-13).** 답변 통지는 기록되지 않고 한 번만 간다 —
-  `attempt` 도 재발송도 없다. 레인이 프롬프트를 받지 못했거나, 받은 뒤 레인이
-  재시작해 큐와 함께 사라졌으면 **정기 회차가 그 턴을 찾는 것이 전부다**(회차는
-  시작하지 않은 검토 답변 턴을 먼저 집는다). 즉 전달의 부재를 「사람이 답하지
+- **배정이 기록될 때까지 다시 올 수 있다.** 답변 통지는 기록되지 않고
+  `attempt` 도 없다. 레인이 읽지 못한 통지는 같은 이름으로 다시 온다. 이미 읽은
+  답변은 담당 세션이 내려갔다가 올라왔거나 새 세션 생성이 끝났는데 배정 접수가 없을 때
+  `delivery=resume-<턴 id>` 로 한 번 더 온다 — 이 전달은 `started_at` 이 있어도
+  멈추지 않고 접수 유무로 판단한다(`session_work_answer_follow.go` 의
+  `answerResumePrompt`). 정기 회차는 여전히 그 뒤의 복구 경로다. 즉 전달의 부재를 「사람이 답하지
   않았다」로 읽지 말 것 — 판정 근거는 언제나 원장의 열린 턴이다. 옛 이미지
   파드는 `attempt=<n>` 이 붙은 옛 문장을 보낼 수 있으니 그것도 같은 전달로 읽는다.
 - **부모에게는 오지 않는다.** 부모 레인은 사람의 대화이고, 플랫폼은 거기에
@@ -335,7 +337,7 @@ work_legacy_put({task_id, request_id,
 
 ```
 # running -> review : 사람이 결정해야 할 것이 생겼다. 같은 논리 턴에 기록하고 옮긴다.
-task_review_open({task_id, request_id, turn_id: <지금 쓰고 있는 턴>,
+task_review_open({task_id, request_id, turn_id: <지금 쓰고 있는 턴 — 작업의 마지막 턴>,
     expected_version, expected_turn_version, expected_book_version,
     review: {
       target:   "dlddu/session-platform",            # 정확한 대상. 분류가 아니다

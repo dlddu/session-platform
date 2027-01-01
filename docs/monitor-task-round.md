@@ -8,7 +8,7 @@
 
 | 모니터 전용 도구 | 근거와 결과 |
 |---|---|
-| monitor_round_inspect | 옛 이미지의 회차가 남긴 예약 원장을 읽는다 — 실행 키, 발급 당시 권한(permit), 받는 턴의 영수증 유무. 집계는 `reserved`·`uncollected`, 배열은 `reservations`(항목마다 `task_id`·`turn_id`·`action_intents`). **세대로 거르지 않는다** — 재시작이 대조해야 할 것은 옛 세대가 예약하고 수거하지 못한 키이기 때문이다. 다음 페이지는 next_cursor의 두 필드를 after_id·after_turn_id로 전달한다. |
+| monitor_round_inspect | 옛 이미지의 회차가 남긴 예약 원장을 읽는다 — 실행 키, 발급 당시 권한(permit), 받는 턴의 영수증 유무. 집계는 `reserved`·`uncollected`, 배열은 `reservations`(항목마다 `task_id`·`turn_id`·`action_intents`). **세대로 거르지 않는다** — 재시작이 대조해야 할 것은 옛 세대가 예약하고 수거하지 못한 키이기 때문이다. 다음 페이지는 next_cursor의 두 필드를 after_id·after_turn_id로 전달한다. 새 예약을 쓰는 코드가 없으므로 **예약이 하나라도 남은 슬롯의 `tools/list`에만 나온다**. 빈 슬롯에서 불러도 빈 원장을 답한다. |
 
 외부 효과 전 최신 원문과 권한을 대조한다. direct 선택이 선행하면 모니터 인계를 차단하고, intent가 선행하면 direct 인수 시 이미 예약된 키가 보인다. 응답 유실과 unknown_run은 외부 결과 대조가 필요한 상태다. 작업자 접수·같은 seq의 final/end·결과 수락은 기존 계약을 사용한다. 완료·취소를 관측한 결과만으로 새 상태 전이를 쓰지 않는다. 삭제되거나 처리 불명인 작업은 그 항목 자체에 reconcile 행동과 원인이 실려 나오므로 페이지가 끊기지 않는다. 회차 항목에는 처리 여부·판단을 적는 칸도, 중단 지점을 남기는 체크포인트도 없다 — 중간에 끊긴 순회는 첫 페이지부터 다시 읽는다.
 

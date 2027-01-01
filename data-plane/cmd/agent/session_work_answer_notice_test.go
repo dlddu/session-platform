@@ -155,7 +155,7 @@ func noticeTestTask(t *testing.T, db *managerWorkDB, id, status string) {
 	monitor := laneCaller(laneMonitor, "monitor-run-1")
 	fields := func(want string) map[string]any {
 		return map[string]any{"session_id": nil, "title": "decide " + id,
-			"description": "a task " + id, "completion_criteria": "decided", "status": want}
+			"description": "a task " + id, "delivery": fixtureDelivery(), "completion_criteria": "decided", "status": want}
 	}
 	call := func(tag, name string, args map[string]any) map[string]any {
 		t.Helper()
@@ -576,9 +576,9 @@ func TestAResentRequestSendsOneNoticeRatherThanTwo(t *testing.T) {
 }
 
 // TestANoticeTheLaneWouldNotTakeIsNotRetried: the lane can be full, stopping,
-// or not yet restored. The answer is stored either way and nothing about the
-// notice is recorded, so nothing carries it again — the monitor's standing round
-// finds the open turn in the records. A later answer's notice names only its own turn.
+// or not yet restored. The answer is stored either way, and the store does not
+// carry it again: the follow loop does (session_work_answer_follow_test.go),
+// and it is not running here. A later answer's notice names only its own turn.
 func TestANoticeTheLaneWouldNotTakeIsNotRetried(t *testing.T) {
 	db, sidecar, lane := newNoticeTestSlot(t)
 	noticeTestTask(t, db, "permission", "review")
@@ -771,8 +771,8 @@ func TestTheNoticeRecordIsDroppedOnOpen(t *testing.T) {
 		if workTableIsThere(t, s, c.table) {
 			t.Errorf("%s survived opening a version %d slot", c.table, c.version)
 		}
-		if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionNoMonitorRow {
-			t.Errorf("version = %d, want %d", v, workSchemaVersionNoMonitorRow)
+		if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionDelivery {
+			t.Errorf("version = %d, want %d", v, workSchemaVersionDelivery)
 		}
 	}
 }

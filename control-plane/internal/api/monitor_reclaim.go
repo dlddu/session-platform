@@ -42,6 +42,7 @@ const (
 func RegisterMonitorReclaim(mux *http.ServeMux, client kubernetes.Interface, namespace string, mgr session.Manager, grantUID, grantSource string) {
 	verifier := helperauth.New(client, namespace, k8s.DataPlaneServiceAccountName, k8s.MonitorReclaimAudience, k8s.LabelSessionID, k8s.LabelPodRole, k8s.PodRoleWorkload)
 	h := monitorReclaim{client, namespace, mgr, verifier.Pod, grantUID, grantSource}
+	mux.HandleFunc("POST /api/v1/internal/parent/resume", h.parentResume)
 	mux.HandleFunc("POST /api/v1/internal/monitor/sessions/{id}/reclaim-workload-pod", h.serve)
 }
 

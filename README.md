@@ -497,3 +497,8 @@ against its manifest and reads the archive object's writer metadata. A missing
 writer, an overwritten object or an unavailable verification keeps the pod in place.
 The monitor separately verifies the target pod's results and workspace artifacts
 when several pod incarnations share the same session archive key.
+
+### Parent chat replacement
+
+See [paired parent chat replacement](data-plane/README.md#paired-parent-chat-replacement)
+for the authenticated tool, queue barrier, recovery and first rollout.

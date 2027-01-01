@@ -11,4 +11,4 @@ if [ "$#" -ne 2 ]; then exec /usr/local/bin/codex-runner "$@"; fi
 while [ ! -f "$gate/release" ]; do sleep 1; done
 # mock-exception: CODEX-MONITOR-RESULT — kind has no external Codex login for a final model reply.
 # The test-only runner supplies text. The agent owns the ticket, sequence, and end.
-exec node -e 'console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",phase:"final_answer",text:"Observed monitor instruction: "+process.argv[1]}}))' -- "$2"
+exec node -e 'console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",phase:"final_answer",text:"Observed monitor instruction: "+process.argv[1]+"\npublished_document | report | returned instruction\nread_document | report | verified instruction"}}))' -- "$2"

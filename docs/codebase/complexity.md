@@ -56,8 +56,8 @@
 - **위치**: `data-plane/cmd/agent/session_work_http.go` `managerWorkDB.storeReviewAnswer` · `session_work_views.go` `storeReviewAnswerAsTurn`, `receiveReviewAnswerOnReviewTask`, `checkReviewAnswerChoiceTurn` · `session_work_answer_notice.go` `managerWorkDB.sendAnswerNotice`
 - **왜 복잡한가**:
   - 답 한 번에 한 트랜잭션이 여러 일을 한다. 재시도인지 보고(새 출처 `review_answer`와 옛 `app_request` 둘 다), `review`가 아니면 거절하고, 턴을 덧붙이고, 출처와 결정을 기록하고, `review → planned`(작업 버전 상승)로 받고, 턴 카운터를 올린다.
-  - 답변 통지는 커밋 뒤에 네트워크로 한 번 간다. 실패·재시작으로 놓친 것은 다시 보내지 않고 모니터의 정기 회차가 찾는다(2026-12-13 — 그 전에는 통지 행·임대·재전달로 메웠다).
-  - "한 번만 처리"는 답변 통지가 아니라 턴의 `started_at`이 보장한다. 정기 회차가 같은 턴을 먼저 집어도, 전달문을 받은 모니터는 시작된 턴이면 아무것도 하지 않는다.
+  - 답변 통지는 커밋 뒤에 네트워크로 한 번 간다. 실패·재시작으로 놓친 것과 담당 세션의 복원이나 생성을 기다리다 배정되지 않은 것은 `session_work_answer_follow.go`가 열린 턴에서 찾아 다시 알린다. 통지 행은 없다(2026-12-13). 그 뒤에는 모니터의 정기 회차가 있다.
+  - "한 번만 처리"는 답변 통지가 아니라 턴의 `started_at`이 보장한다. 정기 회차가 같은 턴을 먼저 집어도, `notice-` 전달문을 받은 모니터는 시작된 턴이면 아무것도 하지 않는다. `resume-` 전달문은 시작된 턴에 오므로 배정 접수로 판단한다.
 - **종류**: 본질적 — 사람의 입력과 다른 프로세스의 큐 사이
 - **이해하려면**: [검토 답변](manager-work-system/glossary.md#검토-답변-review-answer), [검토 답변 통지](manager-work-system/glossary.md#검토-답변-통지-review-answer-notice), [POST /work/review-answers](interfaces/work.md#post-workreview-answers)
 - **바꿀 때 주의**: 턴 출처 `app_request`를 `review_answer`로 고쳐 쓰지 말 것 — 옛 행에는 `planned`·`running` 작업에 덧붙인 말도 섞여 있다. 답변 통지 프롬프트 문장은 모니터 스킬이 알아보는 문장이다. 2026-12-13에 `attempt=`를 뺐으므로, 스킬은 옛 이미지 파드가 보내는 옛 문장도 함께 알아본다.
@@ -80,7 +80,7 @@
 - **왜 복잡한가**:
   - 작업자 결과는 사슬로 이어져야 한다 — 지시, claim 토큰, 발송 키·대상, 작업자의 접수 번호와 seq, 같은 seq의 성공한 `final_answer`, 끝 시각.
   - 이 값은 모델이 넘긴 인자에서 오지 않는다. `turn_collect`가 들어오면 사이드카가 같은 파드 에이전트의 `/turn`에 물어 가져와 턴에 직접 쓴다. 에이전트는 매니저 러너의 도구 이벤트(`session_write`·`session_read` 결과)를 `codex_stream.go`에서 분류해 메모리 색인에 남겨 둔다. 색인은 재시작하면 사라지므로 작업자 끝 시각은 발송 기록에 따로 남긴다.
-  - 부모가 작업자 없이 직접 답한 경우는 `task_direct_reply_context` → 부모 발화의 final → `turn.explanation`이라는 다른 사슬이다. 모니터 레인에 넘긴 배정은 `lane_answer`가 같은 쓰기로 수거한다.
+  - 부모가 작업자 없이 직접 답한 경우는 `task_direct_reply_context` → 부모 발화의 final → `turn.explanation`이라는 다른 사슬이다. 묶지 않은 답은 상태 디렉터리에 남은 기록을 `reply_ticket`으로 대고, 뒤 턴이 이어받은 요청은 `carried_by_turn_id`로 그 턴의 결과를 댄다. 모니터 레인에 넘긴 배정은 `lane_answer`가 같은 쓰기로 수거한다.
   - 같은 사슬을 잔류 파드 회수 전 확인(`verifyTaskWorkerTurns`)이 SQL 한 문장으로 다시 검사한다.
 - **종류**: 본질적 — "작업자가 실제로 그렇게 답했다"를 모델의 말이 아니라 플랫폼이 읽은 값으로 세운다. 2026-12-12(AC-N18) 전에는 모델이 같은 값을 옮겨 적고 서버가 따로 남긴 관측 행과 대조하는 우연적 복잡성이 더 있었다
 - **이해하려면**: [수거](manager-work-system/glossary.md#수거-collection), [완료 판정](manager-work-system/glossary.md#완료-판정-completion-verdict), [발송 기록](manager-work-system/glossary.md#발송-기록-dispatch), [수거와 완료 판정](data.md#수거와-완료-판정), [turn_collect](interfaces/work.md#turn_collect), [턴](glossary.md#턴-turn)

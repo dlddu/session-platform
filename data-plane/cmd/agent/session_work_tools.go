@@ -19,6 +19,9 @@ import (
 // writable by the one lane that exists (AC-N11).
 func workToolDefinitions(lane string) []map[string]any {
 	str := func() map[string]any { return map[string]any{"type": "string"} }
+	describedStr := func(description string) map[string]any {
+		return map[string]any{"type": "string", "description": description}
+	}
 	integer := func(min int64) map[string]any { return map[string]any{"type": "integer", "minimum": min} }
 	limit := map[string]any{"type": "integer", "minimum": 1, "maximum": workListLimitMax, "default": workListLimitDefault}
 	turnProperties := map[string]any{
@@ -29,7 +32,7 @@ func workToolDefinitions(lane string) []map[string]any {
 		"explanation":  map[string]any{"type": "string", "description": "The parent's own account of the result for the person."},
 		"question":     map[string]any{"type": "string", "description": "Only null, to clear an old question. A person is asked only through task_review_open."},
 		"choices":      workChoicesSchemaDescribed("Only null or [], to clear old choices. Choices are offered only through task_review_open."),
-		"artifacts":    map[string]any{"type": "array", "maxItems": workArtifactMax, "items": str()},
+		"artifacts":    map[string]any{"type": "array", "description": "Replaces the entire artifact list. Preserve existing items and include each confirmed PR for this task as a separate https://github.com/owner/repo/pull/123 URL. Body links alone are invisible to review materials and manual approval. Exclude references and preservation-only links. Re-read with turn_list.", "maxItems": workArtifactMax, "items": str()},
 		"requested_at": str(),
 		"started_at":   str(),
 		"ended_at":     map[string]any{"type": "string", "description": "When the turn ended. A dispatched turn and a request the parent answered are ended by " + turnCollectTool + "; clearing it reopens a request."},
@@ -37,7 +40,7 @@ func workToolDefinitions(lane string) []map[string]any {
 	return append([]map[string]any{
 		{
 			"name":        "task_get",
-			"description": "One task: session_id (null when unassigned), title, description, completion_criteria, status, version, created_at/updated_at (null means never recorded). The reply also carries turns_total and the task's latest turn, so a parent sees at a glance whether a request is waiting. Reading changes nothing.",
+			"description": "Also returns delivery (null on legacy tasks), its required items and latest assessment. One task: session_id (null when unassigned), title, description, completion_criteria, status, version, created_at/updated_at (null means never recorded). The reply also carries turns_total and the task's latest turn, so a parent sees at a glance whether a request is waiting. Reading changes nothing.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{"id": str()},
 				"required": []string{"id"}, "additionalProperties": false},
 		},
@@ -50,7 +53,7 @@ func workToolDefinitions(lane string) []map[string]any {
 		},
 		{
 			"name":        "task_put",
-			"description": "Creates (expected_version 0) or fully replaces (expected_version = the task's current version) one task. Full replacement: every field is required and unnamed fields are not preserved. The version increments on success; a stale version is a conflict. request_id replays the original committed answer. A deleted task id is retired and cannot be reused. A manager's parent lane registers a person's new work here itself — expected_version 0, status planned — and the monitor's next round picks it up; any other write to a task it has not selected is refused. It does not move a task to " + workStatusReview + ": " + taskReviewOpenTool + " does, with the question.",
+			"description": "Creates (expected_version 0) or fully replaces (expected_version = the task's current version) one task. Delivery is required at creation and preserved on omission during updates. Supply every core field. Unnamed fields are not preserved. The version increments on success; a stale version is a conflict. request_id replays the original committed answer. A deleted task id is retired and cannot be reused. A manager's parent lane registers a person's new work here itself — expected_version 0, status planned — and the monitor's next round picks it up; any other write to a task it has not selected is refused. It does not move a task to " + workStatusReview + ": " + taskReviewOpenTool + " does, with the question.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 				"id": str(), "request_id": str(), "expected_version": integer(0),
 				"task": directNewTaskSchema(),
@@ -91,12 +94,20 @@ func workToolDefinitions(lane string) []map[string]any {
 		},
 		{
 			"name":        "turn_dispatch",
-			"description": "Records what the parent is about to do outside this database for one turn, before it does it: operation_key is the parent's own idempotency key, operation_target names what it acts on, dispatch_state is intended (decided, not sent) or dispatched (handed over). This is bookkeeping beside the turn, not a turn field. A different operation_key on a turn that already recorded a dispatch is refused unless observed=not_accepted states the earlier one was established never to have landed.",
+			"description": "Records what you are about to do outside this database for one turn, before you do it. This is bookkeeping beside the turn, not a turn field. It sends nothing: " + turnSendTool + " sends an intended assignment to its worker session and records dispatched itself; for any other action, call this again with dispatched once it was handed over.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
-				"task_id": str(), "turn_id": integer(1), "request_id": str(), "expected_version": integer(1),
-				"expected_turn_version": integer(1),
-				"claim_token":           str(),
-				"operation_key":         str(), "operation_target": str(), "dispatch_state": str(), "observed": str(), "proof_id": str(), "expected_book_version": integer(1),
+				"task_id":               str(),
+				"turn_id":               map[string]any{"type": "integer", "minimum": 1, "description": "The turn you act for. It has to be taken and not ended."},
+				"request_id":            describedStr("Your id for this call. The same id with the same arguments returns the first answer."),
+				"expected_version":      map[string]any{"type": "integer", "minimum": 1, "description": "The task's version from task_get."},
+				"expected_turn_version": map[string]any{"type": "integer", "minimum": 1, "description": "The task's turn_version from task_get."},
+				"claim_token":           describedStr("The token turn_patch returned when you took this turn with started_at."),
+				"operation_key":         describedStr("Your idempotency key for this one action (1..128 letters, digits, _ or -). It keeps naming the same target. A different key on a turn that already recorded a dispatch is refused unless observed is not_accepted."),
+				"operation_target":      describedStr("What the action acts on (at most 512 characters). For a worker assignment, the worker's session id."),
+				"dispatch_state":        describedStr("intended (decided, not sent) or dispatched (handed over). dispatched does not go back to intended."),
+				"observed":              describedStr("Only not_accepted: you established that the dispatch recorded earlier never landed. A timeout or a lost reply does not establish that. Refused over a worker's receipt."),
+				"proof_id":              describedStr("Only for an assignment an earlier image reserved, which is refused as already reserved. Your id for the receiver's recorded refusal; with observed not_accepted, the reserved operation_key and its target, it lets that key go out once."),
+				"expected_book_version": map[string]any{"type": "integer", "minimum": 1, "description": "Only with proof_id: the book_version from task_get."},
 			}, "required": []string{"task_id", "turn_id", "request_id", "expected_version", "expected_turn_version", "claim_token", "operation_key", "dispatch_state"}, "additionalProperties": false},
 		},
 		turnSendDefinition(),
@@ -127,6 +138,7 @@ func workSurfaceTail(lane string) []map[string]any {
 	// that is the person's own submitted request, which arrives on the request
 	// route rather than through a tool.
 	tail = append(tail, reviewToolDefinitions()...)
+	tail = append(tail, sessionCleanupDefinitions()...)
 	// The cancellation one-off comes after them: it is a migration over work
 	// that already exists rather than a move anybody makes on a live task
 	// (session_work_cancel.go).
@@ -164,6 +176,9 @@ func validateWork(name string, a workArgs) error {
 	if (name == turnCollectTool || name == turnSendTool) && (a.TurnID == nil || *a.TurnID < 1) {
 		return bad("turn_id is required")
 	}
+	if a.ReplyTicket != "" && a.CarriedByTurnID != nil {
+		return bad("name one of reply_ticket and carried_by_turn_id: a request is closed with one piece of evidence")
+	}
 	if name == turnSendTool && !workID.MatchString(a.ClaimToken) {
 		return bad("claim_token must be the token turn_patch returned when this turn was taken")
 	}
@@ -175,6 +190,9 @@ func validateWork(name string, a workArgs) error {
 	}
 	if isReviewTool(name) {
 		return validateReviewTool(name, a)
+	}
+	if isSessionCleanupTool(name) {
+		return validateSessionCleanup(name, a)
 	}
 	if name == "task_list" {
 		if a.Limit < 0 || a.Limit > workListLimitMax {
@@ -402,8 +420,8 @@ func validateWorkDispatch(a workArgs) error {
 func directNewTaskSchema() map[string]any {
 	str := func() map[string]any { return map[string]any{"type": "string"} }
 	return map[string]any{"type": "object", "properties": map[string]any{
-		"session_id":          map[string]any{"type": "string", "description": "The session that has this task. null means unassigned."},
-		"title":               str(),
+		"session_id": map[string]any{"type": "string", "description": "The session that has this task. null means unassigned."},
+		"delivery":   deliveryPlanSchema(), "title": str(),
 		"description":         map[string]any{"type": "string", "description": "What the task is for and what it requires."},
 		"completion_criteria": map[string]any{"type": "string", "description": "How this task will be known to be done."},
 		"status":              map[string]any{"type": "string", "description": "planned, running, review, completed, cancelled or unknown. completed means the completion criteria were met, and writing it needs your completion verdict on record (" + taskCompletionVerdictTool + ") quoting the criteria this write leaves on the task; cancelled means the task was called off and will not be finished. Both are terminal, and they are not interchangeable — a reader that cannot tell them apart counts abandoned work as delivered. review is the one status a person's judgement puts a task in. Writing it here lands, but it is a task whose decision nobody recorded — " + taskReviewOpenTool + " is what moves a task there with the question, the route and the basis in the same transaction. Taking a task *off* review is what this call will not do: every other status is refused while a task is shown as review, planned and unknown included, because the one thing that leaves review is the person it is waiting on submitting their review answer, which receives the task as planned in the transaction that stores their words. " + taskReviewResumeTool + "/" + taskReviewCompleteTool + " then run on the task from there; they are not an exit either. A task that is off review but still carries an open review record is also not moved to running or completed here, so the record is not left behind. cancelled is reached the same way as any other status once they have answered, and the backfill never writes it over live work."},

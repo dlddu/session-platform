@@ -17,6 +17,9 @@ func (a *agent) startTranscripts(workload string, logger *slog.Logger) func() {
 	var workers sync.WaitGroup
 	follow := func(c *claudeWorkload, lane string) {
 		log := logger.With("workload", workload, "lane", lane, "run", agentEpoch)
+		c.mu.Lock()
+		c.toolLog = log
+		c.mu.Unlock()
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
@@ -65,15 +68,24 @@ func (b *scrollback) logTranscript(logger *slog.Logger, drain <-chan struct{}) {
 			}
 			continue
 		}
-		for {
-			encoded, _ := json.Marshal(string(data))
-			if len(encoded) <= 14<<10 {
-				break
-			}
-			data = data[:validUTF8PrefixAtMost(data, len(data)/2)]
-			next = offset + len(data)
+		if fit := logChunk(data); len(fit) < len(data) {
+			data, next = fit, offset+len(fit)
 		}
 		logger.Info("session_transcript", "offset", offset, "next_offset", next, "payload", string(data))
 		offset = next
+	}
+}
+
+// logChunk is the longest prefix of data, cut at a character boundary, that
+// still leaves its log record under the 16 KiB a container runtime keeps on
+// one line.
+func logChunk(data []byte) []byte {
+	data = data[:validUTF8PrefixAtMost(data, transcriptChunkBytes)]
+	for {
+		encoded, _ := json.Marshal(string(data))
+		if len(encoded) <= 14<<10 {
+			return data
+		}
+		data = data[:validUTF8PrefixAtMost(data, len(data)/2)]
 	}
 }
