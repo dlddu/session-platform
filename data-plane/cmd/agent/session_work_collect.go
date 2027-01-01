@@ -8,11 +8,7 @@
 // parent's own turn book — so it writes them onto the turn itself, with the
 // accepted session_seq and the end time.
 //
-// This replaced an arrangement in which the model copied those values into
-// turn_patch and the sidecar compared them with a separate record of what it
-// had read (the "observed turn"). Two writers for one fact needed that second
-// record and a comparison on every write; one writer needs neither. What is
-// kept beside the turn is the worker's receipt on its dispatch record: which
+// What is kept beside the turn is the worker's receipt on its dispatch record: which
 // ticket the answer came from, and when the worker's turn ended — so a turn
 // whose answer is in but which is still open (a question about the result is
 // pending on it) can be closed with that end after the lane that read it has
@@ -307,7 +303,6 @@ func (s *managerWorkDB) readParentReply(ctx context.Context, taskID string, turn
 	return answer, ""
 }
 
-// collectWorkTurn is turn_collect inside the transaction.
 func collectWorkTurn(ctx context.Context, tx *sql.Tx, a workArgs, now time.Time) (any, error) {
 	evidence, ok := ctx.Value(collectEvidenceKey{}).(collectEvidence)
 	if !ok {
@@ -505,8 +500,6 @@ func recordParentReply(ctx context.Context, tx *sql.Tx, taskID string, turnID in
 	return finishCollection(ctx, tx, taskID, turnID, true, collectedClosed, answer.Ticket, now)
 }
 
-// closeStoredResult answers a collection on a dispatched turn whose answer and
-// worker end are already recorded, and with close ends the turn with that end.
 func closeStoredResult(ctx context.Context, tx *sql.Tx, taskID string, turnID int64, close bool, now time.Time) (any, error) {
 	var ticket, end string
 	err := tx.QueryRowContext(ctx, `SELECT a.ticket,a.worker_ended_at FROM sp_work_turn_admin a JOIN sp_work_turns t ON t.id=a.turn_id
