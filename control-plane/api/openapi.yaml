@@ -613,7 +613,18 @@ paths:
             X-Session-Reclaim:
               schema: { type: string, enum: [refused] }
             X-Session-Reclaim-Reason:
-              description: Optional refusal code such as grant-missing, grant-not-pinned or grant-pins-unavailable.
+              description: >
+                Refusal code. The control plane emits thirteen of them:
+                caller-not-manager-pod, target-malformed, grant-missing,
+                grant-read-failed, grant-not-immutable-or-deleting,
+                grant-not-pinned, grant-pins-unavailable,
+                grant-does-not-name-this-target, caller-is-the-target,
+                grant-slot-malformed, caller-does-not-mount-the-slot,
+                caller-does-not-hold-the-slot-lease and
+                grant-names-no-worker-tenant. A control plane older than the
+                split of grant-absent-or-not-pinned emitted that one code
+                instead; the monitor still recognizes it. A reason never
+                authorizes a retry on its own.
               schema: { type: string }
         "404":
           description: Session missing or outside the tenant
