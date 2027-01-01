@@ -81,12 +81,8 @@ def git_files(*pathspecs: str) -> list[str]:
     return sorted(p for p in out.split("\0") if p)
 
 
-# --------------------------------------------------------------------------
-# 스캐너
-# --------------------------------------------------------------------------
 
 def scan_hex(files: list[str]) -> dict[tuple[str, str], int]:
-    """(파일, 정규화된 hex) -> 건수. 대소문자는 소문자로 정규화한다."""
     hits: dict[tuple[str, str], int] = {}
     for f in files:
         for m in HEX_RE.finditer((ROOT / f).read_text(encoding="utf-8")):
@@ -164,7 +160,6 @@ def _style_props(src: str) -> list[str]:
 
 
 def scan_inline(files: list[str]) -> dict[tuple[str, str], int]:
-    """(파일, style 속성명) -> 건수."""
     hits: dict[tuple[str, str], int] = {}
     for f in files:
         if not f.endswith((".tsx", ".ts")):
@@ -193,7 +188,6 @@ def norm_value(v: str) -> str:
 
 
 def canonical_tokens() -> dict[str, str]:
-    """정본 `tokens.css` 의 `:root` 토큰 이름 -> 정규화된 값."""
     m = ROOT_BLOCK_RE.search(TOKENS_CSS.read_text(encoding="utf-8"))
     if not m:
         return {}
@@ -201,9 +195,7 @@ def canonical_tokens() -> dict[str, str]:
 
 
 def scan_token_dupes(canon: dict[str, str]) -> dict[str, dict[str, str]]:
-    """정본 토큰을 재선언하는 파일 -> {토큰: 정규화된 값}.
-
-    스코프는 레포 전수의 tracked `*.html`/`*.css` 다(정본 자신은 제외). **모델의 as-is 스코프보다
+    """스코프는 레포 전수의 tracked `*.html`/`*.css` 다(정본 자신은 제외). **모델의 as-is 스코프보다
     넓은 것이 의도**다 — 복제는 as-is 밖(`docs/index.html` · `docs/journeys/`)에서 늘어났고,
     좁은 스코프가 바로 이 규칙이 참값을 거부하게 된 원인이었다. 여기서 세는 것은 "정합성 위반"이
     아니라 **"정본을 바꿀 때 함께 고쳐야 하는 자리"**이므로 위치를 가리지 않는다.
@@ -223,7 +215,6 @@ def scan_token_dupes(canon: dict[str, str]) -> dict[str, dict[str, str]]:
 
 
 def dupe_row(f: str, decls: dict[str, str], canon: dict[str, str]) -> tuple[int, int]:
-    """(공유 토큰 수, 값 불일치 수)."""
     return len(decls), sum(1 for n, v in decls.items() if canon[n] != v)
 
 
@@ -255,7 +246,6 @@ def _strip_tags(html: str) -> str:
 
 
 def mockup_panels(path: Path) -> list[str]:
-    """mockup HTML 의 `<div class="panel">` 안 `<h4>` 제목을 문서 순서대로."""
     src = path.read_text(encoding="utf-8")
     titles: list[str] = []
     for m in re.finditer(r'<div class="panel[^"]*"[^>]*>', src):
@@ -269,7 +259,6 @@ def mockup_panels(path: Path) -> list[str]:
 
 
 def impl_panels(path: Path) -> list[str]:
-    """구현 TSX 의 `className=...panel...` 직후 `<h4>` 제목을 문서 순서대로."""
     src = path.read_text(encoding="utf-8")
     titles: list[str] = []
     for m in re.finditer(r'className=(?:"|\{")([^"]*)"', src):
@@ -282,12 +271,9 @@ def impl_panels(path: Path) -> list[str]:
     return titles
 
 
-# --------------------------------------------------------------------------
 # 문서 파서 (표 = | a | b | ... | 형태)
-# --------------------------------------------------------------------------
 
 def section(doc: str, heading: str) -> str:
-    """`## <heading>` 부터 다음 같은 수준 헤딩 전까지."""
     m = re.search(rf"^##\s+{re.escape(heading)}\s*$", doc, re.M)
     if not m:
         return ""
@@ -328,7 +314,6 @@ def rows(block: str, ncols: int) -> list[list[str]]:
 
 
 def code_cell(cell: str) -> str:
-    """``` `web/src/x.tsx` ``` -> web/src/x.tsx (여러 개면 콤마 분리 후 리스트는 호출부에서)."""
     return cell.replace("`", "").strip()
 
 
@@ -343,9 +328,6 @@ def declared_int(doc: str, label: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
-# --------------------------------------------------------------------------
-# 검사
-# --------------------------------------------------------------------------
 
 def main() -> int:
     emit = "--emit" in sys.argv
@@ -397,7 +379,7 @@ def main() -> int:
     map_doc = MAP_DOC.read_text(encoding="utf-8")
     ledger_doc = LEDGER_DOC.read_text(encoding="utf-8")
 
-    # ---- R1 -------------------------------------------------------------
+    # R1
     map_sec = section(map_doc, "화면 ↔ mockup 매핑 (SPA 구현 대조)")
     panel_sec = section(map_doc, "패널 구조 차집합 (구현 대조)")
     if not map_sec:
@@ -412,7 +394,7 @@ def main() -> int:
         fail("R1", "화면 매핑 표에 행이 없다(열 5개: 구현 파일 | 종류 | 대응 mockup | 근거 | 상태)")
         return report()
 
-    # ---- R2/R3 ----------------------------------------------------------
+    # R2·R3
     declared_impl: dict[str, list[str]] = {}
     # 구현이 없는 mockup 은 별도 표(3열: mockup | 구현 신호 | 비고)로 등재한다.
     unimplemented: dict[str, str] = {}
@@ -442,7 +424,7 @@ def main() -> int:
     for orphan in sorted(declared - scanned):
         fail("R3", f"매핑 표에만 있고 스캔 스코프에 없다(고아): {orphan}")
 
-    # ---- R4 -------------------------------------------------------------
+    # R4
     for f in sorted(scanned & declared):
         src = (ROOT / f).read_text(encoding="utf-8")
         d = DECL_RE.search(src)
@@ -458,7 +440,7 @@ def main() -> int:
         if head != table:
             fail("R4", f"헤더 선언과 매핑 표가 다르다: {f} / 헤더={head or '없음'} 표={table or '없음'}")
 
-    # ---- R5 -------------------------------------------------------------
+    # R5
     mapped_mockups = {mk for v in declared_impl.values() for mk in v}
     for m in mockups:
         rel = f"docs/mockups/{m}"
@@ -479,7 +461,7 @@ def main() -> int:
             fail("R5", f"'구현 없음'으로 등재된 {rel} 의 구현 신호 '{signal}' 가 이제 코드에 있다 "
                        f"({files}) — 매핑 표를 갱신하라")
 
-    # ---- R6/R7 ----------------------------------------------------------
+    # R6·R7
     dev_sec = section(ledger_doc, "정본 이탈 원장")
     if not dev_sec:
         fail("R6", "web/src/design/README.md 에 '## 정본 이탈 원장' 섹션이 없다")
@@ -548,7 +530,7 @@ def main() -> int:
         elif rgbas[f] < ledger_rgba[f]:
             fail("R9", f"rgba 가 줄었으면 상한도 내린다: {f} 상한={ledger_rgba[f]} 실제={rgbas[f]}")
 
-    # ---- R8 -------------------------------------------------------------
+    # R8
     panel_rows = rows(panel_sec, 5)
     per_file_declared: dict[str, set[str]] = {}
     gap_total = 0
@@ -598,7 +580,7 @@ def main() -> int:
             fail("R8", f"쌍별 선언의 합집합이 파일의 패널 전체와 다르다: {f} "
                        f"합집합={sorted(union)} 실제={sorted(actual_impl_all)}")
 
-    # ---- R9 -------------------------------------------------------------
+    # R9
     declared_open = declared_int(ledger_doc, "미해소(OPEN) 상한")
     if declared_open is None:
         fail("R9", "web/src/design/README.md 에 '미해소(OPEN) 상한 = **N**' 줄이 없다")
@@ -621,7 +603,7 @@ def main() -> int:
     elif declared_screens != len(declared_impl):
         fail("R9", f"매핑 집계 불일치: 선언={declared_screens} 실제={len(declared_impl)}")
 
-    # ---- R10 ------------------------------------------------------------
+    # R10
     dupe_sec = section(ledger_doc, "토큰 복제 원장")
     if not dupe_sec:
         fail("R10", "web/src/design/README.md 에 '## 토큰 복제 원장' 섹션이 없다")
