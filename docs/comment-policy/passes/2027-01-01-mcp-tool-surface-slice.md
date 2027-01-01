@@ -1,23 +1,34 @@
-# 2026-12-22 MCP 도구 표면 축 판정 패스 — MCP 도구 표면(session_mcp · k3s_mcp) 주석 필요성 판정 (2026-12-22)
+# 2027-01-01 MCP 도구 표면 축 판정 패스 — MCP 도구 표면(session_mcp · k3s_mcp · github_credentials_mcp) 주석 필요성 판정 (2027-01-01)
 
-범위는 원장 L 표 11행 397줄 + E 표 1행 2줄 = 399줄이다 —
-`data-plane/cmd/agent/k3s_mcp_lane.go` 74줄 · `k3s_mcp_lane_test.go` 62줄 ·
+범위는 원장 L 표 10행 398줄이다 —
+`data-plane/cmd/agent/github_credentials_mcp.go` 64줄 · `github_credentials_mcp_test.go` 15줄 ·
+`k3s_mcp_lane.go` 74줄 · `k3s_mcp_lane_test.go` 63줄 ·
 `k3s_mcp_proxy.go` 44줄 · `k3s_mcp_tool_deny_test.go` 2줄 ·
-`session_mcp_argkeys_test.go` 1줄 · `session_mcp_drop.go` 56줄 ·
-`session_mcp_drop_test.go` 14줄 · `session_mcp_git_push.go` 40줄 ·
-`session_mcp_git_push_test.go` 29줄 · `session_mcp_repo_access.go` 30줄 ·
-`session_mcp_repo_access_test.go` 38줄 · (E 표) `session_mcp_git_push.go` 2줄.
+`session_mcp_drop.go` 62줄 · `session_mcp_drop_test.go` 14줄 ·
+`session_mcp_git_push_test.go` 29줄 · `session_mcp_repo_access.go` 31줄.
 
-같은 축(에이전트가 밖으로 건네는 MCP 도구 표면)이다 — 세션 MCP의 파일 전달·허용목록 클론·허용목록 push,
-그리고 K3s MCP 의 프록시·레인·거부목록. 이번 패스는 2026-12-13 판정(거부되어 머지되지 않음)의
-판정을 현재 main 위에서 다시 확인하고, 같은 축에서 열린 PR 이 건드리지 않는 덩어리
-(`k3s_mcp_lane.go` · `k3s_mcp_lane_test.go` · `k3s_mcp_proxy.go`)를 더해 399줄까지 채웠다.
+같은 축(에이전트가 밖으로 건네는 MCP 도구 표면)이다 — 세션 MCP의 파일 전달·허용목록 클론,
+K3s MCP의 프록시·레인·거부목록, 그리고 GitHub 단명 토큰 설치 서버.
 
-400줄 예산을 넘기지 않은 이유: 이 축에서 열린 PR 이 겹치지 않는 나머지 행은
-`k3s_mcp_monitor_surface.go`(100줄) 하나인데, 이 행을 더하면 499줄이 되어 예산(400줄)을 넘는다.
-덩어리 하나가 예산을 넘으면 그 덩어리만 가져간다는 규칙에 따라 이 행은 남긴다.
+**이 패스는 앞선 두 판정을 현재 main 위에서 다시 한 판정이다.** 2026-12-13 판정은 거부되었고
+(gofmt 결함 · main 과의 충돌 · 완료 기준의 main 이동), 2026-12-22 판정도 거부되었다
+(main 과의 충돌 · 겹침 대조 착오 · 분류 표기 오류 · 유지 묶음 수 불일치). 이번 판정은
+그 거부 사유를 그대로 반영한다.
 
-판정 결과: **제거 7줄(7건) · 유지 392줄(40묶음)**.
+- **충돌 0** — 브랜치를 현재 main 위에서 다시 세웠다(main 을 병합 커밋으로 얹고
+  `docs/comment-policy/ledger.md` 충돌은 main 쪽 값으로 해소했다). 이번 PR 의 diff 는
+  main 기준 주석 7줄 제거 + 원장 10행 갱신 + 이 패스 파일 신설뿐이다.
+- **겹침 대조를 열린 PR 전수로 다시 했다** — 열린 PR 138건(자기 PR 제외 137건)의 변경 파일을
+  전수 대조했다. `session_mcp_argkeys_test.go`(#519) · `session_mcp_git_push.go`(#601) ·
+  `session_mcp_repo_access_test.go`(#597) 는 열린 PR 이 실제로 건드리는 덩어리라
+  「파일이 실제로 겹치는 열린 PR이 있을 때만 그 덩어리를 뺀다」 규칙으로 이번 범위에서 뺐다.
+- **예산을 다시 채웠다** — 400줄 예산 안에서 남은 행을 통째로 가져왔다.
+  `k3s_mcp_monitor_surface.go`(105줄) 와 `platform_tools_mcp.go`(21줄) ·
+  `platform_tools_mcp_test.go`(5줄) 을 더하면 예산을 넘으므로 남긴다.
+- **E 표 `session_mcp_git_push.go`(2줄)** 는 main 이 2026-12-14 에 이미 `완료` 로
+  판정한 행이라 이번 범위 밖이다.
+
+판정 결과: **제거 7줄(7건) · 유지 391줄(42묶음)**.
 
 ## 걷은 것 — 7건, 순 제거 7줄
 
@@ -34,7 +45,7 @@
 구획 표식을 걷어 빈 줄이 두 줄 연속으로 남는 곳은 함께 정리했다(빈 줄은 주석 줄이 아니어서
 원장 줄 수·지문에는 영향을 주지 않는다). 남은 빈 줄은 `gofmt` 판정을 받는다.
 
-## 유지 — 40묶음, 묶음마다 필요 사유 한 문장
+## 유지 — 42묶음, 묶음마다 필요 사유 한 문장
 
 | 묶음 | 필요 사유 |
 | --- | --- |
@@ -50,6 +61,7 @@
 | `k3s_mcp_lane_test.go` 종류를 이름으로 거절 | 거절이 종류만 말하는 이유(모델이 나머지는 열려 있음을 배운다) · 서버가 정규화할 종류를 대소문자 비교로 통과시키지 않는 이유(게이트보다 많이 거절할 수는 있어도 적게는 안 된다) |
 | `k3s_mcp_lane_test.go` 읽을 수 없는 인자 | 서버의 게이트가 뒤에 있다는 이유(좁힘은 그 정책의 부분집합이지 대체가 아니다) · 좁힘을 정책 스위치 안에 두지 않는 이유(allow-all 은 상류를 그대로 돌려 주고 그 pods 에서만 건너뛰어진다) |
 | `k3s_mcp_lane_test.go` 프로토콜·주소 | 레인 세그먼트는 프록시 자신의 것(상류는 자기 경로로 닿는다) · 한 대화짜리 파드와 깨진 주소가 평범한 경로로 떨어지지 않는 이유 · `workID` 의 문자 규칙 · SSE 스트림의 프레이밍은 그대로 통과시키는 이유 · 목록을 이해 못 하면 그대로 통과시키는 이유(빈 목록은 표면 전체를 숨긴다) · 배치에서 한 메시지만 거절할 수 없다는 사실 · 접두가 배포의 MCP 경로를 따른다는 사실 · 두 러너가 같은 레인 주소로 닿는 이유 · 러너별로 대답이 같다는 사실 · 부모 레인과 짝 없는 호출자가 평범한 주소를 유지한다는 사실 |
+| `k3s_mcp_lane_test.go` 정리 도구 주소 | 평범한 주소가 세션 정리 도구(`session_cleanup_delete`)가 실제로 부르는 주소라는 사실(레인 주소로 좁혀 두면 정리 도구가 닿지 않는다) |
 | `k3s_mcp_proxy.go` 파일 머리말 | 토큰을 워크로드 파드·아카이브 밖에 두는 이유(AC-G5·AC-G6) · 승인 게이트를 다시 거치지 않는 이유(K3s MCP 가 스스로 쓰기를 막는다) |
 | `k3s_mcp_proxy.go` 포트 동기화 | 컨트롤 플레인 `adapter/k8s` 와 값을 맞춰야 하는 이유 |
 | `k3s_mcp_proxy.go` 세션 ID 헤더 | 어느 세션에서 온 호출인지 알아야 승인 화면에 보이는 이유(표시 전용) |
@@ -59,7 +71,6 @@
 | `k3s_mcp_proxy.go` 마켓플레이스 | marketplace 부트스트랩과 토큰 발급을 함께 담는 이유(AC-H5) · 디렉터리가 없으면 토큰 발급만 serve 한다 |
 | `k3s_mcp_proxy.go` 레인·경로 | 매니저 쌍 여부를 환경에서 읽는 이유(오타가 시작을 실패시켜야 「짝이 아님」으로 읽히지 않는다) · 거부 필터와 시더의 분기 · 레인 라우팅을 정책 안에 두지 않는 이유(AC-J6) · 경로를 오리진으로 줄이는 이유(경로가 이중으로 붙는다) |
 | `k3s_mcp_tool_deny_test.go` | 거부가 **상류로 새지 않아야 하는** 이유(프록시가 베러러를 쥐고 있어 새면 플랫폼 토큰으로 실행된다) |
-| `session_mcp_argkeys_test.go` | 도구 호출 로그에 **인자 이름만** 남고 값(비밀번호 등)은 남지 않는다는 계약 |
 | `session_mcp_drop.go` 파일 머리말 | `drop_upload`·`drop_download` 가 무엇인지와 계약 원문(`docs/prd/drop-file-share.md` AC-I1~I4)의 위치·**바이트가 MCP 인자·결과를 지나가지 않는** 이유(그만큼 대화 컨텍스트를 태운다)·두 도구가 승인 게이트를 지나지 않는 이유(`docs/session-mcp-tool-surface.md` R1 의 명시적 예외) |
 | `session_mcp_drop.go` 주소·타임아웃 | 컨트롤 플레인 `adapter/k8s` 의 env 상수와 값을 맞춰야 하는 이유·인클러스터 주소가 Traefik→Sablier 를 지나 **잠든 drop 을 깨우는 첫 요청이 최대 1분** 걸린다는 사실(drop README)·전송 상한이 조각 크기보다 큰 이유(깨우기 대기 16 MiB 가 더해진다) |
 | `session_mcp_drop.go` 정체·청크 | 파일 전체에 마감 하나를 걸면 느린 링크에서 정상 전송을 자르기 때문에 **정체**를 잰다는 이유·서버의 64 MiB 상한이 어디서 오는지·같은 offset 에서 409 가 반복되면 서버와 합의가 안 되므로 무한 반복하지 않는 이유 |
@@ -69,16 +80,22 @@
 | `session_mcp_drop.go` 경로·`os.Root` | 공유 볼륨 기준 상대 경로 계약(AC-F5)·`..` 조각과 볼륨 밖 절대 경로를 거절하는 이유·볼륨 밖을 가리키는 링크는 `os.Root` 가 막는다는 사실·Go 1.24 의 `Root` 에 `MkdirAll`·`Rename` 이 없어 조각별로 만들고 이름을 바꾸는 이유 |
 | `session_mcp_drop.go` 이름 정리·업로드·다운로드 | drop 이 준 이름을 믿지 않는 이유(구분자·제어 문자를 바꾸고 점 접두를 접두 `_` 로 바꾼다)·디렉터리를 받지 않는 이유·조각 API 를 쓰는 이유(메모리에 쌓지 않고 409 를 이어받는다)·`complete` 응답에 비밀번호가 없는 사실·목록이 말한 크기보다 1바이트 더 읽어 「더 길다」를 가리는 이유·하나라도 있으면 받기 전에 끝내 절반만 받은 상태를 남기지 않는 이유 |
 | `session_mcp_drop_test.go` | fakeDrop 이 drop 의 서비스 계정 교환·조각 업로드·받기 계약을 그대로 흉내 내는 이유·409 한 번을 끼워 넣어 이어 올리기를 시험하는 이유·307 재전송(Sablier 의 깨우기 동작)·각 단언이 막는 것(AC-I1 결과에 파일 내용이 없음 · AC-I3 게이트웨이에 아무것도 가지 않음 · R2 게이트 없으면 표면이 빈다 · 이름이 정화되지 않아도 대상 디렉터리 밖에 못 만든다) |
-| `session_mcp_git_push.go` 파일 머리말 | 워크로드 파드에 egress 가 없어 클론에서 만든 커밋이 이 도구로만 세션 밖으로 나갈 수 있다는 사실·게이트가 허용목록이라는 사실(`docs/session-mcp-tool-surface.md` R1 의 세 번째 예외)·**스크래치 bare 저장소로 먼저 fetch 하고 hooks off 로 push** 하는 이유(클론의 설정이 실행되지 않는다) |
-| `session_mcp_git_push.go` 계약·보안 | pushTimeout 이 클론과 같은 5분인 이유·clonePathBase 가 접수 번호뿐인 이유·분기 이름 규칙을 잘라 내는 이유(R3 — 허용목록과 토큰 발급 전에 막는다)·심볼릭 링크로 가리킨 디렉터리를 거부하는 이유·`--file` 로 config 를 읽어 include 를 따라가지 않는 이유·`GIT_CONFIG_PARAMETERS` 가 로컬 전송에서 버려져 `--upload-pack` 으로 타는 이유·클론이 다른 uid 소유(EFS 50000)라 `safe.directory` 가 필요하다는 사실과 그 위험을 받아들이기로 한 근거·refspec 앞에 `+` 를 붙이지 않아 non-fast-forward 를 강제하지 않는 이유 |
 | `session_mcp_git_push_test.go` | fakeClone 이 두는 모양과 무엇을 읽지 않는지·AC-H6 왕복(허용목록 → 단일 저장소 쓰기 토큰 → URL 스코프 헤더)·R3·심볼릭 링크 위험·허용목록 밖이면 아무것도 밀지 않고 요청 도구를 가리키는 이유·익명 폴백이 없는 이유·실패에서 자격 증명을 지우는 이유·클론에 심은 함정이 설정대로 실행되지 않는지·원격이 앞서면 stale 클론을 거부하는 이유·가짜 훅을 테스트 커밋 뒤에 넣는 순서 제약 |
 | `session_mcp_repo_access.go` | 허용목록의 의미와 AC-H4·AC-H5·컨트롤 플레인 env 와 값을 맞춰야 하는 이유·`githubPathPattern` 이 그 아래 아무것도 받지 않는 이유·두 halves 가 모두 있어야 할 때만 클라이언트가 있고 없으면 도구 목록에서 빠지는 이유·토큰을 매 호출마다 다시 읽는 이유·프록시가 토큰을 주입해 이쪽이 토큰을 보내지 않는 이유·헤더가 **승인한 그 URL** 로만 묶이는 이유·`scopedAuthEnv` 가 clone 의 `.git/config` 에 토큰을 남기지 않는 이유·요청 도구가 승인 게이트를 지나지 않는 이유(사람이 컨트롤 플레인에서 결정한다) |
-| `session_mcp_repo_access_test.go` | 허용목록이 게이트를 **대체**하는 것(허용목록 없으면 익명 클론·게이트 없으면 요청 도구가 없다 · 물을 수 없는 허용목록은 아무것도 클론하지 않는다)·토큰이 도구 결과·로그·사람이 읽는 승인 맥락 어디에도 남지 않는다는 AC-H5 계약·R2·R3·AC-H4·AC-F3·R7·프로젝션 토큰을 kubelet 이 제자리에서 회전한다는 사실·토큰을 못 쓴 경우의 표면(비밀은 지운다) |
-| (E 표) `session_mcp_git_push.go` | `source` 가 클론의 작업 트리라는 사실(클론과 스크래치 bare 저장소가 함께 있어 이름만으로는 보이지 않는다)·`remote` 이 **허용목록에 물어본 그 URL** 이라는 사실(승인한 저장소로만 밀린다) |
+| `github_credentials_mcp.go` 파일 머리말 | 토큰이 대화·세션 출력·텔레메트리에 남던 것을 이 서버가 없앤 이유(지금 그 경로가 없다)·결과가 만료·저장소·권한과 쓰인 파일만 말하고 토큰은 말하지 않는 계약·인자를 K3s MCP 의 인자 그대로 통과시키는 이유(2026-12-09 사용자 결정) |
+| `github_credentials_mcp.go` 서버 이름·타임아웃 | 두 CLI 가 같은 이름으로 등록해 도구 이름이 `mcp__github__github_credentials_install` 로 같아지는 이유·타임아웃을 K3s MCP 도구 타임아웃과 같게 둔 이유(K3s MCP 가 자체 승인 때문에 호출을 붙들 수 있다) |
+| `github_credentials_mcp.go` 토큰 패턴 | 모든 GitHub 토큰 접두사를(`ghp_`·`gho_`·`ghu_`·`ghs_`·`ghr_`·`github_pat_`) 덮는 이유·상류에서 온 토큰 모양이 도구 결과로 새면 함께 지워지는 이유(에러 문구가 토큰을 흘리는 일을 막는다) |
+| `github_credentials_mcp.go` `git config` 우회 | `git config` 를 필드로 둔 이유(테스트가 대신 설 수 있다) |
+| `github_credentials_mcp.go` CLI 계약 | `--k3s-mcp-url`·`--home` 플래그와 stdin 이 닫힐 때까지 serve 하는 계약(러너가 넘기는 값이 그대로 계약이다) |
+| `github_credentials_mcp.go` 루프백·검증 | 사이드카가 loopback 이라 환경 프록시가 호출을 데려가면 안 되는 이유·loopback 주소만 받는 이유(그 밖의 주소면 토큰이 파드 밖으로 나갈 수 있다) |
+| `github_credentials_mcp.go` 결과·오류 | 결과가 발급된 토큰의 메타데이터와 쓰인 파일만 담는 이유·설치 실패 세 가지를 나눠 둔 이유(에이전트 라우트가 각자 상태로 답해야 한다) |
+| `github_credentials_mcp.go` 설치·발급 | 토큰을 **쓰는 파드 안에서** 발급과 쓰기가 끝나는 이유(토큰이 그 파드를 나가지 않는다)·이 프로세스가 K3s MCP 베러러를 쥐지 않는 이유(사이드카가 붙인다) |
+| `github_credentials_mcp.go` 파일 쓰기 | 토큰이 URL userinfo 와 YAML 스칼라로 들어가 그래서 토큰 문자 집합 밖에 못 쓰는 이유·다른 호스트의 설정을 지우지 않는 이유·gh 의 `config.yml` 에 `version` 이 없으면 gh 가 `hosts.yml` 을 옮기며 사용자 조회를 시도해 모든 gh 명령이 실패하는 이유·rename 이 심볼릭 링크를 따라가지 않고 그 항목 자체를 바꾸는 이유 |
+| `github_credentials_mcp_test.go` | fake K3s GitHub MCP 가 K3s MCP 와 같은 모양으로 답하고 받은 인자를 기록하는 이유·AC-E9·AC-M5 계약(토큰은 git·gh 파일에 · 인자는 그대로 · 결과에는 파일 이름만)·반복 설치가 다른 호스트 항목을 지키는 이유·거절이 토큰 모양을 지운 도구 오류로 돌아오고 아무것도 쓰이지 않는 이유·AC-E10(에이전트 라우트가 이 파드의 사이드카로 발급하고 이 파드 HOME 에 쓴다) |
 
 ## 남기는 형태
 
-남긴 392줄은 모두 사유가 코드·문서 안에서 복원되지 않는 자리다 — 외부 계약(drop 저장소의 아이디 규칙·
-청크 상한·Sablier 의 깨우기 동작 · `dlddu/reconciler-local` 의 거부목록), 클러스터·파일시스템 제약
-(EFS 의 uid 50000 · `os.Root` · `GIT_CONFIG_PARAMETERS` 가 로컬 전송에서 버려지는 일),
+남긴 391줄은 모두 사유가 코드·문서 안에서 복원되지 않는 자리다 — 외부 계약(drop 저장소의 아이디 규칙·
+청크 상한·Sablier 의 깨우기 동작 · GitHub 토큰 접두사 · K3s MCP 도구 타임아웃),
+클러스터·파일시스템 제약(`os.Root` · `loopback` 만 허용되는 MCP 주소),
 그리고 각 테스트 단언이 막는 것. 지운 7줄은 같은 정보의 사본(선언 재진술 4건)과 구획을 알리는 장식(3건)이었다.
