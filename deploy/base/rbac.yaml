@@ -1,13 +1,12 @@
 # RBAC for the control plane to manage data plane pods AND session state in its
 # own namespace (AC-A1/A2/A3, AC-C1). The client-go orchestrator creates one pod
-# per session, polls it to Ready (get), and deletes it on terminate/snapshot.
+# per session, polls it to Ready and deletes it on terminate/snapshot.
 # The ConfigMap/Lease state store keeps one ConfigMap per session (session
-# metadata) and one Lease per session (occupancy lock), so the Role also grants
-# configmaps and coordination.k8s.io/leases. Namespaced Role (not ClusterRole):
-# session pods, ConfigMaps, and Leases all live in the control plane's own
-# namespace. Workload snapshot/restore needs no extra RBAC either — it is
-# agent-driven in-pod (the control plane talks to the pod's agent over HTTP and
-# streams the filesystem archive to the checkpoint store).
+# metadata) and one Lease per session (occupancy lock). Namespaced Role (not
+# ClusterRole): session pods, ConfigMaps, and Leases all live in the control
+# plane's own namespace. Workload snapshot/restore needs no extra RBAC either —
+# it is agent-driven in-pod (the control plane talks to the pod's agent over HTTP
+# and streams the filesystem archive to the checkpoint store).
 #
 # Applied by Flux alongside deployment.yaml into the session-platform namespace
 # (cluster/session-platform.yaml). The namespace is intentionally omitted so the
