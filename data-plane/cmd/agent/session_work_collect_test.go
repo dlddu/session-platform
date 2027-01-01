@@ -66,8 +66,8 @@ func TestAVersionSevenSlotCarriesItsObservationsOver(t *testing.T) {
 
 	mustWork(t, s, "task_list", map[string]any{})
 
-	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionNoMonitorRow {
-		t.Fatalf("version = %d, want %d", v, workSchemaVersionNoMonitorRow)
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionDelivery {
+		t.Fatalf("version = %d, want %d", v, workSchemaVersionDelivery)
 	}
 	for _, table := range []string{"sp_work_completion_check", "sp_work_observed_turn", "sp_work_completed_result", "sp_work_decided_result",
 		"sp_work_decided_basis", "sp_work_result_offer", "sp_work_result_check", "sp_work_check_source"} {
@@ -146,10 +146,10 @@ func TestACompletionVerdictQuotesTheTasksCriteriaAsTheyAreNow(t *testing.T) {
 	stale := resultVerdictArgs(t, s, id, turn, "stale")
 	mustWork(t, s, "task_put", map[string]any{"id": id, "request_id": "reword", "expected_version": taskVersionOf(t, s, id),
 		"task": map[string]any{"session_id": "worker-1", "title": "작업 '하나'", "description": "목적과 요구",
-			"completion_criteria": "PR 이 머지되고 배포되면 끝", "status": workStatusPlanned}})
+			"completion_criteria": "PR 이 머지되면 끝\n배포도 확인", "status": workStatusPlanned}})
 	wantWorkCode(t, s, taskCompletionVerdictTool, stale, "conflict")
 	mustWork(t, s, taskCompletionVerdictTool, resultVerdictArgs(t, s, id, turn, "current"))
-	if got := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id})["completion_verdict"].(map[string]any); got["completion_criteria"] != "PR 이 머지되고 배포되면 끝" {
+	if got := mustWork(t, s, taskBookGetTool, map[string]any{"task_id": id})["completion_verdict"].(map[string]any); got["completion_criteria"] != "PR 이 머지되면 끝\n배포도 확인" {
 		t.Fatalf("recorded verdict: %v", got)
 	}
 }
@@ -174,8 +174,8 @@ func TestAVersionEightSlotRenamesItsCompletionChecks(t *testing.T) {
 
 	mustWork(t, s, "task_list", map[string]any{})
 
-	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionNoMonitorRow {
-		t.Fatalf("version = %d, want %d", v, workSchemaVersionNoMonitorRow)
+	if v := workRow(t, s, "SELECT version AS v FROM sp_work_meta")["v"].(int64); v != workSchemaVersionDelivery {
+		t.Fatalf("version = %d, want %d", v, workSchemaVersionDelivery)
 	}
 	if workTableIsThere(t, s, "sp_work_completion_check") {
 		t.Fatal("the old table survived the step")

@@ -41,9 +41,11 @@ const (
 	legacyWorkloadCodexChat = "codex-chat"
 
 	// Keep in sync with control-plane/internal/adapter/k8s (CodexModelEnvVar).
-	codexModelEnv           = "CODEX_MODEL"
-	codexReasoningEffortEnv = "CODEX_REASONING_EFFORT"
-	codexRunnerBinaryEnv    = "CODEX_RUNNER_BIN"
+	codexModelEnv                = "CODEX_MODEL"
+	codexReasoningEffortEnv      = "CODEX_REASONING_EFFORT"
+	codexRunnerBinaryEnv         = "CODEX_RUNNER_BIN"
+	managerMonitorCodexModelEnv  = "MANAGER_MONITOR_CODEX_MODEL"
+	managerMonitorCodexEffortEnv = "MANAGER_MONITOR_CODEX_EFFORT"
 	// codex's telemetry goes straight to Grafana Cloud's OTLP gateway. The
 	// endpoint is the gateway's base URL (…grafana.net/otlp); username is the
 	// stack's numeric instance id and token an access policy token with
@@ -81,6 +83,9 @@ const (
 	codexManagerWorkDBServerName = "db"
 	// codexSchedulerServerName is the sidecar's scheduler MCP (AC-P1).
 	codexSchedulerServerName = "scheduler"
+	// codexPlatformToolsServerName is the sidecar's platform tools MCP (AC-J10).
+	// Keep in sync with claude-runner/monitor.mjs (MONITOR_SERVERS).
+	codexPlatformToolsServerName = "platform"
 
 	// The slot login file of both codex types and its HOME place (AC-M2,
 	// AC-N6).
@@ -122,6 +127,9 @@ type codexCLI struct {
 	// schedulerURL is the sidecar's scheduler MCP (AC-P1); empty registers no
 	// `scheduler` server.
 	schedulerURL string
+	// platformToolsURL is the sidecar's platform tools MCP (AC-J10),
+	// codex-manager only; empty registers no `platform` server.
+	platformToolsURL string
 	// otelEndpoint is the OTLP/HTTP base URL (codexOTelEndpointEnv); empty
 	// renders no [otel] table.
 	otelEndpoint string
@@ -258,6 +266,7 @@ func (c codexCLI) ensureHome(homeDir string, _ toolSurface) error {
 		skillsDir:        skillsDir,
 		managerWorkDBURL: c.managerWorkDBURL,
 		schedulerURL:     c.schedulerURL,
+		platformToolsURL: c.platformToolsURL,
 		otelEndpoint:     c.otelEndpoint,
 	}
 	if cfg.otelEndpoint != "" {
@@ -416,6 +425,9 @@ func codexLaneCLIFromEnv(workload string, logger *slog.Logger, lane managerLane)
 		if cli.managerWorkDBURL, err = managerWorkDBMCPURLFromEnv(); err != nil {
 			return codexCLI{}, err
 		}
+		if cli.platformToolsURL, err = platformToolsMCPURLFromEnv(os.Getenv); err != nil {
+			return codexCLI{}, err
+		}
 		// A lane calls the database as itself. Deriving the address here rather
 		// than taking one from the environment keeps the lane's identity tied to
 		// the workload the platform started as that lane (AC-N11).
@@ -458,7 +470,15 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 	if err != nil {
 		return nil, err
 	}
-	effort := os.Getenv(codexReasoningEffortEnv)
+	model := env(codexModelEnv, platformDefaultModel)
+	effortKey := codexReasoningEffortEnv
+	if lane.role == laneMonitor && !cli.task {
+		model = env(managerMonitorCodexModelEnv, model)
+		if os.Getenv(managerMonitorCodexEffortEnv) != "" {
+			effortKey = managerMonitorCodexEffortEnv
+		}
+	}
+	effort := os.Getenv(effortKey)
 	// Both types keep their ChatGPT login in a pool slot (AC-M2, AC-N6). A
 	// manager's two lanes share one slot object: the login is one file, and one
 	// process's lock is what keeps their copies from racing (auth_slot.go).
@@ -471,7 +491,7 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 	}
 	// codex-manager's effort is only ever the ConfigMap default (AC-J1).
 	if effort != "" && !slices.Contains(codexReasoningEfforts, effort) {
-		return nil, fmt.Errorf("%s must be one of %s, got %q", codexReasoningEffortEnv, strings.Join(codexReasoningEfforts, ", "), effort)
+		return nil, fmt.Errorf("%s must be one of %s, got %q", effortKey, strings.Join(codexReasoningEfforts, ", "), effort)
 	}
 	cli.effort = effort
 	otel, err := codexOTelFromEnv()
@@ -488,6 +508,9 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 	redact := codexRedactionLiterals()
 	runEnv := otel.runEnv(os.Getenv(sessionIDEnv), cli.workloadName(), lane.role)
 	proof, err := monitorProofFromEnv(lane)
+	if path := os.Getenv("MONITOR_LANE_PROOF_FILE"); lane.role == laneParent && path != "" {
+		proof, err = newMonitorProof(path + ".parent")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -496,9 +519,21 @@ func newCodexWorkloadFromEnv(workload string, logger *slog.Logger, restoreMode b
 		redact = append(redact, proof)
 		cli.monitorAuth = true
 	}
+	var role *roleInstructions
+	if cli.task && lane.role == "" {
+		// codex-task is the one codex type a role session runs on (AC-R1).
+		var mcpURL string
+		if cli.k3sProxyURL != "" {
+			if mcpURL, err = k3sProxyMCPURL(cli.k3sProxyURL); err != nil {
+				return nil, err
+			}
+		}
+		role = roleSessionFromEnv(func() string { return mcpURL }, stateDir)
+	}
 	return newClaudeWorkload(claudeConfig{
+		Role:        role,
 		StateDir:    stateDir,
-		Model:       env(codexModelEnv, platformDefaultModel),
+		Model:       model,
 		Binary:      env(codexRunnerBinaryEnv, defaultCodexRunnerBinary),
 		RestoreMode: restoreMode,
 		Runner:      execCommandRunner{},
@@ -680,6 +715,7 @@ func renderCodexConfigForHome(home string, task bool) error {
 		schedulerURL: "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(k3sMCPProxyPort)) + schedulerMCPPath}
 	if !task {
 		cfg.managerWorkDBURL = "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(k3sMCPProxyPort)) + managerWorkDBMCPPath
+		cfg.platformToolsURL = "http://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(k3sMCPProxyPort)) + platformToolsMCPPath
 	}
 	return writeCodexConfig(filepath.Join(home, codexConfigDirName, codexConfigFileName), renderCodexConfig(cfg))
 }

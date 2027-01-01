@@ -25,6 +25,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/dlddu/session-platform/control-plane/internal/observability"
 	"github.com/dlddu/session-platform/control-plane/internal/session"
 	"github.com/dlddu/session-platform/control-plane/internal/store"
 )
@@ -146,12 +147,23 @@ func (s *Store) Put(ctx context.Context, sess *session.Session) error {
 }
 
 // Get returns the session, or session.ErrNotFound if no ConfigMap exists.
+//
+// This read is spanned because it is the only place a session record is
+// fetched, and the apiserver is a remote the control plane shares with every
+// other client in the cluster: a request that spent its time waiting here was
+// not slow in anything this process computed, and nothing above this line can
+// tell the difference.
 func (s *Store) Get(ctx context.Context, id string) (*session.Session, error) {
+	_, span := observability.StartSpan(ctx, "store.get session", observability.SpanKindClient)
+	defer span.End()
+	span.SetAttr("session.id", id)
 	cm, err := s.client.CoreV1().ConfigMaps(s.namespace).Get(ctx, cmName(id), metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
+			span.SetAttr("session.found", false)
 			return nil, session.ErrNotFound
 		}
+		span.Fail(err)
 		return nil, fmt.Errorf("get configmap %s: %w", cmName(id), err)
 	}
 	return decode(cm)
@@ -611,6 +623,9 @@ func ensureLabels(cm *corev1.ConfigMap, id string) {
 // deliberately hidden by session.Session's public JSON contract, so the state
 // adapter carries it in this private envelope while leaving API responses clean.
 type storedSession struct {
+	ResumeAttempts int    `json:"resumeAttempts,omitempty"`
+	ParentResume   string `json:"parentResume,omitempty"`
+	ResumePending  bool   `json:"resumePending,omitempty"`
 	session.Session
 	SnapshotTransaction *session.SnapshotTransaction `json:"snapshotTxn,omitempty"`
 	session.LegacyDoubleMemory
@@ -625,6 +640,8 @@ func decode(cm *corev1.ConfigMap) (*session.Session, error) {
 	if err := json.Unmarshal([]byte(raw), &stored); err != nil {
 		return nil, fmt.Errorf("decode session from configmap %s: %w", cm.Name, err)
 	}
+	stored.Session.ResumeAttempts = stored.ResumeAttempts
+	stored.Session.ParentResume, stored.Session.ResumePending = stored.ParentResume, stored.ResumePending
 	stored.Session.SnapshotTransaction = stored.SnapshotTransaction
 	stored.LegacyDoubleMemory.Fold(&stored.Session.MemoryMultiplier)
 	return &stored.Session, nil
@@ -633,6 +650,9 @@ func decode(cm *corev1.ConfigMap) (*session.Session, error) {
 func encodeInto(cm *corev1.ConfigMap, sess *session.Session) error {
 	b, err := json.Marshal(storedSession{
 		Session:             *sess,
+		ParentResume:        sess.ParentResume,
+		ResumePending:       sess.ResumePending,
+		ResumeAttempts:      sess.ResumeAttempts,
 		SnapshotTransaction: sess.SnapshotTransaction,
 	})
 	if err != nil {
