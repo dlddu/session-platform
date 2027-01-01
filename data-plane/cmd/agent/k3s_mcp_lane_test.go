@@ -170,6 +170,43 @@ func TestK3SMCPMonitorLaneRefusesAlwaysApprovedCalls(t *testing.T) {
 	}
 }
 
+// 검증 AC: AC-N24
+func TestK3SMCPMonitorLaneDoesNotDeleteSessionsDirectly(t *testing.T) {
+	const list = `{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"session_list"},{"name":"session_delete"},{"name":"session_read"}]}}`
+	const call = `{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"session_delete","arguments":{"id":"s1"}}}`
+	respond := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(list))
+	}
+	for path, want := range map[string]string{
+		k3sMonitorAddress: "session_list,session_read",
+		k3sParentAddress:  "session_list,session_delete,session_read",
+		"/mcp":            "session_list,session_delete,session_read",
+	} {
+		handler, _ := newLaneTestProxy(t, true, k3sMCPToolPolicyAllowAll, respond)
+		recorder := postK3SMCPAt(handler, path, `{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)
+		if got := strings.Join(listedK3SToolNames(t, recorder.Body.String()), ","); got != want {
+			t.Errorf("%s tools = %q, want %q", path, got, want)
+		}
+	}
+	handler, seen := newLaneTestProxy(t, true, k3sMCPToolPolicyAllowAll, nil)
+	recorder := postK3SMCPAt(handler, k3sMonitorAddress, call)
+	if !strings.Contains(recorder.Body.String(), `"isError":true`) || !strings.Contains(recorder.Body.String(), sessionCleanupDeleteTool) {
+		t.Errorf("the refusal does not name the deletion to use instead: %s", recorder.Body.String())
+	}
+	if len(seen.bodies) != 0 {
+		t.Errorf("a refused session_delete reached the upstream: %q", seen.bodies)
+	}
+	// The plain address is the one session_cleanup_delete itself calls.
+	for _, path := range []string{k3sParentAddress, "/mcp"} {
+		handler, seen := newLaneTestProxy(t, true, k3sMCPToolPolicyAllowAll, nil)
+		postK3SMCPAt(handler, path, call)
+		if len(seen.bodies) != 1 {
+			t.Errorf("%s: session_delete was not forwarded", path)
+		}
+	}
+}
+
 // General monitoring is what survives: Pod status, a container's log, a
 // rollout's events, and plain listing. Each has to arrive upstream with its
 // arguments untouched.

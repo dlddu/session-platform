@@ -26,7 +26,7 @@ func (h resultLanes) task(id string) map[string]any {
 }
 
 func (h resultLanes) putArgs(id, key, status string, version any) map[string]any {
-	return map[string]any{"id": id, "request_id": key, "expected_version": version, "task": map[string]any{"session_id": h.session, "title": "handover report", "description": "verify monitor delivery", "completion_criteria": reportCriteria, "status": status}}
+	return map[string]any{"id": id, "request_id": key, "expected_version": version, "task": map[string]any{"session_id": h.session, "title": "handover report", "description": "verify monitor delivery", "delivery": map[string]any{"kinds": []string{"document"}}, "completion_criteria": reportCriteria, "status": status}}
 }
 
 func (h resultLanes) write(id, key, name string, fields map[string]any) map[string]any {
@@ -85,7 +85,7 @@ func (h resultLanes) collect(ctx context.Context, a resultAssignment, issued map
 			case <-time.After(time.Second):
 			}
 		case "done":
-			if answer["ticket"] != ticket || answer["seq"] != seq || answer["status"] != "ok" || answer["final_answer"] != "Observed monitor instruction: "+a.prompt {
+			if answer["ticket"] != ticket || answer["seq"] != seq || answer["status"] != "ok" || answer["final_answer"] != "Observed monitor instruction: "+a.prompt+"\npublished_document | report | returned instruction\nread_document | report | verified instruction" {
 				h.t.Fatalf("wrong final for %v: %v", issued, answer)
 			}
 			end, _ := answer["ended_at"].(string)
@@ -93,8 +93,7 @@ func (h resultLanes) collect(ctx context.Context, a resultAssignment, issued map
 				h.t.Fatalf("ticket end: %v", answer)
 			}
 			// Reading the answer collected it onto the turn: the receipt, the
-			// accepted seq and the final. Saying again that the work went out
-			// restates that record.
+			// accepted seq and the final.
 			if answer["collected"] != "answered" {
 				h.t.Fatalf("lane_answer did not collect %s onto its turn: %v", ticket, answer)
 			}
@@ -124,7 +123,7 @@ func (h resultLanes) verify(a resultAssignment, final map[string]any) {
 	h.t.Helper()
 	state := h.task(a.id)
 	criteria := state["task"].(map[string]any)["completion_criteria"]
-	if criteria != reportCriteria || final["final_answer"] != "Observed monitor instruction: "+a.prompt {
+	if criteria != reportCriteria || final["final_answer"] != "Observed monitor instruction: "+a.prompt+"\npublished_document | report | returned instruction\nread_document | report | verified instruction" {
 		h.t.Fatalf("result for %v did not meet %v: %v", a.turn, criteria, final)
 	}
 	// The verdict is its own call now, and the counter it swaps on is answered
@@ -132,7 +131,7 @@ func (h resultLanes) verify(a resultAssignment, final map[string]any) {
 	h.monitor("task_completion_verdict_put", map[string]any{
 		"task_id": a.id, "request_id": a.key + "-verify",
 		"expected_book_version": state["book_version"],
-		"result_turn_id":        a.turn, "completion_criteria": criteria,
+		"task_version":          state["task"].(map[string]any)["version"], "turn_version": state["turn_version"], "checks": []map[string]any{{"item": "published_document", "state": "met", "turn_id": a.turn, "reference": "report", "observation": "returned instruction"}, {"item": "read_document", "state": "met", "turn_id": a.turn, "reference": "report", "observation": "verified instruction"}}, "result_turn_id": a.turn, "completion_criteria": criteria,
 		"evidence": fmt.Sprintf("Ticket %s returned the exact assigned instruction: %s", final["ticket"], a.prompt),
 	})
 }

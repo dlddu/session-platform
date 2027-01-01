@@ -146,6 +146,7 @@ func main() {
 			Tools:          auth.tools,
 			CLI:            claudeCLI{effort: auth.effort, platform: platform, agentURL: loopbackAgentURL(addr), agentBinary: agentExecutable()},
 			RunEnv:         otel.claudeRunEnv(os.Getenv(sessionIDEnv)),
+			Role:           roleSessionFromEnv(platform.mcpURL, env("CLAUDE_CODE_STATE_DIR", defaultClaudeStateDir)),
 			ScrollbackFile: scrollbackMirrorPath(env("CLAUDE_CODE_STATE_DIR", defaultClaudeStateDir)),
 		})
 		if err != nil {
@@ -212,6 +213,7 @@ func main() {
 				logger.Error("failed to initialise the monitor lane", "workload", workload, "err", err)
 				os.Exit(1)
 			}
+			claude.incarnation, monitor.incarnation = parentLane.incarnation, monitorIncarnation
 			a.monitor = monitor
 			// Both lanes know the pair before either serves anything, so a
 			// plugin refresh can never reach one HOME and call that the pod's
@@ -299,6 +301,7 @@ func main() {
 			os.Exit(1)
 		}
 		handler = proxy
+		var manager *managerWorkDB
 		if proxy.seeder != nil {
 			go proxy.seeder.run(context.Background())
 		}
@@ -350,7 +353,9 @@ func main() {
 				os.Exit(1)
 			}
 			if paired {
+				manager = db
 				db.monitorLane = newMonitorLaneClient(writeURL)
+				go db.runAnswerFollow(context.Background(), answerFollowPoll)
 				if db.parentAgent != nil {
 					db.directChanged = make(chan struct{}, 1)
 					db.directEndpoint = db.workerEndpoint
@@ -380,9 +385,23 @@ func main() {
 				os.Exit(1)
 			}
 			sched := newScheduler(agent, logger)
+			if manager != nil && manager.reclaimURL != "" && os.Getenv(sessionIDEnv) != "" {
+				manager.resume = newParentCoordinator(manager, sched, agent)
+				go manager.resume.run(context.Background())
+			}
 			go sched.run(context.Background())
 			handler = withScheduler(handler, sched)
 			logger.Info("scheduler mcp enabled", "path", schedulerMCPPath)
+		}
+		tools, err := platformToolsFromEnv(os.Getenv)
+		if err != nil {
+			logger.Error("invalid platform tools configuration", "err", err)
+			os.Exit(1)
+		}
+		if tools != nil {
+			handler = withPlatformTools(handler, tools)
+			logger.Info("platform tools mcp enabled", "path", platformToolsMCPPath,
+				"sessions", tools.sessions != nil, "pocket_aide", tools.pocketAide != nil)
 		}
 		logger.Info("k3s mcp proxy started", "addr", addr, "configured", token != "",
 			"session_id_header", k3sMCPFixedHeaders(os.Getenv(sessionIDEnv)) != nil)
@@ -390,6 +409,7 @@ func main() {
 		logger.Error("unknown data plane workload", "workload", workload)
 		os.Exit(1)
 	}
+	stopTranscripts := a.startTranscripts(workload, logger)
 	if handler == nil {
 		handler = routes(logger, a)
 		run := &autoArchiveRunner{
@@ -437,6 +457,7 @@ func main() {
 			a.resumePaused()
 			sh.hangup(logger)
 		}
+		stopTranscripts()
 		os.Exit(0)
 	case <-a.exited:
 		// Exit so the kubelet restarts the container with a fresh shell (AC-D1).

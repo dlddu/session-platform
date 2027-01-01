@@ -65,6 +65,21 @@ var workRoundDroppedIndexes = []string{
 // simply was not mentioned.
 const workRoundPreservedHeader = "sp_work_round"
 
+// roundLedgerEmpty reports whether an earlier image left this slot no
+// reservation to read. An unreadable slot is not empty: hiding the read there
+// would hide a reservation a restart has to reconcile.
+func (s *managerWorkDB) roundLedgerEmpty(ctx context.Context) bool {
+	return s.listingFact(ctx, func(ctx context.Context, tx *sql.Tx) (bool, error) {
+		present, err := workTableExists(ctx, tx, "sp_work_round_effect")
+		if err != nil || !present {
+			return !present, err
+		}
+		var empty bool
+		err = tx.QueryRowContext(ctx, "SELECT NOT EXISTS(SELECT 1 FROM sp_work_round_effect)").Scan(&empty)
+		return empty, err
+	})
+}
+
 func isRoundTool(name string) bool { return name == roundInspect }
 
 func roundDefinitions() []map[string]any {
@@ -72,7 +87,7 @@ func roundDefinitions() []map[string]any {
 	integer := map[string]any{"type": "integer", "minimum": 0}
 	return []map[string]any{{
 		"name":        roundInspect,
-		"description": "Read back the reservations this slot has handed out and what became of each: the operation key, the permission it was issued under, and whether the receiving turn recorded a receipt. Spans every run on purpose, which is what a restart reconciles against. Page with after_id and after_turn_id; no next_cursor means the last page.",
+		"description": "Read back the reservations an earlier image handed out on this slot and what became of each; no new ones are made: the operation key, the permission it was issued under, and whether the receiving turn recorded a receipt. Spans every run on purpose, which is what a restart reconciles against. Page with after_id and after_turn_id; no next_cursor means the last page.",
 		"inputSchema": map[string]any{"type": "object", "properties": map[string]any{
 			"limit": integer, "after_id": str, "after_turn_id": integer,
 		}, "required": []string{}, "additionalProperties": false},
