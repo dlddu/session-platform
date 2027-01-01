@@ -41,6 +41,7 @@ const (
 	codexSkillsToolTimeout = codexSkillsRefreshTimeout + 15*time.Second
 	// Scheduler calls only touch the sidecar's memory (AC-P1).
 	codexSchedulerToolTimeout = 30 * time.Second
+	codexPlatformToolTimeout  = platformInstallTimeout + 15*time.Second
 )
 
 // codexDisabledFeatures are the codex features that would give the model a
@@ -69,6 +70,8 @@ type codexConfig struct {
 	managerWorkDBURL string
 	// schedulerURL is the sidecar's scheduler MCP (AC-P1), or empty.
 	schedulerURL string
+	// platformToolsURL is the sidecar's platform tools MCP (AC-J10), or empty.
+	platformToolsURL string
 	// agentBinary is this binary, which codex spawns as the skills MCP and,
 	// in codex-task, the GitHub credentials MCP (AC-M5).
 	agentBinary string
@@ -150,6 +153,12 @@ func renderCodexConfig(cfg codexConfig) []byte {
 		doc.set("url", tomlString(cfg.schedulerURL))
 		doc.set("default_tools_approval_mode", tomlString("approve"))
 		doc.set("tool_timeout_sec", tomlInt(int64(codexSchedulerToolTimeout/time.Second)))
+	}
+	if cfg.platformToolsURL != "" {
+		doc.table("mcp_servers", codexPlatformToolsServerName)
+		doc.set("url", tomlString(cfg.platformToolsURL))
+		doc.set("default_tools_approval_mode", tomlString("approve"))
+		doc.set("tool_timeout_sec", tomlInt(int64(codexPlatformToolTimeout/time.Second)))
 	}
 	// codex-task alone: it has the shell that runs git and gh, and the
 	// server's tokens come only through the K3s MCP sidecar (AC-M5).

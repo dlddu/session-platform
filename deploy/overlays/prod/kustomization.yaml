@@ -34,3 +34,5 @@ patches:
                 env:
                   - name: MONITOR_RECLAIM_GRANT_SOURCE
                     value: deployment
+                  - name: LEFTOVER_SWEEP_ENABLED
+                    value: "true"
