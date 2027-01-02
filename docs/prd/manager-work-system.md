@@ -99,6 +99,11 @@
 - **달성 가치**: V9
 - **구체화 대상**: AC-N19(완료)·AC-N24(세션 정리)
 
+### AC-N28: 모니터의 회차는 살아 있는 기록만 읽고, 남은 예약은 대조만 한다
+- **설명**: 통합 모니터의 정기 회차는 자기 명단을 만들지 않는다. 회차는 살아 있는 작업을 planned 순서로, 이어서 running 순서로 읽고, 각 작업의 열린 턴을 그 작업의 커서로 훑는다. 회차 전용 도구는 하나뿐이다 — `monitor_round_inspect` 는 옛 이미지가 남긴 예약 원장(실행 키·발급 당시 권한·받는 턴의 영수증 유무)을 세대 구분 없이 읽는다. 새 예약은 만들지 않고, 회차는 아무것도 쓰지 않으며, 어디까지 왔는지를 적는 칸도 없다. 이 이미지가 만드는 회차 표는 네 개(`sp_work_round_scope`·`sp_work_round_effect`·`sp_work_round_permit`·`sp_work_round_retry`)뿐이고, 옛 명단 표(`sp_work_round`·`sp_work_round_item`)는 만들지도 읽지도 쓰지도 않는다. 끊긴 회차는 첫 페이지부터 다시 읽는다.
+- **달성 가치**: V9, V3(장기 세션), V1
+- **구체화 대상**: AC-N9(작업 기록)·AC-N11(대화하는 쪽과 일을 돌보는 쪽)·AC-N22(직접 맡은 일)
+
 ## 관련 문서
 - 사용자 여정(앱): Pocket Aide [`JRN-chat-task-request`](https://github.com/dlddu/pocket-aide/blob/main/docs/user-journeys/JRN-chat-task-request.md) — 작업 패널에서 검토에 답하는 흐름
 - [설계 문서](../design/manager-work-system.md) — 레인·작업 기록·상태 전이의 시퀀스와 ERD

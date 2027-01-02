@@ -16,6 +16,7 @@
 - AC-N24: 끝난 작업이 쓰던 세션은 정리되거나, 남은 이유가 있다 (PRD: 매니저 작업 체계)
 - AC-N25: PR 과 커밋의 상태는 짐작이 아니라 지금 GitHub 에서 확인한 것이다 (PRD: 매니저 작업 체계)
 - AC-N26: 맡긴 일에 필요한 사실은 매니저끼리 확인하고, 사람에게 심부름을 시키지 않는다 (PRD: 매니저 작업 체계)
+- AC-N28: 모니터의 회차는 살아 있는 기록만 읽고, 남은 예약은 대조만 한다 (PRD: 매니저 작업 체계)
 
 > 📌 **분리 (2026-12-10)**: 이 문서의 시나리오는 `agent-auth-pool.md` 에서 PRD 분리와 함께 옮겨 왔다. 시나리오 식별자가 e2e 등재표와
 > Go 테스트 머리 주석에 이미 쓰이므로 **번호(6~14)를 그대로 둔다** — 그래서 이 문서는 시나리오 6 에서 시작한다. 레인 짝과 매니저 작업 DB 가 있는
@@ -128,6 +129,13 @@
   - (j) ⑷ 의 회차를 **지목된 접수 번호로 읽으면** 그 회차가 한 일이 **분류된 목록**으로 온다 — 보조자의 문장과 도구의 **표시명·시작·실패**가 일어난 순서로. 같은 회차가 본 **추론·도구 인자·도구 결과·실패 메시지**는 **하나도 오지 않는다**(대화 쪽에는 실패 메시지가 그대로 있다). 상한을 넘은 분량은 `events_dropped` 로, 잘린 문장은 그 문장이 **말한다**. (k) 이 코드보다 먼저 돈 회차와 **앞 런**의 접수 번호는 목록이 **없고** `collected: false` 다 — 빈 목록이 아니다. (l) 사이드카 자기 홉(`/turn`)에는 목록이 **없다**. (m) 이 읽기들로 모니터에 **접수 번호가 0개** 발행된다
 - **📌 보완 (2026-12-13) — 큐가 없다(AC-N16 보완)**: 통지 행이 없으므로 사전 조건의 「전달 행이 남아 있다」와 (d)·(f) 의 단계, (b) 의 큐(`durable: true`), 큐 상한에 관한 검증 경계는 더 이상 해당하지 않는다. (a)·(b) 의 답에 `queue` 필드가 **아예 없다**. 남는 기대는 쌍 여부·레인의 관측 여부와 이유·이 런의 활동이다. 데이터 플레인 단위 테스트 `TestTheMonitorViewCarriesNoQueueOfNotices` 가 확인한다.
 - **검증 AC**: AC-N16
+
+### 시나리오 21: 통합 모니터의 회차는 살아 있는 기록만 읽고, 남은 예약은 대조만 한다
+- **사전 조건**: 매니저 작업 DB 가 있는 슬롯 하나. 살아 있는 작업(planned·running) 각 하나와 그 작업의 열린 턴. 옛 이미지가 남긴 예약 원장 행(`sp_work_round_effect`·`sp_work_round_permit`) 하나 — 지금의 이미지로는 새로 생기지 않는다. 부모 레인과 모니터 레인(`manager-monitor-lane: "1"`)이 둘인 매니저 세션.
+- **실행 단계**: (a) 예약 원장이 비어 있는 슬롯에서 `monitor_round_inspect` 를 부른다 → (b) 예약 원장 행이 있는 슬롯에서 같은 읽기를 부른다 → (c) `after_id`·`after_turn_id` 를 넘겨 다음 페이지를 읽는다 → (d) `task_list` 를 `status=planned`·`status=running` 으로 각자 부르고, 각 작업의 `turn_list`(`open=true`) 를 부른다 → (e) 부모 레인에서 같은 읽기를 부른다 → (f) 옛 명단 표(`sp_work_round`·`sp_work_round_item`)가 남은 슬롯에서 같은 읽기를 부른다
+- **기대 결과**: (a) `reserved` 0·`uncollected` 0 이고 `reservations` 는 빈 배열이다 — 없는 슬롯은 0건으로 답한다. (b) 실행 키·발급 당시 권한·받는 턴의 영수증 유무가 항목마다 실리고 `reserved` 가 그 수와 같으며, 세대를 거르지 않는다 — 옛 세대가 예약하고 수거하지 못한 키까지(read back) 나란히 온다. (c) 다음 페이지가 와도 같은 행이 반복되지 않고, `next_cursor` 가 없으면 마지막 페이지다. (d) 순회는 살아 있는 planned·running 작업만 보고 각 작업의 열린 턴을 그 키셋 커서로 읽는다 — 회차 전용 도구가 아니라 **이미 있는 읽기 도구**다. (e) `monitor_round_inspect` 는 **모니터 전용**이라 부모 레인의 `tools/list` 에 없다. (f) 옛 명단 표는 이 이미지가 만들지도 읽지도 쓰지도 않는다 — 예약이 하나라도 남은 슬롯의 `tools/list` 에는 `monitor_round_inspect` 만 더 있고, 회차는 **아무것도 쓰지 않는다**
+- **검증 경계**: 슬롯마다 어떤 도구가 보이는지와 예약 원장의 세대 무시 읽기는 **격리 슬롯 단위 테스트**가 맡는다(`data-plane/cmd/agent/session_work_round_test.go`·`session_work_round_retire_test.go`·`session_work_round_maintenance_test.go`). 실파드에서 예약 원장을 보려면 옛 이미지가 남긴 예약을 되살려야 하므로, 운영 슬롯의 관측은 머지·배포 뒤 담당이 같은 공식 SHA 로 인수한다
+- **검증 AC**: AC-N28
 
 ## AC 별 완료 조건
 
@@ -483,6 +491,18 @@
   한 번의 요청·답·반영(`TestParentCheckIsAskedAnsweredAndAppliedOnce`), 바뀐 요청(`TestParentCheckAnswerToAChangedRequestIsNotApplied`), 사람의
   결정(`TestParentCheckLeavesDecisionsToThePerson`), 답 없는 부모(`TestUnansweredParentCheckReturnsToTheMonitor`), 레인 권한과 직접 진행
   (`TestParentCheckToolsBelongToTheirLanes`). **모델이 스킬대로 부르는 것과 배포된 파드의 왕복은 배포 뒤 검증이다.**
+
+### AC-N28 완료 조건
+
+> AC-N28: 모니터의 회차는 살아 있는 기록만 읽고, 남은 예약은 대조만 한다
+
+- **1.** **회차는 명단을 만들지 않는다.** 회차 전용 표는 네 개(`sp_work_round_scope`·`sp_work_round_effect`·`sp_work_round_permit`·`sp_work_round_retry`)뿐이고, 옛 명단 표(`sp_work_round`·`sp_work_round_item`)는 이 이미지가 만들지도 읽지도 쓰지도 않는다. 회차 전용 도구도 하나뿐이다 — `monitor_round_inspect`.
+- **2.** **살아 있는 기록을 순서대로 읽는다.** 회차는 `task_list status=planned` 을 먼저, 이어서 `task_list status=running` 을 읽고, 각 작업마다 `turn_list open=true` 를 그 작업의 키셋 커서(`after_id`·`after_turn_id`)로 훑는다. review·completed·cancelled·unknown 작업은 순회에서 빠지고, 모르는 말은 unknown 으로 투영된다.
+- **3.** **예약 원장은 세대 구분 없이 읽는다.** `monitor_round_inspect` 는 옛 이미지가 남긴 실행 키·발급 당시 권한·받는 턴의 영수증 유무를 항목마다(`task_id`·`turn_id`·`action_intents`) 돌려주고, 집계는 `reserved`·`uncollected` 다. 재시작이 대조할 것은 **옛 세대가 예약하고 수거하지 못한 키**이므로 세대로 거르지 않는다. 새 예약을 쓰는 코드가 없다.
+- **4.** **회차는 아무것도 쓰지 않는다.** 순회 중 Task·Turn·사용자의 검토 선택지를 만들지 않고, 항목마다 판단을 적지 않으며, 중단 지점을 남기는 체크포인트도 없다. 끊긴 회차는 **첫 페이지부터** 다시 읽는다 — 중복을 막는 것은 순회가 아니라 턴 claim 과 발송 기록이다.
+- **5.** **회차 도구는 모니터 전용이다.** `monitor_round_inspect` 는 예약이 하나라도 남은 슬롯의 `tools/list` 에만 나오고, 부모 레인에는 없다. 빈 슬롯에서 불러도 빈 원장을 답한다.
+
+- **검증 방법**: 데이터 플레인 단위 테스트가 격리 슬롯에서 확인한다(`data-plane/cmd/agent/session_work_round_test.go` — 모니터 레인에만 도구가 보이고, 빈 슬롯의 원장은 `reserved` 0 이며, 옛 세대의 예약이 세대 구분 없이 읽히고, 옛 명단 표는 건드리지 않는다 · `session_work_round_retire_test.go` — 표 제거 경로 뒤에도 예약 원장은 읽히고 `sp_work_round` 헤더는 남는다 · `session_work_round_maintenance_test.go` — 예약이 남은 슬롯의 원장 집계 `reserved` 1). **모델이 스킬대로 부르는 것과 배포된 파드의 왕복은 배포 뒤 검증이다.**
 
 ### AC-N22 완료 조건
 
