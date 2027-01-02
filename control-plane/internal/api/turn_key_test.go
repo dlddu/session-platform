@@ -33,7 +33,7 @@ func TestSessionRoutesRelayTheTurnKey(t *testing.T) {
 		case r.URL.Path == "/write":
 			_, _ = w.Write([]byte(`{"status":"done","ticket":"e-1","accepted_seq":2,"turn_key":"turn-754","replayed":true}`))
 		default:
-			_, _ = w.Write([]byte(`{"payload":"","nextOffset":0,"turn":{"turn_key":"turn-754","ticket":"e-1","epoch":"f","seq":2,"state":"done","status":"ok","final_answer":"done"}}`))
+			_, _ = w.Write([]byte(`{"payload":"","nextOffset":0,"turn":{"turn_key":"turn-754","ticket":"e-1","epoch":"f","seq":2,"state":"done","status":"ok","final_answer":"done","cost_usd":0.25}}`))
 		}
 	}))
 	defer pod.Close()
@@ -77,7 +77,7 @@ func TestSessionRoutesRelayTheTurnKey(t *testing.T) {
 		t.Fatalf("keyed write = %v", write)
 	}
 	turn, _ := call(worker, "read", `{"offset":0,"turnKey":"turn-754"}`, http.StatusOK)["turn"].(map[string]any)
-	if turn["turn_key"] != "turn-754" || turn["state"] != "done" || turn["final_answer"] != "done" {
+	if turn["turn_key"] != "turn-754" || turn["state"] != "done" || turn["final_answer"] != "done" || turn["cost_usd"] != 0.25 {
 		t.Fatalf("keyed read = %v", turn)
 	}
 	if want := []string{"/write?turnKey=turn-754", "/read?offset=0&turnKey=turn-754"}; strings.Join(calls, " ") != strings.Join(want, " ") {

@@ -825,7 +825,11 @@ func (c *claudeWorkload) runWorker() {
 		if source, ok := stdout.(turnFinalSource); ok && !output.truncated && !output.sessionFull {
 			final = source
 		}
-		c.finishTicket(job.ticket, seq, turnStatus, final)
+		var cost *float64
+		if source, ok := stdout.(turnCostSource); ok {
+			cost = source.turnCostUSD()
+		}
+		c.finishTicket(job.ticket, seq, turnStatus, final, cost)
 		c.finishTurnKey(job.turnKey, job.ticket, turnStatus)
 		c.keepParentReply(job.ticket, final)
 		c.dropTurnQuestions(seq)

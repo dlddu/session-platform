@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -192,3 +193,42 @@ func TestTurnKeyRefusesAWriteItCannotRecord(t *testing.T) {
 	<-runner.started
 	waitClaudeIdle(t, c)
 }
+
+func TestTurnKeyKeepsWhatTheTurnUsed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		lines []string
+		err   error
+		want  *float64
+	}{
+		"the run's last total": {lines: []string{
+			`{"type":"result","subtype":"success","is_error":false,"result":"started","total_cost_usd":0.25}`,
+			`{"type":"result","subtype":"success","is_error":false,"result":"done","total_cost_usd":0.75}`,
+		}, want: ptrTo(0.75)},
+		"a failed turn": {
+			lines: []string{`{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":0.5}`},
+			err:   errors.New("exit status 1"), want: ptrTo(0.5),
+		},
+		"a run that does not say": {lines: []string{`{"type":"result","subtype":"success","is_error":false,"result":"done"}`}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			runner := newFakeClaudeRunner()
+			runner.runErr = func(int) error { return tc.err }
+			runner.output = func(_ int, opts runnerOptions) {
+				_, _ = io.WriteString(opts.Stdout, strings.Join(tc.lines, "\n")+"\n")
+			}
+			c, srv := newClaudeTestServer(t, runner, platformDefaultModel, false, nil)
+			keyedWrite(t, srv, "turn-1", "do it", http.StatusOK)
+			<-runner.started
+			waitClaudeIdle(t, c)
+			got := keyedRead(t, srv, "turn-1")
+			if got.State != turnTicketDone || (got.CostUSD == nil) != (tc.want == nil) || (tc.want != nil && *got.CostUSD != *tc.want) {
+				t.Fatalf("turn = %+v, cost %v", got, got.CostUSD)
+			}
+			if record, _, err := c.turnKeys.load("turn-1"); err != nil || (record.CostUSD == nil) != (tc.want == nil) {
+				t.Errorf("record = %+v, %v", record, err)
+			}
+		})
+	}
+}
+
+func ptrTo(v float64) *float64 { return &v }

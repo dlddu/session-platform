@@ -2182,6 +2182,14 @@ components:
         final_answer:
           type: string
           description: The turn's final answer.
+        cost_usd:
+          type: number
+          format: double
+          description: >
+            What the turn used, at API prices. It is the same figure for a
+            session a subscription pays for, so it measures use and is not a
+            bill. Absent when the workload does not report one — only
+            claude-code does — and for a turn from before this field.
         events:
           type: array
           items: { $ref: "#/components/schemas/TurnPublicEvent" }
