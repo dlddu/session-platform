@@ -49,16 +49,16 @@
 ### GitHub
 
 - **종류**: 외부 SaaS
-- **사용 도메인**: 자격 증명·플러그인 사이드카 (비공개 `dlddu/plugin-marketplace` 클론), 승인 게이트·세션 MCP (`git_clone`·`git_push`), 워크로드 실행 (설치된 단명 토큰으로 git·gh)
-- **연결 코드**: `data-plane/cmd/agent/minimax_marketplace.go`, `claude_plugins.go`, `codex_skills.go`, `session_mcp_git.go`, `session_mcp_git_push.go`
+- **사용 도메인**: 자격 증명·플러그인 사이드카 (비공개 `dlddu/plugin-marketplace` 클론), 승인 게이트·세션 MCP (`git_clone`·`git_push`), 워크로드 실행 (설치된 단명 토큰으로 git·gh), 매니저 작업 체계 (PR·커밋 상태를 REST API로 읽기만 한다)
+- **연결 코드**: `data-plane/cmd/agent/minimax_marketplace.go`, `claude_plugins.go`, `codex_skills.go`, `session_mcp_git.go`, `session_mcp_git_push.go`, `session_work_github.go`
 - **설정**: `PLUGIN_SEED_MARKETPLACE_URL`. 토큰은 K3s MCP가 레포 하나 범위로 발급한다
 - **실패 시 동작**: `git_clone`은 허용 목록에 없는 레포를 거절한다(AC-H5)
 
 ### PocketAide 승인 게이트웨이
 
 - **종류**: 같은 운영자의 다른 서비스 (`dlddu/pocket-aide`)
-- **사용 도메인**: 승인 게이트·세션 MCP
-- **연결 코드**: `data-plane/cmd/agent/approval_gateway.go` (`POST /api/external/approvals`, `GET /api/external/approvals/{id}`)
+- **사용 도메인**: 승인 게이트·세션 MCP, 자격 증명·플러그인 사이드카 (매니저의 채팅 상태·진단 읽기)
+- **연결 코드**: `data-plane/cmd/agent/approval_gateway.go` (`POST /api/external/approvals`, `GET /api/external/approvals/{id}`), `platform_tools_mcp.go` (`GET /api/external/chat-presence`, `GET /api/external/chat-diagnostics` — 매니저 사이드카가 `data-plane` 서비스 어카운트로 부른다)
 - **설정**: `APPROVAL_GATEWAY_URL`(운영 값은 클러스터 안 서비스 주소, `deploy/base/deployment.yaml`), `APPROVAL_GATEWAY_TOKEN_FILE`(projected ServiceAccount 토큰을 PocketAide가 TokenReview로 확인)
 - **실패 시 동작**: 확인 필요
 
@@ -79,10 +79,10 @@
 ### OpenTelemetry 수집기
 
 - **종류**: 관측 인프라
-- **사용 도메인**: 워크로드 실행
-- **연결 코드**: `data-plane/cmd/agent/claude_otel.go`, codex 쪽 `CODEX_OTEL_*`
-- **설정**: `CLAUDE_CODE_OTEL_ENDPOINT`, `CLAUDE_CODE_OTEL_USERNAME`, `CLAUDE_CODE_OTEL_TOKEN`, `CODEX_OTEL_ENDPOINT`, `CODEX_OTEL_USERNAME`, `CODEX_OTEL_TOKEN`. 토큰 값은 출력 리댁션 목록에 들어간다(`claudeOTelRedactionLiterals`)
-- **실패 시 동작**: 확인 필요
+- **사용 도메인**: 워크로드 실행 · control plane 요청 경로 계측
+- **연결 코드**: `data-plane/cmd/agent/claude_otel.go`, codex 쪽 `CODEX_OTEL_*` · control plane 은 `control-plane/internal/observability/trace.go`·`trace_export.go`(`cmd/control-plane/main.go` 가 배선)
+- **설정**: `CLAUDE_CODE_OTEL_ENDPOINT`, `CLAUDE_CODE_OTEL_USERNAME`, `CLAUDE_CODE_OTEL_TOKEN`, `CODEX_OTEL_ENDPOINT`, `CODEX_OTEL_USERNAME`, `CODEX_OTEL_TOKEN`. 토큰 값은 출력 리댁션 목록에 들어간다(`claudeOTelRedactionLiterals`). control plane 은 `OTEL_EXPORTER_OTLP_ENDPOINT`(base 주소 — `/v1/traces` 는 코드가 붙인다)·`OTEL_SERVICE_NAME`(스팬이 보고되는 service 이름 · 기본 `control-plane`)을 읽는다. 이 레포의 배포 매니페스트(`deploy/base/deployment.yaml`)는 이 둘을 두지 않는다 — 계측은 주소를 정한 배포에서만 켜진다
+- **실패 시 동작**: data plane 쪽은 확인 필요. control plane 은 완성된 스팬을 OTLP/HTTP JSON 으로 `/v1/traces` 에 배치 내보내고, 큐(2048개)가 차면 스팬을 버린다(버린 개수를 센다). 수집기가 답하지 않으면 그 배치만 버리고 재시도하지 않는다 — 요청을 막지 않는다. 수집기에 자격 증명을 싣지 않는다
 
 ### Authelia (SPA 앞단)
 

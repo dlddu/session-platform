@@ -106,6 +106,9 @@ func (c *HTTPClient) CheckpointWithGeneration(ctx context.Context, pod, generati
 		return nil, "", err
 	}
 	req.Header.Set(checkpointIDHeader, generation)
+	if ctx.Value(idlePairKey{}) != nil {
+		req.Header.Set("X-Session-Idle-Pair", "required")
+	}
 	resp, err := c.stream.Do(req)
 	if err != nil {
 		return nil, "", fmt.Errorf("checkpoint session pod %s: %w", pod, err)
@@ -185,6 +188,9 @@ func (c *HTTPClient) resolve(ctx context.Context, pod string) (string, error) {
 		span.Fail(err)
 		return "", fmt.Errorf("resolve session pod %s/%s: %w", c.namespace, pod, err)
 	}
+	if uid, ok := ctx.Value(idlePairKey{}).(string); ok && uid != string(p.UID) {
+		return "", fmt.Errorf("source pod changed before checkpoint")
+	}
 	if p.Status.Phase != corev1.PodRunning || p.Status.PodIP == "" {
 		err := fmt.Errorf("session pod %s/%s is not running with an IP (phase=%s)", c.namespace, pod, p.Status.Phase)
 		span.Fail(err)
@@ -202,10 +208,14 @@ func (c *HTTPClient) Write(ctx context.Context, pod, payload string) error {
 	return c.write(ctx, pod, "", payload, nil)
 }
 
+// personMessageHeader tells the agent the message is the person's own (the
+// agent's name for it is in data-plane/cmd/agent/person_messages.go).
+const personMessageHeader = "X-Session-Person-Message"
+
 // write is one /write call. The body is the raw payload either way; query
 // carries what the caller chose for the turn it queues.
 func (c *HTTPClient) write(ctx context.Context, pod, prefix, payload string, query url.Values) error {
-	_, err := c.writeQueued(ctx, pod, prefix, payload, query)
+	_, err := c.writeQueued(ctx, pod, prefix, payload, query, false)
 	return err
 }
 
@@ -226,10 +236,10 @@ func (c *HTTPClient) WriteQueued(ctx context.Context, pod, payload string, opts 
 	for _, digest := range opts.Attachments {
 		query.Add(attachmentParam, digest)
 	}
-	return c.writeQueued(ctx, pod, prefix, payload, query)
+	return c.writeQueued(ctx, pod, prefix, payload, query, opts.FromPerson)
 }
 
-func (c *HTTPClient) writeQueued(ctx context.Context, pod, prefix, payload string, query url.Values) (session.TurnAcceptance, error) {
+func (c *HTTPClient) writeQueued(ctx context.Context, pod, prefix, payload string, query url.Values, fromPerson bool) (session.TurnAcceptance, error) {
 	ip, err := c.resolve(ctx, pod)
 	if err != nil {
 		return session.TurnAcceptance{}, err
@@ -243,6 +253,9 @@ func (c *HTTPClient) writeQueued(ctx context.Context, pod, prefix, payload strin
 		return session.TurnAcceptance{}, err
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
+	if fromPerson {
+		req.Header.Set(personMessageHeader, "true")
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return session.TurnAcceptance{}, fmt.Errorf("write to session pod %s: %w", pod, err)
@@ -544,6 +557,9 @@ func (c *HTTPClient) Steer(ctx context.Context, pod string, steer session.SteerR
 		return session.Steered{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if steer.FromPerson {
+		req.Header.Set(personMessageHeader, "true")
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return session.Steered{}, fmt.Errorf("steer session pod %s: %w", pod, err)
@@ -902,4 +918,10 @@ func ledgerMessage(raw []byte) string {
 		return answer.Error
 	}
 	return strings.TrimSpace(string(raw))
+}
+
+type idlePairKey struct{}
+
+func WithIdlePair(ctx context.Context, uid string) context.Context {
+	return context.WithValue(ctx, idlePairKey{}, uid)
 }

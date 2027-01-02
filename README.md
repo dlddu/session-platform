@@ -428,6 +428,19 @@ ServiceAccount, kept outside this base for the reason `deploy/base/rbac.yaml` gi
 The [`deploy/overlays/e2e/`](deploy/overlays/e2e/) directory remains the local `kind` setup for the
 integration harness; `deploy/base/` is the deployed-cluster source of truth.
 
+### Leftover pod sweep
+
+Every `LEFTOVER_SCAN_INTERVAL` (default 5m) the control plane compares its workload pods with the
+session records. A pod older than `LEFTOVER_GRACE` (default 30m) whose session's record does not name
+it is a leftover. With `LEFTOVER_SWEEP_ENABLED=true` each scan deletes at most one of them; by default
+the scan only logs what it would delete.
+
+A leftover whose agent still reports `awaiting restore` never held session state and is deleted as it
+is. Any other leftover is first archived to `sessions/<id>/leftover/<pod>.tar`; it is kept if that
+object cannot be verified or its automatic-archive URL cannot be withdrawn. A pod whose session has no
+record is deleted only in the first case; one that holds state is kept for a person to judge. Pods of
+the manager lane are never swept.
+
 ### Monitor-scoped recovery of a leftover workload pod
 
 A paired manager serves `reclaim_snapshot_workload_pod` on its monitor's manager work DB MCP.
@@ -484,3 +497,8 @@ against its manifest and reads the archive object's writer metadata. A missing
 writer, an overwritten object or an unavailable verification keeps the pod in place.
 The monitor separately verifies the target pod's results and workspace artifacts
 when several pod incarnations share the same session archive key.
+
+### Parent chat replacement
+
+See [paired parent chat replacement](data-plane/README.md#paired-parent-chat-replacement)
+for the authenticated tool, queue barrier, recovery and first rollout.

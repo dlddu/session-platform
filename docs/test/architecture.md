@@ -62,8 +62,13 @@
 
 - **1.** Control plane 은 세션 생성·조회·전환·스냅샷·복원 요청을 받아 오케스트레이션한다.
 - **2.** 실제 세션 워크로드는 data plane pod 에서만 돈다. Control plane 프로세스 안에서는 세션 워크로드가 실행되지 않는다.
+- **3.** Control plane 이 받는 요청에는 서버 스팬 하나가 열린다. 스팬 이름은 처음에 메서드·경로로 시작하다가 매칭된 라우트 패턴으로 다시 지어진다 — 세션 id·작업 id 가 스팬 이름에 남지 않는다.
+- **4.** `traceparent` 가 붙은 요청은 그 트레이스(trace id·부모 span id·`tracestate`)를 이어받는다. `traceparent` 가 없거나 형식이 틀린 요청은 트레이스를 열지 않는다 — 루트 span 을 새로 만들지 않는다.
+- **5.** 스팬의 속성은 문자열·정수·불리언 스칼라만 담는다(라우트 템플릿·기록 id·개수·상태 코드류). 요청 본문·헤더·자격 증명은 스팬에 담기지 않는다.
+- **6.** 스팬은 세션 파드로 나가는 읽기(`GET <경로>`)·파드 주소 조회(`pod.resolve`)·세션 저장 읽기(`store.get session`)·페이지 인코딩(`encode page`)·호출자 권한 확인(`authorize session caller`) 경계마다 열린다.
+- **7.** 수집기 주소(`OTEL_EXPORTER_OTLP_ENDPOINT`)가 없으면 계측은 꺼진다 — 익스포터를 띄우지 않고 스팬도 없다. 있으면 완성된 스팬을 OTLP/HTTP JSON 으로 base 주소 뒤 `/v1/traces` 를 붙인 곳으로 낸다. 큐(2048개)가 차면 스팬을 버리고 버린 개수를 센다 — 수집기가 답하지 않아도 요청은 막히지 않는다.
 
-- **검증 방법**: control plane 에 세션 생성 요청 시 별도 data plane pod 가 기동되며, control plane 프로세스 내부에서는 세션 워크로드가 실행되지 않음을 확인한다.
+- **검증 방법**: control plane 에 세션 생성 요청 시 별도 data plane pod 가 기동되며, control plane 프로세스 내부에서는 세션 워크로드가 실행되지 않음을 확인한다. 계측 계약은 `control-plane/internal/observability/trace_test.go`(`TestUntracedRequestStartsNoTrace`·`TestSpansNestUnderTheRouteNamedServerSpan`·`TestSpanAttributesCarryScalarsOnly`·`TestExporterAppendsTheOTLPTracesPath`·`TestExporterDropsInsteadOfBlocking`)와 `control-plane/internal/api/trace_route_test.go`(`TestTurnsReadSpansAreNamedByRouteNotByPath`)로 확인한다. 자동화: `cd control-plane && go test ./internal/observability/... ./internal/api/...`.
 
 ### AC-A2 완료 조건
 
@@ -100,7 +105,7 @@
 
 에이전트 워크로드(`claude-code`·`minimax-code`·`codex-manager`·`codex-task`, 앞으로 생길 타입 포함)에서 플랫폼(control plane·에이전트 바이너리·러너·사이드카·헬퍼 파드)이 하지 않는 것:
 
-- **1.** **시스템·개발자 지시** — 시스템 프롬프트 덧붙이기(`appendSystemPrompt` 따위), Codex `developer_instructions`·`instructions`, 플랫폼이 써넣는 `CLAUDE.md`·`AGENTS.md`·출력 스타일, MCP 서버가 `initialize` 에서 내놓는 `instructions`.
+- **1.** **시스템·개발자 지시** — 시스템 프롬프트 덧붙이기(`appendSystemPrompt` 따위), Codex `developer_instructions`·`instructions`, 플랫폼이 써넣는 `CLAUDE.md`·`AGENTS.md`·출력 스타일, MCP 서버가 `initialize` 에서 내놓는 `instructions`. 역할 세션(AC-R1)의 러너가 소유자가 쓴 역할(7번)을 원문 그대로 프리셋의 `append`·`developerInstructions` 에 넘기는 러너마다 한 줄은 이 금지가 아니다 — 그 앞뒤에 플랫폼 문장을 보태지 않는다.
 - **2.** **사용자 프롬프트 손대기** — write 된 프롬프트 앞뒤에 안내·표식·머리말을 붙이거나 바꾸는 것. 예약 회차(AC-P2)도 등록된 프롬프트를 그대로 넣는다.
 - **3.** **턴 안에 끼워 넣기** — 턴 도중에 플랫폼이 사용자 메시지를 더 보내는 것(예: 오래 도는 작업을 멈추라는 메시지).
 - **4.** **플랫폼이 여는 턴** — 사용자의 write 나 사용자가 등록한 예약 회차가 아닌 계기로 플랫폼이 스스로 턴을 시작하는 것(예: 하위 에이전트 결과를 전하는 후속 턴).
@@ -109,8 +114,8 @@
 
 - **5.** 에이전트 CLI·SDK 가 스스로 넣는 입력(Claude Code 프리셋 시스템 프롬프트, Codex 기본 지시·환경 맥락·스킬 목록, CLI 가 붙이는 작업 알림)은 플랫폼이 쓴 것이 아니다. 플랫폼은 그 입력을 고르는 설정(프리셋 선택·기능 끄기)만 쓴다.
 - **6.** 도구 정의와 도구 결과는 모델이 도구를 볼 때·부를 때 받는 계약이다. 도구 설명은 기능과 제약만 — 그 도구가 무엇을 하고, 어떻게 부르며(인자·형식·한도), 결과를 어떻게 읽는지만 적는다. 「사용자에게 시각을 알려라」「이럴 때 써라」「따르기 전에 다시 읽어라」처럼 언제 쓰고 결과로 무엇을 할지 정하는 문장은 넣지 않는다. 도구 결과와 권한 거부 메시지도 일어난 일을 사실로 전할 뿐 모델이 다음에 어떻게 할지를 지시하지 않는다 — 다른 도구가 그 일을 한다는 사실(「`request_repo_access` 가 요청을 기록한다」)은 사실이므로 적을 수 있다.
-- **7.** 사람이 고른 것 — write 된 프롬프트, 사람·모델이 등록한 예약의 프롬프트, 사람이 `AskUserQuestion` 에 준 답(AC-E2), 세션을 만든 쪽이 생성 시 고른 플러그인(AC-L1)의 스킬 내용 — 은 플랫폼이 쓴 문장이 아니다. 플랫폼은 플러그인을 기본값으로 고르지 않는다 — 생성 시 `plugins` 를 주지 않은 세션은 어느 타입이든 플러그인 없이 돈다.
+- **7.** 사람이 고른 것 — write 된 프롬프트, 사람·모델이 등록한 예약의 프롬프트, 사람이 `AskUserQuestion` 에 준 답(AC-E2), 세션을 만든 쪽이 생성 시 고른 플러그인(AC-L1)의 스킬 내용, 역할 세션이 K3s MCP `role_get` 으로 받은 역할(소유자가 쓰고 승인한 글, AC-R1) — 은 플랫폼이 쓴 문장이 아니다. 플랫폼은 플러그인을 기본값으로 고르지 않는다 — 생성 시 `plugins` 를 주지 않은 세션은 어느 타입이든 플러그인 없이 돈다.
 - **8.** 세션 출력에 남기는 `[session-platform: …]` 안내 줄과 러너 안내(로그인 안내 따위)는 사람이 읽는 기록이라 허용한다. 일어난 일만 적고 「프롬프트를 다시 보내라」「…에서 결정하라」 같은 지시 문장은 넣지 않는다. 그 줄이 모델 입력으로 흘러 들어가지 않는다.
 - **9.** 새 기능이 모델에게 무언가를 알려야 할 것 같으면 먼저 도구 결과(모델이 부른 도구가 돌려주는 사실)나 세션 출력(사람에게)으로 풀 수 있는지 본다. 그래도 프롬프트가 필요하면 이 AC 를 먼저 개정한다 — 코드가 이 AC 를 앞지르지 않는다.
 
-- **검증 방법**: 각 에이전트 타입에서 플랫폼이 만드는 모델 입력(러너가 SDK·app server 에 넘기는 입력, 관리형 설정, 플랫폼 MCP 서버의 `initialize` 응답)에 플랫폼 문장이 없음을 단위 테스트로 확인한다 — 턴 입력은 write 된 프롬프트 하나뿐이고 그 뒤에 아무것도 오지 않으며, 플랫폼이 스스로 턴을 열지 않고, 관리형 설정에 지시 키가 없고, 권한 거부 메시지와 도구 설명에 지시가 없고, `plugins` 를 주지 않은 세션이 플러그인을 받지 않음을. 실 모델 대화 기록(Codex rollout)에서 플랫폼 문장이 없음은 사람이 확인한다(로그인이 필요한 실 공급자 턴이라 e2e 가 아니다). 자동화: `data-plane/claude-runner/runner.test.mjs`(턴 입력이 프롬프트 뒤에 아무것도 내지 않음, 거부 메시지에 지시 없음), `data-plane/codex-runner/runner.test.mjs`(하위 에이전트가 남아도 플랫폼이 턴을 열지 않음), `data-plane/cmd/agent/codex_test.go`·`codex_task_test.go`(관리형 `config.toml` 에 `developer_instructions` 없음), `data-plane/cmd/agent/scheduler_test.go`(예약 회차가 등록한 프롬프트 그대로), `data-plane/cmd/agent/codex_plugin_refresh_test.go`(스킬 새로고침 뒤 다음 턴 프롬프트가 사용자의 것 그대로), `data-plane/cmd/agent/prompt_harness_guard_test.go`(`TestNoPromptHarnessInPlatformSources` — 플랫폼 소스에 지시 키·시스템 프롬프트 덧붙이기·`CLAUDE.md`·`AGENTS.md`·MCP `instructions` 가 없고 claude-code 시스템 프롬프트는 `claude_code` 프리셋 그대로; `TestToolDescriptionsStateFunctionOnly` — 플랫폼 MCP 도구 설명에 지시 문장이 없음), `control-plane/test/plugins_orchestrator_test.go`(`plugins` 를 주지 않은 `codex-manager`·`codex-task` 세션의 시더가 아무 플러그인도 받지 않음).
+- **검증 방법**: 각 에이전트 타입에서 플랫폼이 만드는 모델 입력(러너가 SDK·app server 에 넘기는 입력, 관리형 설정, 플랫폼 MCP 서버의 `initialize` 응답)에 플랫폼 문장이 없음을 단위 테스트로 확인한다 — 턴 입력은 write 된 프롬프트 하나뿐이고 그 뒤에 아무것도 오지 않으며, 플랫폼이 스스로 턴을 열지 않고, 관리형 설정에 지시 키가 없고, 권한 거부 메시지와 도구 설명에 지시가 없고, `plugins` 를 주지 않은 세션이 플러그인을 받지 않음을. 실 모델 대화 기록(Codex rollout)에서 플랫폼 문장이 없음은 사람이 확인한다(로그인이 필요한 실 공급자 턴이라 e2e 가 아니다). 자동화: `data-plane/claude-runner/runner.test.mjs`(턴 입력이 프롬프트 뒤에 아무것도 내지 않음, 거부 메시지에 지시 없음), `data-plane/codex-runner/runner.test.mjs`(하위 에이전트가 남아도 플랫폼이 턴을 열지 않음), `data-plane/cmd/agent/codex_test.go`·`codex_task_test.go`(관리형 `config.toml` 에 `developer_instructions` 없음), `data-plane/cmd/agent/scheduler_test.go`(예약 회차가 등록한 프롬프트 그대로), `data-plane/cmd/agent/codex_plugin_refresh_test.go`(스킬 새로고침 뒤 다음 턴 프롬프트가 사용자의 것 그대로), `data-plane/cmd/agent/prompt_harness_guard_test.go`(`TestNoPromptHarnessInPlatformSources` — 플랫폼 소스에 지시 키·시스템 프롬프트 덧붙이기·`CLAUDE.md`·`AGENTS.md`·MCP `instructions` 가 없고 claude-code 시스템 프롬프트는 `claude_code` 프리셋 그대로이며, 역할을 넘기는 줄은 러너마다 정확히 한 줄; `TestToolDescriptionsStateFunctionOnly` — 플랫폼 MCP 도구 설명에 지시 문장이 없음), `control-plane/test/plugins_orchestrator_test.go`(`plugins` 를 주지 않은 `codex-manager`·`codex-task` 세션의 시더가 아무 플러그인도 받지 않음).

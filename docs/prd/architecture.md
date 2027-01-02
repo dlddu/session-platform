@@ -11,7 +11,7 @@
 ## Acceptance Criteria
 
 ### AC-A1: Control plane / data plane 분리
-- **설명**: 시스템은 control plane API server와 data plane pod로 분리된다. Control plane은 세션 생성·조회·전환·스냅샷·복원 요청을 수신·오케스트레이션하고, 실제 세션 워크로드는 data plane pod에서만 수행된다. Control plane은 세션 자체 연산을 직접 수행하지 않는다.
+- **설명**: 시스템은 control plane API server와 data plane pod로 분리된다. Control plane은 세션 생성·조회·전환·스냅샷·복원 요청을 수신·오케스트레이션하고, 실제 세션 워크로드는 data plane pod에서만 수행된다. Control plane은 세션 자체 연산을 직접 수행하지 않는다. Control plane이 받는 요청은 분산 트레이싱으로 계측된다 — 호출자가 보낸 W3C 트레이스 컨텍스트(`traceparent`)가 있으면 그 트레이스를 이어받아 요청 처리·세션 저장 읽기·세션 파드 점프 경계마다 스팬을 남기고, 수집기 주소가 없으면 계측은 켜지지 않는다. 스팬에는 요청 본문·헤더·자격 증명이 담기지 않는다.
 - **달성 가치**: V1, V5
 - **구체화 대상**: 「실제 세션 워크로드」는 워크로드 타입별로 분기한다 — 타입 선택 AC-E1, `shell` AC-D1, `claude-code` AC-E2~E6, `minimax-code` AC-G1~G6, 타입이 갖추는 능력인 승인 게이트 AC-F2~F6
 
