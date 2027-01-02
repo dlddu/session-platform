@@ -27,9 +27,9 @@ type Manifest struct {
 	Tenant           string       `json:"tenant,omitempty"`
 	CreatedAt        time.Time    `json:"createdAt"`
 	Checkpoint       Checkpoint   `json:"checkpoint"`
-	// AutoArchive is the automatic archive the session's last pod was asked to
-	// write when the session was deleted (AC-B5). It is newer than Checkpoint
-	// when it exists.
+	// AutoArchive is only read: control planes that kept a deleted session's
+	// archives named its last pod's automatic archive here, newer than
+	// Checkpoint when it was uploaded.
 	AutoArchive *Checkpoint `json:"autoArchive,omitempty"`
 }
 

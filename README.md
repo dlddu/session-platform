@@ -183,9 +183,11 @@ docs/                 value / PRD·AC / journeys / mockups / retired CRIU verifi
   While a shell checkpoint is in flight its process tree is paused (SIGSTOP) and
   writes are rejected; an aborted snapshot resumes it (SIGCONT) and reopens writes.
   Explicit deletion uses the same lifecycle Lease, reclaims any live pod, and
-  removes the session record.
-  Already-uploaded checkpoint/archive objects remain governed by the checkpoint
-  store's retention policy; DELETE does not currently erase them physically.
+  removes the session record, then the session's manifest and archives from the
+  checkpoint store. A failure to remove those is logged and does not fail the
+  DELETE. In a versioned bucket the removed objects stay as noncurrent versions
+  until the bucket's lifecycle rule expires them. A session whose record went
+  because its pod was lost keeps its archives, so it can still be recovered.
 - **Single entry point**: the control plane container serves both the REST API
   (`/api/v1`) and the statically built SPA on one port. JSON POST bodies have an
   8 MiB wire limit and a 30-second read timeout; Claude prompts also have the
@@ -258,7 +260,7 @@ gitignored.
 | `GET  /sessions/{id}/stream` | passive live output SSE        | E3     |
 | `POST /sessions/{id}/switch` | switch (restore if snapshot)   | C4     |
 | `POST /sessions/{id}/snapshot` | archive now and reclaim pod       | B1, A3 |
-| `POST /sessions/{id}/recover` | bring a deleted session back from its last archive | B4, K2 |
+| `POST /sessions/{id}/recover` | bring a session whose record was lost back from its last archive | B4, K2 |
 
 ## Testing
 

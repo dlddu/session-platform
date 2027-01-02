@@ -131,8 +131,8 @@ func (s *Service) armAutoArchiveBestEffort(sess *session.Session) {
 }
 
 // disarmAutoArchiveBestEffort takes the URL back from a pod the control plane
-// is about to reclaim after a committed snapshot, so the pod does not archive
-// the same state again. A pod that keeps its URL only uploads a duplicate.
+// is about to reclaim after a committed snapshot or for a deletion, so the pod
+// does not archive state that is already stored or no longer wanted.
 func (s *Service) disarmAutoArchiveBestEffort(sess *session.Session, pod string) {
 	if pod == "" || !s.autoArchiveFor(sess.WorkloadType) {
 		return
@@ -145,7 +145,7 @@ func (s *Service) disarmAutoArchiveBestEffort(sess *session.Session, pod string)
 	ctx, cancel := context.WithTimeout(context.Background(), autoArchiveCallTimeout)
 	defer cancel()
 	if err := targeter.ClearAutoArchiveTarget(ctx, pod); err != nil {
-		slog.Warn("automatic archive URL not withdrawn; the pod may upload a duplicate", "session", sess.ID, "pod", pod, "err", err)
+		slog.Warn("automatic archive URL not withdrawn; the pod may still upload one", "session", sess.ID, "pod", pod, "err", err)
 	}
 }
 
@@ -164,33 +164,6 @@ func (s *Service) RefreshAutoArchiveTargets(ctx context.Context, sessions []*ses
 		}
 	}
 	s.autoTargets.keepOnly(live)
-}
-
-// recordAutoArchiveOnDelete leaves the deleted session's manifest naming the
-// archive its pod is about to write, keeping the last snapshot's archive as
-// the fallback (AC-B4, AC-B5).
-func (s *Service) recordAutoArchiveOnDelete(ctx context.Context, sess *session.Session) {
-	if s.manifests == nil || sess.Pod == "" || sess.State == session.StateSnapshot || !s.autoArchiveFor(sess.WorkloadType) {
-		return
-	}
-	ref, err := s.autoArchives.ArchiveRef(sess.ID)
-	if err != nil {
-		slog.Warn("automatic archive not recorded for a deleted session", "session", sess.ID, "err", err)
-		return
-	}
-	m := session.ManifestFor(sess, nil)
-	if prev, err := s.manifests.GetManifest(ctx, sess.ID); err == nil {
-		m.Checkpoint = prev.Checkpoint
-	} else if !errors.Is(err, session.ErrNotFound) {
-		slog.Warn("previous manifest unreadable; the deleted session keeps only its automatic archive", "session", sess.ID, "err", err)
-	}
-	m.AutoArchive = &session.Checkpoint{
-		Ref: ref, CreatedAt: s.now(), Writer: session.PodWriter(sess.Pod),
-		Reclaimed: "pod " + sess.Pod + " (automatic archive)",
-	}
-	if err := s.manifests.PutManifest(ctx, m); err != nil {
-		slog.Warn("automatic archive not recorded for a deleted session", "session", sess.ID, "err", err)
-	}
 }
 
 type lostPodOutcome int
