@@ -60,6 +60,7 @@
 | [세션별 플러그인 선택](session-plugins.md) | 2026-12-15 | [history/session-plugins.md](history/session-plugins.md) |
 | [세션 스케줄러 — 나중에·반복해서 도는 프롬프트](session-scheduler.md) | 2026-12-15 | [history/session-scheduler.md](history/session-scheduler.md) |
 | [drop 파일 전달](drop-file-share.md) | 2026-12-15 | [history/drop-file-share.md](history/drop-file-share.md) |
+| [역할 세션](role-sessions.md) | 2026-12-31 (처음부터 이 모양) | 없음 |
 
 2026-12-15 에 모든 PRD 가 이 모양이 됐다. CI 의 `scripts/check-prd-shape.py` 가 `docs/prd/` 의 모든 PRD 에 대해 이 문서의 모양을
 검사한다 — AC 칸(설명·달성 가치·구체화 대상), 보완·퇴역 표시와 미결정 문장의 부재, AC 하나의 길이 상한, 짝 테스트 문서의

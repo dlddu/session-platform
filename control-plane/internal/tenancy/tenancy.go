@@ -142,6 +142,10 @@ func (c *Config) ForServiceAccount(namespace, name string) (*Tenant, bool) {
 type Caller struct {
 	Operator bool
 	Tenant   *Tenant
+	// ServiceAccount is the proven "<namespace>/<name>" behind Tenant, empty for
+	// the operator. A tenant may list several, and they are not interchangeable
+	// to a reader asking who wrote something.
+	ServiceAccount string
 }
 
 // OperatorCaller is the caller of a request without a bearer token (AC-K4).
@@ -151,6 +155,21 @@ var OperatorCaller = Caller{Operator: true}
 // the operator sees every session, a tenant only its own.
 func (c Caller) Sees(tenant string) bool {
 	return c.Operator || (c.Tenant != nil && c.Tenant.Name == tenant)
+}
+
+// ParseServiceAccounts reads a comma-separated list of "<namespace>/<name>".
+func ParseServiceAccounts(raw string) ([]string, error) {
+	var accounts []string
+	for _, account := range strings.Split(raw, ",") {
+		if account = strings.TrimSpace(account); account == "" {
+			continue
+		}
+		if !accountPattern.MatchString(account) {
+			return nil, fmt.Errorf("%q is not <namespace>/<serviceaccount>", account)
+		}
+		accounts = append(accounts, account)
+	}
+	return accounts, nil
 }
 
 // ErrNoTenant reports a proven ServiceAccount that no tenant claims.

@@ -26,6 +26,7 @@ import {
   THREAD_FILE,
   TurnTranslator,
   UsageError,
+  agentToolRecord,
   appServerArgs,
   backgroundWaitFromEnv,
   cleanLoginLine,
@@ -320,6 +321,10 @@ class Session {
         await notice(text);
       }
       this.#agentChanged();
+      const record = agentToolRecord(method, params, this.#threadId);
+      if (record) {
+        await emit(JSON.stringify(record) + "\n");
+      }
     }
     // A turn/completed can overtake the turn/start response that names the
     // turn — both land in one read, and the response's continuation is a
@@ -342,13 +347,13 @@ class Session {
     }
   }
 
-  async open(model, resumeId, codexHome) {
+  async open(model, resumeId, codexHome, role = null) {
     await this.#server.request("initialize", {
       clientInfo: { name: CLIENT_NAME, title: null, version: CLIENT_VERSION },
       capabilities: null,
     });
     this.#server.notify("initialized");
-    const params = threadParams(model, process.cwd(), { mode: this.#mode });
+    const params = threadParams(model, process.cwd(), { mode: this.#mode, role });
     const response = resumeId
       ? await this.#server.request("thread/resume", { threadId: resumeId, ...params, excludeTurns: true })
       : await this.#server.request("thread/start", params);
@@ -529,6 +534,15 @@ async function main(argv) {
     await emit(bin + "\n");
     return EXIT_OK;
   }
+  let role = null;
+  if (args.roleFile) {
+    try {
+      role = readFileSync(args.roleFile, "utf8");
+    } catch (err) {
+      await emit(JSON.stringify({ type: "error", message: `the turn did not start because the role could not be read: ${err.message}` }) + "\n");
+      return EXIT_TURN_FAILED;
+    }
+  }
   const codexHome = codexHomeFor(process.env);
   const env = minimalEnv(process.env, codexHome);
 
@@ -555,7 +569,7 @@ async function main(argv) {
       .catch(() => {});
   });
   try {
-    await session.open(args.model, args.resume ? readThreadId(codexHome) : null, codexHome);
+    await session.open(args.model, args.resume ? readThreadId(codexHome) : null, codexHome, role);
     const outcome = await session.run(args.prompt, backgroundWaitFromEnv(process.env));
     if (session.killed) {
       return EXIT_KILLED;

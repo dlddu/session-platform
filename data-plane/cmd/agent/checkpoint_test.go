@@ -3,6 +3,7 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -154,9 +155,12 @@ func TestCheckpointPausesTreeUntilAbort(t *testing.T) {
 	var child int
 	eventually(t, "background child", func() bool {
 		tree := processTree(a.sh.pid)
-		if len(tree) > 1 {
-			child = tree[len(tree)-1]
-			return true
+		for _, pid := range tree[1:] {
+			cmdline, _ := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+			if string(cmdline) == "sleep\x00300\x00" {
+				child = pid
+				return true
+			}
 		}
 		return false
 	})

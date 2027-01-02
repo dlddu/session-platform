@@ -62,6 +62,8 @@ func TestRoundSettlementIsNeitherOfferedNorCallable(t *testing.T) {
 	if isWorkTool(roundSettleTool) || isRoundTool(roundSettleTool) {
 		t.Fatalf("%s is still dispatched", roundSettleTool)
 	}
+	newWorkTask(t, db, "reserved", "create-reserved", nil)
+	reserveLikeAnEarlierImage(t, db, "reserved", 0, "worker-1")
 	if !containsString(laneNames(t, db, workCaller{lane: laneMonitor, incarnation: "m1"}), roundInspect) {
 		t.Fatal("the monitor lane lost its reservation ledger along with the settlement call")
 	}
@@ -74,6 +76,25 @@ func TestRoundSettlementIsNeitherOfferedNorCallable(t *testing.T) {
 	}
 	if !strings.Contains(resp.Error.Message, workRemovedToolSuccessor(roundSettleTool)) {
 		t.Fatalf("%s = %q, want it to carry the answer", roundSettleTool, resp.Error.Message)
+	}
+}
+
+// Nothing adds to the ledger any more, so a slot without a reservation has
+// nothing to read and is not shown the call. A client holding an older list
+// still gets the empty ledger rather than a refusal.
+func TestTheReservationLedgerIsListedOnlyWhereItHoldsSomething(t *testing.T) {
+	db, _ := newTestManagerWorkDB(t)
+	monitor := workCaller{lane: laneMonitor, incarnation: "m1"}
+	newWorkTask(t, db, "a", "create-a", nil)
+	if names := laneNames(t, db, monitor); containsString(names, roundInspect) {
+		t.Fatalf("an empty ledger is offered: %v", names)
+	}
+	if empty := callTestRound(t, db, roundInspect, nil); empty["reserved"] != float64(0) {
+		t.Fatalf("the unlisted call = %v, want an empty ledger", empty)
+	}
+	reserveLikeAnEarlierImage(t, db, "a", 0, "worker-1")
+	if names := laneNames(t, db, monitor); !containsString(names, roundInspect) {
+		t.Fatalf("a reservation to reconcile is hidden: %v", names)
 	}
 }
 
