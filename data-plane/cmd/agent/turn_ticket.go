@@ -103,7 +103,9 @@ type turnTicket struct {
 	// status is the turn's end status: ok, error, timeout or canceled.
 	status      string
 	finalAnswer string
-	reply       parentReplyContext
+	// costUSD is nil where the run did not say what it used.
+	costUSD *float64
+	reply   parentReplyContext
 	// from and to bound this turn's answer in the scrollback. from is set when
 	// the turn begins — just after its input marker, so the request is not in
 	// its own answer — and to when it ends, before the end marker.
@@ -173,9 +175,16 @@ type turnFinalSource interface {
 	turnFinal() (answer string, reply parentReplyContext, replyKnown bool)
 }
 
+// turnCostSource is a projector that knows what the turn used. It is apart from
+// turnFinalSource because a turn that failed or was cut short has no answer and
+// has still used something.
+type turnCostSource interface {
+	turnCostUSD() *float64
+}
+
 // Publish the end marker and its outcome together. Otherwise a reader could
 // advance its cursor past the marker just before the ticket becomes visible.
-func (c *claudeWorkload) finishTicket(n uint64, seq int, status string, p turnFinalSource) {
+func (c *claudeWorkload) finishTicket(n uint64, seq int, status string, p turnFinalSource, costUSD *float64) {
 	b := c.tickets
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -188,7 +197,7 @@ func (c *claudeWorkload) finishTicket(n uint64, seq int, status string, p turnFi
 	if t == nil {
 		return
 	}
-	t.state, t.to, t.pageEnd, t.status, t.endedAt = turnTicketDone, outputEnd, pageEnd, status, ended
+	t.state, t.to, t.pageEnd, t.status, t.endedAt, t.costUSD = turnTicketDone, outputEnd, pageEnd, status, ended, costUSD
 	if status != "ok" || p == nil || !bytes.HasSuffix(c.out.slice(outputEnd, pageEnd), []byte(marker)) {
 		return
 	}
@@ -223,7 +232,7 @@ func (b *turnTicketBook) turnsInPage(offset, next int) []turnTicketAnswer {
 		if t.state != turnTicketDone || t.status != "ok" || t.finalAnswer == "" || t.pageEnd <= offset || t.pageEnd > next {
 			continue
 		}
-		turns = append(turns, turnTicketAnswer{Ticket: formatTurnTicket(n), Epoch: agentEpoch, Seq: t.seq, State: t.state, Status: t.status, EndedAt: t.endedAt, FinalAnswer: t.finalAnswer})
+		turns = append(turns, turnTicketAnswer{Ticket: formatTurnTicket(n), Epoch: agentEpoch, Seq: t.seq, State: t.state, Status: t.status, EndedAt: t.endedAt, FinalAnswer: t.finalAnswer, CostUSD: t.costUSD})
 	}
 	return turns
 }
@@ -359,9 +368,12 @@ type turnTicketAnswer struct {
 	// scrollback holds between this turn's output marker and its end marker.
 	Response    string `json:"response,omitempty"`
 	FinalAnswer string `json:"final_answer,omitempty"`
-	QueuedAt    string `json:"queued_at,omitempty"`
-	StartedAt   string `json:"started_at,omitempty"`
-	EndedAt     string `json:"ended_at,omitempty"`
+	// CostUSD is the turn's use at API prices, absent where the workload does
+	// not report one.
+	CostUSD   *float64 `json:"cost_usd,omitempty"`
+	QueuedAt  string   `json:"queued_at,omitempty"`
+	StartedAt string   `json:"started_at,omitempty"`
+	EndedAt   string   `json:"ended_at,omitempty"`
 	// Events is what this turn did, in the facts a reader outside the session
 	// may see (turn_public_events.go). EventsCollected false is "this turn was
 	// never recorded" — a previous run's receipt, or a turn from before this
@@ -410,6 +422,7 @@ func (c *claudeWorkload) ticketOutcome(raw string, includeOutput bool) (turnTick
 	if state == turnTicketDone && ticket.status == "ok" {
 		answer.FinalAnswer = ticket.finalAnswer
 	}
+	answer.CostUSD = ticket.costUSD
 	answer.QueuedAt, answer.StartedAt, answer.EndedAt = ticket.queuedAt, ticket.startedAt, ticket.endedAt
 	if !includeOutput {
 		return answer, nil
@@ -455,6 +468,10 @@ func serveAgentTurn(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(receipt)
+		return
+	}
+	if r.URL.Query().Has(parentRepliesParam) {
+		serveParentReplies(w, c, r.URL.Query().Get(parentRepliesParam))
 		return
 	}
 	raw := r.URL.Query().Get("ticket")

@@ -26,6 +26,9 @@
 #               expirationSeconds: 3600
 #               path: token
 #
+# `session-platform/data-plane` is a manager pod's own account: its sidecar's
+# platform tools (AC-J10) reach the worker sessions of the tenant it is listed in.
+#
 # EXAMPLE-ONLY, not in kustomization.yaml (production: flux-cd-apps).
 apiVersion: v1
 kind: ConfigMap
@@ -37,5 +40,5 @@ data:
   tenants.json: |
     {"tenants": [
       {"name": "pocket-aide", "serviceAccounts": ["pocket-aide/pocket-aide"], "workloadTypes": ["codex-manager", "claude-code"]},
-      {"name": "homelab-k3s-mcp", "serviceAccounts": ["homelab-k3s-mcp/homelab-k3s-mcp", "pocket-aide/pocket-aide-sessions"], "workloadTypes": ["*"]}
+      {"name": "homelab-k3s-mcp", "serviceAccounts": ["homelab-k3s-mcp/homelab-k3s-mcp", "pocket-aide/pocket-aide-sessions", "session-platform/data-plane"], "workloadTypes": ["*"]}
     ]}

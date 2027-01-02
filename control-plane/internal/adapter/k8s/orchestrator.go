@@ -74,6 +74,8 @@ type WorkloadSpec struct {
 	// 0 means 1): the workload container's memory request and limit are both
 	// TierMemory of it, and a tier above 1 is placed by WithHighMemoryPlacement.
 	MemoryMultiplier int
+	// Role marks a role session's workload container (AC-R1).
+	Role bool
 	// AuthSlot is the auth pool slot the service leased for this pod, nil for
 	// a type without a pool (AC-N2). It is per provisioning round, not part of
 	// the session: a restore may run on a different slot (AC-N3).

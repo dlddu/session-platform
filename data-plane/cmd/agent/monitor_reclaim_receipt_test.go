@@ -12,8 +12,6 @@ import (
 	"testing"
 )
 
-// receiptFixture builds the same finished task the receipt test uses, lets the
-// caller bend the ledger, and returns what a reclaim of worker-1 answers.
 // calls is how many times the control plane was asked, so a refusal that never
 // reached the network is distinguishable from one the server gave.
 func receiptFixture(t *testing.T, bend func(ctx context.Context, tx *sql.Tx) error) (outcome string, calls int, err error) {

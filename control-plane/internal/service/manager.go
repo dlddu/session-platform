@@ -38,6 +38,7 @@ type Service struct {
 	// autoArchives enables AC-B5; autoTargets is the URL each live pod holds.
 	autoArchives AutoArchives
 	autoTargets  autoArchiveTargets
+	rounds       provisioningRounds
 	// log and metrics record what a provisioning round did. Session and pod
 	// identifiers go to log only — see internal/observability on why they are
 	// not label values.
@@ -512,8 +513,11 @@ func (s *Service) Create(ctx context.Context, req session.CreateRequest) (*sessi
 	// nothing. Detached, the session lands in the store once Ready and the
 	// caller finds it with List. The orchestrator's own ready bound still ends
 	// a round that cannot succeed; createRoundTimeout is only a backstop.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), createRoundTimeout)
-	defer cancel()
+	ctx, finish := s.rounds.detach(ctx, createRoundTimeout)
+	defer finish()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
@@ -536,6 +540,9 @@ func (s *Service) Create(ctx context.Context, req session.CreateRequest) (*sessi
 	if err != nil {
 		return nil, err
 	}
+	if req.Role && !session.TakesRole(workload) {
+		return nil, session.ErrInvalidInput
+	}
 	memory := req.MemoryMultiplier
 	if memory == 0 {
 		memory = session.DefaultMemoryMultiplier(workload)
@@ -548,7 +555,7 @@ func (s *Service) Create(ctx context.Context, req session.CreateRequest) (*sessi
 		return nil, err
 	}
 
-	spec := k8s.WorkloadSpec{Type: workload, Model: model, Plugins: plugins, ReasoningEffort: effort, MemoryMultiplier: memory}
+	spec := k8s.WorkloadSpec{Type: workload, Model: model, Plugins: plugins, ReasoningEffort: effort, MemoryMultiplier: memory, Role: req.Role}
 	// The slot is leased before the pod exists and given back on every
 	// failure below, so an aborted create never strands one (AC-N2).
 	if spec.AuthSlot, err = s.acquireAuthSlot(ctx, workload, id); err != nil {
@@ -568,7 +575,7 @@ func (s *Service) Create(ctx context.Context, req session.CreateRequest) (*sessi
 	if err := s.orch.Reach(ctx, pods.Workload); err != nil {
 		// A pod whose workload agent is unreachable must not become active;
 		// reclaim the whole set instead of leaking it (AC-A3 hygiene).
-		_ = s.orch.Stop(ctx, pods.All()...)
+		s.stopPodsBestEffort(pods.All())
 		return nil, err
 	}
 
@@ -579,6 +586,7 @@ func (s *Service) Create(ctx context.Context, req session.CreateRequest) (*sessi
 		Model:           model,
 		Plugins:         plugins,
 		ReasoningEffort: effort,
+		Role:            req.Role,
 		Tenant:          req.Tenant,
 		Name:            name,
 		State:           session.StateActive,
@@ -590,7 +598,7 @@ func (s *Service) Create(ctx context.Context, req session.CreateRequest) (*sessi
 	sess.SetMemoryTier(memory)
 	if err := s.store.Put(ctx, sess); err != nil {
 		// best-effort rollback of every pod we just started
-		_ = s.orch.Stop(ctx, pods.All()...)
+		s.stopPodsBestEffort(pods.All())
 		return nil, err
 	}
 	created = true
@@ -1251,7 +1259,7 @@ func (s *Service) Switch(ctx context.Context, id string, opts session.RestoreOpt
 func (s *Service) Snapshot(ctx context.Context, id string) (*session.Session, error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), snapshotRoundTimeout)
 	defer cancel()
-	sess, err := s.snapshot(ctx, id, nil, nil)
+	sess, err := s.snapshot(ctx, id, nil, nil, nil)
 	if err != nil {
 		slog.Warn("snapshot failed", "session", id, "err", err)
 	}
@@ -1263,14 +1271,17 @@ func (s *Service) Snapshot(ctx context.Context, id string) (*session.Session, er
 // a client accessed the session after cutoff.
 func (s *Service) SnapshotIfIdle(ctx context.Context, id string, cutoff time.Time) (*session.Session, bool, error) {
 	snapshotted := false
-	sess, err := s.snapshot(ctx, id, &cutoff, &snapshotted)
+	sess, err := s.snapshot(ctx, id, &cutoff, &snapshotted, nil)
 	return sess, snapshotted, err
 }
 
-func (s *Service) snapshot(ctx context.Context, id string, idleCutoff *time.Time, snapshotted *bool) (result *session.Session, retErr error) {
+func (s *Service) snapshot(ctx context.Context, id string, idleCutoff *time.Time, snapshotted *bool, source *resumeSource) (result *session.Session, retErr error) {
 	token, err := newID()
 	if err != nil {
 		return nil, err
+	}
+	if source != nil {
+		ctx = agent.WithIdlePair(ctx, source.uid)
 	}
 	if err := s.store.Lock(ctx, id, token); err != nil {
 		return nil, err
@@ -1295,6 +1306,14 @@ func (s *Service) snapshot(ctx context.Context, id string, idleCutoff *time.Time
 		if err != nil {
 			return nil, err
 		}
+	}
+	if source != nil {
+		if sess.Pod != source.pod || sess.WorkloadType != session.WorkloadTypeCodexManager || sess.ParentResume == source.uid || sess.State == session.StateSnapshot {
+			return nil, session.ErrInvalidState
+		}
+		copy := *sess
+		copy.ParentResume, copy.ResumePending, copy.ResumeAttempts = source.uid, true, 0
+		sess = &copy
 	}
 	if idleCutoff != nil {
 		// Recovery CAS monotonically merges concurrent Touch values in storage;
@@ -1492,6 +1511,10 @@ func (s *Service) recoverSnapshotLocked(ctx context.Context, sess *session.Sessi
 		expectedTxn := cloneSnapshotTransaction(txn)
 		next := *sess
 		next.SnapshotTransaction = nil
+		if next.ResumePending {
+			next.ParentResume = ""
+			next.ResumePending = false
+		}
 		if err := s.store.CompareAndSwapSession(
 			ctx, sess.ID, token, sess.State, expectedTxn, &next,
 		); err != nil {
@@ -1538,6 +1561,10 @@ func (s *Service) rollbackPreparingSnapshot(ctx context.Context, sess *session.S
 	expectedTxn := cloneSnapshotTransaction(txn)
 	next := *sess
 	next.SnapshotTransaction = nil
+	if next.ResumePending {
+		next.ParentResume = ""
+		next.ResumePending = false
+	}
 	if err := s.store.CompareAndSwapSession(
 		rollbackCtx, sess.ID, txn.Owner, sess.State, expectedTxn, &next,
 	); err != nil {
@@ -1673,8 +1700,8 @@ func (s *Service) restore(ctx context.Context, id string, opts session.RestoreOp
 	// caller finds it with Get or List; a caller that gives up early is told
 	// nothing it can act on, which is why the K3s MCP offers a restore tool
 	// that answers "pending" instead.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), restoreRoundTimeout)
-	defer cancel()
+	ctx, finish := s.rounds.detach(ctx, restoreRoundTimeout)
+	defer finish()
 	token, err := newID()
 	if err != nil {
 		return nil, err
@@ -1704,6 +1731,17 @@ func (s *Service) restore(ctx context.Context, id string, opts session.RestoreOp
 		if err != nil {
 			return nil, err
 		}
+	}
+	if expected, ok := ctx.Value(resumeRestoreKey{}).(string); ok {
+		if sess.State != session.StateSnapshot || !sess.ResumePending || sess.ParentResume != expected || sess.ResumeAttempts >= maxResumeAttempts {
+			return nil, session.ErrInvalidState
+		}
+		next := *sess
+		next.ResumeAttempts++
+		if err := s.store.CompareAndSwapSession(ctx, id, token, sess.State, nil, &next); err != nil {
+			return nil, err
+		}
+		sess = &next
 	}
 	if sess.State != session.StateSnapshot {
 		// already live; nothing to restore
@@ -1750,7 +1788,7 @@ func (s *Service) restore(ctx context.Context, id string, opts session.RestoreOp
 	if opts.MemoryMultiplier != nil {
 		memory = *opts.MemoryMultiplier
 	}
-	spec := k8s.WorkloadSpec{Type: workload, Model: model, Plugins: plugins, ReasoningEffort: effort, MemoryMultiplier: memory}
+	spec := k8s.WorkloadSpec{Type: workload, Model: model, Plugins: plugins, ReasoningEffort: effort, MemoryMultiplier: memory, Role: sess.Role}
 	// codex-manager retains its DB slot across snapshots; other types can use
 	// any free login slot (AC-N3). A full pool leaves the session frozen.
 	if spec.AuthSlot, err = s.acquireAuthSlot(ctx, workload, id); err != nil {
@@ -1804,6 +1842,7 @@ func (s *Service) restore(ctx context.Context, id string, opts session.RestoreOp
 	}
 	now := s.now()
 	next := *sess
+	next.ResumePending = false
 	next.State = session.StateActive
 	next.Pod = pods.Workload.Name
 	next.AuxiliaryPods = pods.Names()

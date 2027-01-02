@@ -39,6 +39,7 @@ func TestClaudeMonitorTurnIsTheLanesOwn(t *testing.T) {
 		lane: laneMonitor, laneIncarnation: "m1", effort: "high", agentBinary: "/agent", k3sProxyURL: "http://127.0.0.1:8093",
 		managerWorkDBURL: "http://127.0.0.1:8093/manager-work-db/mcp/lane/monitor/m1",
 		schedulerURL:     "http://127.0.0.1:8093/scheduler/mcp/monitor/m1",
+		platformToolsURL: "http://127.0.0.1:8093/platform-tools/mcp",
 		agentURL:         "http://127.0.0.1:8090/monitor", logger: testLogger(),
 		probeSidecar: func(string) (codexSidecar, error) {
 			return codexSidecar{configured: true, plugins: monitoringSeed("rules\n", ""), revision: "r1"}, nil
@@ -56,6 +57,7 @@ func TestClaudeMonitorTurnIsTheLanesOwn(t *testing.T) {
 		"--k3s-mcp-url", "http://127.0.0.1:8093/mcp/lane/monitor/m1",
 		"--db-mcp-url", "http://127.0.0.1:8093/manager-work-db/mcp/lane/monitor/m1",
 		"--scheduler-mcp-url", "http://127.0.0.1:8093/scheduler/mcp/monitor/m1",
+		"--platform-mcp-url", "http://127.0.0.1:8093/platform-tools/mcp",
 		"--skills-agent", "/agent", "--skills-agent-url", "http://127.0.0.1:8090/monitor",
 		"--", "--resume",
 	}

@@ -186,6 +186,8 @@ type claudeConfig struct {
 	// pod's: what one workload (one lane) needs and its sibling must not
 	// share, such as codex's telemetry identity.
 	RunEnv []string
+	// Role is a role session's role source (AC-R1), nil for any other session.
+	Role *roleInstructions
 	// ScrollbackFile, when set, is where the scrollback is mirrored on the
 	// pod's own disk so a container restart resumes it
 	// (scrollback_mirror.go). Empty keeps it in memory only.
@@ -254,10 +256,12 @@ type claudeWorkload struct {
 	binary   string
 	runner   commandRunner
 	logger   *slog.Logger
-	redact   []string
-	tools    toolSurface
-	cli      agentCLI
-	out      scrollback
+	// toolLog is where this lane's tool calls are logged; nil logs none.
+	toolLog *slog.Logger
+	redact  []string
+	tools   toolSurface
+	cli     agentCLI
+	out     scrollback
 	// scrollbackFile is claudeConfig.ScrollbackFile.
 	scrollbackFile string
 	// tickets is the receipt book for prompts queued on this lane
@@ -280,8 +284,11 @@ type claudeWorkload struct {
 	// to be able to reach the lane that was not. They are wired after both
 	// lanes are built (pairManagerLanes) because neither exists when the other
 	// is constructed.
-	laneRole string
-	peer     *claudeWorkload
+	laneRole       string
+	personMessages personMessageLog
+	peer           *claudeWorkload
+	incarnation    string
+	peerHeld       bool
 
 	// approvals is what AC-F3's idle exception is decided from.
 	approvals approvalWaits
@@ -326,6 +333,8 @@ type claudeWorkload struct {
 	runOutputLimit    int
 	scrollbackLimit   int
 	runEnv            []string
+	// role is nil unless this is a role session (AC-R1).
+	role *roleInstructions
 
 	now        func() time.Time
 	ctx        context.Context
@@ -408,6 +417,7 @@ func newClaudeWorkload(cfg claudeConfig) (*claudeWorkload, error) {
 		scrollbackLimit: scrollbackLimit,
 		scrollbackFile:  cfg.ScrollbackFile,
 		runEnv:          slices.Clone(cfg.RunEnv),
+		role:            cfg.Role,
 		queue:           list.New(),
 		tickets:         newTurnTicketBook(),
 		turnKeys:        &turnKeyBook{dir: filepath.Join(stateDir, turnKeyDir)},
@@ -707,6 +717,7 @@ func (c *claudeWorkload) runWorker() {
 		c.turnRefreshNotice = ""
 		c.turns++
 		seq := c.turns
+		toolLog := c.toolLog
 		c.mu.Unlock()
 
 		prompt := c.openTurn(seq, job.prompt)
@@ -767,14 +778,32 @@ func (c *claudeWorkload) runWorker() {
 		} else {
 			runCtx, cancelRun = context.WithCancel(c.ctx)
 		}
+		var runnerOut io.Writer = stdout
+		closeToolLog := func() {}
+		if toolLog != nil {
+			tap := newToolLogTap(toolLog.With("turn", seq), c.redactString)
+			runnerOut, closeToolLog = io.MultiWriter(stdout, tap), tap.Close
+		}
 		stopSlotWatch := c.watchAuthSlot()
-		err := c.runner.Run(runCtx, c.argv(prompt, resume, job.toolApprovals, job.attachments...), runnerOptions{
-			Dir:    c.workDir,
-			Env:    append(environmentWithHome(c.homeDir), c.runEnv...),
-			Stdin:  steerIn,
-			Stdout: stdout,
-			Stderr: stderr,
-		})
+		argv := c.argv(prompt, resume, job.toolApprovals, job.attachments...)
+		// A role session's turn never runs without its role (AC-R1): when the
+		// role cannot be read the runner is not started at all.
+		roleFile, err := c.role.path(runCtx)
+		if err != nil {
+			fmt.Fprintf(stderr, "session-platform: the turn did not start because this role session's role could not be read: %s\n", c.redactString(err.Error()))
+		} else {
+			if roleFile != "" {
+				argv = withRoleFile(argv, roleFile)
+			}
+			err = c.runner.Run(runCtx, argv, runnerOptions{
+				Dir:    c.workDir,
+				Env:    append(environmentWithHome(c.homeDir), c.runEnv...),
+				Stdin:  steerIn,
+				Stdout: runnerOut,
+				Stderr: stderr,
+			})
+		}
+		closeToolLog()
 		timedOut := errors.Is(runCtx.Err(), context.DeadlineExceeded)
 		// The runner has exited: nothing can be steered into this turn any
 		// more, and whoever still waits is told so.
@@ -796,8 +825,13 @@ func (c *claudeWorkload) runWorker() {
 		if source, ok := stdout.(turnFinalSource); ok && !output.truncated && !output.sessionFull {
 			final = source
 		}
-		c.finishTicket(job.ticket, seq, turnStatus, final)
+		var cost *float64
+		if source, ok := stdout.(turnCostSource); ok {
+			cost = source.turnCostUSD()
+		}
+		c.finishTicket(job.ticket, seq, turnStatus, final, cost)
 		c.finishTurnKey(job.turnKey, job.ticket, turnStatus)
+		c.keepParentReply(job.ticket, final)
 		c.dropTurnQuestions(seq)
 		c.dropTurnToolApprovals(seq)
 		c.mu.Lock()
@@ -1229,6 +1263,21 @@ func (c *claudeWorkload) beginCheckpoint(ctx context.Context, requestedID string
 		c.mu.Unlock()
 		return nil, "", errClaudeAdmissionClosed
 	}
+	if ctx.Value(idlePairKey{}) == true {
+		if c.laneRole != laneParent || c.peer == nil || c.active || c.refreshing || c.queue.Len() != 0 || !c.peer.mu.TryLock() {
+			c.mu.Unlock()
+			return nil, "", errClaudeAdmissionClosed
+		}
+		m := c.peer
+		if !m.ready || !m.accepting || m.stopping || m.active || m.refreshing || m.queue.Len() != 0 || m.checkpointing || m.restoring {
+			m.mu.Unlock()
+			c.mu.Unlock()
+			return nil, "", errClaudeAdmissionClosed
+		}
+		m.accepting = false
+		c.peerHeld = true
+		m.mu.Unlock()
+	}
 	c.accepting = false
 	c.checkpointing = true
 	c.checkpointReady = false
@@ -1347,6 +1396,13 @@ func (c *claudeWorkload) abortCheckpoint() {
 }
 
 func (c *claudeWorkload) reopenCheckpointLocked() {
+	if c.peerHeld {
+		c.peer.mu.Lock()
+		c.peer.accepting = c.peer.ready && !c.peer.stopping
+		c.peer.cond.Broadcast()
+		c.peer.mu.Unlock()
+		c.peerHeld = false
+	}
 	c.checkpointing = false
 	c.checkpointReady = false
 	c.checkpointID = ""
@@ -1960,6 +2016,10 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 			}
 			return
 		}
+		if !receipt.Replayed {
+			n, _, _ := parseTurnTicket(receipt.Ticket)
+			c.personMessages.add(personMessage{FromPerson: saidByPerson(r), At: c.timestamp(), Text: strings.ToValidUTF8(string(prompt), "\uFFFD"), Attachments: len(attachments), ticket: n})
+		}
 		// The receipt travels back with the acceptance, which is what lets the
 		// caller stop waiting and still be able to ask later (turn_ticket.go).
 		// Every client that predates receipts reads `status` and ignores this.
@@ -2015,6 +2075,9 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 		case err != nil:
 			http.Error(w, c.redactString(err.Error()), http.StatusServiceUnavailable)
 			return
+		}
+		if outcome.applied() && !outcome.Replayed {
+			c.personMessages.add(personMessage{FromPerson: saidByPerson(r), At: c.timestamp(), Text: strings.TrimSpace(body.Text)})
 		}
 		answer := steerAnswer{steerOutcome: outcome}
 		if ticket != "" {
@@ -2126,6 +2189,9 @@ func claudeRoutes(logger *slog.Logger, c *claudeWorkload, monitor *claudeWorkloa
 
 		drainCtx, cancelDrain := context.WithTimeout(r.Context(), defaultClaudeCheckpointDrainTimeout)
 		defer cancelDrain()
+		if r.Header.Get("X-Session-Idle-Pair") == "required" {
+			drainCtx = context.WithValue(drainCtx, idlePairKey{}, true)
+		}
 		scrollbackBytes, checkpointID, err := c.beginCheckpoint(drainCtx, r.Header.Get(claudeCheckpointIDHeader))
 		if err != nil {
 			status := http.StatusInternalServerError

@@ -35,16 +35,17 @@ var (
 )
 
 type turnKeyRecord struct {
-	Key          string `json:"key"`
-	PromptSHA256 string `json:"prompt_sha256"`
-	Ticket       string `json:"ticket"`
-	Seq          int    `json:"seq"`
-	State        string `json:"state"`
-	Status       string `json:"status,omitempty"`
-	FinalAnswer  string `json:"final_answer,omitempty"`
-	QueuedAt     string `json:"queued_at"`
-	StartedAt    string `json:"started_at,omitempty"`
-	EndedAt      string `json:"ended_at,omitempty"`
+	Key          string   `json:"key"`
+	PromptSHA256 string   `json:"prompt_sha256"`
+	Ticket       string   `json:"ticket"`
+	Seq          int      `json:"seq"`
+	State        string   `json:"state"`
+	Status       string   `json:"status,omitempty"`
+	FinalAnswer  string   `json:"final_answer,omitempty"`
+	CostUSD      *float64 `json:"cost_usd,omitempty"`
+	QueuedAt     string   `json:"queued_at"`
+	StartedAt    string   `json:"started_at,omitempty"`
+	EndedAt      string   `json:"ended_at,omitempty"`
 }
 
 func (r turnKeyRecord) thisRun() bool {
@@ -103,27 +104,34 @@ func (b *turnKeyBook) save(record turnKeyRecord) error {
 }
 
 func (b *turnKeyBook) saveLocked(record turnKeyRecord) error {
-	if err := os.MkdirAll(b.dir, 0o700); err != nil {
-		return fmt.Errorf("create turn key directory: %w", err)
+	if err := saveStateRecord(b.dir, b.path(record.Key), record); err != nil {
+		return fmt.Errorf("save turn key record: %w", err)
+	}
+	return nil
+}
+
+func saveStateRecord(dir, path string, record any) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
 	}
 	raw, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(b.dir, ".turn-key-*")
+	f, err := os.CreateTemp(dir, ".record-*")
 	if err != nil {
-		return fmt.Errorf("create turn key record: %w", err)
+		return err
 	}
 	defer os.Remove(f.Name())
 	_, err = f.Write(raw)
 	err = errors.Join(err, f.Sync(), f.Close())
 	if err == nil {
-		err = os.Rename(f.Name(), b.path(record.Key))
+		err = os.Rename(f.Name(), path)
 	}
 	if err != nil {
-		return fmt.Errorf("save turn key record: %w", err)
+		return err
 	}
-	return syncDirectory(b.dir)
+	return syncDirectory(dir)
 }
 
 func syncDirectory(dir string) error {
@@ -230,7 +238,7 @@ func (c *claudeWorkload) beginTurnKey(key string, seq int) {
 func (c *claudeWorkload) finishTurnKey(key string, ticket uint64, status string) {
 	outcome, _ := c.tickets.lookup(ticket)
 	err := c.turnKeys.update(key, func(r *turnKeyRecord) {
-		r.State, r.Status, r.EndedAt = turnTicketDone, status, outcome.endedAt
+		r.State, r.Status, r.EndedAt, r.CostUSD = turnTicketDone, status, outcome.endedAt, outcome.costUSD
 		if status == "ok" {
 			r.FinalAnswer = outcome.finalAnswer
 		}
@@ -253,7 +261,7 @@ func (c *claudeWorkload) turnKeyOutcome(key string) (turnTicketAnswer, error) {
 	}
 	answer := turnTicketAnswer{
 		TurnKey: key, Ticket: record.Ticket, Epoch: agentEpoch, Seq: record.Seq, State: record.State, Status: record.Status,
-		FinalAnswer: record.FinalAnswer, QueuedAt: record.QueuedAt, StartedAt: record.StartedAt, EndedAt: record.EndedAt,
+		FinalAnswer: record.FinalAnswer, CostUSD: record.CostUSD, QueuedAt: record.QueuedAt, StartedAt: record.StartedAt, EndedAt: record.EndedAt,
 	}
 	if record.State == turnKeyNotStarted {
 		answer.Seq = 0

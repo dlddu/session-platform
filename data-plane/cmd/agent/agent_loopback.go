@@ -32,9 +32,10 @@ const (
 
 // agentQueueState is a lane's GET /queue.
 type agentQueueState struct {
-	Idle     bool   `json:"idle"`
-	Finished uint64 `json:"finished"`
-	Epoch    string `json:"epoch"`
+	Incarnation string `json:"incarnation,omitempty"`
+	Idle        bool   `json:"idle"`
+	Finished    uint64 `json:"finished"`
+	Epoch       string `json:"epoch"`
 }
 
 // queueState is idle only when a new prompt would start a turn right away:
@@ -44,7 +45,7 @@ func (c *claudeWorkload) queueState() agentQueueState {
 	defer c.mu.Unlock()
 	idle := c.ready && c.accepting && !c.stopping && !c.active && !c.refreshing &&
 		!c.checkpointing && !c.restoring && c.queue.Len() == 0
-	return agentQueueState{Idle: idle, Finished: c.finished, Epoch: agentEpoch}
+	return agentQueueState{Incarnation: c.incarnation, Idle: idle, Finished: c.finished, Epoch: agentEpoch}
 }
 
 func serveAgentQueue(w http.ResponseWriter, r *http.Request, c *claudeWorkload) {
@@ -135,7 +136,17 @@ func (a *agentLoopbackClient) writeDirect(ctx context.Context, key, prompt strin
 	return receipt, err
 }
 func (a *agentLoopbackClient) writePrompt(ctx context.Context, lane, key, prompt string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.laneBase(lane)+"/write", strings.NewReader(prompt))
+	return a.postPrompt(ctx, lane, key, prompt, "")
+}
+func (a *agentLoopbackClient) writeResume(ctx context.Context, key, prompt string) (string, error) {
+	ticket, err := a.postPrompt(ctx, laneParent, key, prompt, "?turnKey=resume_"+key)
+	if err == nil && ticket == "" {
+		err = errors.New("missing resume receipt")
+	}
+	return ticket, err
+}
+func (a *agentLoopbackClient) postPrompt(ctx context.Context, lane, key, prompt, query string) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.laneBase(lane)+"/write"+query, strings.NewReader(prompt))
 	if err != nil {
 		return "", err
 	}
