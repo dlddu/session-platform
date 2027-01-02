@@ -10,9 +10,6 @@ import (
 	"github.com/dlddu/session-platform/control-plane/internal/tenancy"
 )
 
-// tenancyConfig is docs/prd/multitenancy.md's deployment input: the tenant
-// set (AC-K3), the audience a tenant token must be minted for (AC-K1) and the
-// ServiceAccounts whose chat writes are a person's own words (AC-N7).
 type tenancyConfig struct {
 	tenants            *tenancy.Config
 	audience           string

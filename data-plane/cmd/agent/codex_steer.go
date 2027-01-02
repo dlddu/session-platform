@@ -22,7 +22,6 @@ import (
 )
 
 const (
-	// steerPath is the control plane's route on the pod IP.
 	steerPath = "/steer"
 	// codexSteerType is the runner's reply line type, which the projector
 	// takes out of the session output and hands to the desk.
@@ -63,7 +62,6 @@ var _ steerable = codexCLI{}
 
 func (codexCLI) takesSteering() bool { return true }
 
-// steerOutcome is what one steered message did.
 type steerOutcome struct {
 	Status string `json:"status"`
 	TurnID string `json:"turn_id,omitempty"`
@@ -105,7 +103,6 @@ type steerDesk struct {
 	writeMu sync.Mutex
 }
 
-// open hands the desk the running turn's runner stdin.
 func (d *steerDesk) open(in io.Writer) { d.openFor(in, 0) }
 
 // openFor opens the desk for the turn a receipt names, so a targeted message
@@ -169,7 +166,6 @@ func (d *steerDesk) resolve(id string, outcome steerOutcome) {
 	}
 }
 
-// steer hands text to the running turn and waits for the runner's verdict.
 func (d *steerDesk) steer(ctx context.Context, text string) (steerOutcome, error) {
 	return d.steerTo(ctx, text, 0)
 }
@@ -256,7 +252,6 @@ func (d *steerDesk) remember(ticket uint64, text string, outcome steerOutcome) {
 	d.applied[text] = outcome
 }
 
-// steerReply is the runner's stdout line for one steered message.
 type steerReply struct {
 	ID     string `json:"id"`
 	Status string `json:"status"`
@@ -264,7 +259,6 @@ type steerReply struct {
 	Reason string `json:"reason"`
 }
 
-// routeSteerReply hands one runner reply line to the desk that waits for it.
 func routeSteerReply(desk *steerDesk, line []byte) {
 	if desk == nil {
 		return

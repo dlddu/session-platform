@@ -38,14 +38,11 @@ const defaultPrefix = "checkpoints"
 
 // Config configures the S3 checkpoint store.
 type Config struct {
-	Bucket  string
-	Region  string
 	RoleARN string // IAM role to assume for bucket access; empty uses the
 	// ambient credentials directly (instance profile / IRSA / static env keys —
 	// the last is how the S3-compatible e2e backend authenticates).
-	Prefix      string
-	SessionName string
-	Endpoint    string
+	Prefix   string // key prefix for archives (default "checkpoints")
+	Endpoint string // S3-compatible endpoint (e.g. MinIO); empty = AWS S3
 }
 
 // objectAPI is the minimal S3 surface S3 uses. *s3.Client satisfies it; tests

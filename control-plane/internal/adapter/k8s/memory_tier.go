@@ -23,7 +23,6 @@ const (
 // multiplier: the same quantity on both sides, so a session can use every byte
 // its tier reserves and cannot burst into a byte it did not. A tier below 1
 // counts as 1.
-//
 // The value is WorkloadMemoryTierUnit × multiplier × 9/10, floored to whole
 // bytes. The unit is a power of two and the factor is not, so a tier's exact
 // value has a fractional byte (tier 1 is 483183820.8) that has to go somewhere:

@@ -122,10 +122,6 @@ type StubOrchestrator struct {
 	mu        sync.Mutex
 	seq       int
 	auxiliary int
-	running   map[string]SessionPods
-	workload  map[string]session.WorkloadType
-	models    map[string]string
-	specs     map[string]WorkloadSpec
 }
 
 // NewStubOrchestrator returns a stub bound to the given namespace.

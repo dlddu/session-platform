@@ -235,8 +235,6 @@ type ClientOrchestrator struct {
 	client                   kubernetes.Interface
 	namespace                string
 	image                    string
-	claudeCredentialsSecret  string // platform Secret referenced by claude-code pods
-	claudeConfigConfigMap    string // its non-credential counterpart
 	approvalGatewayURL       string // PocketAide base URL handed to gated helper pods
 	repoAccessURL            string // control plane URL for the helper's repo access calls (repo_access.go)
 	dropURL                  string // drop's in-cluster URL for the helper's drop_* tools (drop.go)

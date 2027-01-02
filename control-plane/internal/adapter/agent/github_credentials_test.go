@@ -19,8 +19,6 @@ import (
 	"github.com/dlddu/session-platform/control-plane/internal/session"
 )
 
-// AC-E10: the client sends the K3s MCP arguments to the agent's route and
-// maps each refusal to its session error.
 func TestHTTPClientInstallGitHubCredentials(t *testing.T) {
 	status := http.StatusOK
 	var got map[string]any
