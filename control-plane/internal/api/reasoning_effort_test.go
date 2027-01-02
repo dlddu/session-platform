@@ -19,8 +19,6 @@ import (
 	"github.com/dlddu/session-platform/control-plane/internal/session"
 )
 
-// AC-E8: the reasoning effort's wire contract — echoed and copied to the pod
-// when the type lists it, refused before provisioning otherwise.
 func TestCreateSessionReasoningEffort(t *testing.T) {
 	srv, orch, _ := newServerWithOrchestrator()
 	defer srv.Close()

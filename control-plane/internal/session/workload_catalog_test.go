@@ -128,8 +128,6 @@ func TestLegacyCodexChatAcceptedEverywhere(t *testing.T) {
 			t.Fatalf("normalize(codex-chat) = %q, %v", got, err)
 		}
 	}
-	// The alias is a name, not a type: it stays out of the offered catalog and
-	// out of Valid, so nothing stores or answers it.
 	if WorkloadType("codex-chat").Valid() {
 		t.Error("the alias must not pass Valid")
 	}

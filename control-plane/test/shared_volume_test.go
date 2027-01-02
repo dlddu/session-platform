@@ -1,7 +1,5 @@
 //go:build e2e
 
-// AC-F5's shared volume, asserted against the deployed SUT.
-//
 // This file is deliberately not named e2e_*_test.go. That glob is the matching
 // unit of the 1:1 declaration gate (scripts/e2e/), and AC-F5's dedicated e2e
 // file and its registry row belong to a different consistency model; taking the
@@ -9,7 +7,6 @@
 // the half the integration suite cannot: a fake clientset agrees the pod specs
 // name one claim, but only a real cluster can say the claim binds, both pods
 // come up holding it, and the bytes one writes are the bytes the other reads.
-//
 // The path this exercises exists here because the kind overlay deploys a
 // ReadWriteMany class and names it to the control plane
 // (deploy/overlays/e2e/shared-volume-provisioner.yaml, deploy/overlays/e2e/kustomization.yaml). Remove

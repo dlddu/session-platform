@@ -5,7 +5,6 @@ package session
 // less the platform's headroom factor (adapter/k8s.TierMemory).
 var MemoryMultipliers = []int{1, 2, 4, 8, 16, 32}
 
-// ValidMemoryMultiplier reports whether m is one of MemoryMultipliers.
 func ValidMemoryMultiplier(m int) bool {
 	for _, v := range MemoryMultipliers {
 		if v == m {
@@ -49,7 +48,6 @@ type LegacyDoubleMemory struct {
 	DoubleMemory bool `json:"doubleMemory,omitempty"`
 }
 
-// Fold sets *multiplier to 2 when it is unset and the legacy flag is true.
 func (l LegacyDoubleMemory) Fold(multiplier *int) {
 	if *multiplier == 0 && l.DoubleMemory {
 		*multiplier = 2

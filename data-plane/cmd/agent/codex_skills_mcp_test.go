@@ -103,7 +103,6 @@ func toolText(t *testing.T, response map[string]any) (string, bool) {
 	return content[0].(map[string]any)["text"].(string), result["isError"].(bool)
 }
 
-// AC-J5: the stdio handshake codex performs, then both tools.
 func TestCodexSkillsMCPHandshake(t *testing.T) {
 	root := writeSkillTree(t)
 	responses := runSkillsMCP(t, root,

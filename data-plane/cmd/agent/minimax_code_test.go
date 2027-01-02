@@ -436,7 +436,6 @@ func TestMiniMaxStreamProjectorDropsUnexpectedRecords(t *testing.T) {
 	}
 }
 
-// The healthz body names the workload the pod actually runs.
 func TestMiniMaxHealthzNamesWorkload(t *testing.T) {
 	_, _, srv := newMiniMaxTestServerAt(t, newFakeClaudeRunner(), "MiniMax-M3", false, filepath.Join(t.TempDir(), "state"))
 	resp, err := http.Get(srv.URL + "/healthz")
