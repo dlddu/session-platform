@@ -47,7 +47,6 @@ func TestLeftoverCensusReportsEveryKind(t *testing.T) {
 	if !strings.Contains(got, `session_platform_leftover_pods{kind="reclaimable"} 1`) {
 		t.Errorf("the snapshotted session's leftover pod is not counted:\n%s", got)
 	}
-	// Kinds the sweep saw none of still carry a zero.
 	for _, kind := range []string{"current", "superseded", "unrecorded", "protected", "terminating", "settling"} {
 		want := `session_platform_leftover_pods{kind="` + kind + `"} 0`
 		if !strings.Contains(got, want) {
@@ -56,8 +55,6 @@ func TestLeftoverCensusReportsEveryKind(t *testing.T) {
 	}
 }
 
-// TestLeftoverCensusWithoutMetricsIsHarmless: the scanner is useful on its own
-// and a nil registry must not change what it answers.
 func TestLeftoverCensusWithoutMetricsIsHarmless(t *testing.T) {
 	ctx := context.Background()
 	svc := newService()
