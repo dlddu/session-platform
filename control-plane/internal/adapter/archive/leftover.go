@@ -43,8 +43,8 @@ var (
 // token plays the part the snapshot generation plays, and only that part: the
 // agent requires one and echoes it back, which is what proves the stream
 // belongs to this call. It fences nothing durable, because there is nothing
-// durable to fence — a quarantine commits no record and is never aborted. The
-// pod is deleted after this returns, so there is no barrier left to reopen.
+// durable to fence — a quarantine commits no record. A caller that ends up
+// keeping the pod aborts token to reopen it.
 func (c *AgentCheckpointer) ArchiveLeftoverPod(ctx context.Context, sessionID string, ref k8s.PodRef, token string) (*session.Checkpoint, error) {
 	if !session.ValidSessionID(sessionID) {
 		return nil, fmt.Errorf("quarantine pod %s: malformed session id %q", ref.Name, sessionID)
