@@ -25,6 +25,9 @@ type claudeStreamProjector struct {
 	// background tasks prints one result per follow-up, so the last one is the
 	// turn's answer; a failed last result leaves the turn without one.
 	finalAnswer string
+	// costUSD is the largest total_cost_usd the run reported. Each result
+	// record of one run restates the run's total so far, and a turn is one run.
+	costUSD *float64
 	// observe, when set, sees every record before it is projected and reports
 	// whether it took the record over. The monitor lane's projector uses it to
 	// show and record tool calls (manager_monitor_claude_stream.go).
@@ -73,7 +76,10 @@ type claudeStreamEnvelope struct {
 	Text    string `json:"text"`
 	IsError bool   `json:"is_error"`
 	Result  string `json:"result"`
-	Event   struct {
+	// TotalCostUSD is the run's use at API prices, also where a subscription
+	// pays for it.
+	TotalCostUSD *float64 `json:"total_cost_usd"`
+	Event        struct {
 		Type  string `json:"type"`
 		Delta struct {
 			Type string `json:"type"`
@@ -135,6 +141,9 @@ func (p *claudeStreamProjector) projectLine(line []byte, hadNewline bool) error 
 	}
 
 	if envelope.Type == "result" {
+		if cost := envelope.TotalCostUSD; cost != nil && *cost >= 0 && (p.costUSD == nil || *cost > *p.costUSD) {
+			p.costUSD = cost
+		}
 		p.finalAnswer = ""
 		if envelope.Subtype == "success" && !envelope.IsError && len(envelope.Result) <= workTurnTextMax {
 			p.finalAnswer = envelope.Result
@@ -158,6 +167,8 @@ func (p *claudeStreamProjector) projectLine(line []byte, hadNewline bool) error 
 func (p *claudeStreamProjector) turnFinal() (string, parentReplyContext, bool) {
 	return p.finalAnswer, parentReplyContext{}, false
 }
+
+func (p *claudeStreamProjector) turnCostUSD() *float64 { return p.costUSD }
 
 func (p *claudeStreamProjector) writeText(text string) error {
 	if _, err := io.WriteString(p.dst, text); err != nil {

@@ -119,6 +119,7 @@ type TicketTurn struct {
 	Status             string   `json:"status,omitempty"`
 	EndedAt            string   `json:"ended_at,omitempty"`
 	FinalAnswer        string   `json:"final_answer,omitempty"`
+	CostUSD            *float64 `json:"cost_usd,omitempty"`
 	// Events is what that turn did, in the few facts a reader outside the
 	// session may see (AC-N16): the assistant's own sentences and the display
 	// names of the tools it called. It carries no reasoning, no tool arguments
