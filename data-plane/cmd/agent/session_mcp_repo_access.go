@@ -204,7 +204,6 @@ func githubTokenFromProxy(ctx context.Context, client *http.Client, proxyMCPURL,
 	return parseGitHubTokenResponse(raw)
 }
 
-// githubRepo is a clone target this feature applies to.
 type githubRepo struct {
 	owner, name string
 	// scope is the URL the auth header is bound to: the target itself, so the
