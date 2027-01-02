@@ -93,7 +93,6 @@ const (
 // So a replacement now reaches only what it can prove it wrote.
 const workDerivedFromBook = "legacy_book"
 
-// How a row stands for ordinary judgement.
 const (
 	workStandingCurrent = "current"
 	// workStandingPast is a row the old image left without provenance, which
