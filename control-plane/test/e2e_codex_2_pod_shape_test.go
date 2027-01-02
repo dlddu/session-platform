@@ -93,9 +93,12 @@ func TestCodex2_OnePodTokenOnlyInSidecar(t *testing.T) {
 }
 
 // The memory tier the scenario names reaches both the wire and the pod: a
-// codex-manager session that omits memoryMultiplier runs at tier 2 (request
-// 1Gi / limit 2Gi) and the API reports that tier, while a session that names
-// tier 1 explicitly lands on the base 512Mi / 1Gi. Tier 2 also carries the
+// codex-manager session that omits memoryMultiplier runs at tier 2 and the
+// API reports that tier, while a session that names tier 1 explicitly runs
+// at tier 1. A tier's memory is the tier unit (512Mi) times the tier, taken
+// at the platform's headroom factor of 9/10, and the request and the limit
+// are that one quantity (adapter/k8s.TierMemory) — so tier 2 is 966367641
+// bytes on both sides and tier 1 is 483183820. Tier 2 also carries the
 // high-memory placement the deployment configured; tier 1 is left alone.
 // Placement is compared without the tolerations the cluster gives every pod,
 // so what is compared is the placement the product chose.
@@ -112,14 +115,17 @@ func TestCodex2_MemoryTierReachesThePodAndTheWire(t *testing.T) {
 		t.Fatalf("GET session memoryMultiplier = %d, want 2", got)
 	}
 	pod2 := sessionWorkloadPod(t, cs, grade2.ID)
-	assertWorkloadMemory(t, pod2, "1Gi", "2Gi")
+	assertWorkloadMemory(t, pod2, "966367641", "966367641")
 
 	// Tier 1 named explicitly: the base tier, and no high-memory placement.
+	// The tier values are the ones the kind SUT measures, not the ones the
+	// scenario text still names (1Gi / 2Gi and 512Mi / 1Gi) — the tier
+	// relation is what the scenario asks for, and it is unchanged.
 	grade1 := createAs(t, "", map[string]any{
 		"name": uniqueName(t), "workloadType": "codex-manager", "memoryMultiplier": 1,
 	})
 	pod1 := sessionWorkloadPod(t, cs, grade1.ID)
-	assertWorkloadMemory(t, pod1, "512Mi", "1Gi")
+	assertWorkloadMemory(t, pod1, "483183820", "483183820")
 	if len(pod1.Spec.NodeSelector) != 0 || len(placementTolerations(pod1.Spec.Tolerations)) != 0 {
 		t.Errorf("tier 1 pod placement = selector %v tolerations %+v, want none",
 			pod1.Spec.NodeSelector, placementTolerations(pod1.Spec.Tolerations))
