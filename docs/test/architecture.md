@@ -62,8 +62,13 @@
 
 - **1.** Control plane 은 세션 생성·조회·전환·스냅샷·복원 요청을 받아 오케스트레이션한다.
 - **2.** 실제 세션 워크로드는 data plane pod 에서만 돈다. Control plane 프로세스 안에서는 세션 워크로드가 실행되지 않는다.
+- **3.** Control plane 이 받는 요청에는 서버 스팬 하나가 열린다. 스팬 이름은 처음에 메서드·경로로 시작하다가 매칭된 라우트 패턴으로 다시 지어진다 — 세션 id·작업 id 가 스팬 이름에 남지 않는다.
+- **4.** `traceparent` 가 붙은 요청은 그 트레이스(trace id·부모 span id·`tracestate`)를 이어받는다. `traceparent` 가 없거나 형식이 틀린 요청은 트레이스를 열지 않는다 — 루트 span 을 새로 만들지 않는다.
+- **5.** 스팬의 속성은 문자열·정수·불리언 스칼라만 담는다(라우트 템플릿·기록 id·개수·상태 코드류). 요청 본문·헤더·자격 증명은 스팬에 담기지 않는다.
+- **6.** 스팬은 세션 파드로 나가는 읽기(`GET <경로>`)·파드 주소 조회(`pod.resolve`)·세션 저장 읽기(`store.get session`)·페이지 인코딩(`encode page`)·호출자 권한 확인(`authorize session caller`) 경계마다 열린다.
+- **7.** 수집기 주소(`OTEL_EXPORTER_OTLP_ENDPOINT`)가 없으면 계측은 꺼진다 — 익스포터를 띄우지 않고 스팬도 없다. 있으면 완성된 스팬을 OTLP/HTTP JSON 으로 base 주소 뒤 `/v1/traces` 를 붙인 곳으로 낸다. 큐(2048개)가 차면 스팬을 버리고 버린 개수를 센다 — 수집기가 답하지 않아도 요청은 막히지 않는다.
 
-- **검증 방법**: control plane 에 세션 생성 요청 시 별도 data plane pod 가 기동되며, control plane 프로세스 내부에서는 세션 워크로드가 실행되지 않음을 확인한다.
+- **검증 방법**: control plane 에 세션 생성 요청 시 별도 data plane pod 가 기동되며, control plane 프로세스 내부에서는 세션 워크로드가 실행되지 않음을 확인한다. 계측 계약은 `control-plane/internal/observability/trace_test.go`(`TestUntracedRequestStartsNoTrace`·`TestSpansNestUnderTheRouteNamedServerSpan`·`TestSpanAttributesCarryScalarsOnly`·`TestExporterAppendsTheOTLPTracesPath`·`TestExporterDropsInsteadOfBlocking`)와 `control-plane/internal/api/trace_route_test.go`(`TestTurnsReadSpansAreNamedByRouteNotByPath`)로 확인한다. 자동화: `cd control-plane && go test ./internal/observability/... ./internal/api/...`.
 
 ### AC-A2 완료 조건
 
