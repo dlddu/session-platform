@@ -39,7 +39,7 @@
 
 ## 매니페스트 (Manifest)
 
-- **정의**: 세션이 지워진 뒤에도 남는 세션 레코드. 최신 스냅샷 아카이브를 가리키며, 지운 세션을 되살릴(`recover`) 때 쓴다.
+- **정의**: 세션 레코드를 잃어도 남는 레코드 사본. 최신 스냅샷 아카이브를 가리키며, 레코드를 잃은 세션을 되살릴(`recover`) 때 쓴다. 사용자가 세션을 삭제하면 함께 지워진다.
 - **도메인**: 세션 수명주기
 - **코드 이름**: `session.Manifest` (`control-plane/internal/session/manifest.go`), S3 키 `manifests/<id>.json`
 

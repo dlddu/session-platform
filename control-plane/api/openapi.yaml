@@ -207,8 +207,11 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
     delete:
-      summary: Delete a session and reclaim its live pod, if any
+      summary: Delete a session, its live pod and its stored archives
       operationId: deleteSession
+      description: >
+        The session cannot be recovered afterwards. Failing to remove the
+        stored archives is logged and does not fail the request.
       parameters:
         - $ref: "#/components/parameters/SessionId"
       responses:
@@ -632,14 +635,15 @@ paths:
           description: Lifecycle busy, snapshot ineligible or pod identity changed
   /sessions/{id}/recover:
     post:
-      summary: Put a deleted session back from its last archive (AC-B4)
+      summary: Put a session whose record was lost back from its last archive (AC-B4)
       operationId: recoverSession
       description: >
-        For a session id that no longer exists. Every committed snapshot leaves
-        a manifest beside its archive naming the session's workload type,
-        model, plugins, reasoning effort, memory tier, tenant and name;
-        recovery reads it,
-        recreates the session under the same id in snapshot state and restores
+        For a session whose record was lost, such as with its pod. Deleting a
+        session removes its archives too, so a deleted id answers 404. Every
+        committed snapshot leaves a manifest beside its archive naming the
+        session's workload type, model, plugins, reasoning effort, memory tier,
+        tenant and name; recovery reads it, recreates the session under the
+        same id in snapshot state and restores
         it into a new pod, so the session comes back as it was when it was last
         frozen. Work done after that freeze is not recovered. A tenant caller
         can recover only its own tenant's sessions and needs the workload type

@@ -3,6 +3,7 @@ package service_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +23,9 @@ type memManifests struct {
 	byID   map[string]session.Manifest
 	putErr error
 	puts   int
+
+	deletes   []string
+	deleteErr error
 }
 
 func newMemManifests() *memManifests {
@@ -49,6 +53,33 @@ func (m *memManifests) GetManifest(_ context.Context, id string) (*session.Manif
 	return &man, nil
 }
 
+func (m *memManifests) DeleteSessionObjects(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.deletes = append(m.deletes, id)
+	if m.deleteErr != nil {
+		return m.deleteErr
+	}
+	delete(m.byID, id)
+	return nil
+}
+
+// loseRecord drops a session's record while its stored archives stay, which is
+// what recovery exists for; deleting the session would take the archives too.
+func loseRecord(t *testing.T, store *configmap.Store, id string) {
+	t.Helper()
+	ctx := context.Background()
+	if err := store.Lock(ctx, id, "lose-record"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Delete(ctx, id, "lose-record"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Unlock(ctx, id, "lose-record"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 type recoverFixture struct {
 	svc       *service.Service
 	store     *configmap.Store
@@ -70,7 +101,7 @@ func newRecoverFixture(opts ...service.Option) recoverFixture {
 	return f
 }
 
-func TestRecoverBringsBackADeletedSessionFromItsLastSnapshot(t *testing.T) {
+func TestRecoverBringsBackALostSessionFromItsLastSnapshot(t *testing.T) {
 	ctx := context.Background()
 	f := newRecoverFixture()
 	created, err := f.svc.Create(ctx, session.CreateRequest{
@@ -87,11 +118,9 @@ func TestRecoverBringsBackADeletedSessionFromItsLastSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.svc.Terminate(ctx, created.ID); err != nil {
-		t.Fatal(err)
-	}
+	loseRecord(t, f.store, created.ID)
 	if _, err := f.svc.Get(ctx, created.ID); !errors.Is(err, session.ErrNotFound) {
-		t.Fatalf("get after terminate = %v, want not found", err)
+		t.Fatalf("get after losing the record = %v, want not found", err)
 	}
 
 	var admitted *session.Session
@@ -124,7 +153,7 @@ func TestRecoverBringsBackADeletedSessionFromItsLastSnapshot(t *testing.T) {
 }
 
 // The memory tier lives in the manifest, not only in the ConfigMap
-// record the delete takes away, so a recovered session comes back on the same
+// record that was lost, so a recovered session comes back on the same
 // memory tier it was created with — pod spec included.
 func TestRecoverKeepsTheMemoryTier(t *testing.T) {
 	ctx := context.Background()
@@ -136,9 +165,7 @@ func TestRecoverKeepsTheMemoryTier(t *testing.T) {
 	if _, err := f.svc.Snapshot(ctx, created.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.svc.Terminate(ctx, created.ID); err != nil {
-		t.Fatal(err)
-	}
+	loseRecord(t, f.store, created.ID)
 
 	got, err := f.svc.Recover(ctx, created.ID, session.RestoreOptions{}, func(*session.Session) error { return nil })
 	if err != nil {
@@ -211,9 +238,7 @@ func TestRecoverAdmitRejectionWritesNothing(t *testing.T) {
 	if _, err := f.svc.Snapshot(ctx, created.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.svc.Terminate(ctx, created.ID); err != nil {
-		t.Fatal(err)
-	}
+	loseRecord(t, f.store, created.ID)
 	_, err = f.svc.Recover(ctx, created.ID, session.RestoreOptions{}, func(*session.Session) error { return session.ErrNotFound })
 	if !errors.Is(err, session.ErrNotFound) {
 		t.Fatalf("recover err = %v, want the admit error", err)
@@ -242,9 +267,7 @@ func TestRecoverNeedsManifestsAndAnArchiveGate(t *testing.T) {
 		if _, err := f.svc.Snapshot(ctx, created.ID); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.svc.Terminate(ctx, created.ID); err != nil {
-			t.Fatal(err)
-		}
+		loseRecord(t, f.store, created.ID)
 		gateOff := service.New(f.orch, f.store, archive.NewStubCheckpointer(true), agent.NewStubClient(),
 			service.WithWorkloadCheckpointer(session.WorkloadTypeClaudeCode, archive.NewStubCheckpointer(false)),
 			service.WithSessionManifests(f.manifests))
@@ -289,9 +312,7 @@ func TestRecoverChangesTheMemoryTier(t *testing.T) {
 	if _, err := f.svc.Snapshot(ctx, created.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.svc.Terminate(ctx, created.ID); err != nil {
-		t.Fatal(err)
-	}
+	loseRecord(t, f.store, created.ID)
 
 	got, err := f.svc.Recover(ctx, created.ID, session.RestoreOptions{MemoryMultiplier: &eight}, func(*session.Session) error { return nil })
 	if err != nil {
@@ -310,7 +331,7 @@ func TestRecoverKeepsAndChangesTheTopMemoryTiers(t *testing.T) {
 	ctx := context.Background()
 	for _, tier := range []int{16, 32} {
 		// Kept: created at the tier, recovered without naming one. The manifest
-		// is what carries the tier past the delete.
+		// is what carries the tier past the lost record.
 		f := newRecoverFixture()
 		created, err := f.svc.Create(ctx, session.CreateRequest{Name: "top", MemoryMultiplier: tier})
 		if err != nil {
@@ -319,9 +340,7 @@ func TestRecoverKeepsAndChangesTheTopMemoryTiers(t *testing.T) {
 		if _, err := f.svc.Snapshot(ctx, created.ID); err != nil {
 			t.Fatalf("tier %d snapshot: %v", tier, err)
 		}
-		if err := f.svc.Terminate(ctx, created.ID); err != nil {
-			t.Fatalf("tier %d terminate: %v", tier, err)
-		}
+		loseRecord(t, f.store, created.ID)
 		kept, err := f.svc.Recover(ctx, created.ID, session.RestoreOptions{}, func(*session.Session) error { return nil })
 		if err != nil {
 			t.Fatalf("tier %d recover: %v", tier, err)
@@ -349,9 +368,7 @@ func TestRecoverKeepsAndChangesTheTopMemoryTiers(t *testing.T) {
 		if _, err := g.svc.Snapshot(ctx, grown.ID); err != nil {
 			t.Fatalf("tier %d snapshot (change): %v", tier, err)
 		}
-		if err := g.svc.Terminate(ctx, grown.ID); err != nil {
-			t.Fatalf("tier %d terminate (change): %v", tier, err)
-		}
+		loseRecord(t, g.store, grown.ID)
 		want := tier
 		moved, err := g.svc.Recover(ctx, grown.ID, session.RestoreOptions{MemoryMultiplier: &want}, func(*session.Session) error { return nil })
 		if err != nil {
@@ -360,5 +377,65 @@ func TestRecoverKeepsAndChangesTheTopMemoryTiers(t *testing.T) {
 		if moved.MemoryTier() != tier || g.orch.SpecFor(grown.ID).MemoryMultiplier != tier {
 			t.Errorf("tier %d: recovered session %d, pod %d", tier, moved.MemoryTier(), g.orch.SpecFor(grown.ID).MemoryMultiplier)
 		}
+	}
+}
+
+func TestDeletingASessionRemovesItsStoredArchives(t *testing.T) {
+	ctx := context.Background()
+	f := newRecoverFixture()
+	created, err := f.svc.Create(ctx, session.CreateRequest{Name: "done"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Snapshot(ctx, created.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.Terminate(ctx, created.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(f.manifests.deletes, []string{created.ID}) {
+		t.Fatalf("stored objects deleted for %v, want %s once", f.manifests.deletes, created.ID)
+	}
+	if _, err := f.svc.Recover(ctx, created.ID, session.RestoreOptions{}, nil); !errors.Is(err, session.ErrNotFound) {
+		t.Fatalf("recover after delete = %v, want not found", err)
+	}
+}
+
+func TestAFailedArchiveRemovalStillDeletesTheSession(t *testing.T) {
+	ctx := context.Background()
+	f := newRecoverFixture()
+	f.manifests.deleteErr = errors.New("s3 unavailable")
+	created, err := f.svc.Create(ctx, session.CreateRequest{Name: "done"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.Terminate(ctx, created.ID); err != nil {
+		t.Fatalf("terminate = %v, want the session deleted regardless", err)
+	}
+	if _, err := f.svc.Get(ctx, created.ID); !errors.Is(err, session.ErrNotFound) {
+		t.Fatalf("get after terminate = %v, want not found", err)
+	}
+}
+
+// A delete that did not happen must leave the archives: the session still
+// needs them to be restored.
+func TestARefusedDeleteKeepsTheStoredArchives(t *testing.T) {
+	ctx := context.Background()
+	f := newRecoverFixture()
+	created, err := f.svc.Create(ctx, session.CreateRequest{Name: "busy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Snapshot(ctx, created.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.Lock(ctx, created.ID, "another-replica"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.Terminate(ctx, created.ID); !errors.Is(err, session.ErrConflict) {
+		t.Fatalf("terminate under another's lease = %v, want conflict", err)
+	}
+	if len(f.manifests.deletes) != 0 {
+		t.Fatalf("stored objects deleted for %v, want none", f.manifests.deletes)
 	}
 }

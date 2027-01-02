@@ -1,9 +1,9 @@
 // 검증 시나리오: lifecycle.md#시나리오 5
 //
-// docs/prd/lifecycle.md AC-B4, docs/test/lifecycle.md 시나리오 5. 테넌트 범위·롤백 분기는
+// docs/prd/lifecycle.md AC-B4·architecture.md AC-A3, docs/test/lifecycle.md 시나리오 5. 테넌트 범위·롤백 분기는
 // 단위 테스트의 몫이다(시나리오 5 의 「단위 수준 보조 검증」).
 //
-// 배포 SUT 의 아카이브 저장소는 MinIO(실물 S3 구현)라, 매니페스트 쓰기·읽기와 없는 키의 404 가
+// 배포 SUT 의 아카이브 저장소는 MinIO(실물 S3 구현)라, 객체 쓰기·목록·삭제와 없는 키의 404 가
 // 운영과 같은 SDK 경로를 탄다.
 import { expect, test } from "@playwright/test";
 
@@ -16,7 +16,7 @@ type Session = {
   pod: string;
 };
 
-test("a deleted session comes back under its id from its last snapshot", async ({ request }) => {
+test("a deleted session takes its snapshot with it and cannot be recovered", async ({ request }) => {
   test.setTimeout(420_000);
 
   const name = `lifecycle-5-${Date.now()}`;
@@ -56,24 +56,12 @@ test("a deleted session comes back under its id from its last snapshot", async (
   expect(snapshotResponse.status()).toBe(200);
   expect(((await snapshotResponse.json()) as Session).state).toBe("snapshot");
 
-  expect((await request.delete(`/api/v1/sessions/${created.id}`)).status()).toBe(204);
-  expect((await request.get(`/api/v1/sessions/${created.id}`)).status()).toBe(404);
+  expect((await request.post(`/api/v1/sessions/${created.id}/recover`)).status()).toBe(409);
 
-  const recoverResponse = await request.post(`/api/v1/sessions/${created.id}/recover`, {
+  const switchResponse = await request.post(`/api/v1/sessions/${created.id}/switch`, {
     timeout: 180_000,
   });
-  expect(recoverResponse.status()).toBe(200);
-  const recovered = (await recoverResponse.json()) as Session;
-  expect(recovered.id).toBe(created.id);
-  expect(recovered.name).toBe(name);
-  expect(recovered.state).toBe("active");
-  expect(recovered.pod).not.toBe("");
-  expect(recovered.pod).not.toBe(created.pod);
-
-  const after = (await (await request.get(`/api/v1/sessions/${created.id}`)).json()) as Session;
-  expect(after.state).toBe("active");
-  expect(after.pod).toBe(recovered.pod);
-
+  expect(switchResponse.status()).toBe(200);
   const replay = await request.post(`/api/v1/sessions/${created.id}/read`, {
     data: { offset: 0 },
     timeout: POD_BOUND,
@@ -81,10 +69,14 @@ test("a deleted session comes back under its id from its last snapshot", async (
   expect(replay.status()).toBe(200);
   expect(((await replay.json()) as { payload: string }).payload).toContain(marker);
 
-  expect((await request.post(`/api/v1/sessions/${created.id}/recover`)).status()).toBe(409);
+  const refrozen = await request.post(`/api/v1/sessions/${created.id}/snapshot`, {
+    timeout: POD_BOUND,
+  });
+  expect(refrozen.status()).toBe(200);
+  expect((await request.delete(`/api/v1/sessions/${created.id}`)).status()).toBe(204);
+  expect((await request.get(`/api/v1/sessions/${created.id}`)).status()).toBe(404);
+  expect((await request.post(`/api/v1/sessions/${created.id}/recover`)).status()).toBe(404);
   expect(
     (await request.post("/api/v1/sessions/0123456789abcdef0123456789abcdef/recover")).status(),
   ).toBe(404);
-
-  expect((await request.delete(`/api/v1/sessions/${created.id}`)).status()).toBe(204);
 });

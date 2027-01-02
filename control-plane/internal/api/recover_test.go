@@ -42,12 +42,20 @@ func (m *apiManifests) GetManifest(_ context.Context, id string) (*session.Manif
 	return &man, nil
 }
 
-func newRecoverServers(t *testing.T, tenantConfigs ...string) []*httptest.Server {
+func (m *apiManifests) DeleteSessionObjects(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.byID, id)
+	return nil
+}
+
+func newRecoverServers(t *testing.T, tenantConfigs ...string) (*configmap.Store, []*httptest.Server) {
 	t.Helper()
+	store := configmap.NewStore(fake.NewSimpleClientset(), "sessions")
 	ckpt := archive.NewStubCheckpointer(true)
 	mgr := service.New(
 		k8s.NewStubOrchestrator("sessions"),
-		configmap.NewStore(fake.NewSimpleClientset(), "sessions"),
+		store,
 		ckpt,
 		agent.NewStubClient(),
 		service.WithWorkloadCheckpointer(session.WorkloadTypeClaudeCode, ckpt),
@@ -65,7 +73,7 @@ func newRecoverServers(t *testing.T, tenantConfigs ...string) []*httptest.Server
 		t.Cleanup(srv.Close)
 		servers = append(servers, srv)
 	}
-	return servers
+	return store, servers
 }
 
 const recoverTenants = `{"tenants":[
@@ -73,23 +81,49 @@ const recoverTenants = `{"tenants":[
 	{"name":"beta","serviceAccounts":["beta/sa"],"workloadTypes":["*"]}
 ]}`
 
-func freezeAndDelete(t *testing.T, srv *httptest.Server, tenant string, body map[string]any) session.Session {
+// freezeAndLose leaves a frozen session's archives without its record. Deleting
+// the session through the API would remove the archives too.
+func freezeAndLose(t *testing.T, store *configmap.Store, srv *httptest.Server, tenant string, body map[string]any) session.Session {
 	t.Helper()
 	s := mustCreate(t, srv, tenant, body)
 	if resp, raw := tenantCall(t, srv, http.MethodPost, "/api/v1/sessions/"+s.ID+"/snapshot", tenant, nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("snapshot: %d %s", resp.StatusCode, raw)
 	}
-	if resp, raw := tenantCall(t, srv, http.MethodDelete, "/api/v1/sessions/"+s.ID, tenant, nil); resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("delete: %d %s", resp.StatusCode, raw)
+	ctx := context.Background()
+	if err := store.Lock(ctx, s.ID, "lose-record"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Delete(ctx, s.ID, "lose-record"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Unlock(ctx, s.ID, "lose-record"); err != nil {
+		t.Fatal(err)
 	}
 	return s
 }
 
-// AC-B4 with AC-K2: a deleted session comes back for its own tenant and the
+func TestRecoverSessionRouteAfterDelete(t *testing.T) {
+	_, servers := newRecoverServers(t, recoverTenants)
+	srv := servers[0]
+	s := mustCreate(t, srv, "alpha", map[string]any{"name": "a1"})
+	path := "/api/v1/sessions/" + s.ID
+	if resp, raw := tenantCall(t, srv, http.MethodPost, path+"/snapshot", "alpha", nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("snapshot: %d %s", resp.StatusCode, raw)
+	}
+	if resp, raw := tenantCall(t, srv, http.MethodDelete, path, "alpha", nil); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", resp.StatusCode, raw)
+	}
+	if resp, raw := tenantCall(t, srv, http.MethodPost, path+"/recover", "alpha", nil); resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("recover after delete: %d %s, want 404", resp.StatusCode, raw)
+	}
+}
+
+// AC-B4 with AC-K2: a lost session comes back for its own tenant and the
 // operator, and stays invisible to everyone else.
 func TestRecoverSessionRoute(t *testing.T) {
-	srv := newRecoverServers(t, recoverTenants)[0]
-	gone := freezeAndDelete(t, srv, "alpha", map[string]any{"name": "a1"})
+	store, servers := newRecoverServers(t, recoverTenants)
+	srv := servers[0]
+	gone := freezeAndLose(t, store, srv, "alpha", map[string]any{"name": "a1"})
 	path := "/api/v1/sessions/" + gone.ID + "/recover"
 
 	if resp, raw := tenantCall(t, srv, http.MethodPost, path, "beta", nil); resp.StatusCode != http.StatusNotFound {
@@ -117,7 +151,7 @@ func TestRecoverSessionRoute(t *testing.T) {
 		t.Fatalf("non-empty body: %d %s, want 400", resp.StatusCode, raw)
 	}
 
-	opGone := freezeAndDelete(t, srv, "beta", map[string]any{"name": "b1"})
+	opGone := freezeAndLose(t, store, srv, "beta", map[string]any{"name": "b1"})
 	if resp, raw := tenantCall(t, srv, http.MethodPost, "/api/v1/sessions/"+opGone.ID+"/recover", "", nil); resp.StatusCode != http.StatusOK {
 		t.Fatalf("operator recover of a tenant session: %d %s", resp.StatusCode, raw)
 	}
@@ -126,11 +160,11 @@ func TestRecoverSessionRoute(t *testing.T) {
 // AC-B4 with AC-K3: recovery provisions a pod, so the owning tenant must still
 // be granted the session's workload type.
 func TestRecoverSessionRouteRechecksTheTypeGrant(t *testing.T) {
-	servers := newRecoverServers(t, recoverTenants, `{"tenants":[
+	store, servers := newRecoverServers(t, recoverTenants, `{"tenants":[
 		{"name":"alpha","serviceAccounts":["alpha/sa"],"workloadTypes":["shell"]}
 	]}`)
 	before, after := servers[0], servers[1]
-	gone := freezeAndDelete(t, before, "alpha", map[string]any{"name": "agent", "workloadType": "claude-code"})
+	gone := freezeAndLose(t, store, before, "alpha", map[string]any{"name": "agent", "workloadType": "claude-code"})
 	path := "/api/v1/sessions/" + gone.ID + "/recover"
 	if resp, raw := tenantCall(t, after, http.MethodPost, path, "alpha", nil); resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("recover after the grant was narrowed: %d %s, want 403", resp.StatusCode, raw)
@@ -143,8 +177,9 @@ func TestRecoverSessionRouteRechecksTheTypeGrant(t *testing.T) {
 // recover takes the same optional memoryMultiplier as switch — every tier the
 // domain offers, and nothing between or beyond them.
 func TestRecoverSessionRouteMemoryMultiplier(t *testing.T) {
-	srv := newRecoverServers(t, recoverTenants)[0]
-	gone := freezeAndDelete(t, srv, "alpha", map[string]any{"name": "a1"})
+	store, servers := newRecoverServers(t, recoverTenants)
+	srv := servers[0]
+	gone := freezeAndLose(t, store, srv, "alpha", map[string]any{"name": "a1"})
 	path := "/api/v1/sessions/" + gone.ID + "/recover"
 
 	for _, body := range []map[string]any{
@@ -170,7 +205,7 @@ func TestRecoverSessionRouteMemoryMultiplier(t *testing.T) {
 	// The two top tiers, each on its own gone session — one recover per id, a
 	// second call on the same id is a 409 rather than another tier change.
 	for _, tier := range []int{16, 32} {
-		g := freezeAndDelete(t, srv, "alpha", map[string]any{"name": "top"})
+		g := freezeAndLose(t, store, srv, "alpha", map[string]any{"name": "top"})
 		resp, raw := tenantCall(t, srv, http.MethodPost, "/api/v1/sessions/"+g.ID+"/recover", "alpha",
 			map[string]any{"memoryMultiplier": tier})
 		if resp.StatusCode != http.StatusOK {

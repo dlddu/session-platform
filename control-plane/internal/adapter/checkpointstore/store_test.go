@@ -10,6 +10,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	"github.com/aws/aws-sdk-go-v2/service/sts"
 	ststypes "github.com/aws/aws-sdk-go-v2/service/sts/types"
 )
@@ -28,6 +29,36 @@ type fakeS3 struct {
 	headIn     *s3.HeadObjectInput
 	headErr    error
 	headWriter string
+
+	// keys is what the bucket holds for list and delete, served two a page.
+	keys      []string
+	deleted   []string
+	deleteErr map[string]error
+}
+
+func (f *fakeS3) ListObjectsV2(_ context.Context, in *s3.ListObjectsV2Input, _ ...func(*s3.Options)) (*s3.ListObjectsV2Output, error) {
+	out := &s3.ListObjectsV2Output{}
+	for _, key := range f.keys {
+		if !strings.HasPrefix(key, aws.ToString(in.Prefix)) || key <= aws.ToString(in.ContinuationToken) {
+			continue
+		}
+		if len(out.Contents) == 2 {
+			out.IsTruncated = aws.Bool(true)
+			out.NextContinuationToken = out.Contents[1].Key
+			break
+		}
+		out.Contents = append(out.Contents, types.Object{Key: aws.String(key)})
+	}
+	return out, nil
+}
+
+func (f *fakeS3) DeleteObject(_ context.Context, in *s3.DeleteObjectInput, _ ...func(*s3.Options)) (*s3.DeleteObjectOutput, error) {
+	key := aws.ToString(in.Key)
+	if err := f.deleteErr[key]; err != nil {
+		return nil, err
+	}
+	f.deleted = append(f.deleted, key)
+	return &s3.DeleteObjectOutput{}, nil
 }
 
 func (f *fakeS3) HeadObject(_ context.Context, in *s3.HeadObjectInput, _ ...func(*s3.Options)) (*s3.HeadObjectOutput, error) {

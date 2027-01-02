@@ -24,7 +24,7 @@
 - **읽는 도메인**: 세션 수명주기 (복원 때 `POST /restore`로 새 파드에 흘린다)
 - **담는 것**: [아카이브](glossary.md#아카이브-archive) 한 벌 — 셸은 홈 디렉터리와 스크롤백만, 에이전트 타입은 워크스페이스·CLI 홈·대화·출력, 게이트 타입은 공유 볼륨까지(README)
 - **지켜야 할 조건**: 세션마다 객체 하나를 스냅샷과 자동 아카이브가 덮어쓴다. 누가 썼는지는 객체 메타데이터의 writer로 확인한다(README §Monitor-scoped recovery)
-- **보존·삭제**: 체크포인트 저장소의 보존 정책을 따른다. 세션 DELETE는 지금 객체를 물리적으로 지우지 않는다(README)
+- **보존·삭제**: 세션 DELETE가 지운다(`adapter/checkpointstore/delete.go` `DeleteSessionObjects`). 파드를 잃어 레코드만 정리된 세션의 객체는 남는다. 지우거나 덮어쓴 객체는 이전 버전으로 7일 남는다(infrastructure `stage1/s3.tf`의 수명 규칙)
 
 ## 세션 매니페스트 (S3)
 
@@ -33,7 +33,8 @@
 - **저장소**: 위와 같은 버킷·접두어
 - **스키마 위치**: `control-plane/internal/session/manifest.go` `Manifest`(`ManifestVersion`), 읽기·쓰기 `adapter/checkpointstore/manifest.go` `PutManifest`, `GetManifest`
 - **소유 도메인**: 세션 수명주기 (`SessionManifests` 포트 뒤에서 쓰고 `Recover`가 읽는다)
-- **담는 것**: 세션이 사라진 뒤에도 남는 세션 레코드와 최신 스냅샷 아카이브의 참조(AC-B4). `POST /api/v1/sessions/{id}/recover`가 이것으로 세션을 되살린다
+- **보존·삭제**: 세션 DELETE가 아카이브보다 먼저 지운다
+- **담는 것**: 세션 레코드를 잃어도 남는 레코드 사본과 최신 스냅샷 아카이브의 참조(AC-B4). `POST /api/v1/sessions/{id}/recover`가 이것으로 세션을 되살린다
 - **지켜야 할 조건**: 최대 1 MiB(`maxManifestBytes`)
 
 ## 워크로드 상태 디렉터리

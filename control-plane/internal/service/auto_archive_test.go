@@ -358,99 +358,103 @@ func TestSnapshotWithdrawsTheAutomaticArchiveURL(t *testing.T) {
 	}
 }
 
-// AC-B4 + AC-B5: a deleted session's manifest names its pod's automatic
-// archive and keeps the last snapshot as the fallback; recover prefers the
-// automatic archive when it was written.
-func TestDeletedSessionRecoversFromItsAutomaticArchive(t *testing.T) {
+// AC-B5: a deleted session's pod gives its URL back before it stops, or its
+// preStop upload would land after the archives were removed.
+func TestDeletingASessionWithdrawsTheURLAndRemovesTheArchives(t *testing.T) {
 	ctx := context.Background()
 	f := newAutoFixture()
 	sess := f.create(t, "deleted")
+	if err := f.svc.Terminate(ctx, sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.agent.mu.Lock()
+	cleared := append([]string(nil), f.agent.cleared...)
+	f.agent.mu.Unlock()
+	if len(cleared) != 1 || cleared[0] != sess.Pod {
+		t.Fatalf("withdrawn from %v, want %s", cleared, sess.Pod)
+	}
+	if f.manifests.puts != 0 || len(f.manifests.deletes) != 1 || f.manifests.deletes[0] != sess.ID {
+		t.Fatalf("manifest puts=%d deletes=%v, want only a delete of %s", f.manifests.puts, f.manifests.deletes, sess.ID)
+	}
+}
+
+// AC-B4 + AC-C5: losing the pod is not a deletion, so the last snapshot stays
+// recoverable after the record is cleaned up.
+func TestLostPodCleanupKeepsTheStoredArchives(t *testing.T) {
+	ctx := context.Background()
+	f := newAutoFixture()
+	sess := f.create(t, "spot")
 	frozen, err := f.svc.Snapshot(ctx, sess.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	snapRef := frozen.Checkpoint.Ref
 	live, err := f.svc.Restore(ctx, sess.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.svc.Terminate(ctx, sess.ID); err != nil {
-		t.Fatal(err)
+	f.losePod(t, live, false)
+	if _, err := f.svc.Read(ctx, sess.ID, 0); !errors.Is(err, session.ErrNotFound) {
+		t.Fatalf("read = %v, want ErrNotFound", err)
 	}
-	m, err := f.manifests.GetManifest(ctx, sess.ID)
-	if err != nil {
-		t.Fatal(err)
+	if len(f.manifests.deletes) != 0 {
+		t.Fatalf("stored objects deleted for %v, want none", f.manifests.deletes)
 	}
-	autoRef, _ := f.archives.ArchiveRef(sess.ID)
-	if m.AutoArchive == nil || m.AutoArchive.Ref != autoRef || m.AutoArchive.Writer != session.PodWriter(live.Pod) || m.Checkpoint.Ref != snapRef {
-		t.Fatalf("manifest = %+v, want auto %q over snapshot %q", m, autoRef, snapRef)
+	if _, err := f.svc.Recover(ctx, sess.ID, session.RestoreOptions{}, nil); err != nil {
+		t.Fatalf("recover: %v", err)
 	}
-
-	t.Run("key still holding an older write falls back to the snapshot", func(t *testing.T) {
-		f.archives.write(sess.ID, "generation:older")
-		if _, err := f.svc.Recover(ctx, sess.ID, session.RestoreOptions{}, nil); err != nil {
-			t.Fatalf("recover: %v", err)
-		}
-		if f.ckpt.last() != snapRef {
-			t.Fatalf("restored %q, want the snapshot %q", f.ckpt.last(), snapRef)
-		}
-		again, err := f.svc.Get(ctx, sess.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := f.svc.Terminate(ctx, sess.ID); err != nil {
-			t.Fatal(err)
-		}
-		f.archives.mu.Lock()
-		delete(f.archives.writers, autoRef)
-		f.archives.mu.Unlock()
-		live = again
-	})
-	t.Run("upload missing falls back to the snapshot", func(t *testing.T) {
-		if _, err := f.svc.Recover(ctx, sess.ID, session.RestoreOptions{}, nil); err != nil {
-			t.Fatalf("recover: %v", err)
-		}
-		if f.ckpt.last() != snapRef {
-			t.Fatalf("restored %q, want the snapshot %q", f.ckpt.last(), snapRef)
-		}
-	})
-	t.Run("upload present wins", func(t *testing.T) {
-		again, err := f.svc.Get(ctx, sess.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := f.svc.Terminate(ctx, sess.ID); err != nil {
-			t.Fatal(err)
-		}
-		autoRef := f.archives.upload(sess.ID, again.Pod)
-		if _, err := f.svc.Recover(ctx, sess.ID, session.RestoreOptions{}, nil); err != nil {
-			t.Fatalf("recover: %v", err)
-		}
-		if f.ckpt.last() != autoRef {
-			t.Fatalf("restored %q, want the automatic archive %q", f.ckpt.last(), autoRef)
-		}
-	})
+	if f.ckpt.last() != frozen.Checkpoint.Ref {
+		t.Fatalf("restored %q, want the snapshot %q", f.ckpt.last(), frozen.Checkpoint.Ref)
+	}
 }
 
-// AC-B4 + AC-B5: a session deleted before it was ever frozen is recoverable
-// only when its pod uploaded.
-func TestNeverFrozenDeletedSessionNeedsItsUpload(t *testing.T) {
-	ctx := context.Background()
-	f := newAutoFixture()
-	sess := f.create(t, "never-frozen")
-	if err := f.svc.Terminate(ctx, sess.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.svc.Recover(ctx, sess.ID, session.RestoreOptions{}, nil); !errors.Is(err, session.ErrNotFound) {
-		t.Fatalf("recover without upload = %v, want ErrNotFound", err)
-	}
-	f.archives.upload(sess.ID, sess.Pod)
-	got, err := f.svc.Recover(ctx, sess.ID, session.RestoreOptions{}, nil)
-	if err != nil {
-		t.Fatalf("recover with upload: %v", err)
-	}
-	if got.State != session.StateActive || got.Pod == sess.Pod {
-		t.Fatalf("recovered = %+v, want active in a new pod", got)
+// Manifests written while deletion kept the archives still name an automatic
+// archive; it wins only when that pod is what wrote the key.
+func TestRecoverReadsAManifestNamingAnAutomaticArchive(t *testing.T) {
+	const snapRef = "s3://bucket/sess-old/g/checkpoint.tar"
+	for _, tc := range []struct {
+		name, writer string
+		snapshot     bool
+		want         string
+	}{
+		{"uploaded", "pod:sess-old", true, "auto"},
+		{"older write in the key", "generation:older", true, "snapshot"},
+		{"never uploaded", "", true, "snapshot"},
+		{"never frozen, uploaded", "pod:sess-old", false, "auto"},
+		{"never frozen, never uploaded", "", false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newAutoFixture()
+			sess := f.create(t, "legacy")
+			m := session.ManifestFor(sess, nil)
+			if tc.snapshot {
+				m.Checkpoint = session.Checkpoint{Ref: snapRef}
+			}
+			autoRef, _ := f.archives.ArchiveRef(sess.ID)
+			m.AutoArchive = &session.Checkpoint{Ref: autoRef, Writer: "pod:sess-old"}
+			if err := f.manifests.PutManifest(ctx, m); err != nil {
+				t.Fatal(err)
+			}
+			if tc.writer != "" {
+				f.archives.write(sess.ID, tc.writer)
+			}
+			loseRecord(t, f.store, sess.ID)
+
+			_, err := f.svc.Recover(ctx, sess.ID, session.RestoreOptions{}, nil)
+			if tc.want == "" {
+				if !errors.Is(err, session.ErrNotFound) {
+					t.Fatalf("recover = %v, want ErrNotFound", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("recover: %v", err)
+			}
+			want := map[string]string{"auto": autoRef, "snapshot": snapRef}[tc.want]
+			if f.ckpt.last() != want {
+				t.Fatalf("restored %q, want %q", f.ckpt.last(), want)
+			}
+		})
 	}
 }
 

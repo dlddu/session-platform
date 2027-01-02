@@ -64,6 +64,8 @@ type SessionManifests interface {
 	PutManifest(ctx context.Context, m session.Manifest) error
 	// GetManifest returns session.ErrNotFound when the id has no manifest.
 	GetManifest(ctx context.Context, id string) (*session.Manifest, error)
+	// DeleteSessionObjects removes the session's manifest and archives.
+	DeleteSessionObjects(ctx context.Context, id string) error
 }
 
 // WithSessionManifests records a manifest on every committed snapshot and
@@ -1884,7 +1886,7 @@ func (s *Service) restore(ctx context.Context, id string, opts session.RestoreOp
 	return &next, nil
 }
 
-// Recover puts a deleted session back from the manifest its last committed
+// Recover puts a session whose record was lost back from the manifest its last committed
 // snapshot left, then restores it like any snapshot (AC-B4). The id must not
 // name a session that still exists.
 func (s *Service) Recover(ctx context.Context, id string, opts session.RestoreOptions, admit func(*session.Session) error) (*session.Session, error) {
@@ -1938,7 +1940,7 @@ func (s *Service) Recover(ctx context.Context, id string, opts session.RestoreOp
 
 // reinstate writes the frozen record under the session lock.
 //
-// An id with no record left is the plain recovery of a deleted session. An id
+// An id with no record left is the plain recovery of a lost session. An id
 // that still has one is reinstated in place only when that record is
 // definitively stranded — its workload pod confirmed gone — and only for the
 // owner it already names. That is what brings back a session stranded by a
@@ -2065,7 +2067,9 @@ func (s *Service) Terminate(ctx context.Context, id string) error {
 
 // terminate is Terminate when lostPod is empty. Otherwise the session goes
 // because lostPod is gone without an archive, and errPodSuperseded is returned
-// with nothing changed unless it still runs in that pod.
+// with nothing changed unless it still runs in that pod. Only the former takes
+// the stored archives with it: a session that merely lost its pod can still be
+// recovered from its last snapshot (AC-B4).
 func (s *Service) terminate(ctx context.Context, id, lostPod string) (retErr error) {
 	token, err := newID()
 	if err != nil {
@@ -2114,7 +2118,12 @@ func (s *Service) terminate(ctx context.Context, id, lostPod string) (retErr err
 	}
 	signedIn := s.authSlotSignedIn(ctx, sess)
 	if lostPod == "" {
-		s.recordAutoArchiveOnDelete(ctx, sess)
+		// A pod that kept its URL would upload an archive on its way out, after
+		// the deletion below has run.
+		s.disarmAutoArchiveBestEffort(sess, sess.Pod)
+		if sourcePod != sess.Pod {
+			s.disarmAutoArchiveBestEffort(sess, sourcePod)
+		}
 	}
 	for _, ref := range sessionReclaimRefs(sess, sourcePod) {
 		if ref.Name == "" {
@@ -2131,8 +2140,26 @@ func (s *Service) terminate(ctx context.Context, id, lostPod string) (retErr err
 	deleteCommitted = retErr == nil
 	if deleteCommitted {
 		s.releaseAuthSlotBestEffort(sess.WorkloadType, id, signedIn)
+		if lostPod == "" {
+			s.deleteSessionObjectsBestEffort(id)
+		}
 	}
 	return retErr
+}
+
+const deleteObjectsTimeout = 30 * time.Second
+
+// deleteSessionObjectsBestEffort runs only once the record is gone: the other
+// order could leave a session frozen onto an archive that no longer exists.
+func (s *Service) deleteSessionObjectsBestEffort(id string) {
+	if s.manifests == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), deleteObjectsTimeout)
+	defer cancel()
+	if err := s.manifests.DeleteSessionObjects(ctx, id); err != nil {
+		s.log.Warn("a deleted session's stored archives were not all removed", "session", id, "err", err)
+	}
 }
 
 // holdingForApproval reports whether the idle count must be held because the
